@@ -767,7 +767,7 @@ pub fn visible_lod_regions(
         // the consumer enumerates them: a region centred just outside an
         // edge still has summaries inside it, and membership by centre
         // alone would leave it to no band.
-        let (win_inner, win_outer) = (band.inner_wu, band.outer_wu);
+        let (win_inner, win_outer) = ((band.inner_wu - crate::summary::LEAD_WU).max(0.0), band.outer_wu + crate::summary::LEAD_WU);
         let outer = win_outer + half_extent + ring + margin;
         // A band whose regions and rings cannot reach past the local
         // boundary is fully consumer-owned (Map-computed).

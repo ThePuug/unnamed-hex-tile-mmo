@@ -32,6 +32,14 @@ const HEX_OUTER_RADIUS: f32 = 1.0;
 /// surface morphs onto the coarser one, meeting it at the edge.
 pub const TRANSITION_SUMMARIES: f32 = 4.0;
 
+/// How far past a band's two edges its regions are built and their data
+/// sent, in world units: the ground a rider covers between two looks at
+/// what is needed and while a region builds, so a region stands before
+/// the edge reaches it. A region asked for as the edge touches it comes
+/// late, the edge waits on it and then sweeps to catch up, and the ground
+/// morphs with no step of the player's to move it.
+pub const LEAD_WU: f32 = 32.0;
+
 /// Render-only depth bias per LoD level (WU). At a band edge the finer
 /// surface has morphed onto the coarser one, so the two are exactly
 /// coplanar along the seam and would z-fight. Coarser levels sink slightly
