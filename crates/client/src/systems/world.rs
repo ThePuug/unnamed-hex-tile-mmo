@@ -1437,8 +1437,9 @@ pub fn regions_when_streamed(loc: &common_bevy::components::Loc) -> std::collect
 /// The mesh regions every band wants around `at`. Local bands (within
 /// `local_boundary_wu`, the extent the Map can serve) are gated on loaded
 /// chunks; remote bands beyond it are not, their data being the server's
-/// summaries. `margin` widens each band's annulus: 0.0 is the crisp band
-/// assignment for building, more the widened keep set for eviction.
+/// summaries. Each band's annulus reaches `LEAD_WU` past its edges, so a
+/// region is built before its level's edge comes to it; `margin` widens it
+/// further: 0.0 for building, more for the keep set for eviction.
 fn compute_band_regions(
     at: Vec2,
     loaded_chunks: &std::collections::HashSet<common_bevy::chunk::ChunkId>,
@@ -1464,8 +1465,9 @@ fn compute_band_regions(
         // is what confines a level to its band.
         let half_extent = 0.5 * common_bevy::summary::mesh_region_extent_wu(band.r);
         let (win_inner, win_outer) = (band.inner_wu, band.outer_wu);
-        let band_inner = (win_inner * (1.0 - margin) - lap_wu(band.r) - half_extent).max(0.0);
-        let band_outer = win_outer * (1.0 + margin) + half_extent;
+        let lead = common_bevy::summary::LEAD_WU;
+        let band_inner = (win_inner * (1.0 - margin) - lap_wu(band.r) - lead - half_extent).max(0.0);
+        let band_outer = win_outer * (1.0 + margin) + lead + half_extent;
 
         if band_inner < local_boundary_wu {
             // Segment within the local-data boundary: gate on loaded chunks
