@@ -1,7 +1,7 @@
 //! The gameplay camera: a pose behind the player that follows the heading,
 //! opens toward the ceiling over open ground, and comes down to look up a
-//! climb. Only a glance moves it: the [`Look`] laid over that pose while
-//! the look key is held, gone when it is let go.
+//! climb. Only a glance moves it: the [`Look`] laid over the level pose
+//! while the look key is held, gone when it is let go.
 
 use bevy::{core_pipeline::prepass::DepthPrepass, pbr::{DistanceFog, FogFalloff}, prelude::*};
 use crate::plugins::water::SEA_LEVEL_Y;
@@ -283,11 +283,14 @@ fn stop_yaw(heading: Heading) -> f32 {
     ((ORBIT_STOPS - heading.slot() as usize) % ORBIT_STOPS) as f32 * ORBIT_STEP
 }
 
-/// The glance laid over the pose while the look key is held: the view
-/// turned and raised from the one the camera takes of itself. Released, it
-/// is nothing at once, and the camera eases back at its own pace.
+/// The glance while the look key is held: the view turned and raised from
+/// the ceiling on a level plane, whatever the ground, so a look reaches as
+/// far up and down on a slope as on a plain. Released, it is nothing at
+/// once, and the camera eases back at its own pace.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
 pub struct Look {
+    /// Whether the look key is held: the pose is level while it is.
+    pub held: bool,
     /// Radians the view is turned from behind the heading, counter-clockwise
     /// as the yaw, within half a turn either way.
     pub yaw: f32,
@@ -301,6 +304,7 @@ impl Look {
     /// seconds: `keys.x` right, `keys.y` up, each -1, 0 or 1.
     pub fn moved(self, keys: Vec2, dt: f32) -> Self {
         Look {
+            held: true,
             yaw: angle_diff(0.0, self.yaw - keys.x * LOOK_TURN_RATE * dt),
             raise: self.raise + keys.y * LOOK_RAISE_RATE * dt,
         }
@@ -676,19 +680,22 @@ pub fn update(
     // the view pulls the pose: open ground leaves it at the ceiling, a
     // climb brings it down to the pose that holds it, and the lens opens as
     // far as it takes for what is left. The pull is smoothed so the ground
-    // sampled ahead cannot flick the pose; unloaded ground holds it.
+    // sampled ahead cannot flick the pose; unloaded ground holds it. A
+    // glance is level: no pull and no tilt, both eased as the ground's are.
     let yaw = (stop_yaw(heading) + look.yaw).rem_euclid(2.0 * PI);
     let aspect = match &*projection {
         Projection::Perspective(p) => p.aspect_ratio,
         _ => 1.0,
     };
     let half_width = (aspect * (current.fov / 2.0).tan()).atan();
-    if let Some(climb) = climb_ahead(feet, -Pose::ceiling(yaw).back(), half_width, &map, origin) {
+    let climb = if look.held { Some(0.0) } else { climb_ahead(feet, -Pose::ceiling(yaw).back(), half_width, &map, origin) };
+    if let Some(climb) = climb {
         state.climb = ease(state.climb, climb, PULL_EASE, dt);
     }
     // The plane the camera sweeps on follows the ground under the player.
     let rings = [0, 1].map(|i| TILT_RINGS_WU[i].lerp(CLOSE_TILT_RINGS_WU[i], state.closed));
-    if let Some(tilt) = ground_tilt(feet, rings, &map, origin) {
+    let level = if look.held { Some(Vec2::ZERO) } else { ground_tilt(feet, rings, &map, origin) };
+    if let Some(tilt) = level {
         let k = 1.0 - (-TILT_EASE * dt).exp();
         state.tilt = state.tilt.lerp(tilt, k);
     }
@@ -999,10 +1006,11 @@ mod tests {
         assert_eq!(Look::default().steps(), 0);
         let right = Look::default().moved(Vec2::X, ORBIT_STEP / LOOK_TURN_RATE);
         assert_eq!(right.steps(), 1, "a look right is a step clockwise: {right:?}");
-        let behind = Look { yaw: PI, raise: 0.0 };
+        let behind = Look { held: true, yaw: PI, raise: 0.0 };
         assert_eq!(behind.steps(), ORBIT_STOPS as u8 / 2);
         let wrapped = behind.moved(-Vec2::X, 0.1);
         assert!(wrapped.yaw.abs() <= PI, "within half a turn: {wrapped:?}");
+        assert!(Look::default().moved(Vec2::ZERO, 0.1).held && !Look::default().held, "held with no arrow down");
     }
 
     /// Looking up lowers the camera to the eye and then turns the frame up
