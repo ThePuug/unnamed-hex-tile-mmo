@@ -149,6 +149,8 @@ struct Surf {
     /// the swell deepens over.
     waves: [Vec4; 2],
     swell_told: Vec4,
+    /// The strip the tiles' ground morphs across ([`Level::meet`]).
+    seam: Vec4,
 }
 
 impl Level {
@@ -163,8 +165,21 @@ impl Level {
             bed_told: Vec2::new(BED_GRAIN as f32, BED_DEEPEST),
             waves: Swell::about(TerrainOrigin::default()).waves,
             swell_told: Vec4::new(SWELLS[0].3, SWELLS[1].3, SWELL_DEEPENS, 0.0),
+            seam: Vec4::ZERO,
         };
         Self { surf, shore, bed }
+    }
+
+    /// The strip the tiles' ground morphs across, which the water over it
+    /// shows less of its bed across: the centre of its circle as rendered,
+    /// then how far out the morph begins and how far out it is done. The
+    /// tiles' water alone has one; the sea lies on over the level past it.
+    pub fn seam(&self) -> Vec4 {
+        self.surf.seam
+    }
+
+    pub fn meet(&mut self, seam: Vec4) {
+        self.surf.seam = seam;
     }
 }
 

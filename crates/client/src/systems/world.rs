@@ -1291,6 +1291,7 @@ pub fn update_terrain_cut(
     render_origin: Res<crate::resources::RenderOrigin>,
     player_query: Query<&Transform, With<crate::components::Viewed>>,
     mut stood: Local<Option<Vec2>>,
+    (water_material, mut waters): (Res<crate::plugins::water::WaterMaterial>, ResMut<Assets<crate::plugins::water::Water>>),
 ) {
     let Some(origin) = player_query.single().ok().map(|t| render_origin.world(t.translation)) else { return };
 
@@ -1323,6 +1324,13 @@ pub fn update_terrain_cut(
         // overlap; the cards dissolve out across the outer half of the
         // first summary level's band, never narrower than its morph.
         if r == 0 {
+            // The tiles' water goes solid as their ground lands.
+            let seam = if cut.fade > 0.0 { cut.outer_center.extend(cut.outer - cut.fade).extend(cut.outer - cut.settle) } else { Vec4::ZERO };
+            if waters.get(&water_material.0).is_some_and(|water| water.extension.seam() != seam) {
+                if let Some(mut water) = waters.get_mut(&water_material.0) {
+                    water.extension.meet(seam);
+                }
+            }
             band.center = cut.outer_center;
             band.inner = if cut.fade > 0.0 { cut.outer } else { 0.0 };
             band.overlap = cut.fade;
