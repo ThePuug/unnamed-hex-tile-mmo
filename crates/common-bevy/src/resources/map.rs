@@ -56,6 +56,7 @@ pub struct Map {
     /// Chunk-sharded storage for mesh generation and EntityType lookups.
     chunks: Arc<DashMap<ChunkId, HashMap<(i32, i32), TileRecord>>>,
     changed: Arc<AtomicBool>,
+    revision: Arc<std::sync::atomic::AtomicU64>,
     /// The dens' circles, each under every tile a walker in which may meet
     /// it, and the tiles each den's are under, by its tile.
     solids: Arc<DashMap<(i32, i32), Vec<Solid>>>,
@@ -75,6 +76,7 @@ impl Map {
             fine: Arc::new(DashMap::new()),
             chunks: Arc::new(DashMap::new()),
             changed: Arc::new(AtomicBool::new(false)),
+            revision: Arc::default(),
             solids: Arc::new(DashMap::new()),
             solid_tiles: Arc::new(DashMap::new()),
             geo: Arc::new(map),
@@ -88,7 +90,7 @@ impl Map {
             (qrz.q, qrz.r),
             TileRecord { z: qrz.z, typ },
         );
-        self.changed.store(true, Ordering::Relaxed);
+        self.touch();
     }
 
     /// Set or clear the surface water stands at over a tile. Independent of
@@ -98,7 +100,7 @@ impl Map {
             Some(w) => { self.water.insert((q, r), w); }
             None => { self.water.remove(&(q, r)); }
         }
-        self.changed.store(true, Ordering::Relaxed);
+        self.touch();
     }
 
     /// Set how far a tile's surface runs from its level. Independent of
@@ -108,7 +110,7 @@ impl Map {
             0 => { self.fine.remove(&(q, r)); }
             fine => { self.fine.insert((q, r), fine); }
         }
-        self.changed.store(true, Ordering::Relaxed);
+        self.touch();
     }
 
     /// A tile's ground: its level and the height its surface runs through.
@@ -181,7 +183,7 @@ impl Map {
             if self.chunks.get(&chunk_id).map_or(false, |b| b.is_empty()) {
                 self.chunks.remove(&chunk_id);
             }
-            self.changed.store(true, Ordering::Relaxed);
+            self.touch();
         }
         removed
     }
@@ -194,7 +196,7 @@ impl Map {
                 self.water.remove(&(q, r));
                 self.fine.remove(&(q, r));
             }
-            self.changed.store(true, Ordering::Relaxed);
+            self.touch();
         }
     }
 
@@ -233,6 +235,20 @@ impl Map {
 
     pub fn force_changed(&self) {
         self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Marks the map changed, for the one reader of `take_changed` and
+    /// every reader of `revision`.
+    fn touch(&self) {
+        self.changed.store(true, Ordering::Relaxed);
+        self.revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A count that rises whenever a tile, its water or its surface
+    /// changes: what is kept of a reading of the map is good while this
+    /// stands where it stood at the reading.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
     }
 
     pub fn rise(&self) -> f32 { self.rise }
@@ -327,6 +343,14 @@ impl common::summary::SummarySource for Map {
             _ => common::Cover::NONE,
         };
         Some(common::summary::TileSample { z: qrz.z, water: self.water_at(q, r), cover })
+    }
+}
+
+impl Map {
+    /// The three tiles round a ground point and their shares of it
+    /// (`qrz::Map::around`).
+    pub fn around(&self, at: Vec3) -> [(Qrz, f32); 3] {
+        self.geo.around(at)
     }
 }
 

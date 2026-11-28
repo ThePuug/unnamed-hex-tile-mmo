@@ -99,6 +99,26 @@ impl Map {
         }
         nearest
     }
+
+    /// The three tiles whose centres stand round the ground point `at`,
+    /// each with its share of the point: the shares sum to one, a centre
+    /// is wholly its own tile's, and a point on an edge of the triangle
+    /// has none of the tile across from it, so whatever is blended by them
+    /// is continuous from one triangle to the next. Each tile at `z = 0`.
+    pub fn around(&self, at: Vec3) -> [(Qrz, f32); 3] {
+        let q = (INVERSE[0] * at.x as f64 + INVERSE[1] * at.z as f64) / self.radius as f64;
+        let r = (INVERSE[2] * at.x as f64 + INVERSE[3] * at.z as f64) / self.radius as f64;
+        let (q0, r0) = (q.floor(), r.floor());
+        let (fq, fr) = ((q - q0) as f32, (r - r0) as f32);
+        let tile = |dq: i32, dr: i32| Qrz { q: q0 as i32 + dq, r: r0 as i32 + dr, z: 0 };
+        // The cell between four centres is two triangles, parted by the
+        // diagonal whose ends are neighbours.
+        if fq + fr <= 1.0 {
+            [(tile(0, 0), 1.0 - fq - fr), (tile(1, 0), fq), (tile(0, 1), fr)]
+        } else {
+            [(tile(1, 1), fq + fr - 1.0), (tile(0, 1), 1.0 - fq), (tile(1, 0), 1.0 - fr)]
+        }
+    }
 }
 
 impl Convert<Vec3,Qrz> for Map {
@@ -122,6 +142,37 @@ impl Convert<Qrz,Vec3> for Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The three tiles round a point are neighbours of one another, their
+    /// shares sum to one and place the point between their centres; a
+    /// centre is wholly its own; and a hair either side of a triangle's
+    /// edge the two tiles on it hold the same shares.
+    #[test]
+    fn the_tiles_around_a_point_share_it() {
+        let map = Map::new(1.3, 0.8);
+        for (x, z) in [(0.2, 0.1), (-3.7, 5.2), (10.01, -4.4), (-0.9, -0.3), (7.5, 7.5)] {
+            let at = Vec3::new(x, 0.0, z);
+            let around = map.around(at);
+            let total: f32 = around.iter().map(|(_, share)| share).sum();
+            assert!((total - 1.0).abs() < 1e-5 && around.iter().all(|(_, share)| *share >= 0.0), "{around:?}");
+            for (a, _) in around {
+                for (b, _) in around {
+                    assert!(a.flat_distance(&b) <= 1, "{a:?} and {b:?} do not touch");
+                }
+            }
+            let placed = around.iter().fold(Vec3::ZERO, |sum, (tile, share)| sum + Convert::<Qrz, Vec3>::convert(&map, *tile) * *share);
+            assert!((placed - at).length() < 1e-4, "{at:?} placed at {placed:?}");
+        }
+        let centre = Qrz { q: 4, r: -2, z: 0 };
+        let around = map.around(map.convert(centre));
+        assert!(around.iter().any(|(tile, share)| *tile == centre && (*share - 1.0).abs() < 1e-5), "{around:?}");
+        let (a, b): (Vec3, Vec3) = (map.convert(Qrz { q: 1, r: 0, z: 0 }), map.convert(Qrz { q: 0, r: 1, z: 0 }));
+        let (on, across) = (a.lerp(b, 0.3), (a + b).normalize() * 1e-3);
+        let share_of = |at: Vec3, tile: Qrz| map.around(at).iter().find(|(t, _)| *t == tile).map_or(0.0, |(_, share)| *share);
+        for tile in [Qrz { q: 1, r: 0, z: 0 }, Qrz { q: 0, r: 1, z: 0 }] {
+            assert!((share_of(on - across, tile) - share_of(on + across, tile)).abs() < 1e-2, "{tile:?} jumps across the edge");
+        }
+    }
 
     #[test]
     fn test_conversion_roundtrip() {

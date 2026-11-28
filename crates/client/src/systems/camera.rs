@@ -2,6 +2,13 @@
 //! opens toward the ceiling over open ground, and comes down to look up a
 //! climb. Only a glance moves it: the [`Look`] laid over the level pose
 //! while the look key is held, gone when it is let go.
+//!
+//! The pose is where the player stands and nothing else: every tile has
+//! an ideal pose behind each heading ([`Ideals`]), read off the ground
+//! from its centre, and the camera stands between the ideals of the three
+//! tiles round the player by how near each centre is. So it moves as the
+//! player moves and is still while the player is. Only what a key does
+//! without moving the player goes by the clock: the turn and the glance.
 
 use bevy::{core_pipeline::prepass::DepthPrepass, pbr::{DistanceFog, FogFalloff}, prelude::*};
 use crate::plugins::water::SEA_LEVEL_Y;
@@ -26,17 +33,9 @@ const ORBIT_STEP: f32 = 2.0 * PI / ORBIT_STOPS as f32;
 /// enough that the heading's steps blend into one turn, quick enough to lag
 /// it by a stop or two at most ([`following_turn`]).
 const YAW_EASE: f32 = 8.0;
-/// Exponential decay constant of the boom and lens easing toward the
-/// wanted pose.
-const POSE_EASE: f32 = 4.0;
-/// Exponential decay constant of the pull's smoothing, so the ground
-/// sampled ahead cannot flick the pose as the player walks.
-const PULL_EASE: f32 = 2.0;
-/// Exponential decay constants of the boom's clearance drawing in to a
-/// prop and letting back out after an obstruction. Shortening onto the
-/// ground is immediate, so the camera never enters it.
-const SHORTEN_EASE: f32 = 4.0;
-const LENGTHEN_EASE: f32 = 2.0;
+/// Exponential decay constant of the glance easing in over the pose and
+/// back out of it.
+const GLANCE_EASE: f32 = 4.0;
 /// Threshold below which the yaw's easing snaps to its target.
 const SNAP_THRESHOLD: f32 = 0.005;
 
@@ -65,23 +64,20 @@ const HILL_FOV: f32 = 60_f32.to_radians();
 const HILL_GRADE: f32 = 25_f32.to_radians();
 /// The plane the camera sweeps on is the ground's under the player: the
 /// steepest it is allowed to tilt, short of the angle of repose so a brink
-/// does not flip it, and the decay constant of its smoothing.
+/// does not flip it.
 const TILT_MAX: f32 = 30_f32.to_radians();
-const TILT_EASE: f32 = 3.0;
 /// As the boom draws in, by the pose's reach or to an obstruction, the rig
 /// slides this far over the player's right shoulder so the player does
 /// not fill the frame.
 const SHOULDER_WU: f32 = 1.2;
 /// Among trees the camera closes in: the rest pose's elevation on a boom
 /// this share of its length, with this lens, so the frame still looks down
-/// on the player from over the shoulder and never up past the horizon. It
-/// closes in quickly and draws back out slowly, so a gap in a wood does
-/// not pump the boom. That share is also the nearest a prop on the boom
-/// draws the camera in.
+/// on the player from over the shoulder and never up past the horizon. A
+/// tile's ideal closes in by the share of the tiles about it that stand
+/// among trees, so one gap in a wood does not pump the boom. That share
+/// is also the nearest a prop on the boom draws the camera in.
 const CLOSE_REACH: f32 = 0.075;
 const CLOSE_FOV: f32 = 40_f32.to_radians();
-const CLOSE_IN_EASE: f32 = 3.0;
-const CLOSE_OUT_EASE: f32 = 0.4;
 /// The glance: how fast the held look keys turn and raise the view, in
 /// radians a second; the highest a lowered look stands the camera over the
 /// player; and, raised past the eye, the further rise over which the lens
@@ -256,21 +252,23 @@ impl Pose {
     }
 }
 
-/// The camera's state between frames: the pose it is at, easing toward the
-/// wanted one; the smoothed pull of the ground ahead; and the fraction of
-/// the boom it stands at.
+/// The camera as it stands: the pose it is at, and what of the ground put
+/// it there, each as the ideals round the player blend it. Between frames
+/// it keeps only what goes by the clock: the yaw's turn in `pose`, and
+/// the glance.
 #[derive(Resource)]
 pub struct CameraPose {
     pub pose: Pose,
-    /// How steeply the ground ahead climbs, in radians, smoothed.
+    /// How steeply the ground ahead climbs, in radians.
     pub climb: f32,
-    /// The ground's plane under the player, smoothed: what the camera
-    /// sweeps on.
+    /// The ground's plane under the player: what the camera sweeps on.
     pub tilt: Tilt,
     /// The fraction of the boom the camera stands at.
     pub clearance: f32,
-    /// How far the camera has closed in among trees, 0 to 1, smoothed.
-    closed: f32,
+    /// How far the glance is laid over the pose, none to whole, and how
+    /// far it is raised, each eased after the held look.
+    level: f32,
+    raise: f32,
 }
 
 /// whether or not it is on the line: a boom drawn in among crowns would
@@ -326,7 +324,7 @@ fn angle_diff(from: f32, to: f32) -> f32 {
 pub fn setup(
     mut commands: Commands,
 ) {
-    commands.insert_resource(CameraPose { pose: Pose::rest(0.0), climb: 0.0, tilt: Vec2::ZERO, clearance: 1.0, closed: 0.0 });
+    commands.insert_resource(CameraPose { pose: Pose::rest(0.0), climb: 0.0, tilt: Vec2::ZERO, clearance: 1.0, level: 0.0, raise: 0.0 });
     commands.insert_resource(ClearColor(HAZE_COLOR));
 
     commands.spawn((
@@ -542,17 +540,15 @@ fn first_passing(at: impl Fn(f32) -> Pose, test: impl Fn(&Pose) -> bool) -> Opti
     Some(at(held))
 }
 
-/// One frame's step of the pose over `dt`: the yaw turning toward the
-/// wanted one as fast as the viewed actor's `turn_pace` steps its heading,
-/// the boom and lens easing toward the wanted pose.
-fn step(current: Pose, wanted: Pose, turn_pace: f32, dt: f32) -> Pose {
-    let diff = angle_diff(current.yaw, wanted.yaw);
-    let yaw = if diff.abs() > SNAP_THRESHOLD {
-        (current.yaw + diff * (1.0 - (-following_turn(YAW_EASE, turn_pace) * dt).exp())).rem_euclid(2.0 * PI)
+/// The yaw `current` turned toward `wanted` over `dt`, as fast as the
+/// viewed actor's `turn_pace` steps its heading.
+fn turned(current: f32, wanted: f32, turn_pace: f32, dt: f32) -> f32 {
+    let diff = angle_diff(current, wanted);
+    if diff.abs() > SNAP_THRESHOLD {
+        (current + diff * (1.0 - (-following_turn(YAW_EASE, turn_pace) * dt).exp())).rem_euclid(2.0 * PI)
     } else {
-        wanted.yaw
-    };
-    Pose { yaw, ..current.toward(wanted, 1.0 - (-POSE_EASE * dt).exp()) }
+        wanted
+    }
 }
 
 /// Points along the boom at which the ground is read for an obstruction,
@@ -642,18 +638,183 @@ fn boom_clearance(eye: Vec3, camera: Vec3, blocked: impl Fn(Vec3) -> bool) -> f3
     clear
 }
 
-/// The boom's clearance this frame, from `current` toward `wanted`, the
-/// share clear of the ground and props both: eased in and back out, so a
-/// prop's tile coming onto the boom draws the camera in smoothly; but
-/// never past `ground`, the share clear of the ground alone, onto which
-/// it shortens at once so the camera never enters the ground.
-fn clearance_step(current: f32, wanted: f32, ground: f32, dt: f32) -> f32 {
-    let k = if wanted < current { SHORTEN_EASE } else { LENGTHEN_EASE };
-    ease(current, wanted, k, dt).min(ground)
+/// What the ground makes of the camera for a player standing at a tile's
+/// centre, whichever way they face: the plane it sweeps on, and how far
+/// it closes in among trees, the share of the tile and the six about it
+/// that stand among them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stand {
+    tilt: Tilt,
+    closed: f32,
+}
+
+/// A tile's ideal behind one heading stop: the pose the ground asks for
+/// with the player at its centre, pulled by the climb ahead, closed in
+/// among trees and lifted clear of what stands on its boom; the climb
+/// that pulled it; and the share of its boom clear of props and water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ideal {
+    pose: Pose,
+    climb: f32,
+    clearance: f32,
+}
+
+/// The ideals round a player, blended by how near each tile's centre is
+/// and how far the yaw has turned between two stops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Blend {
+    pose: Pose,
+    tilt: Tilt,
+    closed: f32,
+    climb: f32,
+    clearance: f32,
+}
+
+/// Every tile's ideal that has been asked for, kept while the map and the
+/// frame's shape stand as they did when it was read: an ideal reads the
+/// ground hundreds of units out, so any change to the map drops them all.
+/// A tile whose ground is not all loaded has none, and is read again.
+#[derive(Default)]
+pub struct Ideals {
+    revision: u64,
+    aspect: f32,
+    stands: bevy::platform::collections::HashMap<(i32, i32), Stand>,
+    ideals: bevy::platform::collections::HashMap<(i32, i32, usize), Ideal>,
+}
+
+impl Ideals {
+    /// Drops what was kept of a map that has changed since, or of a frame
+    /// of another shape.
+    fn follow(&mut self, map: &Map, aspect: f32) {
+        if self.revision != map.revision() || self.aspect != aspect {
+            self.stands.clear();
+            self.ideals.clear();
+            (self.revision, self.aspect) = (map.revision(), aspect);
+        }
+    }
+
+    /// Where a player stands at the centre of `tile`, as rendered. None
+    /// where it is not loaded.
+    fn feet(tile: (i32, i32), map: &Map, origin: &RenderOrigin) -> Option<Vec3> {
+        let (floor, _) = map.get_by_qr(tile.0, tile.1)?;
+        Some(origin.render_tile(map, qrz::Qrz { z: floor.z + 1, ..floor }))
+    }
+
+    fn stand(&mut self, tile: (i32, i32), map: &Map, origin: &RenderOrigin) -> Option<Stand> {
+        if let Some(stand) = self.stands.get(&tile) {
+            return Some(*stand);
+        }
+        let feet = Self::feet(tile, map, origin)?;
+        let among = |q: i32, r: i32| crate::plugins::cover::among_trees(map, q, r) as u32;
+        let wooded = among(tile.0, tile.1) + qrz::DIRECTIONS.iter().map(|d| among(tile.0 + d.q, tile.1 + d.r)).sum::<u32>();
+        let closed = wooded as f32 / 7.0;
+        let rings = [0, 1].map(|i| TILT_RINGS_WU[i].lerp(CLOSE_TILT_RINGS_WU[i], closed));
+        let stand = Stand { tilt: ground_tilt(feet, rings, map, origin)?, closed };
+        self.stands.insert(tile, stand);
+        Some(stand)
+    }
+
+    /// The ideal of `tile` behind heading stop `stop`, counted as the yaw
+    /// is. None where the ground it reads is not all loaded.
+    fn ideal(&mut self, tile: (i32, i32), stop: usize, map: &Map, origin: &RenderOrigin) -> Option<(Stand, Ideal)> {
+        let stand = self.stand(tile, map, origin)?;
+        if let Some(ideal) = self.ideals.get(&(tile.0, tile.1, stop)) {
+            return Some((stand, *ideal));
+        }
+        let feet = Self::feet(tile, map, origin)?;
+        let eye = feet + Vec3::Y * EYE_HEIGHT;
+        let yaw = stop as f32 * ORBIT_STEP;
+        let open = Pose::ceiling(yaw);
+        let half_width = (self.aspect * (open.fov / 2.0).tan()).atan();
+        let climb = climb_ahead(feet, -open.back(), half_width, map, origin)?;
+        let mut pose = open.toward(Pose::hill(yaw, climb, stand.tilt), (climb / HILL_GRADE).min(1.0));
+        pose.fov = lens_to_hold(&pose, stand.tilt, climb);
+        let pose = lifted(pose.toward(Pose::close(yaw), stand.closed), eye, stand.tilt, map, origin);
+        // A prop or water on the boom draws the camera in short of it, no
+        // nearer than over the shoulder.
+        let shift = pose.shift(pose.boom());
+        let (head, foot) = (eye + shift, pose.transform(eye, stand.tilt).translation + shift);
+        let shoulder = (CLOSE_REACH / pose.reach).min(1.0);
+        let clearance = boom_clearance(head, foot, |at| obstructed(at, map, origin)).max(shoulder);
+        let ideal = Ideal { pose, climb, clearance };
+        self.ideals.insert((tile.0, tile.1, stop), ideal);
+        Some((stand, ideal))
+    }
+
+    /// The pose for a player whose feet are drawn at `feet`, the view
+    /// turned to `yaw`: the ideals of the three tiles round the feet,
+    /// each by its share of the point, behind the two stops the yaw lies
+    /// between, each by how near the yaw is. Where some cannot be read,
+    /// the rest; None where none can.
+    fn at(&mut self, feet: Vec3, yaw: f32, map: &Map, origin: &RenderOrigin) -> Option<Blend> {
+        let turn = yaw.rem_euclid(2.0 * PI) / ORBIT_STEP;
+        let stops = [(turn.floor() as usize % ORBIT_STOPS, 1.0 - turn.fract()), ((turn.floor() as usize + 1) % ORBIT_STOPS, turn.fract())];
+        let mut blend = Blend { pose: Pose { yaw, elevation: 0.0, fov: 0.0, reach: 0.0, drop: 0.0 }, tilt: Vec2::ZERO, closed: 0.0, climb: 0.0, clearance: 0.0 };
+        let mut read = 0.0;
+        for (tile, near) in map.around(feet) {
+            let tile = origin.tile() + tile;
+            for (stop, toward) in stops {
+                let share = near * toward;
+                if share <= 0.0 {
+                    continue;
+                }
+                let Some((stand, ideal)) = self.ideal((tile.q, tile.r), stop, map, origin) else { continue };
+                blend.pose.elevation += share * ideal.pose.elevation;
+                blend.pose.fov += share * ideal.pose.fov;
+                blend.pose.reach += share * ideal.pose.reach;
+                blend.pose.drop += share * ideal.pose.drop;
+                blend.tilt += share * stand.tilt;
+                blend.closed += share * stand.closed;
+                blend.climb += share * ideal.climb;
+                blend.clearance += share * ideal.clearance;
+                read += share;
+            }
+        }
+        if read <= 0.0 {
+            return None;
+        }
+        let whole = 1.0 / read;
+        blend.pose.elevation *= whole;
+        blend.pose.fov *= whole;
+        blend.pose.reach *= whole;
+        blend.pose.drop *= whole;
+        blend.tilt *= whole;
+        blend.closed *= whole;
+        blend.climb *= whole;
+        blend.clearance *= whole;
+        Some(blend)
+    }
+}
+
+/// The level pose a glance is laid over: the ceiling on a flat plane,
+/// closed in as far as the trees ask.
+fn level_pose(yaw: f32, closed: f32) -> Pose {
+    Pose::ceiling(yaw).toward(Pose::close(yaw), closed)
+}
+
+/// Where the camera stands for `blend`, the ideals round a player whose
+/// eye is at `eye`, under a glance laid `level` of the way over it and
+/// raised by `raise`: the pose, the plane it sweeps on, the share of its
+/// boom it stands at, and its transform. Whatever the blend and the
+/// glance come to, ground or water on the boom still lifts the camera
+/// over it and ground still shortens the boom onto it, so the camera
+/// never enters either. `held` is a pose to stand at whatever the ground
+/// says, the close-up's.
+fn stood(blend: &Blend, eye: Vec3, level: f32, raise: f32, held: Option<Pose>, map: &Map, origin: &RenderOrigin) -> (Pose, Tilt, f32, Transform) {
+    let tilt = blend.tilt * (1.0 - level);
+    let pose = blend.pose.toward(level_pose(blend.pose.yaw, blend.closed), level).looked(raise);
+    let pose = held.unwrap_or_else(|| lifted(pose, eye, tilt, map, origin));
+    let stand = pose.transform(eye, tilt);
+    let shift = pose.shift(pose.boom() * blend.clearance);
+    let (head, foot) = (eye + shift, stand.translation + shift);
+    let ground = boom_clearance(head, foot, |at| grounded(at, BOOM_CLEARANCE, map, origin));
+    let clearance = blend.clearance.min(ground);
+    (pose, tilt, clearance, Transform { translation: head + (foot - head) * clearance, ..stand })
 }
 
 pub fn update(
     mut state: ResMut<CameraPose>,
+    mut ideals: Local<Ideals>,
     mut camera: Query<(&mut Projection, &mut Transform), (With<Camera3d>, Without<CloseupCamera>)>,
     actor: Query<(&VisualPosition, &Heading, Option<&Status>, Option<&common_bevy::components::entity_type::EntityType>), (With<crate::components::Viewed>, Without<Camera3d>)>,
     sea: crate::plugins::water::Sea,
@@ -674,75 +835,38 @@ pub fn update(
     let origin = &*render_origin;
     let eye = feet + Vec3::Y * EYE_HEIGHT;
     let dt = time.delta_secs();
-    let current = state.pose;
-
-    // The yaw follows the heading, turned by the look. The ground ahead of
-    // the view pulls the pose: open ground leaves it at the ceiling, a
-    // climb brings it down to the pose that holds it, and the lens opens as
-    // far as it takes for what is left. The pull is smoothed so the ground
-    // sampled ahead cannot flick the pose; unloaded ground holds it. A
-    // glance is level: no pull and no tilt, both eased as the ground's are.
-    let yaw = (stop_yaw(heading) + look.yaw).rem_euclid(2.0 * PI);
     let aspect = match &*projection {
         Projection::Perspective(p) => p.aspect_ratio,
         _ => 1.0,
     };
-    let half_width = (aspect * (current.fov / 2.0).tan()).atan();
-    let climb = if look.held { Some(0.0) } else { climb_ahead(feet, -Pose::ceiling(yaw).back(), half_width, &map, origin) };
-    if let Some(climb) = climb {
-        state.climb = ease(state.climb, climb, PULL_EASE, dt);
-    }
-    // The plane the camera sweeps on follows the ground under the player.
-    let rings = [0, 1].map(|i| TILT_RINGS_WU[i].lerp(CLOSE_TILT_RINGS_WU[i], state.closed));
-    let level = if look.held { Some(Vec2::ZERO) } else { ground_tilt(feet, rings, &map, origin) };
-    if let Some(tilt) = level {
-        let k = 1.0 - (-TILT_EASE * dt).exp();
-        state.tilt = state.tilt.lerp(tilt, k);
-    }
-    let tilt = state.tilt;
-    let mut wanted = Pose::ceiling(yaw).toward(Pose::hill(yaw, state.climb, tilt), (state.climb / HILL_GRADE).min(1.0));
-    wanted.fov = lens_to_hold(&wanted, tilt, state.climb);
 
-    // Among trees the camera closes in over the shoulder.
-    let tile = origin.tile_at(&map, feet);
-    let among = crate::plugins::cover::among_trees(&map, tile.q, tile.r);
-    let (to, k) = if among { (1.0, CLOSE_IN_EASE) } else { (0.0, CLOSE_OUT_EASE) };
-    state.closed = ease(state.closed, to, k, dt);
-    wanted = wanted.toward(Pose::close(wanted.yaw), state.closed);
+    // What a key does with the player standing goes by the clock: the yaw
+    // turning after the heading and the look, and the glance easing in
+    // over the pose while it is held and back out when it is let go.
+    let yaw = turned(state.pose.yaw, (stop_yaw(heading) + look.yaw).rem_euclid(2.0 * PI), Status::turn_pace_of(status), dt);
+    state.pose.yaw = yaw;
+    state.level = ease(state.level, look.held as u8 as f32, GLANCE_EASE, dt);
 
-    // The look raises or lowers the view from there, as far as it allows.
-    let (lowest, highest) = wanted.raises();
+    // The rest is where the player stands. Ground not loaded holds the
+    // camera as it was.
+    ideals.follow(&map, aspect);
+    let Some(blend) = ideals.at(feet, yaw, &map, origin) else { return };
+
+    // The look raises or lowers the view from the pose it is laid over,
+    // as far as that allows.
+    let (lowest, highest) = blend.pose.toward(level_pose(yaw, blend.closed), state.level).raises();
     look.raise = look.raise.clamp(lowest, highest);
-    wanted = wanted.looked(look.raise);
+    state.raise = ease(state.raise, look.raise, GLANCE_EASE, dt);
 
     // The close-up holds the boom level with the eye whatever the ground says.
-    if diagnostics.camera_closeup {
-        wanted = Pose { yaw: wanted.yaw, elevation: 0.0, fov: CEILING_FOV, reach: 1.0, drop: PLAYER_DROP };
-    }
-    let next = step(current, wanted, Status::turn_pace_of(status), dt);
-    // Ground on the boom lifts the camera over it at once, so the camera
-    // never enters it; it settles back as the step eases it toward the
-    // wanted pose.
-    let next = if diagnostics.camera_closeup { next } else { lifted(next, eye, tilt, &map, origin) };
+    let held = diagnostics.camera_closeup.then_some(Pose { yaw, elevation: 0.0, fov: CEILING_FOV, reach: 1.0, drop: PLAYER_DROP });
+    let (pose, tilt, clearance, stand) = stood(&blend, eye, state.level, state.raise, held, &map, origin);
 
-    // A prop or water on the boom, or ground no elevation clears, shortens
-    // it: the camera draws in short of it, a prop or water no nearer than
-    // over the shoulder. The rig's slide over the shoulder follows the reach the
-    // camera has, from the last frame's clearance.
-    let stand = next.transform(eye, tilt);
-    let shift = next.shift(next.boom() * state.clearance);
-    let (head, foot) = (eye + shift, stand.translation + shift);
-    let shoulder = (CLOSE_REACH / next.reach).min(1.0);
-    let wanted = boom_clearance(head, foot, |at| obstructed(at, &map, origin)).max(shoulder);
-    let ground = boom_clearance(head, foot, |at| grounded(at, BOOM_CLEARANCE, &map, origin));
-    state.clearance = clearance_step(state.clearance, wanted, ground, dt);
-    let translation = head + (foot - head) * state.clearance;
-
-    state.pose = next;
+    (state.pose, state.tilt, state.climb, state.clearance) = (pose, tilt, blend.climb, clearance);
     if let Projection::Perspective(p) = &mut *projection {
-        p.fov = next.fov;
+        p.fov = pose.fov;
     }
-    *c_transform = Transform { translation, ..stand };
+    *c_transform = stand;
 }
 
 #[cfg(test)]
@@ -913,6 +1037,55 @@ mod tests {
         assert_eq!(lifted(up, eye, tilt, &map, &RenderOrigin::default()), up, "a clear boom is left alone");
     }
 
+    /// The pose is where the player stands: at a tile's centre behind a
+    /// stop it is that tile's ideal, read again it is the same to the bit,
+    /// and a step across a tile's edge moves it no more than a step
+    /// inside the tile does.
+    #[test]
+    fn the_pose_is_where_the_player_stands() {
+        use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        for q in -220..=220 {
+            for r in -220..=220 {
+                // Ground rising behind a player facing north, steeper the
+                // further back, so every tile's ideal differs.
+                let back = r + q / 2;
+                map.insert(Qrz { q, r, z: back * back.abs() / 60 }, ground);
+            }
+        }
+        let origin = RenderOrigin::default();
+        let mut ideals = Ideals::default();
+        ideals.follow(&map, WIDE);
+        let centre = Ideals::feet((0, 0), &map, &origin).expect("loaded");
+        let (stand, ideal) = ideals.ideal((0, 0), 0, &map, &origin).expect("loaded");
+        let here = ideals.at(centre, 0.0, &map, &origin).expect("loaded");
+        assert!((here.pose.elevation - ideal.pose.elevation).abs() < 1e-5 && (here.tilt - stand.tilt).length() < 1e-5, "{here:?} is not {ideal:?}");
+
+        let eye = |feet: Vec3| feet + Vec3::Y * EYE_HEIGHT;
+        let stands = |ideals: &mut Ideals, feet: Vec3| {
+            let blend = ideals.at(feet, 0.3, &map, &origin).expect("loaded");
+            stood(&blend, eye(feet), 0.0, 0.0, None, &map, &origin)
+        };
+        let off = centre + Vec3::new(0.21, 0.0, 0.33);
+        assert_eq!(stands(&mut ideals, off), stands(&mut ideals, off), "a standing player's camera moves");
+        assert_eq!(stands(&mut ideals, off), stands(&mut Ideals { aspect: WIDE, revision: map.revision(), ..default() }, off), "the kept ideals are not the read ones");
+
+        // Along a walk across several tiles, no step swings the camera
+        // far more than the walk's mean step does.
+        let (from, to): (Vec3, Vec3) = (centre + Vec3::new(-2.3, 0.0, -3.1), centre + Vec3::new(2.9, 0.0, 3.4));
+        let steps = 400;
+        let on_ground = |at: Vec3| {
+            let under: Qrz = map.convert(at);
+            let (floor, _) = map.get_by_qr(under.q, under.r).expect("loaded");
+            Vec3::new(at.x, surface_y(at.xz(), floor, &map), at.z)
+        };
+        let elevations: Vec<f32> = (0..=steps).map(|i| stands(&mut ideals, on_ground(from + (to - from) * (i as f32 / steps as f32))).0.elevation).collect();
+        let moved: Vec<f32> = elevations.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+        let (total, most) = (moved.iter().sum::<f32>(), moved.iter().cloned().fold(0.0, f32::max));
+        assert!(total > 0.0 && most < 0.05 * total, "one step of {steps} carries {most} of {total}");
+    }
+
     /// The camera reads the ground through the origin's tile, so the same
     /// hillside at the world's origin and millions of tiles out gives the
     /// same tilt, climb, lift and clearance, bit for bit.
@@ -1057,20 +1230,6 @@ mod tests {
         assert_eq!(pose.shift(CAMERA_DISTANCE).length(), 0.0);
         let (near, far) = (pose.shift(4.0).length(), pose.shift(30.0).length());
         assert!(near > far && far > 0.0, "{near} at 4, {far} at 30");
-    }
-
-    /// Ground on the boom shortens it at once, so the camera never enters
-    /// the ground; a prop draws it in eased, and quicker than it lets back
-    /// out.
-    #[test]
-    fn the_ground_shortens_the_boom_at_once_a_prop_eased() {
-        let dt = 1.0 / 60.0;
-        assert_eq!(clearance_step(1.0, 0.3, 0.3, dt), 0.3);
-        let drawn = clearance_step(1.0, 0.3, 1.0, dt);
-        assert!(drawn > 0.3 && drawn < 1.0, "drawn in to {drawn}");
-        let out = clearance_step(0.3, 1.0, 1.0, dt);
-        assert!(out > 0.3 && out < 1.0, "eased out to {out}");
-        assert!(1.0 - drawn > out - 0.3, "draws in no quicker than it lets out: {drawn}, {out}");
     }
 
     /// The shoulder moves the player across the frame, not down it: at
