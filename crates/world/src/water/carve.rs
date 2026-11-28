@@ -113,6 +113,6 @@ impl Reach {
             });
             cut::carve(&patch.low, &patch.over, w, i, j, ground)
         };
-        Carved { cut: carving.cut, water: carving.wet.map(|wet| (wet.0, wet.3)), parts: carving.parts }
+        Carved { cut: carving.cut, water: carving.wet, parts: carving.parts }
     }
 }

@@ -10,8 +10,7 @@
 //! A cell of any level is its ground met by the valley of every river in
 //! reach ([`carve`]). Water stands on a cell where a bed covers its centre
 //! and is as wide as the cell, corner to corner, at the lowest such bed's
-//! floor rounded, and never more than [`depth`] over a cell carved lower,
-//! so water stands on the carve, never over it.
+//! floor rounded.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -47,14 +46,13 @@ pub(super) struct Edge {
 }
 
 /// The edge a river runs on along: where it reaches, the floor there, and
-/// its own flow, rock, vertex and fall.
+/// its own flow, rock and fall.
 pub(super) struct Next {
     pub(super) to: (f64, f64),
     pub(super) floor: f64,
     pub(super) graded: f64,
     pub(super) flow: f64,
     pub(super) erod: f64,
-    pub(super) src: usize,
     pub(super) fall: f64,
 }
 
@@ -190,8 +188,6 @@ pub(super) struct Sample {
     fall: f64,
     /// Its wall's slope: the rock's at its river vertex.
     slope: f64,
-    /// The river vertex its edge leaves.
-    src: usize,
     /// Whether it begins its river: its valley closes round it upstream.
     head: bool,
     far: f64,
@@ -201,13 +197,11 @@ pub(super) struct Sample {
     rank: (usize, u32),
 }
 
-/// What a stretch of a river carries: its flow, birth, rock, vertex and
-/// fall.
+/// What a stretch of a river carries: its flow, rock and fall.
 #[derive(Clone, Copy)]
 struct River {
     flow: f64,
     erod: f64,
-    src: usize,
     fall: f64,
 }
 
@@ -238,9 +232,9 @@ impl Way {
         let b = world(e.to.0, e.to.1);
         let mid = |p: (f64, f64), q: (f64, f64)| ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
         let m1 = mid(a, b);
-        let own = River { flow: e.flow, erod: e.erod, src: e.src, fall: e.fall };
+        let own = River { flow: e.flow, erod: e.erod, fall: e.fall };
         let (m2, f2, on) = match &e.next {
-            Some(n) => (mid(b, world(n.to.0, n.to.1)), (e.floors.1 + n.floor) / 2.0, River { flow: n.flow, erod: n.erod, src: n.src, fall: n.fall }),
+            Some(n) => (mid(b, world(n.to.0, n.to.1)), (e.floors.1 + n.floor) / 2.0, River { flow: n.flow, erod: n.erod, fall: n.fall }),
             None => (b, e.floors.1, own),
         };
         let head = (e.ins == 0).then(|| (a, (m1.0 - a.0).hypot(m1.1 - a.1)));
@@ -424,7 +418,6 @@ impl Band {
                     bed: bed(river.flow, p),
                     fall: river.fall,
                     slope: wall_slope(river.erod, p.wall),
-                    src: river.src,
                     head: way.head.is_some() && s == 0,
                     far,
                     rank: (e.src, s as u32),
@@ -474,16 +467,9 @@ impl Band {
 
 }
 
-/// The water over a cell: its surface, how deep its bed's water stands,
-/// the river vertex whose bed it stands in, and how far that river falls
-/// a tile along its course, nothing over a lake.
-pub(super) type Wet = (f64, f64, usize, f64);
-
-/// The water a cell's bed puts over it: at the bed's floor, and never more
-/// than its depth over the cell's carved height `z`.
-fn on_carve(bed: Option<Wet>, z: f64) -> Option<Wet> {
-    bed.map(|(surface, depth, river, fall)| (surface.min(z + depth), depth, river, fall))
-}
+/// The water over a cell: its surface, and how far its river falls a tile
+/// along its course, nothing over a lake.
+pub(super) type Wet = (f64, f64);
 
 /// A cell of any level as one network's beds carve it: how far they cut its
 /// ground at its centre, the water a bed stands over it, and which of its
@@ -515,11 +501,11 @@ pub(super) fn carve(low: &[Sample], over: &[Sample], w: i64, i: i64, j: i64, gro
             .filter(|s| s.bed >= corner && back(s, at) <= half_step)
             .filter_map(|s| {
                 let (floor, d) = on_stretch(s, (s.x, s.y), s.on, at, half_step);
-                (d <= s.bed + depth(s.bed) / s.slope).then(|| ((floor + 0.5).floor(), depth(s.bed), s.src, s.fall))
+                (d <= s.bed + depth(s.bed) / s.slope).then(|| ((floor + 0.5).floor(), s.fall))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
     };
-    let wet = on_carve(stands(q, r, w), (ground + cut + 0.5).floor());
+    let wet = stands(q, r, w);
     let parts = if w < 3 {
         0
     } else {

@@ -486,6 +486,22 @@ fn route<G: Ground>(ground: &G, at: Lattice, p: &Params) -> (Vec<Edge>, HashMap<
         let into = low.entry(rec[v as usize]).or_insert(f64::INFINITY);
         *into = into.min(own);
     }
+    // Each trough's floor again, outlets first, toward grade above the
+    // floor its receiver was cut to: a river is cut down to what it runs
+    // into, whatever lowered that, as far as its plate's age and its room
+    // let it be.
+    for &v in &order {
+        let (Some(&own), Some(&below)) = (floor.get(&v), floor.get(&rec[v as usize])) else { continue };
+        let (vu, r) = (v as usize, rec[v as usize] as usize);
+        let c = vu % nn;
+        let (here, there) = (at.xy(vu), at.xy(r));
+        let tiles = (here.0 - there.0).hypot(here.1 - there.1) / SQRT_3;
+        let grade = below + graded_slope(acc[vu], land.erod[c] as f64, p) * tiles;
+        let regraded = drained(z(vu), grade, land.age[c] as f64, land.erod[c] as f64, rooms[&v], p);
+        if regraded < own {
+            floor.insert(v, regraded);
+        }
+    }
     // Where a river runs out, its floor is the ground's.
     let floor_at = |v: usize| floor.get(&(v as u32)).map_or(z(v), |f| (f + 0.5).floor());
     let routed_for = started.elapsed().as_secs_f64();
@@ -511,7 +527,6 @@ fn route<G: Ground>(ground: &G, at: Lattice, p: &Params) -> (Vec<Edge>, HashMap<
                     graded: graded_at(on),
                     flow: flow[to],
                     erod: rock(to),
-                    src: to,
                     fall: graded_slope(acc[to], rock(to), p),
                 }
             });
