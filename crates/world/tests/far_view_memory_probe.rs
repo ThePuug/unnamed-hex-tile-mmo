@@ -246,27 +246,9 @@ fn costly_patch() {
         let around: Vec<(i64, i64)> = parts.iter().flat_map(|&(i, j)| [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)].map(|(di, dj)| (i + di, j + dj))).collect();
         step("rings warmed in one request", &|| c.warm_level(part, &around));
     }
-    let waters = c.waters().expect("the standard stack has water layers");
-    let mut sites: Vec<(i32, i32)> = parts.iter().filter_map(|&(i, j)| waters.site_of((i * part) as i32, (j * part) as i32)).collect();
-    sites.sort_unstable();
-    sites.dedup();
-    let spent = |site| waters.with(site, |l| (l.terrain().landmass().timing(), l.terrain().landmass().levels.iter().map(|lv| (lv.w, lv.cost())).collect::<Vec<_>>()));
-    let before: Vec<_> = sites.iter().map(|&s| spent(s)).collect();
     step("summarized", &|| {
         for &(sq, sr) in &block {
             summarize(r, sq, sr, &c).expect("the stack has every tile");
         }
     });
-    for (&site, (t0, c0)) in sites.iter().zip(before) {
-        let (t1, c1) = spent(site);
-        let held = parts.iter().filter(|&&(i, j)| waters.site_of((i * part) as i32, (j * part) as i32) == Some(site)).count();
-        println!("site {site:?}: {held} parts");
-        for (k, ((a, b), ((w, ca), (_, cb)))) in t0.iter().zip(&t1).zip(c0.iter().zip(&c1)).enumerate() {
-            let dt: Vec<String> = world::water::STAGES.iter().zip(a.iter().zip(b)).filter(|(_, (a, b))| *b - *a > 0.01).map(|(n, (a, b))| format!("{n} {:.2}s", b - a)).collect();
-            let dc: Vec<u64> = ca.iter().zip(cb).map(|(a, b)| b - a).collect();
-            if !dt.is_empty() || dc.iter().any(|&n| n > 0) {
-                println!("  level {k} (w={w}): {} | deforms and cells {dc:?}", dt.join(", "));
-            }
-        }
-    }
 }

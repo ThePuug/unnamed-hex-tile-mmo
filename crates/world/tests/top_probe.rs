@@ -69,17 +69,11 @@ fn top_probe() {
         progress(&format!("site {id:?}: building its water layer"));
         let t = Instant::now();
         let site_water = SiteWater::with(WORLD_SEED, id, Params::default());
+        let rivers = site_water.rivers().baking.rivers;
         let seconds = t.elapsed().as_secs_f64();
-        let (land_cells, peak) = {
-            let landmass = site_water.terrain().landmass();
-            let top = &landmass.levels[0];
-            let land = (0..top.cap()).filter(|&c| top.exists[c] && top.z.get(c) >= 0.0).count();
-            let peak = (0..top.cap()).filter(|&c| top.exists[c]).map(|c| top.z.get(c)).fold(f64::NEG_INFINITY, f64::max);
-            (land, peak)
-        };
         drop(site_water);
         println!(
-            "site {id:?}: top {w} wide, {} by {} = {} cells, {land_cells} on land, peak {peak}; water layer built in {seconds:.1} s",
+            "site {id:?}: its box {w} wide, {} by {} = {} cells; its rivers routed in {seconds:.1} s, {rivers} river edges",
             hi.0 - lo.0,
             hi.1 - lo.1,
             (hi.0 - lo.0) * (hi.1 - lo.1)

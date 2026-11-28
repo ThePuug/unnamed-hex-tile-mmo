@@ -28,8 +28,8 @@ use common_bevy::summary::{mesh_region_lattice, summary_lattice};
 use common_bevy::summary_mesh::{build_summary_mesh_region, build_water_mesh_region, MeshRegionKey};
 use common_bevy::surface::height_y;
 use world::events::Composite;
-use world::water::geom::{cube_round, pos3};
-use world::water::{Params, STAGES};
+use world::water::geom::cube_round;
+use world::water::Params;
 
 /// The levels a view shows, finest first, as their width in tiles.
 const LEVELS: [i64; 5] = [1, 3, 9, 27, 81];
@@ -560,18 +560,23 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
         }
         _ => {
             let waters = worlds.world.waters().expect("the standard stack's water layers");
-            let at: Vec<(i64, i64)> = cells.iter().map(|&(a, b)| (a as i64, b as i64)).collect();
-            for (&c, cell) in cells.iter().zip(waters.cells(w, &at)) {
-                let Some(cell) = cell else { continue };
-                heights.insert(c, if surface == Surface::Dry { cell.zd } else { cell.z } as i32);
+            for &c in &cells {
+                let (q, r) = ((c.0 as i64 * w) as i32, (c.1 as i64 * w) as i32);
+                let view = worlds.world.tile_on(w, q, r);
+                // A cell no site's water holds is the sea's.
+                if view.wet.is_none() {
+                    continue;
+                }
+                let dry = (worlds.stack.tile_at(q, r).elevation + 0.5).floor();
+                heights.insert(c, if surface == Surface::Dry { dry } else { view.elevation } as i32);
                 if surface == Surface::Landmass {
-                    if let Some(s) = cell.water {
+                    if let Some(s) = view.water {
                         water.insert(c, s.round() as i32);
                     }
                 }
             }
             if let Some(site) = waters.site_of(centre.0, centre.1) {
-                info!("{}", waters.with(site, |l| timings(&l.terrain().landmass())));
+                info!("{}", waters.with(site, |l| routed(l.rivers().baking)));
             }
         }
     }
@@ -594,76 +599,22 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
     Built { level: w, surface, generation, regions: built, heights, lines, seconds: started.elapsed().as_secs_f64() }
 }
 
-/// The seconds each level of the site's water layer has spent in each stage,
-/// summed over every build since it was made, the cells each stage has
-/// filled, and a digest of every routed vertex's values: two builds that
-/// route alike digest alike.
-fn timings<G: world::water::Ground>(landmass: &world::water::Landmass<'_, G>) -> String {
-    use world::water::paged::{Atom, Paged, Progress, PAGE};
-    fn count<T: Atom>(of: &Paged<T>, set: impl Fn(T) -> bool) -> usize {
-        of.written().flat_map(|first| first..first + PAGE).filter(|&c| set(of.get(c))).count()
-    }
-    fn done(of: &Progress) -> usize {
-        of.written().flat_map(|first| first..first + PAGE).filter(|&c| of.done(c)).count()
-    }
-    let mut out = format!(
-        "water layer timings, s, cells read, routed, watered, and the routing's digest:\n{:>6}{}",
-        "w",
-        STAGES.iter().map(|s| format!("{s:>9}")).collect::<String>()
-    );
-    for (lv, t) in landmass.levels.iter().zip(&landmass.timing()) {
-        let cells = [count(&lv.erod, |v| !v.is_nan()), done(&lv.routed), done(&lv.watered)];
-        let nn = lv.cap();
-        let mut digest = 0xcbf2_9ce4_8422_2325u64;
-        for c in lv.routed.written().flat_map(|first| first..first + PAGE).filter(|&c| lv.routed.done(c)) {
-            for v in [c, nn + c, 2 * nn + c] {
-                for word in [v as u64, lv.rec.get(v) as u64, lv.trough.get(v) as u64, lv.acc.get(v).to_bits(), lv.flow.get(v).to_bits(), lv.graded.get(v).to_bits(), lv.floor.get(v).to_bits(), lv.born.get(v) as u64] {
-                    digest = (digest ^ word).wrapping_mul(0x100_0000_01b3);
-                }
-            }
-        }
-        out += &format!(
-            "\n{:>6}{}{}  {digest:016x}",
-            lv.w,
-            t.iter().map(|s| format!("{s:>9.1}")).collect::<String>(),
-            cells.iter().map(|n| format!("{n:>10}")).collect::<String>()
-        );
-    }
-    out
+/// What routing the site's rivers took.
+fn routed(b: world::water::bake::Baking) -> String {
+    format!("rivers routed over {} cells: the ground read in {:.1} s, routed in {:.1} s, drawn in {:.1} s; {} river edges, {} flooded vertices", b.cells, b.read, b.routed, b.drawn, b.rivers, b.flooded)
 }
 
-/// The level's lines within the view, each a segment from a vertex to its
-/// receiver at the line's floor, in the view's frame.
-fn lines(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64) -> Vec<[Vec3; 2]> {
+/// The rivers within the view, each edge a segment from a vertex to its
+/// receiver at the river's floor, in the view's frame: the same at every
+/// level, which all read the one network.
+fn lines(worlds: &Worlds, centre: (i32, i32), radius: i32, _w: i64) -> Vec<[Vec3; 2]> {
     let waters = worlds.world.waters().expect("the standard stack's water layers");
     let Some(site) = waters.site_of(centre.0, centre.1) else { return Vec::new() };
-    waters.with(site, |l| {
-        let landmass = l.terrain().landmass();
-        let Some(lv) = landmass.levels.iter().find(|lv| lv.w == w) else { return Vec::new() };
-        let (ci, cj) = cube_round(centre.0 as f64 / w as f64, centre.1 as f64 / w as f64);
-        let h = radius as i64 / w + 1;
-        let place = |v: usize, fl: f64| -> Vec3 {
-            let (t, i, j) = lv.vertex(v);
-            let (q3, r3) = pos3(t, i, j, w);
-            let (q, r) = (q3 as f32 / 3.0 - centre.0 as f32, r3 as f32 / 3.0 - centre.1 as f32);
-            Vec3::new(1.5 * q, height_y(fl as f32) + 0.3, 3f32.sqrt() * (r + q / 2.0))
-        };
-        let nn = lv.cap();
-        let mut out = Vec::new();
-        for a in -h..=h {
-            for b in -h..=h {
-                let Some(c) = lv.idx(ci + a, cj + b) else { continue };
-                for t in 0..3 {
-                    let v = t * nn + c;
-                    if lv.trough.get(v) && lv.rec.get(v) >= 0 {
-                        let u = lv.rec.get(v) as usize;
-                        out.push([place(v, lv.floor.get(v)), place(u, lv.floor.get(u))]);
-                    }
-                }
-            }
-        }
-        out
-    })
+    let place = |(q, r, floor): (f64, f64, f64)| -> Vec3 {
+        let (q, r) = (q as f32 - centre.0 as f32, r as f32 - centre.1 as f32);
+        Vec3::new(1.5 * q, height_y(floor as f32) + 0.3, 3f32.sqrt() * (r + q / 2.0))
+    };
+    waters.with(site, |l| l.rivers().lines((centre.0 as i64, centre.1 as i64), radius as i64).into_iter().map(|[from, to]| [place(from), place(to)]).collect())
 }
 
 /// A left click reads the tile under the cursor: its cell at every level,
@@ -702,40 +653,25 @@ fn inspect(
 
 fn read_tile(worlds: &Worlds, (q, r): (i32, i32)) -> String {
     let stack = worlds.stack.tile_at(q, r).elevation;
-    let mut out = format!("tile ({q}, {r}); the stack alone {stack:.0}\n  w      cell        z    dry    cut  water  governing line: read at, vertex, floor, catchment, born at\n");
+    let mut out = format!("tile ({q}, {r}); the stack alone {stack:.0}
+  w      cell        z    dry    cut  water   fall
+");
     let Some(waters) = worlds.world.waters() else { return out };
-    let Some(site) = waters.site_of(q, r) else { return out + "  open sea: no water layer holds it\n" };
-    waters.with(site, |l| {
-        let landmass = l.terrain().landmass();
-        for lv in &landmass.levels {
-            let w = lv.w;
-            let (i, j) = cube_round(q as f64 / w as f64, r as f64 / w as f64);
-            let Some(c) = lv.idx(i, j).filter(|&c| lv.built.done(c)) else {
-                out.push_str(&format!("{w:>4} ({i}, {j}) not built\n"));
-                continue;
-            };
-            let water = if lv.water.get(c).is_nan() { "-".to_string() } else { format!("{:.0}", lv.water.get(c)) };
-            // The governing river is a vertex of the level it was read from.
-            let source = landmass.levels.iter().find(|s| s.w == lv.wsrc.get(c));
-            let line = match (lv.wgov.get(c), source) {
-                (g, Some(s)) if g >= 0 => {
-                    let v = g as usize;
-                    let (acc, born) = (s.acc.get(v), s.born.get(v));
-                    let (t, vi, vj) = s.vertex(v);
-                    format!("{}: {t}:({vi}, {vj}) {:.1}, {acc:.0}, {born}", s.w, s.floor.get(v))
-                }
-                _ => "-".to_string(),
-            };
-            out.push_str(&format!(
-                "{w:>4} {:>11} {:>6.0} {:>6.0} {:>6.1} {:>6}  {line}\n",
-                format!("({i}, {j})"),
-                lv.z.get(c),
-                lv.zd.get(c),
-                lv.cut.get(c),
-                water
-            ));
+    if waters.site_of(q, r).is_none() {
+        return out + "  open sea: no site's water holds it
+";
+    }
+    for w in [729i64, 243, 81, 27, 9, 3, 1] {
+        let (i, j) = cube_round(q as f64 / w as f64, r as f64 / w as f64);
+        let view = worlds.world.tile_on(w, (i * w) as i32, (j * w) as i32);
+        if view.wet.is_none() {
+            out.push_str(&format!("{w:>4} ({i}, {j}) not held\n"));
+            continue;
         }
-    });
+        let dry = (worlds.stack.tile_at((i * w) as i32, (j * w) as i32).elevation + 0.5).floor();
+        let water = view.water.map_or("-".to_string(), |s| format!("{s:.0}"));
+        out.push_str(&format!("{w:>4} {:>11} {:>6.0} {:>6.0} {:>6.1} {:>6} {:>6.2}\n", format!("({i}, {j})"), view.elevation, dry, view.fine.unwrap_or(view.elevation) - dry, water, view.fall));
+    }
     out
 }
 

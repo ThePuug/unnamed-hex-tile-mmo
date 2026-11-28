@@ -1,49 +1,33 @@
-//! The water layer: the stack's ground cut by the water that runs on it,
-//! a continent's site at a time, at every level a read may stand on.
+//! The rivers: each continent's, routed once over the whole of its site
+//! and published for the carving above ([`super::carve`]).
 //!
-//! It reads the ground beneath it ([`CellScope::below`]) at its vertices,
-//! a cell's centre and its corners, each the centre of one of its
-//! children, so no cell reads finer than its children: the tile there as
-//! the layers under it compose it, its height, its rock's erodibility, the
-//! plate it stands on and what the sky gives it. It sees no layer's index
-//! and calls no layer's code: what the layers beneath offer it rides on
-//! the tile (INV-009).
+//! The layer reads the ground beneath it ([`CellScope::below`]) at the
+//! vertices it routes on: the tile there as the layers under it compose
+//! it, its height, its rock's erodibility, the plate it stands on and what
+//! the sky gives it. It sees no layer's index and calls no layer's code:
+//! what the layers beneath offer it rides on the tile (INV-009).
 //!
 //! A site's water is one thing, its routing a whole landmass's, so the
 //! layer's cell is wide enough that a cell and its ring hold any site's
 //! land whole ([`SITE_CELL`]): the cell a site stands in publishes its
-//! water ([`SiteIndex`]) and every tile of its land finds it in reach.
-//!
-//! Cell (i, j) of a level `w` tiles wide is centred on tile `(i, j)·w`, so
-//! the world's origin is a centre at every level, as a summary's is
-//! (`common::summary::center_tile`), and a summary of a level is that
-//! level's cell.
+//! water ([`SiteIndex`]), and it changes no tile itself.
 
-use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-
-use dashmap::DashMap;
 
 use super::index::{CellId, CellIndex, IndexRegistry, Located};
 use super::{lithology, motion, plates, scarp, sky, thickening, thrusting, tilt, Below, CellScope, Composite, TileOutput, TileView, WorldEvent, RING_CLEARANCE};
 use crate::continents::{self, SiteId};
-use crate::water::geom::cube_round;
-use crate::water::terrain::{Cell, Terrain};
-use crate::water::{Bounds, Course, Ground, Landmass, Level, Params, Point};
+use crate::water::bake::Rivers;
+use crate::water::{Bounds, Ground, Params, Point};
 use crate::hex_to_world;
-use crate::lattice::DIRECTIONS;
 
-/// The ground beneath the water layer, as the water reads it
+/// The ground beneath the rivers, as their routing reads it
 /// ([`crate::water::Ground`]).
 pub struct StackGround {
     below: Below,
     /// A probe's own stack, kept while its ground is read.
     _own: Option<Composite>,
-    /// Every tile read, kept: a coarse level's corner is a finer level's
-    /// centre.
-    memo: DashMap<(i64, i64), Point>,
 }
 
 impl Composite {
@@ -70,32 +54,27 @@ impl StackGround {
     /// itself.
     pub fn new(seed: u64) -> Self {
         let own = Composite::base(seed);
-        StackGround { below: own.ground(), _own: Some(own), memo: DashMap::new() }
+        StackGround { below: own.ground(), _own: Some(own) }
     }
 
     /// The ground beneath the layer whose scope this is.
     fn under(scope: &CellScope) -> Self {
-        StackGround { below: scope.below(), _own: None, memo: DashMap::new() }
+        StackGround { below: scope.below(), _own: None }
     }
 }
 
 impl Ground for StackGround {
     fn at(&self, q: i64, r: i64) -> Point {
-        if let Some(hit) = self.memo.get(&(q, r)) {
-            return *hit;
-        }
         let view = self.below.tile(q as i32, r as i32);
         // Past every outline lies open ocean.
         let (age, ocean) = view.crust.map_or((0.0, true), |crust| (crust.age, !crust.continental));
-        let point = Point {
+        Point {
             height: view.elevation,
             erodibility: view.rock.map_or(1.0, |rock| rock.erodibility()),
             age,
             ocean,
             moisture: view.moisture.expect("the sky stands under the water"),
-        };
-        self.memo.insert((q, r), point);
-        point
+        }
     }
 
     fn height(&self, q: i64, r: i64) -> f64 {
@@ -111,23 +90,17 @@ impl Ground for StackGround {
 /// its land may reach, the outlet its routing drains to.
 pub const SEA_MARGIN: i64 = 2;
 
-/// How far past an area a level below the top reaches, in its own cells:
-/// room for the deform cells and rings its passes read, and the reads of
-/// the level below it.
-pub const AREA_PAD: i64 = 240;
-
-/// The water of a continent's site: the top over its land and a margin of
-/// sea ([`top_bounds`]), built whole the first time it is read, and every
-/// level below over the box of the top's land, each built where it is
-/// read.
+/// The water of a continent's site: its rivers, routed once over its land
+/// and a margin of sea ([`top_bounds`]) the first time they are read
+/// ([`crate::water::bake`]).
 pub struct SiteWater {
     id: SiteId,
     seed: u64,
     p: Params,
     ground: &'static StackGround,
-    /// The box its top lies in, in world units.
+    /// The box its rivers are routed over, in world units.
     bounds: [f64; 4],
-    terrain: OnceLock<Terrain<'static, StackGround>>,
+    rivers: OnceLock<Arc<Rivers>>,
 }
 
 impl SiteWater {
@@ -148,35 +121,32 @@ impl SiteWater {
     fn on(ground: &'static StackGround, seed: u64, id: SiteId, p: Params) -> Option<Self> {
         let (centre, half) = outlines_box(&top_bounds(seed, id)?);
         let (cx, cy) = hex_to_world(centre.0, centre.1);
-        Some(SiteWater { id, seed, p, ground, bounds: [cx - half, cy - half, cx + half, cy + half], terrain: OnceLock::new() })
+        Some(SiteWater { id, seed, p, ground, bounds: [cx - half, cy - half, cx + half, cy + half], rivers: OnceLock::new() })
     }
 
-    /// The site's levels, its top built first where it is not yet.
-    pub fn terrain(&self) -> &Terrain<'static, StackGround> {
-        self.terrain.get_or_init(|| {
-            let top_bounds = top_bounds(self.seed, self.id).expect("a site with land");
-            let top = Landmass::top(self.ground, top_bounds, self.p);
-            let bounds = landmass_bounds(&top, self.seed, self.id);
-            Terrain::from_landmass(Landmass::with_top(self.ground, &bounds, self.p, Some(top)))
+    /// The site it is the water of.
+    pub fn site(&self) -> SiteId {
+        self.id
+    }
+
+    /// The site's rivers, routed first where they are not yet.
+    pub fn rivers(&self) -> &Arc<Rivers> {
+        self.rivers.get_or_init(|| {
+            tracing::info!("site {:?}: routing its rivers", self.id);
+            let started = std::time::Instant::now();
+            let rivers = Rivers::new(self.ground, top_bounds(self.seed, self.id).expect("a site with land"), self.p);
+            let b = rivers.baking;
+            tracing::info!(
+                "site {:?}: its rivers routed in {:.0} s over {} cells: the ground read in {:.0} s, routed in {:.0} s; {} river edges",
+                self.id,
+                started.elapsed().as_secs_f64(),
+                b.cells,
+                b.read,
+                b.routed,
+                b.rivers
+            );
+            Arc::new(rivers)
         })
-    }
-
-    /// The water layer's tile, where the water layer reaches it.
-    pub fn tile(&self, q: i32, r: i32) -> Option<Cell> {
-        self.terrain().cells(1, &[(q as i64, r as i64)]).pop().flatten()
-    }
-
-    /// The tiles of `coords` computed together.
-    pub fn warm(&self, coords: &[(i32, i32)]) {
-        let cells: Vec<(i64, i64)> = coords.iter().map(|&(q, r)| (q as i64, r as i64)).collect();
-        self.terrain().cells(1, &cells);
-    }
-
-    /// The cells of the level `w` wide, where the water layer holds them: each
-    /// one's height, the surface of the water standing over it, and which
-    /// of its children stand under water ([`Cell::wet_parts`]).
-    pub fn level(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Option<(f64, f64, Option<f64>, u16)>> {
-        self.terrain().cells(w, cells).into_iter().map(|c| c.map(|c| (c.z, c.fine, c.water, c.wet_parts))).collect()
     }
 }
 
@@ -209,118 +179,6 @@ impl CellIndex for SiteIndex {
     }
 }
 
-/// The sites whose water a cell's tiles may stand on: those the cell and
-/// its ring hold. A tile's is the site whose land it may be
-/// (`continents::land_site`), a cell's that of the tile at its centre. A
-/// tile no site's land reaches is open sea, and no site's.
-pub struct Sites {
-    seed: u64,
-    held: Vec<Arc<SiteWater>>,
-}
-
-impl Sites {
-    /// The site whose water layer holds the tile at (q, r); none over open sea.
-    pub fn site_of(&self, q: i32, r: i32) -> Option<SiteId> {
-        let (wx, wy) = hex_to_world(q, r);
-        continents::land_site(wx, wy, self.seed)
-    }
-
-    /// `f` over a site's water. A site whose land a tile of the cell may
-    /// be is held by the cell and its ring, or the layer's cell is too
-    /// small for its sites.
-    pub fn with<R>(&self, id: SiteId, f: impl FnOnce(&SiteWater) -> R) -> R {
-        let site = self.held.iter().find(|site| site.id == id);
-        f(site.unwrap_or_else(|| panic!("site {id:?} stands past the ring of a cell holding its land: the water layer's cell is too small")))
-    }
-
-    /// The tiles of `coords` computed together, a site at a time.
-    pub fn warm(&self, coords: &[(i32, i32)]) {
-        let mut by: std::collections::HashMap<SiteId, Vec<(i32, i32)>> = std::collections::HashMap::new();
-        for &(q, r) in coords {
-            if let Some(id) = self.site_of(q, r) {
-                by.entry(id).or_default().push((q, r));
-            }
-        }
-        for (id, tiles) in by {
-            self.with(id, |l| l.warm(&tiles));
-        }
-    }
-
-    /// The cells of the level `w` wide, built where not yet, each read from
-    /// the water layer of the site of its centre tile.
-    pub fn cells(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Option<Cell>> {
-        let mut by: std::collections::HashMap<SiteId, Vec<usize>> = std::collections::HashMap::new();
-        for (x, &(i, j)) in cells.iter().enumerate() {
-            if let Some(id) = self.site_of((i * w) as i32, (j * w) as i32) {
-                by.entry(id).or_default().push(x);
-            }
-        }
-        let mut out = vec![None; cells.len()];
-        for (id, at) in by {
-            let mine: Vec<(i64, i64)> = at.iter().map(|&x| cells[x]).collect();
-            let got = self.with(id, |l| l.terrain().cells(w, &mine));
-            for (x, v) in at.into_iter().zip(got) {
-                out[x] = v;
-            }
-        }
-        out
-    }
-
-    /// The cell of the level `w` wide centred on tile (q, r), where a site's
-    /// water layer holds it, and how steeply that level's ground climbs there, in
-    /// z-levels per world unit along x and y: the plane through its six
-    /// neighbouring cells' heights, a neighbour the site's water layer does not
-    /// hold read as level with it. (q, r) is a centre of the level: a tile
-    /// at `w` = 1.
-    pub fn ground(&self, w: i64, q: i32, r: i32) -> Option<(Cell, (f64, f64))> {
-        let site = self.site_of(q, r)?;
-        let (i, j) = (q as i64 / w, r as i64 / w);
-        debug_assert!(i * w == q as i64 && j * w == r as i64, "({q}, {r}) is no centre of the level {w} wide");
-        let at: Vec<(i64, i64)> = std::iter::once((0, 0)).chain(DIRECTIONS).map(|(di, dj)| (i + di as i64, j + dj as i64)).collect();
-        let mut got = self.with(site, |l| l.terrain().cells(w, &at)).into_iter();
-        let cell = got.next().flatten()?;
-        // Over a hex ring of neighbours `w` apart Σdx² = Σdy² = 3w² and
-        // Σdx·dy = 0, so the least squares plane's slope is each sum over
-        // 3w².
-        let (mut gx, mut gy) = (0.0, 0.0);
-        for (&(di, dj), n) in DIRECTIONS.iter().zip(got) {
-            let dz = n.map_or(0.0, |n| n.z - cell.z);
-            let (dx, dy) = hex_to_world(di * w as i32, dj * w as i32);
-            gx += dz * dx;
-            gy += dz * dy;
-        }
-        let spread = 3.0 * (w * w) as f64;
-        Some((cell, (gx / spread, gy / spread)))
-    }
-
-    /// The rivers leaving each cell of the level `w` wide
-    /// ([`Landmass::courses`]), each read from the water layer of the site of its
-    /// centre tile; none over open sea.
-    pub fn courses(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Vec<Course>> {
-        let mut by: std::collections::HashMap<SiteId, Vec<usize>> = std::collections::HashMap::new();
-        for (x, &(i, j)) in cells.iter().enumerate() {
-            if let Some(id) = self.site_of((i * w) as i32, (j * w) as i32) {
-                by.entry(id).or_default().push(x);
-            }
-        }
-        let mut out = vec![Vec::new(); cells.len()];
-        for (id, at) in by {
-            let mine: Vec<(i64, i64)> = at.iter().map(|&x| cells[x]).collect();
-            let got = self.with(id, |l| l.terrain().courses(w, &mine));
-            for (x, v) in at.into_iter().zip(got) {
-                out[x] = v;
-            }
-        }
-        out
-    }
-
-    /// Each cell's height, the surface of the water standing over it, and
-    /// which of its children stand under water ([`Waters::cells`]).
-    pub fn level(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Option<(f64, f64, Option<f64>, u16)>> {
-        self.cells(w, cells).into_iter().map(|c| c.map(|c| (c.z, c.fine, c.water, c.wet_parts))).collect()
-    }
-}
-
 /// The width of the layer's cell, in tiles: one ring clears two sites'
 /// spacing, further than the box of any site's top reaches from where the
 /// site stands, so the cell a site stands in is in reach of every tile of
@@ -330,36 +188,20 @@ impl Sites {
 /// ring as it is made.
 pub const SITE_CELL: u32 = (2.0 * continents::SITE_SPACING / RING_CLEARANCE) as u32 + 1;
 
-/// The water layer of the stack: a read on the level `w` wide
-/// ([`TileView::w`]) stands at that level's cell centred on the tile, its
-/// height, the water standing over it and the slope of the level's
-/// ground; a tile's read is the tile's. Every layer above stands on the
-/// ground the game draws at the level it is read at. A tile no site's
-/// water holds keeps the ground beneath, open sea, with the sea standing
-/// over it at zero; a land tile that is so is a seam, counted.
+/// The rivers as a layer of the stack: it publishes each site's water and
+/// changes no tile.
 pub struct WaterEvent {
     p: Params,
-    /// Land tiles read that no site's water holds.
-    landless: AtomicU64,
 }
 
 impl WaterEvent {
     pub fn new(p: Params) -> Self {
-        WaterEvent { p, landless: AtomicU64::new(0) }
-    }
-
-    /// A land tile no site's water holds, counted and logged: a seam, an
-    /// error. The log thins to the counts that are powers of two.
-    fn landless(&self, q: i32, r: i32) {
-        let n = self.landless.fetch_add(1, Ordering::Relaxed) + 1;
-        if n.is_power_of_two() {
-            tracing::error!("land tile ({q}, {r}) lies in no site's top: {n} such tiles read");
-        }
+        WaterEvent { p }
     }
 }
 
 impl WorldEvent for WaterEvent {
-    fn name(&self) -> &str { "water" }
+    fn name(&self) -> &str { "rivers" }
 
     fn scale(&self) -> u32 { SITE_CELL }
 
@@ -398,35 +240,9 @@ impl WorldEvent for WaterEvent {
         scope.publish::<SiteIndex>(sites);
     }
 
-    fn prepare(&self, scope: &CellScope) -> Box<dyn Any + Send + Sync> {
-        let held = scope.read::<SiteIndex>().map(|sites| sites.features().cloned().collect()).unwrap_or_default();
-        Box::new(Sites { seed: scope.seed(), held })
-    }
-
-    fn warm(&self, w: i64, tiles: &[(i32, i32)], cell: &(dyn Any + Send + Sync)) {
-        let Some(sites) = cell.downcast_ref::<Sites>() else { return };
-        let cells: Vec<(i64, i64)> = tiles.iter().map(|&(q, r)| (q as i64 / w, r as i64 / w)).collect();
-        sites.cells(w, &cells);
-    }
-
-    fn query(&self, q: i32, r: i32, below: &TileView, cell: &(dyn Any + Send + Sync), _seed: u64) -> Option<TileOutput> {
-        let sites = cell.downcast_ref::<Sites>()?;
-        let Some((cell, gradient)) = sites.ground(below.w, q, r) else {
-            if below.elevation >= 0.0 {
-                self.landless(q, r);
-                return None;
-            }
-            return Some(TileOutput { water: Some(0.0), ..TileOutput::default() });
-        };
-        Some(TileOutput {
-            elevation_delta: cell.z - below.elevation,
-            fine: Some(cell.fine),
-            gradient: (gradient.0 - below.gradient.0, gradient.1 - below.gradient.1),
-            water: cell.water,
-            fall: cell.fall,
-            wet: Some(cell.wet_parts),
-            ..TileOutput::default()
-        })
+    /// Nothing of a tile is the rivers' own: the carving above cuts it.
+    fn query(&self, _q: i32, _r: i32, _below: &TileView, _cell: &(dyn std::any::Any + Send + Sync), _seed: u64) -> Option<TileOutput> {
+        None
     }
 }
 
@@ -448,7 +264,7 @@ impl Composite {
     /// The rivers leaving each cell of the level `w` wide
     /// ([`Landmass::courses`]), each read from the water of the site of
     /// its centre tile; none over open sea or in a stack with no water.
-    pub fn courses(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Vec<Course>> {
+    pub fn courses(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Vec<crate::water::Course>> {
         let Some(waters) = self.waters() else { return vec![Vec::new(); cells.len()] };
         let mut by: HashMap<SiteId, Vec<usize>> = HashMap::new();
         for (x, &(i, j)) in cells.iter().enumerate() {
@@ -459,7 +275,7 @@ impl Composite {
         let mut out = vec![Vec::new(); cells.len()];
         for (id, at) in by {
             let mine: Vec<(i64, i64)> = at.iter().map(|&x| cells[x]).collect();
-            for (x, v) in at.into_iter().zip(waters.with(id, |site| site.terrain().courses(w, &mine))) {
+            for (x, v) in at.into_iter().zip(waters.with(id, |site| site.rivers().courses(w, &mine))) {
                 out[x] = v;
             }
         }
@@ -487,29 +303,6 @@ impl Waters<'_> {
         f(&found.expect("a site with land"))
     }
 
-    /// The water's tile at (q, r), where a site's water holds it.
-    pub fn tile(&self, q: i32, r: i32) -> Option<Cell> {
-        self.with(self.site_of(q, r)?, |site| site.tile(q, r))
-    }
-
-    /// The cells of the level `w` wide, each read from the water of the
-    /// site of its centre tile.
-    pub fn cells(&self, w: i64, cells: &[(i64, i64)]) -> Vec<Option<Cell>> {
-        let mut by: HashMap<SiteId, Vec<usize>> = HashMap::new();
-        for (x, &(i, j)) in cells.iter().enumerate() {
-            if let Some(id) = self.site_of((i * w) as i32, (j * w) as i32) {
-                by.entry(id).or_default().push(x);
-            }
-        }
-        let mut out = vec![None; cells.len()];
-        for (id, at) in by {
-            let mine: Vec<(i64, i64)> = at.iter().map(|&x| cells[x]).collect();
-            for (x, v) in at.into_iter().zip(self.with(id, |site| site.terrain().cells(w, &mine))) {
-                out[x] = v;
-            }
-        }
-        out
-    }
 }
 
 /// The top's bounds over a site's land: every cell holding a tile
@@ -546,48 +339,4 @@ fn outlines_box(&(w, lo, hi): &Bounds) -> ((i32, i32), f64) {
     let (y0, y1) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, c| (a.0.min(c.1), a.1.max(c.1)));
     let centre = crate::world_to_hex((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     (centre, (x1 - x0).max(y1 - y0) / 2.0 + w as f64)
-}
-
-/// The bounds of levels `widths` wide over an area `radius` tiles either
-/// way of `centre`, each [`AREA_PAD`] of its cells past it.
-pub fn area_bounds(centre: (i32, i32), radius: i64, widths: &[i64]) -> Vec<Bounds> {
-    widths
-        .iter()
-        .map(|&w| {
-            let (ci, cj) = cube_round(centre.0 as f64 / w as f64, centre.1 as f64 / w as f64);
-            let h = radius / w + AREA_PAD;
-            (w, (ci - h, cj - h), (ci + h + 1, cj + h + 1))
-        })
-        .collect()
-}
-
-/// Each level's bounds: the top's, and every level below over the box of
-/// the top's land that is the site's (`continents::land_site`), and a
-/// margin for what its passes read past it, never past the level above,
-/// which holds every cell's parent.
-pub fn landmass_bounds(top: &Level, seed: u64, id: SiteId) -> Vec<Bounds> {
-    let w = top.w;
-    let land: Vec<(i64, i64)> = (0..top.cap())
-        .filter(|&c| top.exists[c] && top.z.get(c) >= 0.0)
-        .map(|c| top.ij(c))
-        .filter(|&(i, j)| {
-            let (wx, wy) = hex_to_world((i * w) as i32, (j * w) as i32);
-            continents::land_site(wx, wy, seed) == Some(id)
-        })
-        .collect();
-    let (ci, cj) = (top.lo + top.n as i64 / 2, top.lo_j + top.n_j as i64 / 2);
-    let (ilo, ihi) = (land.iter().map(|c| c.0).min().unwrap_or(ci), land.iter().map(|c| c.0).max().unwrap_or(ci));
-    let (jlo, jhi) = (land.iter().map(|c| c.1).min().unwrap_or(cj), land.iter().map(|c| c.1).max().unwrap_or(cj));
-    let mut bounds = vec![(w, (top.lo, top.lo_j), (top.lo + top.n as i64, top.lo_j + top.n_j as i64))];
-    for lw in [243i64, 81, 27, 9, 3, 1] {
-        let m = w / lw;
-        let pad = 40;
-        // A child lies at most one cell back and two on of three times its
-        // parent's index, so these are the cells whose parents are all held.
-        let (_, plo, phi) = *bounds.last().expect("the top");
-        let lo = ((ilo * m - pad).max(3 * plo.0 + 2), (jlo * m - pad).max(3 * plo.1 + 2));
-        let hi = (((ihi + 1) * m + pad).min(3 * phi.0 - 3), ((jhi + 1) * m + pad).min(3 * phi.1 - 3));
-        bounds.push((lw, lo, hi));
-    }
-    bounds
 }

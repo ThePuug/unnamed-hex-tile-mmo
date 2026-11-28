@@ -88,6 +88,7 @@
 //! the stack that reads a layer's index. A caller sees tiles and nothing else
 //! (INV-009), and what a layer offers a caller rides on the tile.
 
+pub mod carve;
 pub mod climate;
 pub mod den;
 pub mod field;
@@ -992,6 +993,7 @@ impl Composite {
         composite.add_event(Box::new(scarp::ScarpEvent::new()));
         if let Some(p) = water {
             composite.add_event(Box::new(water::WaterEvent::new(p)));
+            composite.add_event(Box::new(carve::CarveEvent::new()));
         }
         composite.core_mut().slopes = water.is_none();
         composite.add_event(Box::new(outcrop::OutcropEvent::new()));
