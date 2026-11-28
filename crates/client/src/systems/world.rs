@@ -1257,11 +1257,12 @@ fn horizon_bands(margin: f32) -> Vec<common_bevy::summary::Band> {
     common_bevy::summary::compute_active_bands(common_bevy::summary::reach_wu() * (1.0 + margin))
 }
 
-/// Time constant of an edge's easing toward the player: a jump — a
-/// teleport, or the catch-up after a wait for data — settles within about
-/// half a second, sweeping the strip across the ground, and a walk lags by
-/// a step.
-const EDGE_EASE_S: f32 = 0.15;
+/// How far an edge left behind moves for each unit the player does: it
+/// closes on the player as fast again as the player goes. An edge moves
+/// only as the player moves, so the ground morphs by where the player
+/// stands and never by the clock, which would go on
+/// morphing the ground after the player had stopped.
+const EDGE_CATCH_UP: f32 = 2.0;
 
 /// Points around an edge's circle at which both levels must be on screen
 /// before the edge moves there. Two degrees apart: closer than any region
@@ -1278,7 +1279,7 @@ const EDGE_MAX_LAG: f32 = 0.5;
 /// morph strip inside its outer edge. Regions are built whole and the
 /// shaders drop fragments outside the band, so band edges follow the
 /// player with no rebuild. An edge moves only where both its levels are
-/// drawn, and eases when it does.
+/// drawn, and only as the player does.
 /// The edges live in world coordinates, the frame of the region lattice;
 /// the uniform carries them as rendered, the frame the shaders see.
 pub fn update_terrain_cut(
@@ -1287,15 +1288,16 @@ pub fn update_terrain_cut(
     summary_meshes: Res<SummaryMeshes>,
     mut edges: ResMut<crate::resources::EdgeCenters>,
     mut card_band: ResMut<crate::resources::CardBand>,
-    time: Res<Time>,
     render_origin: Res<crate::resources::RenderOrigin>,
     player_query: Query<&Transform, With<crate::components::Viewed>>,
+    mut stood: Local<Option<Vec2>>,
 ) {
     let Some(origin) = player_query.single().ok().map(|t| render_origin.world(t.translation)) else { return };
 
     let bands = horizon_bands(0.0);
     let target = origin.xz();
-    advance_edges(&mut edges.0, &bands, target, time.delta_secs(), &summary_meshes);
+    let stepped = stood.replace(target).map_or(0.0, |was| was.distance(target));
+    advance_edges(&mut edges.0, &bands, target, stepped, &summary_meshes);
 
     // A material is written only where its cut, a switch or the render
     // origin has changed: a changed material is prepared again and every
@@ -1336,17 +1338,18 @@ pub fn update_terrain_cut(
     card_band.set_if_neq(band);
 }
 
-/// Ease each active edge's centre toward `target`, as far as both its
-/// levels are on screen around where it would go: an edge never cuts a
-/// plate before the plate replacing it is drawn. The step is the distance
-/// left, scaled by the frame over `EDGE_EASE_S`, so a jump plays out as a
-/// sweep. An edge is keyed by its finer level; the outermost band's outer
-/// edge is the horizon and has none.
+/// Move each active edge's centre toward `target`, where the player now
+/// stands having `stepped` that far this frame, as far as both its levels
+/// are on screen around where it would go: an edge never cuts a plate
+/// before the plate replacing it is drawn. An edge with the player goes
+/// with the player; one left behind closes by `EDGE_CATCH_UP` of each
+/// step, and holds while the player stands. An edge is keyed by its finer
+/// level; the outermost band's outer edge is the horizon and has none.
 fn advance_edges(
     edges: &mut HashMap<u32, Vec2>,
     bands: &[common_bevy::summary::Band],
     target: Vec2,
-    dt: f32,
+    stepped: f32,
     meshes: &SummaryMeshes,
 ) {
     let paired = bands.len().saturating_sub(1);
@@ -1360,8 +1363,8 @@ fn advance_edges(
             *centre = target;
             continue;
         }
-        let next = centre.lerp(target, (dt / EDGE_EASE_S).min(1.0));
-        if edge_is_drawn(next, radius, fine.r, coarse.r, meshes) {
+        let next = *centre + (target - *centre) * (stepped * EDGE_CATCH_UP / lag).min(1.0);
+        if next != *centre && edge_is_drawn(next, radius, fine.r, coarse.r, meshes) {
             *centre = next;
         }
     }
@@ -1952,7 +1955,7 @@ mod tests {
         let origin = Vec3::new(5000.0, 12.0, -3000.0);
         let bands = horizon_bands(0.0);
         let mut edges = HashMap::new();
-        advance_edges(&mut edges, &bands, origin.xz(), 0.016, &SummaryMeshes::default());
+        advance_edges(&mut edges, &bands, origin.xz(), 0.0, &SummaryMeshes::default());
         let c = level_cut(0, &bands, &edges, origin.xz());
         assert_eq!(c.inner_center, origin.xz());
         assert_eq!(c.outer_center, origin.xz());
@@ -1982,7 +1985,7 @@ mod tests {
     }
 
     /// An edge moves toward the player only where both levels are drawn
-    /// around its next position, and by a step that eases in.
+    /// around its next position, and only as far as the player's step takes it.
     #[test]
     fn edge_advances_only_where_both_levels_are_drawn() {
         use common_bevy::summary::compute_active_bands;
@@ -1995,7 +1998,7 @@ mod tests {
         edges.insert(fine, Vec2::ZERO);
 
         // Nothing drawn: the edge holds.
-        advance_edges(&mut edges, &bands, target, 0.05, &meshes);
+        advance_edges(&mut edges, &bands, target, 10.0, &meshes);
         assert_eq!(edges[&fine], Vec2::ZERO);
 
         // Every region of both levels the circle could touch is drawn: the
@@ -2030,9 +2033,12 @@ mod tests {
             }
         }
         assert!(edge_is_drawn(Vec2::ZERO, radius, fine, coarse, &meshes));
-        advance_edges(&mut edges, &bands, target, 0.05, &meshes);
+        // The player stands: so does the edge, however far behind.
+        advance_edges(&mut edges, &bands, target, 0.0, &meshes);
+        assert_eq!(edges[&fine], Vec2::ZERO);
+        advance_edges(&mut edges, &bands, target, 10.0, &meshes);
         let moved = edges[&fine];
-        assert!(moved.x > 0.0 && moved.x < target.x, "eased partway: {moved:?}");
+        assert!(moved.x > 0.0 && moved.x < target.x, "closed partway: {moved:?}");
 
         // One coarse region under the circle gone: the edge holds again.
         let p = Vec2::new(radius, 0.0) + moved;
@@ -2040,12 +2046,12 @@ mod tests {
         let (sq, sr) = lat.cell_at(p);
         let (mn, mm) = region_lat.cell_id(sq, sr);
         meshes.states.get_mut(&common_bevy::summary_mesh::MeshRegionKey { r: coarse, mn, mm }).unwrap().entity = None;
-        advance_edges(&mut edges, &bands, target, 0.05, &meshes);
+        advance_edges(&mut edges, &bands, target, 10.0, &meshes);
         assert_eq!(edges[&fine], moved);
 
         // Left too far behind, it snaps to the player whatever is drawn.
         let far = Vec2::new(radius, 0.0);
-        advance_edges(&mut edges, &bands, far, 0.05, &meshes);
+        advance_edges(&mut edges, &bands, far, 10.0, &meshes);
         assert_eq!(edges[&fine], far);
     }
 
