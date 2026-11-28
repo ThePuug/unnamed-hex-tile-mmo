@@ -36,10 +36,14 @@ pub(crate) struct ClientState {
 // ── Wrapper resource ──
 
 /// Owns the renet server and transport. Game systems access this, never renet directly.
+/// It has no socket until it is opened ([`ServerNet::open`]): a client
+/// asking before then finds no server.
 #[derive(Resource)]
 pub struct ServerNet {
     server: RenetServer,
-    transport: NetcodeServerTransport,
+    transport: Option<NetcodeServerTransport>,
+    /// How many clients it takes at once.
+    slots: usize,
     clients: HashMap<ClientId, ClientState>,
     /// Accumulator for rate-limiting send_packets calls to SEND_RATE Hz.
     send_timer: f32,
@@ -48,21 +52,8 @@ pub struct ServerNet {
 }
 
 impl ServerNet {
-    /// A server taking `slots` clients at once.
+    /// A server taking `slots` clients at once, not yet open.
     fn new(slots: usize) -> Self {
-        let public_addr = format!("0.0.0.0:{}", common::network::port()).parse().unwrap();
-        let socket = UdpSocket::bind(public_addr).unwrap();
-        let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
-        let server_config = ServerConfig {
-            current_time,
-            max_clients: slots,
-            protocol_id: PROTOCOL_ID,
-            public_addresses: vec![public_addr],
-            authentication: ServerAuthentication::Unsecure,
-        };
-
-        let transport = NetcodeServerTransport::new(server_config, socket).unwrap();
-
         let mut config = ConnectionConfig::default();
         config.server_channels_config[CH_RELIABLE_ORDERED as usize].max_memory_usage_bytes = RELIABLE_ORDERED_MAX_MEMORY;
         config.server_channels_config[CH_RELIABLE_UNORDERED as usize].max_memory_usage_bytes = RELIABLE_UNORDERED_MAX_MEMORY;
@@ -70,11 +61,28 @@ impl ServerNet {
 
         Self {
             server,
-            transport,
+            transport: None,
+            slots,
             clients: HashMap::new(),
             send_timer: 0.0,
             health_timer: 0.0,
         }
+    }
+
+    /// Binds the socket, and from then on answers clients. Opened once.
+    pub fn open(&mut self) {
+        let public_addr = format!("0.0.0.0:{}", common::network::port()).parse().unwrap();
+        let socket = UdpSocket::bind(public_addr).unwrap();
+        let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        let server_config = ServerConfig {
+            current_time,
+            max_clients: self.slots,
+            protocol_id: PROTOCOL_ID,
+            public_addresses: vec![public_addr],
+            authentication: ServerAuthentication::Unsecure,
+        };
+        self.transport = Some(NetcodeServerTransport::new(server_config, socket).unwrap());
+        info!("answering clients on {public_addr}");
     }
 
     // ── Send ──
@@ -123,7 +131,7 @@ impl ServerNet {
 
     /// Who `client_id` said it was as it connected, where it said.
     pub fn identity(&self, client_id: ClientId) -> Option<Identity> {
-        self.transport.user_data(client_id).as_ref().and_then(Identity::from_user_data)
+        self.transport.as_ref()?.user_data(client_id).as_ref().and_then(Identity::from_user_data)
     }
 
     pub fn clients_id(&self) -> Vec<ClientId> {
@@ -232,7 +240,7 @@ impl Plugin for NetworkPlugin {
 
 /// Process incoming packets and trigger connection events.
 fn net_receive(mut net: ResMut<ServerNet>, mut commands: Commands, time: Res<Time>) {
-    let ServerNet { ref mut server, ref mut transport, ref mut clients, .. } = *net;
+    let ServerNet { ref mut server, transport: Some(ref mut transport), ref mut clients, .. } = *net else { return };
     transport.update(time.delta(), server).unwrap();
     server.update(time.delta());
 
@@ -252,6 +260,9 @@ fn net_receive(mut net: ResMut<ServerNet>, mut commands: Commands, time: Res<Tim
 
 /// Rate-limited send: drain outbound queues up to budget, health check, flush packets.
 fn net_send(mut net: ResMut<ServerNet>, time: Res<Time>) {
+    if net.transport.is_none() {
+        return;
+    }
     let send_interval = 1.0 / SEND_RATE;
     net.send_timer += time.delta_secs();
 
@@ -272,7 +283,7 @@ fn net_send(mut net: ResMut<ServerNet>, time: Res<Time>) {
     }
 
     // Flush to wire — only on drain ticks, not every frame
-    let ServerNet { ref mut server, ref mut transport, .. } = *net;
+    let ServerNet { ref mut server, transport: Some(ref mut transport), .. } = *net else { return };
     transport.send_packets(server);
 }
 

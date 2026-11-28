@@ -54,10 +54,10 @@ pub enum Presence {
 pub struct Arriving;
 
 /// The haven's ground, read on a thread of its own, and the clients who
-/// asked to enter before they could: before it was read, or before their
-/// character was recalled. Ground no one has read yet can take the
-/// world's generator longer to build than a connection waits on a frame,
-/// so the server answers connections while it reads.
+/// asked to enter before their character was recalled. Ground no one has
+/// read yet takes the world's generator as long as routing its
+/// continent's rivers, and the server answers no client until it is
+/// read: the frames run meanwhile, so the console still hears it.
 #[derive(Resource)]
 pub struct Admission {
     ground: Option<std::thread::JoinHandle<Qrz>>,
@@ -72,9 +72,10 @@ impl Admission {
     }
 }
 
-/// Stands the spawn point on the haven's ground once it is read, and from
-/// then on has every waiting client ask to enter again each frame.
-pub fn admit(mut admission: ResMut<Admission>, mut commands: Commands) {
+/// Stands the spawn point on the haven's ground once it is read and opens
+/// the server to clients, and from then on has every waiting client ask
+/// to enter again each frame.
+pub fn admit(mut admission: ResMut<Admission>, mut conn: ResMut<ServerNet>, mut commands: Commands) {
     if admission.ground.as_ref().is_some_and(|ground| !ground.is_finished()) {
         return;
     }
@@ -82,6 +83,7 @@ pub fn admit(mut admission: ResMut<Admission>, mut commands: Commands) {
         let spawn = ground.join().expect("the haven's ground read");
         info!("the haven's ground is read: players enter at {spawn:?}");
         commands.insert_resource(common_bevy::components::resources::SpawnPoint(spawn));
+        conn.open();
     }
     // Each asks again, and waits again where its character is not yet recalled
     for client_id in admission.waiting.drain(..) {
