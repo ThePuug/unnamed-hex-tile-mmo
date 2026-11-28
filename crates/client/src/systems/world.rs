@@ -1385,14 +1385,23 @@ fn edge_is_drawn(centre: Vec2, radius: f32, fine: u32, coarse: u32, meshes: &Sum
     })
 }
 
+/// How far inside the finer level's edge level `r` begins: the finer
+/// level's last cell, where its vertices lie on this surface. Its
+/// triangles there are chords of it, under it wherever a crease or a face
+/// of this level crosses one, and a sightline over such a chord at the
+/// edge would pass under this level's ground and out through it.
+fn lap_wu(r: u32) -> f32 {
+    common_bevy::summary::finer_level(r).map_or(0.0, common_bevy::summary::summary_outer_radius_wu)
+}
+
 /// Level `r`'s cut: its band, with the morph strip inside its outer edge,
 /// complete a cell short of it. The outermost band ends at the horizon and
-/// morphs nowhere. The level
-/// begins exactly where the finer one ends, since the finer surface has
-/// become this one there; anything drawn under the finer level's strip
-/// could only show through where it stands higher. Each circle is centred
-/// where its edge is (`edges`), or on the player where the edge has not
-/// been placed.
+/// morphs nowhere. The level begins under the finer one's last cell
+/// ([`lap_wu`]), where the finer surface has become this one and stands
+/// over it by the levels' depth bias; anything drawn further under the
+/// finer level's strip would show through wherever it stands higher. Each
+/// circle is centred where its edge is (`edges`), or on the player where
+/// the edge has not been placed.
 fn level_cut(
     r: u32,
     bands: &[common_bevy::summary::Band],
@@ -1407,7 +1416,7 @@ fn level_cut(
     crate::resources::TerrainCut {
         inner_center: centre_of(finer_level(r)),
         outer_center: centre_of(Some(r)),
-        inner: band.inner_wu,
+        inner: (band.inner_wu - lap_wu(r)).max(0.0),
         outer,
         fade,
         settle,
@@ -1455,7 +1464,7 @@ fn compute_band_regions(
         // is what confines a level to its band.
         let half_extent = 0.5 * common_bevy::summary::mesh_region_extent_wu(band.r);
         let (win_inner, win_outer) = (band.inner_wu, band.outer_wu);
-        let band_inner = (win_inner * (1.0 - margin) - half_extent).max(0.0);
+        let band_inner = (win_inner * (1.0 - margin) - lap_wu(band.r) - half_extent).max(0.0);
         let band_outer = win_outer * (1.0 + margin) + half_extent;
 
         if band_inner < local_boundary_wu {
@@ -1907,10 +1916,10 @@ mod tests {
         assert!(rise.angle_between(set) >= PI - 2. * SEASON_SWING - 1e-4, "{}", rise.angle_between(set).to_degrees());
     }
 
-    /// A level begins exactly where the finer one ends, with the morph
-    /// strip inside the finer one's edge and complete a cell of the finer
-    /// level short of it, so every finer triangle reaching the edge lies on
-    /// the coarser surface. The finest level begins at the player and the
+    /// A level begins a cell of the finer one inside the finer one's edge,
+    /// with the morph strip inside that edge and complete over the same
+    /// cell, so every finer triangle reaching the edge has its vertices on
+    /// the coarser surface and that surface under it. The finest level begins at the player and the
     /// outermost band ends at the horizon, morphing nowhere.
     #[test]
     fn level_cut_meets_the_finer_level_at_its_edge() {
@@ -1926,7 +1935,7 @@ mod tests {
             assert!(f.fade < f.outer - f.inner);
             assert_eq!(f.settle, summary_outer_radius_wu(fine.r));
             assert!(f.settle < f.fade, "r={} settles before its strip begins", fine.r);
-            assert_eq!(c.inner, f.outer, "r={} begins off r={}'s edge", coarse.r, fine.r);
+            assert_eq!(c.inner, f.outer - f.settle, "r={} begins under r={}'s last cell", coarse.r, fine.r);
         }
         assert_eq!(level_cut(bands[0].r, &bands, &edges, target).inner, 0.0);
         let last = level_cut(bands.last().unwrap().r, &bands, &edges, target);
@@ -1949,7 +1958,7 @@ mod tests {
         assert!(c.fade > 0.0 && c.fade < c.outer);
         let c1 = level_cut(1, &bands, &edges, origin.xz());
         assert_eq!(c1.inner_center, origin.xz());
-        assert_eq!(c1.inner, c.outer);
+        assert_eq!(c1.inner, c.outer - c.settle);
     }
 
     /// An edge's circle is centred where the edge is, on both the level
