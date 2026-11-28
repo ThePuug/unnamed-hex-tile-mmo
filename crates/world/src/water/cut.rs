@@ -496,16 +496,17 @@ pub(super) struct Carving {
 
 /// The cell (i, j) of a level `w` wide, its centre's ground at `ground`,
 /// carved by the beds of `low`, every bed that can stand below it: the
-/// valley of each, its channel and its walls, at its lowest within half the
-/// level's step of the centre, met by the ground. Its water and its wet
+/// valley of each, its channel and its walls, at its lowest within half a
+/// tile's step of the centre, met by the ground: the tile's own reach at
+/// every level, so a cell stands where the tile at its centre does and a
+/// coarser level moves no ground a finer one shares. Its water and its wet
 /// children are read from `over`, every bed whose water can stand over a
 /// point of the cell. Every level reads the same beds, so a river lies
 /// where it lies at each of them.
 pub(super) fn carve(low: &[Sample], over: &[Sample], w: i64, i: i64, j: i64, ground: f64) -> Carving {
     let (q, r) = ((i * w) as f64, (j * w) as f64);
     let at = world(q, r);
-    let half_step = w as f64 / SQRT_3 / 2.0;
-    let cut = low.iter().map(|s| profile(s, at, half_step)).fold(ground, f64::min) - ground;
+    let cut = low.iter().map(|s| profile(s, at, 1.0 / SQRT_3 / 2.0)).fold(ground, f64::min) - ground;
     let stands = |q: f64, r: f64, w: i64| {
         let at = world(q, r);
         let corner = w as f64 / SQRT_3;
