@@ -452,9 +452,10 @@ fn post(map: &Map, site: Qrz, at: Qrz, group: usize, groups: u8) -> Qrz {
 }
 
 /// Ages every hub to the calendar's moment, the country giving way to
-/// each a level in `Setting::LevelHours`.
+/// each a level in `Setting::LevelMinutes`.
 pub fn age_hubs(mut hubs: ResMut<Hubs>, settings: Res<Settings>, runtime: Res<combat::RunTime>, time: Res<Time>) {
-    hubs.age(runtime.when(&time), settings.get(Setting::LevelHours));
+    let level = std::time::Duration::from_secs(60 * settings.get(Setting::LevelMinutes).max(1) as u64);
+    hubs.age(runtime.when(&time), level);
 }
 
 /// Hears every frame which engagements left the world and which nests

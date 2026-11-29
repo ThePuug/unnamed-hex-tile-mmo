@@ -945,11 +945,12 @@ impl Hubs {
     }
 
     /// Ages every hub to the calendar's `now`, the country giving way a
-    /// level each `hours`: a hub's push is given way to in full once the
-    /// levels its hearth stood at have passed, from when it was first
-    /// aged. Whatever reads [`Hubs::influence`] reads it as last aged.
-    pub fn age(&mut self, now: When, hours: i32) {
-        let level = std::time::Duration::from_secs(3600 * hours.max(1) as u64).as_secs_f32();
+    /// level each `level`, which is not zero: a hub's push is given way to
+    /// in full once the levels its hearth stood at have passed, from when
+    /// it was first aged. Whatever reads [`Hubs::influence`] reads it as
+    /// last aged.
+    pub fn age(&mut self, now: When, level: std::time::Duration) {
+        let level = level.as_secs_f32();
         let wild: HashMap<HubId, f32> = self.hubs.iter().map(|(&id, held)| (id, self.wild(held.hub.hearth().unwrap_or((id.0, id.1))))).collect();
         for (id, held) in self.hubs.iter_mut() {
             self.changed |= held.since.is_none();
@@ -1239,11 +1240,11 @@ mod tests {
         assert_eq!((hubs.level((0, 0)), hubs.level(far), hubs.level((LEVEL_TILES as i32 * 200, 0))), (0, 20, 200));
         let id = hubs.founded(far);
         let founded = When(1_000);
-        hubs.age(founded, 24);
+        hubs.age(founded, day);
         assert_eq!((hubs.influence(beside), hubs.level(beside)), (0.0, 20), "the day it is founded, nothing has given way");
         assert!(hubs.quiet(far) && !hubs.quiet(beside), "its ground holds no nest; the ground round it does yet");
         let levels: Vec<u8> = (0..=20u32).map(|days| {
-            hubs.age(founded + day * days, 24);
+            hubs.age(founded + day * days, day);
             hubs.level(beside)
         }).collect();
         assert!(levels.windows(2).all(|pair| pair[1] <= pair[0] && pair[0] - pair[1] <= 1), "never faster than a level a day: {levels:?}");
@@ -1258,7 +1259,7 @@ mod tests {
         // Kept and laid again, it began when it did
         let mut again = Hubs::new((0, 0));
         again.recall(hubs.kept(), Vec::new());
-        again.age(founded + day * 20, 24);
+        again.age(founded + day * 20, day);
         assert_eq!(again.given(id), 1.0);
     }
 }

@@ -79,8 +79,9 @@ pub fn settle(haven: (i32, i32), hearths: &[Hearth], count: usize) -> Hubs {
     }
     // Drawn as the country has given way to them: aged from the
     // calendar's first moment to one past any hub's last level
-    hubs.age(When(0), 1);
-    hubs.age(When(u64::MAX / 2), 1);
+    let level = std::time::Duration::from_secs(3600);
+    hubs.age(When(0), level);
+    hubs.age(When(u64::MAX / 2), level);
     hubs
 }
 
