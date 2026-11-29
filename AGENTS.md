@@ -458,6 +458,21 @@ holds it: `building::holder` finds the building from any tile by
 steps, never a search. Whatever acts on a building, a claim, an
 upgrade, the server resolves the tile named through `holder`.
 
+**Paths and doors.** A hub's paths are a tree from its hearth, kept
+with the hub as each tile and the next toward the hearth
+(`plan::Hub::paths`): one to the way in, one to every building's front.
+Where a building is entered is its model's to say: each seed's first
+node declares `door`, the tile it opens on, `common` bakes them
+(`building::DOORS`), and which seed stands on a tile is the tile's
+(`building::variation`), so the planner, the server that turns the
+cover and the client that draws the seed agree with nothing kept. A
+front is fixed where a building is placed (`plan::Seat`), and only
+`Hub::pathed` lays or leaves a path: it keeps what leads to the hearth
+and joins what was cut off. Every fixture but the stakes is drawn
+turned by its cover (`building::turn`), so it opens where the plan has
+its front. A door chosen anywhere else, or a path laid by another
+rule, leaves a building facing ground no path comes to.
+
 **Planning.** P on a hub's ground opens the hub from above
 (`client::systems::planning`): the server sends it whole
 (`Event::Layout`, `settlers::laid_out`), a cursor moves over it, each

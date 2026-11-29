@@ -313,13 +313,15 @@ pub struct Planned {
 }
 
 /// A thing of a hub as its planning shows it: what it is and its level,
-/// by the numbers they are kept by, the tiles it lies on, who lives in
-/// it, and whether it stands yet or is only planned.
+/// by the numbers they are kept by, the tiles it lies on, the tile its
+/// entry opens on, who lives in it, and whether it stands yet or is only
+/// planned.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Laid {
     pub what: u8,
     pub level: u8,
     pub tiles: Vec<(i32, i32)>,
+    pub front: Option<(i32, i32)>,
     pub players: u8,
     pub settlers: u8,
     pub stands: bool,
@@ -353,6 +355,8 @@ pub struct Layout {
     pub ground: Vec<(i32, i32)>,
     pub wall: Vec<(i32, i32)>,
     pub barred: Vec<(i32, i32)>,
+    /// The tiles of its paths.
+    pub paths: Vec<(i32, i32)>,
     pub zones: Vec<(u8, i32, i32)>,
     pub items: Vec<Laid>,
 }
@@ -445,17 +449,36 @@ impl Fixture {
         }
     }
 
-    /// Where it stands to lie on exactly `tiles`: the tile that holds it
-    /// and how many sixths of a turn it is turned. None where its
-    /// footprint lies on them no way.
-    pub fn lies(self, tiles: &[(i32, i32)]) -> Option<((i32, i32), u8)> {
+    /// The tile variation `variation` of it is entered from, about the
+    /// first of its tiles, before it is turned: what that seed of its
+    /// model declares ([`DOORS`]), each seed its own. One whose model
+    /// declares none, the stakes, is entered from nowhere, and is given
+    /// the tile before it.
+    pub fn door(self, variation: u32) -> (i32, i32) {
+        let declared = DOORS.iter().find(|(stem, _)| *stem == self.stem()).map_or(&[][..], |(_, doors)| doors);
+        declared.get(variation as usize % declared.len().max(1)).copied().unwrap_or((0, -1))
+    }
+
+    /// Where it stands to lie on exactly `tiles` and open on `front`: the
+    /// tile that holds it and how many sixths of a turn it is turned, any
+    /// way it lies on them where `front` is none. None where its
+    /// footprint lies on them no such way.
+    pub fn lies(self, tiles: &[(i32, i32)], front: Option<(i32, i32)>) -> Option<((i32, i32), u8)> {
         let mut wanted = tiles.to_vec();
         wanted.sort();
         (0..6u8).flat_map(|turn| tiles.iter().map(move |&first| (first, turn))).find(|&(first, turn)| {
-            let mut lain: Vec<(i32, i32)> = self.tiles().iter().map(|&tile| { let (q, r) = turned(tile, turn); (first.0 + q, first.1 + r) }).collect();
+            let mut lain = self.lain(first, turn);
             lain.sort();
-            lain == wanted
+            lain == wanted && front.is_none_or(|front| self.opens(first, turn) == front)
         })
+    }
+
+    /// The tile its entry opens on standing on `first`, turned `turn`
+    /// sixths: the door of the variation that stands there
+    /// ([`variation`]), turned with it.
+    pub fn opens(self, first: (i32, i32), turn: u8) -> (i32, i32) {
+        let (q, r) = turned(self.door(variation(first)), turn);
+        (first.0 + q, first.1 + r)
     }
 
     /// The tiles it lies on standing on `first`, turned `turn` sixths.
@@ -473,6 +496,19 @@ impl Fixture {
         let cleared = || (0..TILE_SLOTS as usize).fold(cover, |cover, k| cover.with_content(k, Content::Empty));
         (0..TILE_SLOTS as usize).all(free).then(|| cleared().with_content(SLOT, Content::Raising(self, 1)))
     }
+}
+
+include!(concat!(env!("OUT_DIR"), "/doors.rs"));
+
+/// Which variation of its model the fixture standing on `first` is: a
+/// number from the tile, the same to whoever asks, taken by how many
+/// seeds the model has. So where a thing stands says which of its seeds
+/// is drawn there and where that one is entered, and nothing keeps it.
+pub fn variation((q, r): (i32, i32)) -> u32 {
+    let mut x = (q as u32).wrapping_mul(0x9E37_79B1) ^ (r as u32).wrapping_mul(0x85EB_CA77);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0xC2B2_AE3D);
+    (x ^ (x >> 13)) >> 8
 }
 
 /// The step `tile` over the grid, turned `turn` sixths of a turn about
@@ -752,14 +788,23 @@ mod tests {
             for turn in 0..6 {
                 let lain = fixture.lain((7, -3), turn);
                 assert_eq!(lain.len(), fixture.tiles().len());
-                let (first, found) = fixture.lies(&lain).unwrap();
+                let (first, found) = fixture.lies(&lain, None).unwrap();
                 let mut again = fixture.lain(first, found);
-                let mut lain = lain;
-                (again.sort(), lain.sort());
-                assert_eq!(again, lain, "{fixture:?} turned {turn}");
+                let mut sorted = lain.clone();
+                (again.sort(), sorted.sort());
+                assert_eq!(again, sorted, "{fixture:?} turned {turn}");
+                // Told where it opens, it lies a way that opens there, on a tile beside it
+                let front = fixture.opens((7, -3), turn);
+                assert!(!lain.contains(&front) && lain.iter().any(|&(q, r)| crate::cover::FACINGS.iter().step_by(2).any(|&(a, b)| (q + a, r + b) == front)), "{fixture:?} opens beside itself");
+                let (first, found) = fixture.lies(&lain, Some(front)).unwrap();
+                assert_eq!(fixture.opens(first, found), front, "{fixture:?} turned {turn} by its front");
             }
         }
-        assert_eq!(Fixture::Pavilion.lies(&[(0, 0), (1, 0), (2, 0)]), None, "three in a row is no pavilion");
+        // Every fixture a planner places says where each of its seeds is entered
+        for fixture in Fixture::ALL.into_iter().filter(|fixture| *fixture != Fixture::Stakes) {
+            assert!(DOORS.iter().any(|(stem, doors)| *stem == fixture.stem() && !doors.is_empty()), "{fixture:?}'s model declares its door");
+        }
+        assert_eq!(Fixture::Pavilion.lies(&[(0, 0), (1, 0), (2, 0)], None), None, "three in a row is no pavilion");
         let held = annexed(Cover::NONE).unwrap();
         assert!(annex(held) && held.fullness() == TILE_SLOTS && cleared(held) == Some((Cover::NONE, Needs::default())));
         // Every tile of a building, however it is turned, leads to the one that holds it

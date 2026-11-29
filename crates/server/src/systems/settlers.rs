@@ -226,10 +226,11 @@ impl Step {
 
     /// Where it raises `item`: the tile that holds the thing, and how
     /// many sixths of a turn the thing is turned to lie on the item's
-    /// tiles. None where its fixture lies on them no way.
+    /// tiles and open on its front. None where its fixture lies on them
+    /// no such way.
     fn lies(self, item: &common_bevy::plan::Item) -> Option<((i32, i32), u8)> {
         match self.task() {
-            Task::Raise(fixture) => fixture.lies(&item.tiles),
+            Task::Raise(fixture) => fixture.lies(&item.tiles, item.front),
             Task::Hearth | Task::Clear => item.tiles.first().map(|&tile| (tile, 0)),
         }
     }
@@ -1787,7 +1788,15 @@ pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId) {
             }
         }
     }
-    site.hubs.survey(id, barred, cliffs, levels);
+    // A building that stands with no front opens the way its cover is turned
+    let opens = |tile: (i32, i32)| {
+        let held = building::holder(|at| site.ground.cover(at.0, at.1).unwrap_or(common::Cover::NONE), tile);
+        let cover = site.ground.cover(held.0, held.1)?;
+        let fixture = building::fixture(cover).or_else(|| building::rising(cover).map(|(fixture, _)| fixture))?;
+        Some((tile, fixture.opens(held, building::turn(cover))))
+    };
+    let fronts: Vec<_> = site.hubs.frontless(id).into_iter().filter_map(opens).collect();
+    site.hubs.survey(id, barred, cliffs, levels, fronts);
 }
 
 /// Answers each player that asks for the hub it stands in as its
@@ -1824,7 +1833,7 @@ fn laid_out(site: &Site, camps: &Camps, id: common_bevy::hubs::HubId, when: When
         .iter()
         .map(|item| {
             let stands = Step::of(item.kind).and_then(|step| Some((step, step.lies(item)?.0))).is_some_and(|(step, first)| site.ground.cover(first.0, first.1).is_some_and(|cover| step.stood(cover)));
-            common::building::Laid { what: item.kind.what.id() as u8, level: item.kind.level, tiles: item.tiles.clone(), players: item.players as u8, settlers: item.settlers as u8, stands }
+            common::building::Laid { what: item.kind.what.id() as u8, level: item.kind.level, tiles: item.tiles.clone(), front: item.front, players: item.players as u8, settlers: item.settlers as u8, stands }
         })
         .collect();
     Some(common::building::Layout {
@@ -1842,6 +1851,7 @@ fn laid_out(site: &Site, camps: &Camps, id: common_bevy::hubs::HubId, when: When
         ground: ground.tiles.clone(),
         wall: ground.wall.clone(),
         barred: site.hubs.barred(id),
+        paths: site.hubs.paths(id).map(|(tile, _)| tile).collect(),
         zones: hub.zones.iter().map(|(zone, at)| (zone.id() as u8, at.0, at.1)).collect(),
         items,
     })

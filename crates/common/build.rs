@@ -5,7 +5,9 @@
 //! re-exported moves them on the next build; and the kit, every set and
 //! piece worn or wielded and what each seed makes of it, from the table
 //! beside the models (`kit::SETS`, `kit::PIECES`); and the waterline each
-//! body floats at, from what its swim and tread declare (`body::WATERLINES`).
+//! body floats at, from what its swim and tread declare (`body::WATERLINES`);
+//! and the tile each seed of a model is entered from, from what its
+//! scenes declare (`building::DOORS`).
 
 use std::{env, fs, path::Path};
 
@@ -93,6 +95,39 @@ fn dens() -> String {
             scenes(&format!("{MODELS}/den-{stem}-active.glb")),
             scenes(&format!("{MODELS}/den-{stem}-cleared.glb")),
         ));
+    }
+    out.push_str("];\n");
+    out
+}
+
+/// Every model that says where it is entered, by the name it is filed
+/// under, with the tile each of its seeds opens on, in the order of its
+/// scenes: the `door` its scene's first node declares.
+fn doors() -> String {
+    println!("cargo:rerun-if-changed={MODELS}");
+    let mut stems: Vec<String> = fs::read_dir(MODELS)
+        .unwrap_or_else(|error| panic!("{MODELS}: {error}; the assets submodule must be checked out"))
+        .filter_map(|entry| Some(entry.ok()?.file_name().into_string().ok()?.strip_suffix(".glb")?.to_string()))
+        .collect();
+    stems.sort();
+    let mut out = String::from("pub static DOORS: &[(&str, &[(i32, i32)])] = &[\n");
+    for stem in stems {
+        let json = gltf(&format!("{MODELS}/{stem}.glb"));
+        let nodes = json["nodes"].as_array().expect("nodes");
+        let declared: Vec<Option<(i64, i64)>> = json["scenes"]
+            .as_array()
+            .expect("scenes")
+            .iter()
+            .map(|scene| {
+                let door = &nodes[scene["nodes"][0].as_u64()? as usize]["extras"]["door"];
+                Some((door[0].as_i64()?, door[1].as_i64()?))
+            })
+            .collect();
+        if declared.iter().all(Option::is_none) {
+            continue;
+        }
+        let each: Vec<String> = declared.iter().map(|door| door.map(|(q, r)| format!("({q}, {r})")).unwrap_or_else(|| panic!("{stem}: a seed of it declares no door"))).collect();
+        out.push_str(&format!("    ({stem:?}, &[{}]),\n", each.join(", ")));
     }
     out.push_str("];\n");
     out
@@ -190,4 +225,5 @@ fn main() {
     fs::write(Path::new(&out).join("reaches.rs"), reaches()).unwrap();
     fs::write(Path::new(&out).join("dens.rs"), dens()).unwrap();
     fs::write(Path::new(&out).join("kit.rs"), kit()).unwrap();
+    fs::write(Path::new(&out).join("doors.rs"), doors()).unwrap();
 }

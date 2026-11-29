@@ -11,13 +11,23 @@
 //! one tile and is upgraded through the footprints of [`SIZES`], and no
 //! two things stand nearer than [`SPACE`].
 //!
+//! A hub's paths are a tree from its hearth: one to the way in through
+//! its wall, and one to the front of every building, the tile it is
+//! entered from, which its model says. A path runs a tile clear of the
+//! buildings it passes, and only its last tile comes to a building's
+//! front. A building is raised a tile back from a path where one has
+//! room for it, and a path branches to it only where none has
+//! ([`Hub::pathed`]).
+//!
 //! Every change is asked for as an [`Outcome`]: the hub as it would be,
 //! and what was built, moved and taken down to make it so. Nothing here
 //! changes a hub in place.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
+use common::building::{self, Fixture};
 use qrz::outline::{apart, around, corners, enclosed, flat, girth, Point};
 
 /// A tile, as `(q, r)`.
@@ -28,6 +38,10 @@ pub const SPACE: f64 = 3.0;
 
 /// How far past its claim a hub's wall stands, in tiles.
 pub const PAST: f64 = 3.0;
+
+/// How many tiles longer a path is laid to pass a tile clear of a
+/// building than to pass beside it.
+pub const CLEAR: u64 = 3;
 
 /// How many stakes past the wall its residents hold a hub defends: the
 /// same for every hub, so more of a small hub's wall than a large one's.
@@ -181,6 +195,35 @@ impl Kind {
         (self.building() && (self.level as usize) < SIZES.len()).then(|| Kind { level: self.level + 1, ..self })
     }
 
+    /// What stands for it on the ground, where a model is made for it.
+    /// Unbuilt: a home of the last level, any other building past its
+    /// first, and a market's, a workshop's and a farm's have none.
+    pub fn fixture(self) -> Option<Fixture> {
+        match (self.what, self.level) {
+            (What::Home, 1) => Some(Fixture::Tent),
+            (What::Home, 2) => Some(Fixture::Pavilion),
+            (What::Home, 3) => Some(Fixture::House),
+            (What::Home, 4) => Some(Fixture::Tenement),
+            (What::Post, 1) => Some(Fixture::Post),
+            (What::Wagon, 1) => Some(Fixture::Wagon),
+            (What::Store, 1) => Some(Fixture::Storehouse),
+            _ => None,
+        }
+    }
+
+    /// The tile it is entered from standing on `first`, before it is
+    /// turned, about that tile: what the model that stands there says
+    /// (`Fixture::door`, by `building::variation`), and for one with no
+    /// model yet, a tile before its footprint.
+    fn door(self, first: Tile) -> Tile {
+        match (self.fixture(), self.size()) {
+            (Some(fixture), _) => fixture.door(building::variation(first)),
+            (None, 6) => (1, -1),
+            (None, 7) => (1, -2),
+            (None, _) => (0, -1),
+        }
+    }
+
     /// What it is downgraded to, or none from the first level.
     pub fn before(self) -> Option<Kind> {
         (self.level > 1).then(|| Kind { level: self.level - 1, ..self })
@@ -197,6 +240,11 @@ pub struct Item {
     pub tiles: Vec<Tile>,
     pub players: u32,
     pub settlers: u32,
+    /// The tile it is entered from, as it lies ([`doors`]).
+    /// None for a hearth, and for a building kept from before buildings
+    /// had one, until the ground says which way it stands
+    /// ([`Hub::fronted`]).
+    pub front: Option<Tile>,
 }
 
 impl Item {
@@ -222,6 +270,20 @@ pub struct Hub {
     /// Each pair of tiles side by side with a cliff between them, the
     /// lesser first: nothing is planned on both of a pair.
     pub cliffs: BTreeSet<(Tile, Tile)>,
+    /// Its paths: each tile of one, with the next tile toward the hearth
+    /// ([`Hub::pathed`]).
+    pub paths: BTreeMap<Tile, Tile>,
+    /// The way in through its wall, as what holds the hub last placed it
+    /// (`Hubs::way`): where the path out of it ends.
+    pub gate: Option<Tile>,
+}
+
+/// A way a building lies: the tiles it stands on, sorted, and the tile
+/// it is entered from.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Seat {
+    pub tiles: Vec<Tile>,
+    pub door: Tile,
 }
 
 /// A thing moved by a change, from the tiles it stood on to those it
@@ -274,32 +336,50 @@ fn shape(size: usize) -> &'static [Tile] {
 }
 
 /// Every way a footprint of `size` tiles can lie with one of them on
-/// `(0, 0)`, each sorted.
-fn ways(size: usize) -> Vec<Vec<Tile>> {
-    let mut turned: Vec<Tile> = shape(size).to_vec();
-    let mut out: BTreeSet<Vec<Tile>> = BTreeSet::new();
-    for _ in 0..6 {
+/// `(0, 0)`: its tiles, sorted, the tile its first lies on, and how many
+/// sixths of a turn it is turned.
+fn ways(size: usize) -> Vec<(Vec<Tile>, Tile, u8)> {
+    let mut out: BTreeSet<(Vec<Tile>, Tile, u8)> = BTreeSet::new();
+    for turn in 0..6u8 {
+        let turned: Vec<Tile> = shape(size).iter().map(|&tile| building::turned(tile, turn)).collect();
         for &(aq, ar) in &turned {
             let mut tiles: Vec<Tile> = turned.iter().map(|&(q, r)| (q - aq, r - ar)).collect();
             tiles.sort();
-            out.insert(tiles);
+            out.insert((tiles, (-aq, -ar), turn));
         }
-        turned = turned.iter().map(|&(q, r)| (-r, q + r)).collect();
     }
     out.into_iter().collect()
 }
 
-/// Every way a footprint of `size` can lie with a tile on one of `at`,
-/// each sorted, none twice.
-fn lying(size: usize, at: &[Tile]) -> Vec<Vec<Tile>> {
-    let ways = ways(size);
-    let mut out: BTreeSet<Vec<Tile>> = BTreeSet::new();
+/// Every way a thing of `kind` can lie with a tile on one of `at`, none
+/// twice: one that lies on the same tiles turned another way, or held by
+/// another of them, may be entered from another tile.
+fn lying(kind: Kind, at: &[Tile]) -> Vec<Seat> {
+    let ways = ways(kind.size());
+    let mut out: BTreeSet<Seat> = BTreeSet::new();
     for &(q, r) in at {
-        for way in &ways {
-            out.insert(way.iter().map(|&(a, b)| (q + a, r + b)).collect());
+        for (tiles, first, turn) in &ways {
+            let first = (q + first.0, r + first.1);
+            let door = building::turned(kind.door(first), *turn);
+            out.insert(Seat { tiles: tiles.iter().map(|&(a, b)| (q + a, r + b)).collect(), door: (first.0 + door.0, first.1 + door.1) });
         }
     }
     out.into_iter().collect()
+}
+
+/// The tiles a thing of `kind` lying on `tiles` may be entered from: one
+/// for each way it lies on them.
+pub fn doors(kind: Kind, tiles: &[Tile]) -> Vec<Tile> {
+    let mut own = tiles.to_vec();
+    own.sort();
+    let mut doors: Vec<Tile> = lying(kind, &tiles[..tiles.len().min(1)]).into_iter().filter(|seat| seat.tiles == own).map(|seat| seat.door).collect();
+    doors.dedup();
+    doors
+}
+
+/// The tiles beside a footprint.
+fn round(tiles: &[Tile]) -> BTreeSet<Tile> {
+    tiles.iter().flat_map(|&(q, r)| NEAR.iter().map(move |&(a, b)| (q + a, r + b))).filter(|tile| !tiles.contains(tile)).collect()
 }
 
 fn middle(tiles: &[Tile]) -> Point {
@@ -439,13 +519,13 @@ impl Hub {
         if self.items.iter().any(|item| item.kind.what == What::Post) { 1 + self.players() } else { 0 }
     }
 
-    fn push(&mut self, kind: Kind, tiles: Vec<Tile>) -> u32 {
+    fn push(&mut self, kind: Kind, tiles: Vec<Tile>, front: Option<Tile>) -> u32 {
         let id = self.next;
         self.next += 1;
         for tile in &tiles {
             self.open.remove(tile);
         }
-        self.items.push(Item { id, kind, tiles, players: 0, settlers: 0 });
+        self.items.push(Item { id, kind, tiles, players: 0, settlers: 0, front });
         id
     }
 
@@ -621,41 +701,185 @@ impl Hub {
         best.map(|(.., tile)| tile)
     }
 
-    /// The nearest place to `from` a footprint of `size` may stand, all of
-    /// it on `on`, [`SPACE`] from everything but those `but` names.
-    fn placed(&self, size: usize, from: Point, on: &BTreeSet<Tile>, but: &[u32]) -> Option<(Vec<Tile>, f64)> {
-        let at: Vec<Tile> = on.iter().copied().collect();
-        let stood = self.stood();
-        let mut best: Option<(Vec<Tile>, f64)> = None;
-        for tiles in lying(size, &at) {
-            if !tiles.iter().all(|tile| on.contains(tile)) || !self.fits_among(&stood, &tiles, but) {
-                continue;
-            }
-            let far = apart(middle(&tiles), from);
-            if best.as_ref().is_none_or(|(_, near)| far < near - 1e-9) {
-                best = Some((tiles, far));
-            }
-        }
-        best
+    /// Whether a footprint lying as `seat` has a path beside it anywhere
+    /// but at its entry.
+    fn on_path(&self, seat: &Seat) -> bool {
+        round(&seat.tiles).iter().any(|tile| *tile != seat.door && self.paths.contains_key(tile))
     }
 
-    /// A place for a thing of `kind` and `size` as near `from` as it fits
-    /// on `on`: in its own zone, in another where its own has no room,
-    /// and where no open ground takes it, on ground of its own zone a
-    /// derelict building holds, which is taken out of the hub and handed
+    /// Whether a footprint lying as `seat` stands a tile back from a
+    /// path: none beside it, and its entry opening on a path or on a tile
+    /// beside one.
+    fn set_back(&self, seat: &Seat) -> bool {
+        let (q, r) = seat.door;
+        !self.on_path(seat) && (self.paths.contains_key(&seat.door) || NEAR.iter().any(|&(a, b)| self.paths.contains_key(&(q + a, r + b))))
+    }
+
+    /// Whether the entry of a footprint lying as `seat` opens on ground
+    /// that is walked: a tile nothing bars, with no cliff between it and
+    /// the footprint.
+    fn opens(&self, seat: &Seat) -> bool {
+        let (q, r) = seat.door;
+        let stepped = |tile: &Tile| NEAR.iter().any(|&(a, b)| (q + a, r + b) == *tile) && !self.cliffs.contains(&(seat.door.min(*tile), seat.door.max(*tile)));
+        !self.barred.contains(&seat.door) && seat.tiles.iter().any(stepped)
+    }
+
+    /// The nearest place to `from` a thing of `kind` may stand, all of
+    /// it on `on` and none of it on a path, [`SPACE`] from everything but
+    /// those `but` names, its entry on ground that is walked: the nearest
+    /// that stands a tile back from a path; where there is none, the
+    /// nearest with no path beside it; and only then the nearest of any.
+    fn placed(&self, kind: Kind, from: Point, on: &BTreeSet<Tile>, but: &[u32]) -> Option<(Seat, f64)> {
+        let at: Vec<Tile> = on.iter().copied().collect();
+        let stood = self.stood();
+        let mut best: [Option<(Seat, f64)>; 3] = [None, None, None];
+        for seat in lying(kind, &at) {
+            if !seat.tiles.iter().all(|tile| on.contains(tile) && !self.paths.contains_key(tile)) || !self.opens(&seat) || !self.fits_among(&stood, &seat.tiles, but) {
+                continue;
+            }
+            let far = apart(middle(&seat.tiles), from);
+            for (tier, takes) in [self.set_back(&seat), !self.on_path(&seat), true].into_iter().enumerate() {
+                if takes && best[tier].as_ref().is_none_or(|(_, near)| far < near - 1e-9) {
+                    best[tier] = Some((seat.clone(), far));
+                }
+            }
+        }
+        best.into_iter().flatten().next()
+    }
+
+    /// A place for a thing of `kind` as near `from` as it fits
+    /// on `on`: in its own zone; then, where `past` names ground beyond
+    /// `on`, in its own zone there; in another zone where its own has no
+    /// room; and where no open ground takes it, on ground of its own zone
+    /// a derelict building holds, which is taken out of the hub and handed
     /// back. Outside its zone it would stand derelict itself, and the next
-    /// would take its ground the same.
-    fn seated(&mut self, kind: Kind, size: usize, from: Point, on: &BTreeSet<Tile>, but: &[u32]) -> Option<(Vec<Tile>, f64, Vec<Item>)> {
+    /// would take its ground the same. With the place, whether it lies
+    /// past `on`.
+    fn seated(&mut self, kind: Kind, from: Point, on: &BTreeSet<Tile>, past: Option<&BTreeSet<Tile>>, but: &[u32]) -> Option<(Seat, bool, Vec<Item>)> {
         let own = self.cell(kind, on);
-        if let Some((tiles, far)) = self.placed(size, from, &own, but).or_else(|| self.placed(size, from, on, but)) {
-            return Some((tiles, far, Vec::new()));
+        if let Some((seat, _)) = self.placed(kind, from, &own, but) {
+            return Some((seat, false, Vec::new()));
+        }
+        if let Some((seat, _)) = past.and_then(|past| self.placed(kind, from, &self.cell(kind, past), but)) {
+            return Some((seat, true, Vec::new()));
+        }
+        if let Some((seat, _)) = self.placed(kind, from, on, but) {
+            return Some((seat, false, Vec::new()));
         }
         let derelict: Vec<u32> = self.items.iter().filter(|item| self.derelict(item)).map(|item| item.id).collect();
         let skip = [but, &derelict[..]].concat();
-        let (tiles, far) = self.placed(size, from, &own, &skip)?;
-        let near: Vec<u32> = derelict.into_iter().filter(|&id| self.item(id).is_some_and(|item| gap(&tiles, &item.tiles) < SPACE - EPS)).collect();
+        let (seat, _) = self.placed(kind, from, &own, &skip)?;
+        let near: Vec<u32> = derelict.into_iter().filter(|&id| self.item(id).is_some_and(|item| gap(&seat.tiles, &item.tiles) < SPACE - EPS)).collect();
         let wrecked = near.into_iter().filter_map(|id| self.pull(id)).collect();
-        Some((tiles, far, wrecked))
+        Some((seat, false, wrecked))
+    }
+
+    /// Gives each building with no front the one nearest the hearth of
+    /// those it may be entered from as it lies. What holds the hub says first which way a
+    /// building that stands is turned; this is for the rest.
+    pub fn fronted(mut self) -> Hub {
+        let hearth = self.hearth().map(flat);
+        for item in self.items.iter_mut().filter(|item| item.kind.building() && item.front.is_none()) {
+            let far = |door: &Tile| hearth.map_or(0.0, |hearth| apart(flat(*door), hearth));
+            item.front = doors(item.kind, &item.tiles).into_iter().min_by(|a, b| far(a).total_cmp(&far(b)).then(a.cmp(b)));
+        }
+        self
+    }
+
+    /// Its paths, settled once it has changed. They are a tree from the
+    /// hearth, each tile of one kept with the next tile toward the
+    /// hearth: one path ends at the way in, and one at the front of every
+    /// building. What still leads to the hearth is left as it lies. A
+    /// front or a way in cut off is joined again by a walk over nothing
+    /// standing, nothing barred, no cliff and no tile of the wall: round
+    /// ground left open to be built on where it can, then laying the
+    /// fewest new tiles, a tile beside a building counted as [`CLEAR`]
+    /// more, so it runs a tile clear of the buildings it passes unless
+    /// that is far out of its way, and only its first tile, the front, is
+    /// beside the building it is for. A stretch that leads to no front
+    /// and no way in is gone.
+    pub fn pathed(mut self) -> Hub {
+        let was = std::mem::take(&mut self.paths);
+        let Some(root) = self.hearth() else { return self };
+        let (ground, wall, _) = walled(&self.claim().into_iter().collect::<Vec<_>>());
+        let built: HashSet<Tile> = self.items.iter().flat_map(|item| item.tiles.iter().copied()).collect();
+        let wall: HashSet<Tile> = wall.into_iter().filter(|tile| Some(*tile) != self.gate).collect();
+        let walked: HashSet<Tile> = ground.into_iter().filter(|tile| !built.contains(tile) && !wall.contains(tile) && !self.barred.contains(tile)).collect();
+        let stepped = |a: Tile, b: Tile| !self.cliffs.contains(&(a.min(b), a.max(b)));
+        let beside = |(q, r): Tile| NEAR.map(|(a, b)| (q + a, r + b));
+        // The tiles beside a building: the hearth is none, and paths meet at it
+        let shy: HashSet<Tile> = self.items.iter().filter(|item| item.kind.building()).flat_map(|item| round(&item.tiles)).collect();
+        // What of the paths still leads to the hearth
+        let mut tree: HashMap<Tile, Tile> = HashMap::new();
+        let mut lost: HashSet<Tile> = HashSet::new();
+        for &tile in was.keys() {
+            let mut chain: Vec<Tile> = Vec::new();
+            let mut at = tile;
+            let leads = loop {
+                if tree.contains_key(&at) {
+                    break true;
+                }
+                let Some(&next) = was.get(&at) else { break false };
+                if lost.contains(&at) || chain.contains(&at) || !walked.contains(&at) || !beside(at).contains(&next) || !stepped(at, next) {
+                    break false;
+                }
+                chain.push(at);
+                if next == root {
+                    break true;
+                }
+                at = next;
+            };
+            for link in chain {
+                if leads {
+                    tree.insert(link, was[&link]);
+                } else {
+                    lost.insert(link);
+                }
+            }
+        }
+        let cost = |tile: Tile| (if self.open.contains(&tile) { 1_000_000 } else { 0 }) + (if was.contains_key(&tile) { 0 } else { 1_000 }) + 1u64;
+        // The walk from `start` to the tree that costs least, laid into it: whether there is one
+        let join = |tree: &mut HashMap<Tile, Tile>, start: Tile| -> bool {
+            if !walked.contains(&start) {
+                return false;
+            }
+            let mut by: HashMap<Tile, Option<Tile>> = HashMap::new();
+            let mut open = BinaryHeap::from([Reverse((if tree.contains_key(&start) { 0 } else { cost(start) }, start, None::<Tile>))]);
+            while let Some(Reverse((spent, tile, from))) = open.pop() {
+                if by.contains_key(&tile) {
+                    continue;
+                }
+                by.insert(tile, from);
+                // It ends on a tile of the tree, or beside the hearth
+                let to = tree.get(&tile).copied().or_else(|| (beside(tile).contains(&root) && stepped(tile, root)).then_some(root));
+                if let Some(to) = to {
+                    let (mut at, mut next) = (Some(tile), to);
+                    while let Some(link) = at {
+                        tree.entry(link).or_insert(next);
+                        (next, at) = (link, by[&link]);
+                    }
+                    return true;
+                }
+                for near in beside(tile) {
+                    if walked.contains(&near) && !by.contains_key(&near) && stepped(tile, near) {
+                        let more = if tree.contains_key(&near) { 1 } else { cost(near) + if shy.contains(&near) { CLEAR * 1_000 } else { 0 } };
+                        open.push(Reverse((spent + more, near, Some(tile))));
+                    }
+                }
+            }
+            false
+        };
+        let fronts: Vec<Tile> = self.gate.into_iter().chain(self.items.iter().filter_map(|item| item.front)).collect();
+        let ends: Vec<Tile> = fronts.into_iter().filter(|&end| join(&mut tree, end)).collect();
+        for end in ends {
+            let mut at = end;
+            while at != root && !self.paths.contains_key(&at) {
+                let next = tree[&at];
+                self.paths.insert(at, next);
+                at = next;
+            }
+        }
+        self
     }
 
     /// The ground it may build on: inside its claim's outline, and what
@@ -670,11 +894,11 @@ impl Hub {
 /// A camp: the hearth on `tile`, and ground claimed for four things round
 /// it, left open until they are raised.
 pub fn camp(tile: Tile) -> Hub {
-    let mut hub = Hub { wants: CAMP, zones: BTreeMap::from([(Zone::Logistics, tile), (Zone::Residential, tile)]), items: Vec::new(), open: BTreeSet::new(), next: 1, barred: BTreeSet::new(), cliffs: BTreeSet::new() };
-    hub.push(Kind::HEARTH, vec![tile]);
+    let mut hub = Hub { wants: CAMP, zones: BTreeMap::from([(Zone::Logistics, tile), (Zone::Residential, tile)]), items: Vec::new(), open: BTreeSet::new(), next: 1, barred: BTreeSet::new(), cliffs: BTreeSet::new(), paths: BTreeMap::new(), gate: None };
+    hub.push(Kind::HEARTH, vec![tile], None);
     for what in [What::Post, What::Home, What::Home, What::Wagon] {
         if let Some(at) = hub.beside(Kind::first(what)) {
-            hub.push(Kind::first(what), vec![at]);
+            hub.push(Kind::first(what), vec![at], None);
         }
     }
     let marks: Vec<u32> = hub.items.iter().skip(1).map(|item| item.id).collect();
@@ -682,7 +906,7 @@ pub fn camp(tile: Tile) -> Hub {
         hub.pull(id);
     }
     hub.next = 2;
-    hub.peopled()
+    hub.peopled().pathed()
 }
 
 /// How long a wall a hub for `residents` is planned to: a camp's, times
@@ -750,31 +974,33 @@ pub fn raise(hub: &Hub, what: What) -> Option<Outcome> {
     let mut hub = hub.clone();
     let centre = flat(*hub.zones.get(&what.zone())?);
     let land = hub.land();
-    let (tiles, _, wrecked) = hub.seated(kind, kind.size(), centre, &land, &[])?;
-    let id = hub.push(kind, tiles);
+    let (seat, _, wrecked) = hub.seated(kind, centre, &land, None, &[])?;
+    let id = hub.push(kind, seat.tiles, Some(seat.door));
     hub.walk().2?;
-    Some(Outcome { hub: hub.peopled(), built: vec![id], moved: Vec::new(), razed: wrecked.iter().map(|item| item.id).collect() })
+    Some(Outcome { hub: hub.peopled().pathed(), built: vec![id], moved: Vec::new(), razed: wrecked.iter().map(|item| item.id).collect() })
 }
 
 /// A building of `what` raised on `tile` of `hub`, where a player puts it:
-/// the tile is on the hub's claim, in the building's zone, and
-/// [`SPACE`] from everything standing. None where it is not.
+/// the tile is on the hub's claim and no path, in the building's zone, and
+/// [`SPACE`] from everything standing. It opens as [`Hub::placed`] turns
+/// it there. None where it is not.
 pub fn raise_at(hub: &Hub, what: What, tile: Tile) -> Option<Outcome> {
     let kind = Kind::first(what);
-    if !kind.building() || !hub.land().contains(&tile) || !hub.in_zone(what.zone(), tile) || !hub.fits(&[tile], &[]) {
+    if !kind.building() || !hub.land().contains(&tile) || !hub.in_zone(what.zone(), tile) {
         return None;
     }
+    let (seat, _) = hub.placed(kind, flat(tile), &BTreeSet::from([tile]), &[])?;
     let mut hub = hub.clone();
-    let id = hub.push(kind, vec![tile]);
+    let id = hub.push(kind, seat.tiles, Some(seat.door));
     hub.walk().2?;
-    Some(Outcome { hub: hub.peopled(), built: vec![id], moved: Vec::new(), razed: Vec::new() })
+    Some(Outcome { hub: hub.peopled().pathed(), built: vec![id], moved: Vec::new(), razed: Vec::new() })
 }
 
 /// The tiles of `hub` a player may raise a building of `what` on, as
 /// [`raise_at`] takes them.
 pub fn sites(hub: &Hub, what: What) -> Vec<Tile> {
     let stood = hub.stood();
-    hub.land().into_iter().filter(|&tile| hub.in_zone(what.zone(), tile) && hub.fits_among(&stood, &[tile], &[])).collect()
+    hub.land().into_iter().filter(|&tile| hub.in_zone(what.zone(), tile) && !hub.paths.contains_key(&tile) && hub.fits_among(&stood, &[tile], &[])).collect()
 }
 
 /// Building `id` of `hub` upgraded: the change that changes least. Its
@@ -783,8 +1009,12 @@ pub fn sites(hub: &Hub, what: What) -> Vec<Tile> {
 /// nearest after them, for as long as it has the room theirs gave, so the
 /// hub houses as many as it did on less ground. Whatever else stands too
 /// near moves to the nearest place it fits, and a derelict building comes
-/// down. Nothing leaves the hub's claim unless there is no room on it at
-/// all. None where it is upgraded no further or is stranded.
+/// down. A thing moved stays in its own zone while that has room for it
+/// inside the wall, past the hub's claim where it must, and the wall goes
+/// out round it; nothing else leaves the claim unless there is no room on
+/// it at all. Of the ways it may lie that change as little, it is turned
+/// to open where the least path is laid. None where it is upgraded no
+/// further or is stranded.
 pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
     let from = hub0.item(id)?.clone();
     let to = from.kind.next()?;
@@ -792,12 +1022,16 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
         return None;
     }
     let land = hub0.buildable();
+    // The ground inside the wall, claimed or not
+    let (ground, wall, _) = hub0.walk();
+    let inner: BTreeSet<Tile> = ground.into_iter().filter(|tile| !wall.contains(tile)).collect();
     let kept = |tiles: &[Tile]| from.tiles.iter().filter(|tile| tiles.contains(tile)).count();
     // Every way the larger footprint lies over the thing's own tiles, that the ground takes
-    let each: Vec<Vec<Tile>> = lying(to.size(), &from.tiles).into_iter().filter(|tiles| hub0.grounded(tiles)).collect();
-    let most = each.iter().map(|tiles| kept(tiles)).max()?;
+    let each: Vec<Seat> = lying(to, &from.tiles).into_iter().filter(|seat| hub0.grounded(&seat.tiles) && hub0.opens(seat)).collect();
+    let most = each.iter().map(|seat| kept(&seat.tiles)).max()?;
     let mut best: Option<(Vec<f64>, Outcome)> = None;
-    for tiles in each.into_iter().filter(|tiles| kept(tiles) == most) {
+    for seat in each.into_iter().filter(|seat| kept(&seat.tiles) == most) {
+        let tiles = seat.tiles.clone();
         let mut hub = hub0.clone();
         let mut razed: Vec<Item> = Vec::new();
         let mut moved: Vec<Moved> = Vec::new();
@@ -805,6 +1039,7 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
         let mut mine = hub.pull(id)?;
         mine.kind = to;
         mine.tiles = tiles.clone();
+        mine.front = Some(seat.door);
         let mut spare = to.houses() as i64 - from.kind.houses() as i64;
         let lesser = |item: &Item, spare: i64| item.kind.houses() > 0 && item.kind.houses() < to.houses() && item.kind.houses() as i64 <= spare;
         // What then stands too near: a lesser home is taken in, a derelict building comes down, the rest move
@@ -842,10 +1077,11 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
             loop {
                 let mut all = land.clone();
                 all.extend(hub.open.iter().copied());
-                if let Some((to, far, down)) = hub.seated(item.kind, item.tiles.len(), was, &all, &[other]) {
+                if let Some((to, past, down)) = hub.seated(item.kind, was, &all, Some(&inner), &[other]) {
                     wrecked += down.len();
                     razed.extend(down);
-                    spot = Some((to, far));
+                    out |= past;
+                    spot = Some(to);
                     break;
                 }
                 // No room: the nearest lesser home is taken in to make it
@@ -861,19 +1097,20 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
             if spot.is_none() {
                 // No room on the claim: the nearest place past it, and the wall goes out
                 let wide: BTreeSet<Tile> = land.iter().flat_map(|&(q, r)| (-6..=6).flat_map(move |a| (-6..=6).map(move |b| (q + a, r + b)))).collect();
-                spot = hub.placed(item.tiles.len(), was, &hub.cell(item.kind, &wide), &[other]).or_else(|| hub.placed(item.tiles.len(), was, &wide, &[other]));
+                spot = hub.placed(item.kind, was, &hub.cell(item.kind, &wide), &[other]).or_else(|| hub.placed(item.kind, was, &wide, &[other])).map(|(to, _)| to);
                 out = true;
             }
-            let Some((to, _)) = spot else {
+            let Some(to) = spot else {
                 seats = false;
                 break;
             };
             hub.open.extend(item.tiles.iter().copied());
-            for tile in &to {
+            for tile in &to.tiles {
                 hub.open.remove(tile);
             }
-            moved.push(Moved { id: other, kind: item.kind, from: item.tiles.clone(), to: to.clone() });
-            hub.items.iter_mut().find(|item| item.id == other)?.tiles = to;
+            moved.push(Moved { id: other, kind: item.kind, from: item.tiles.clone(), to: to.tiles.clone() });
+            let shifted = hub.items.iter_mut().find(|item| item.id == other)?;
+            (shifted.tiles, shifted.front) = (to.tiles, Some(to.door));
         }
         if !seats {
             continue;
@@ -892,10 +1129,13 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
         if hub.walk().2.is_none() {
             continue;
         }
+        let hub = hub.pathed();
+        // How much path it lays: a footprint turned to open on a path the hub has lays the least
+        let laid = hub.paths.keys().filter(|tile| !hub0.paths.contains_key(tile)).count();
         let astray = tiles.iter().filter(|&&tile| !hub.in_zone(to.what.zone(), tile)).count();
         let changed: usize = moved.iter().map(|m| m.from.len()).sum::<usize>() + razed.iter().map(|item| item.tiles.len()).sum::<usize>();
         let walked: f64 = moved.iter().map(|m| apart(middle(&m.from), middle(&m.to))).sum();
-        let score = vec![heart as u8 as f64, out as u8 as f64, wrecked as f64, astray as f64, (moved.len() + razed.len()) as f64, changed as f64, walked];
+        let score = vec![heart as u8 as f64, out as u8 as f64, wrecked as f64, astray as f64, (moved.len() + razed.len()) as f64, changed as f64, laid as f64, walked];
         let less = |a: &[f64], b: &[f64]| a.iter().zip(b).find(|(a, b)| (**a - **b).abs() > 1e-9).is_some_and(|(a, b)| a < b);
         if best.as_ref().is_none_or(|(least, _)| less(&score, least)) {
             best = Some((score, Outcome { hub, built: vec![id], moved, razed: razed.iter().map(|item| item.id).collect() }));
@@ -922,17 +1162,24 @@ pub fn downgrade(hub: &Hub, id: u32) -> Option<Outcome> {
     let mut mine = hub.pull(id)?;
     if let Some(to) = to {
         let kept = |tiles: &[Tile]| from.tiles.iter().filter(|tile| tiles.contains(tile)).count();
-        let tiles = lying(to.size(), &from.tiles).into_iter().filter(|tiles| hub.fits(tiles, &[])).max_by(|a, b| kept(a).cmp(&kept(b)).then(b.cmp(a)))?;
-        for tile in &tiles {
+        // On as many of its own tiles as it can, opening where it did, or on a path
+        let opens = |seat: &Seat| if Some(seat.door) == from.front { 0 } else if hub.paths.contains_key(&seat.door) { 1 } else { 2 };
+        let seat = lying(to, &from.tiles)
+            .into_iter()
+            .filter(|seat| hub.opens(seat) && hub.fits(&seat.tiles, &[]))
+            .max_by(|a, b| kept(&a.tiles).cmp(&kept(&b.tiles)).then(opens(b).cmp(&opens(a))).then(b.cmp(a)))?;
+        for tile in &seat.tiles {
             hub.open.remove(tile);
         }
         mine.kind = to;
-        mine.tiles = tiles;
+        mine.tiles = seat.tiles;
+        mine.front = Some(seat.door);
         mine.settlers = mine.settlers.min(houses - mine.players);
         hub.items.push(mine);
     }
     let hub = lapsed(hub).peopled();
     hub.walk().2?;
+    let hub = hub.pathed();
     Some(Outcome { hub, built: to.map(|_| id).into_iter().collect(), moved: Vec::new(), razed: to.is_none().then_some(id).into_iter().collect() })
 }
 
@@ -1009,7 +1256,7 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
     let mut next = hub.next;
     let of = |parts: &[Part], which: &[usize]| -> Vec<Tile> { which.iter().flat_map(|&k| parts[k].tiles()).collect() };
     let hub_of = |parts: &[Part], which: &[usize], next: u32| -> Hub {
-        let mut made = Hub { wants: hub.wants, zones: hub.zones.clone(), items: Vec::new(), open: BTreeSet::new(), next, barred: hub.barred.clone(), cliffs: hub.cliffs.clone() };
+        let mut made = Hub { wants: hub.wants, zones: hub.zones.clone(), items: Vec::new(), open: BTreeSet::new(), next, barred: hub.barred.clone(), cliffs: hub.cliffs.clone(), paths: hub.paths.clone(), gate: hub.gate };
         for &k in which {
             match &parts[k] {
                 Part::Thing(item) => made.items.push(item.clone()),
@@ -1036,12 +1283,12 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
         Some(heart) if whole || among => kept.push(heart),
         _ => {
             let now = hub_of(&parts, &kept, next);
-            let spot = now.placed(1, about, &land, &[]).or_else(|| now.placed(1, about, &wide, &[]));
-            if let Some((to, far)) = spot {
+            let spot = now.placed(Kind::HEARTH, about, &land, &[]).or_else(|| now.placed(Kind::HEARTH, about, &wide, &[]));
+            if let Some((to, far)) = spot.map(|(seat, far)| (seat.tiles, far)) {
                 match heart {
                     // A part of a hub that parted has none of its own: one is laid beside its people
                     None => {
-                        parts.push(Part::Thing(Item { id: next, kind: Kind::HEARTH, tiles: to, players: 0, settlers: 0 }));
+                        parts.push(Part::Thing(Item { id: next, kind: Kind::HEARTH, tiles: to, players: 0, settlers: 0, front: None }));
                         built.push(next);
                         next += 1;
                         kept.push(parts.len() - 1);
@@ -1111,19 +1358,19 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
     for mut home in homes {
         let Some(&centre) = out.zones.get(&Zone::Residential) else { break };
         let land = out.land();
-        let Some((to, _, wrecked)) = out.seated(home.kind, home.tiles.len(), flat(centre), &land, &[]) else { continue };
+        let Some((to, _, wrecked)) = out.seated(home.kind, flat(centre), &land, None, &[]) else { continue };
         razed.extend(wrecked.iter().map(|item| item.id));
-        moved.push(Moved { id: home.id, kind: home.kind, from: home.tiles.clone(), to: to.clone() });
-        for tile in &to {
+        moved.push(Moved { id: home.id, kind: home.kind, from: home.tiles.clone(), to: to.tiles.clone() });
+        for tile in &to.tiles {
             out.open.remove(tile);
         }
         back.push(home.id);
-        home.tiles = to;
+        (home.tiles, home.front) = (to.tiles, Some(to.door));
         home.settlers = 0;
         out.items.push(home);
     }
     razed.extend(gone.iter().filter_map(|&k| match &parts[k] { Part::Thing(item) if !back.contains(&item.id) => Some(item.id), _ => None }));
-    Outcome { hub: drawn_in(out.peopled()), built, moved, razed }
+    Outcome { hub: drawn_in(out.peopled()).pathed(), built, moved, razed }
 }
 
 /// Whether the grounds of two hubs touch.
@@ -1140,7 +1387,7 @@ pub fn touch(a: &Hub, b: &Hub) -> bool {
 /// are no parts.
 fn parted(hub: &Hub, deep: u32) -> Vec<Outcome> {
     let homes: Vec<&Item> = hub.items.iter().filter(|item| item.players > 0).collect();
-    let alone = Hub { wants: hub.wants, zones: BTreeMap::new(), items: homes.iter().map(|&item| item.clone()).collect(), open: BTreeSet::new(), next: hub.next, barred: hub.barred.clone(), cliffs: hub.cliffs.clone() };
+    let alone = Hub { wants: hub.wants, zones: BTreeMap::new(), items: homes.iter().map(|&item| item.clone()).collect(), open: BTreeSet::new(), next: hub.next, barred: hub.barred.clone(), cliffs: hub.cliffs.clone(), paths: BTreeMap::new(), gate: None };
     if homes.len() > 1 && deep < 6 && alone.wall() > defended(hub) {
         let mut far: Option<(f64, Point, Point)> = None;
         for a in &homes {
@@ -1161,6 +1408,8 @@ fn parted(hub: &Hub, deep: u32) -> Vec<Outcome> {
                 next: hub.next,
                 barred: hub.barred.clone(),
                 cliffs: hub.cliffs.clone(),
+                paths: hub.paths.clone(),
+                gate: hub.gate,
             };
             let parts: Vec<Outcome> = [parted(&side(true), deep + 1), parted(&side(false), deep + 1)].concat();
             if !(0..parts.len()).any(|i| (i + 1..parts.len()).any(|j| touch(&parts[i].hub, &parts[j].hub))) {
@@ -1218,11 +1467,11 @@ pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
     if lie.wall.len() <= most {
         let mut stood = hub.stood();
         for (_, tile) in sites {
-            if !hub.fits_among(&stood, &[tile], &[]) {
+            if hub.paths.contains_key(&tile) || !hub.fits_among(&stood, &[tile], &[]) {
                 continue;
             }
             stood.insert(tile, 0);
-            hub.items.push(Item { id: 0, kind: Kind::first(What::Home), tiles: vec![tile], players: 0, settlers: 0 });
+            hub.items.push(Item { id: 0, kind: Kind::first(What::Home), tiles: vec![tile], players: 0, settlers: 0, front: None });
             if !lie.buildable.contains(&tile) {
                 let then = hub.lies();
                 if then.wall.len() > most {
@@ -1236,7 +1485,7 @@ pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
     }
     hub.items.truncate(from);
     hub.open.extend(marks);
-    Some(Outcome { hub: hub.peopled(), built: Vec::new(), moved: Vec::new(), razed: Vec::new() })
+    Some(Outcome { hub: hub.peopled().pathed(), built: Vec::new(), moved: Vec::new(), razed: Vec::new() })
 }
 
 #[cfg(test)]
@@ -1271,6 +1520,71 @@ mod tests {
         }
         assert!(lie.gate.is_some(), "the wall is walked to from the hearth");
         assert!(hub.settlers() <= hub.takes(), "no more settlers than a hub takes");
+        // Its paths are a tree from the hearth over ground nothing stands on, one to every building's front
+        let hearth = hub.hearth().unwrap();
+        for (&tile, &next) in &hub.paths {
+            assert!(!stood.contains(&tile) && lie.ground.binary_search(&tile).is_ok(), "a path crosses open ground");
+            assert!(NEAR.iter().any(|&(a, b)| (tile.0 + a, tile.1 + b) == next), "a path goes a step at a time");
+            let mut at = tile;
+            for _ in 0..=hub.paths.len() {
+                at = if at == hearth { at } else { hub.paths[&at] };
+            }
+            assert_eq!(at, hearth, "every path leads to the hearth");
+        }
+        let ends: HashSet<Tile> = hub.gate.into_iter().chain(hub.items.iter().filter_map(|item| item.front)).collect();
+        let led: HashSet<Tile> = hub.paths.values().copied().collect();
+        for tile in hub.paths.keys() {
+            assert!(ends.contains(tile) || led.contains(tile), "a path ends at a front or the way in");
+        }
+        for item in hub.items.iter().filter(|item| item.kind.building()) {
+            let front = item.front.expect("a building has a front");
+            assert!(doors(item.kind, &item.tiles).contains(&front), "{:?} is entered where its model says", item.kind);
+            assert!(hub.paths.contains_key(&front), "{:?} opens on a path", item.kind);
+        }
+    }
+
+    /// A building is entered where the model that stands for it says,
+    /// from a tile beside it however it lies, and lies on the footprint
+    /// that model is built on.
+    #[test]
+    fn a_building_is_entered_where_its_model_says() {
+        for level in 1..=SIZES.len() as u8 {
+            for what in [What::Home, What::Store, What::Market] {
+                let kind = Kind { what, level };
+                if let Some(fixture) = kind.fixture() {
+                    assert_eq!(shape(kind.size()), fixture.tiles(), "{fixture:?} and its footprint are one");
+                }
+                for seat in lying(kind, &[(5, -9), (40, 3)]) {
+                    assert!(round(&seat.tiles).contains(&seat.door), "{kind:?} is entered from beside itself");
+                    if let Some(fixture) = kind.fixture() {
+                        let (first, turn) = fixture.lies(&seat.tiles, Some(seat.door)).expect("its model lies as it does");
+                        assert_eq!(fixture.opens(first, turn), seat.door, "{fixture:?} opens where the plan has its front");
+                    }
+                }
+            }
+        }
+        assert_eq!(doors(Kind::first(What::Home), &[(4, 4)]).len(), 6, "a tent turns to open any of six ways");
+    }
+
+    /// A building raised opens on a path that runs clear of the others,
+    /// and the next is raised a tile back from a path while one has room.
+    #[test]
+    fn a_path_comes_to_every_front() {
+        let mut hub = done(plan(&camp((0, 0)), 12));
+        hub.gate = hub.lies().gate;
+        hub = hub.pathed();
+        for _ in 0..12 {
+            let before = hub.clone();
+            hub = done(raise(&hub, What::Home));
+            sound(&hub);
+            for (tile, next) in &before.paths {
+                assert_eq!(hub.paths.get(tile), Some(next), "a path laid stays where it lies");
+            }
+        }
+        let beside: usize = hub.items.iter().filter(|item| item.kind.building()).map(|item| round(&item.tiles).iter().filter(|tile| Some(**tile) != item.front && hub.paths.contains_key(tile)).count()).sum();
+        assert!(beside * 4 < hub.paths.len(), "paths run clear of the buildings they pass: {beside} tiles of {} beside one", hub.paths.len());
+        let grown = done(upgrade(&hub, homes(&hub)[0]));
+        sound(&grown);
     }
 
     fn homes(hub: &Hub) -> Vec<u32> {

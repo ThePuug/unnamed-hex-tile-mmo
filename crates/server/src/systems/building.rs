@@ -391,7 +391,9 @@ pub fn finish_building(
                 site.writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
                 site.hubs.carry(&plan);
                 site.constructs.raise(tile, Built { by: Owner::Camp(hub.0, hub.1) });
-                site.ground.set(&mut site.writer, tile.0, tile.1, cover);
+                // It is turned to open where the hub's plan has its front
+                let turn = site.hubs.item_on(hub, tile).and_then(|item| fixture.lies(&item.tiles, item.front)).map_or(0, |(_, turn)| turn);
+                site.ground.set(&mut site.writer, tile.0, tile.1, building::turning(cover, turn));
                 info!("build: {ent} raised a {} on {tile:?} for {hub:?}", fixture.name());
                 if what == What::Post {
                     camps.posted((hub.0, hub.1), runtime.when(&time) + settling.arrives);

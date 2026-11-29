@@ -622,20 +622,18 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
         stand(Stood { at: centre, yaw: 0.0, growth: 1.0, kind: built(construct), variation: 0 });
     }
     // A fixture stands on its tile's centre as a construct does,
-    // each turned its tile's own way but the stakes, which face
-    // the way their cover says: out of their hub
+    // turned as its cover says: the stakes to face out of their hub,
+    // any other to lie on its tiles and open on its front
     let raised = common::building::fixture(cover).map(|fixture| (fixture, 0));
     let empty = common::building::emptied_post(cover).then_some((common::building::Fixture::Post, POST_EMPTY));
     if let Some((fixture, stage)) = raised.or_else(|| common::building::rising(cover)).or(empty) {
         let yaw = if fixture == common::building::Fixture::Stakes {
             cover.facing().map_or(0.0, facing_yaw)
-        } else if fixture.tiles().len() > 1 {
-            // One on more tiles than its own lies on them as its cover is turned
-            turn_yaw(common::building::turn(cover))
         } else {
-            common::cover::boulder_sway(q, r, common::building::SLOT).yaw as f32
+            turn_yaw(common::building::turn(cover))
         };
-        stand(Stood { at: centre, yaw, growth: 1.0, kind: Kind::Raised(fixture, stage), variation: 0 });
+        // Which of its seeds stands on a tile is the tile's to say, as where that one is entered is
+        stand(Stood { at: centre, yaw, growth: 1.0, kind: Kind::Raised(fixture, stage), variation: common::building::variation((q, r)) });
     }
 }
 

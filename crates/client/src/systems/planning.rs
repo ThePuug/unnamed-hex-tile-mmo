@@ -58,6 +58,9 @@ const SLEEP_SIZE: f32 = 120.0;
 
 /// The colour the way in through the wall is drawn in.
 const GATE: [f32; 3] = [0.95, 0.92, 0.70];
+/// A tile of a path, and the tile of one a building opens on.
+const PATH: [f32; 3] = [0.52, 0.42, 0.28];
+const FRONT: [f32; 3] = [0.78, 0.66, 0.44];
 
 /// The colour the player's own tile is drawn in.
 const PLAYER: [f32; 3] = [0.25, 0.85, 0.95];
@@ -373,8 +376,10 @@ fn tint(zone: u8) -> [f32; 3] {
 /// The hub drawn from above, [`SIDE`] texels a side, as RGBA rows from
 /// the north: its ground in its zone's colour, dim; what stands on it in
 /// that colour, bright, and what is planned and not yet raised between
-/// the two; each zone's centre, a ringed dot; its wall; over them what `answer` would change, raised green
-/// and given up red; and the player and the cursor.
+/// the two; its paths, and brighter the tile each building opens on; each
+/// zone's centre, a ringed dot; its wall; over them what `answer` would
+/// change, raised green and given up red, a path laid pale and one left
+/// dark; and the player and the cursor.
 fn texels(layout: &Layout, answer: Option<&Answer>, cursor: (i32, i32), player: (i32, i32)) -> Vec<u8> {
     let mut colours: HashMap<(i32, i32), [f32; 3]> = HashMap::new();
     let shade = |of: [f32; 3], by: f32| [of[0] * by, of[1] * by, of[2] * by];
@@ -386,6 +391,12 @@ fn texels(layout: &Layout, answer: Option<&Answer>, cursor: (i32, i32), player: 
         if colours.contains_key(&tile) {
             colours.insert(tile, [0.16, 0.10, 0.10]);
         }
+    }
+    for &tile in &layout.paths {
+        colours.insert(tile, PATH);
+    }
+    for front in layout.items.iter().filter_map(|laid| laid.front).filter(|front| layout.paths.contains(front)) {
+        colours.insert(front, FRONT);
     }
     for &tile in &layout.wall {
         colours.insert(tile, if layout.walled { [0.55, 0.42, 0.20] } else { [0.20, 0.20, 0.20] });
@@ -401,7 +412,7 @@ fn texels(layout: &Layout, answer: Option<&Answer>, cursor: (i32, i32), player: 
         }
     }
     if let Some(Answer::Would(plan)) = answer {
-        for (tiles, colour) in [(&plan.gone, [0.85, 0.22, 0.20]), (&plan.pulled, [0.60, 0.20, 0.35]), (&plan.raised, [0.95, 0.85, 0.30]), (&plan.built, [0.35, 0.90, 0.45])] {
+        for (tiles, colour) in [(&plan.faded, [0.34, 0.22, 0.18]), (&plan.worn, [0.80, 0.82, 0.52]), (&plan.gone, [0.85, 0.22, 0.20]), (&plan.pulled, [0.60, 0.20, 0.35]), (&plan.raised, [0.95, 0.85, 0.30]), (&plan.built, [0.35, 0.90, 0.45])] {
             for &tile in tiles {
                 colours.insert(tile, colour);
             }
