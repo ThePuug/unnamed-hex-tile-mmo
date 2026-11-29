@@ -33,13 +33,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_den_is_told_of_as_far_as_one_is_drawn() {
-        let edge = crate::summary::threshold_horiz(crate::summary::LOD_LEVELS[2]);
-        let reach = (edge / (common::grid::HEX_RADIUS * 3f32.sqrt())).ceil() as i32;
-        assert_eq!(common::settings::DEN_REACH, reach);
-    }
-
-    #[test]
     fn a_setting_stands_within_its_range_however_it_is_set() {
         let mut settings = Settings::default();
         for setting in Setting::ALL {

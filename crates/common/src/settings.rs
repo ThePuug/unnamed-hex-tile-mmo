@@ -39,9 +39,12 @@ pub enum Setting {
 }
 
 /// The furthest a den is drawn from, in tiles: the outer edge of the
-/// level past the first summary level, which `common_bevy::settings`
-/// checks this against.
-pub const DEN_REACH: i32 = 1083;
+/// level past the first summary level, the last a den's model stands on.
+pub const DEN_REACH: i32 = {
+    // A tile's centre is √3 radii from the next.
+    let edge = crate::summary::threshold_horiz(crate::summary::LOD_LEVELS[2]);
+    (edge / (crate::grid::HEX_RADIUS * 1.732_050_8)).ceil() as i32
+};
 
 impl Setting {
     /// Every setting, in the order a `Settings` holds them and the

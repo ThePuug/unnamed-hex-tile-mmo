@@ -13,6 +13,23 @@ pub const RISE: f32 = 1.168_283;
 /// any given gradient reads as on screen.
 pub const HEX_RADIUS: f32 = 1.0;
 
+/// World-space distance between adjacent chunk centres: √(3 × the tiles
+/// in a chunk) tile radii, √813 ≈ 28.513. What turns a ground distance
+/// into a count of chunks.
+pub const CHUNK_EXTENT_WU: f32 = 28.5;
+
+/// How far out full tile data is streamed, in chunks by hex distance.
+/// Past it the server sends summaries. The band ladder is anchored to it
+/// (`summary::BAND_QUALITY_K`), so the bands a client's tiles can build
+/// end where the stream does.
+pub const FIXED_STREAM_RADIUS: u8 = 21;
+
+/// The stream's reach in world units: the circumradius of the streamed
+/// chunks' hexagon, reached only along its six corners. Along its edges
+/// the tiles end at the apothem, √3/2 of this, which is what a decision
+/// on where tiles are sure to be goes by.
+pub const FIXED_STREAM_RADIUS_WU: f32 = FIXED_STREAM_RADIUS as f32 * CHUNK_EXTENT_WU;
+
 /// A tile's ground: the level it stands at on the map, and where its
 /// surface runs through, which rounds to that level. Whether a walker may
 /// step, what a wall divides and what water covers are the level's; the

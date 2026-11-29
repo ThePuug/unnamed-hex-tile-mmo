@@ -27,21 +27,9 @@ pub const FOV_CHUNK_RADIUS: u8 = 5;
 /// Guarantees an outer LoD ring always exists, even at ground level.
 pub const MIN_SUMMARY_RING: u8 = 3;
 
-/// Fixed full-detail streaming radius in chunks (hex distance).
-/// All chunks within this radius receive full tile data from the server.
-/// Beyond this, the server sends lightweight summary data instead.
-/// `summary::BAND_QUALITY_K` anchors the band ladder to it, so the bands
-/// the client's Map can build end exactly where the stream does.
-pub const FIXED_STREAM_RADIUS: u8 = 21;
-
-/// World-unit extent of the fixed streaming radius.
-
-/// NOTE: this is the chunk hexball's CIRCUMRADIUS (corner-direction extent).
-/// A hex-distance-21 chunk set is a hexagon: it reaches this far only along
-/// the six corner directions; along edge directions it ends at the apothem
-/// (×√3/2). Use `FIXED_STREAM_APOTHEM_WU` for "Map data is guaranteed to
-/// exist within this circle" decisions.
-pub const FIXED_STREAM_RADIUS_WU: f32 = FIXED_STREAM_RADIUS as f32 * CHUNK_EXTENT_WU;
+/// How far tiles are streamed and how wide a chunk is: `common` holds
+/// them, where the band ladder is anchored to them.
+pub use common::grid::{CHUNK_EXTENT_WU, FIXED_STREAM_RADIUS, FIXED_STREAM_RADIUS_WU};
 
 /// Inscribed radius of the streamed-chunk hexagon — the largest circle
 /// fully inside guaranteed chunk coverage. Ownership decisions (Map-built
@@ -65,11 +53,6 @@ pub const MAX_FOV: f32 = std::f32::consts::PI / 3.0;
 const LATTICE_V1: (i32, i32) = (CHUNK_RADIUS + 1, CHUNK_RADIUS);        // (10, 9)
 const LATTICE_V2: (i32, i32) = (-CHUNK_RADIUS, 2 * CHUNK_RADIUS + 1);   // (-9, 19)
 const LATTICE_DET: i32 = CHUNK_TILES as i32;                              // 271
-
-/// World-space Euclidean distance between adjacent chunk centers.
-/// Equals √(3 × CHUNK_TILES) × tile_radius (for radius=1 tiles).
-/// Used to convert ground distance → chunk count in visibility calculations.
-pub const CHUNK_EXTENT_WU: f32 = 28.5; // √813 ≈ 28.513
 
 /// Compute the chunk-loading radius for a player at `player_z` looking at
 /// ground at `ground_z`, using the camera's perspective frustum.

@@ -12,17 +12,11 @@ use crate::geometry::hex_ball_tiles;
 /// The sampling rule is shared with every producer that has no Bevy, the
 /// world viewer among them.
 pub use common::summary::{part_offsets, sampled_by, summarize, wet_parts, SummaryCell, SummarySource, TileSample, LOD_LEVELS, PARTS};
+/// Where each level's band ends is `common`'s to say, so what has no Bevy
+/// may be sized by a band's edge.
+pub use common::summary::{threshold_horiz, BAND_QUALITY_K, TILES_REACH_WU};
 
 // ── Constants ──
-
-/// Camera distance (WU) per tile of summary scale — the band quality knob.
-/// Band threshold: `threshold_horiz(r) = (2r+1)·2·K − CAMERA_DISTANCE`.
-
-/// Anchored so the scale-3 band's outer edge lands exactly on
-/// FIXED_STREAM_RADIUS_WU: 3·2K − CAMERA_DISTANCE = FIXED_STREAM_RADIUS_WU.
-/// The ownership boundary (client Map vs server summaries) then coincides
-/// with a band boundary — no band ever has mixed provenance.
-pub const BAND_QUALITY_K: f32 = (crate::chunk::FIXED_STREAM_RADIUS_WU + common::camera::CAMERA_DISTANCE) / 6.0;
 
 /// Hex outer radius (vertex-to-vertex half-diameter) in world units.
 const HEX_OUTER_RADIUS: f32 = 1.0;
@@ -31,12 +25,6 @@ const HEX_OUTER_RADIUS: f32 = 1.0;
 /// band's width: the strip inside the band edge over which the level's
 /// surface morphs onto the coarser one, meeting it at the edge.
 pub const TRANSITION: f32 = 0.4;
-
-/// Ground distance from the player at which the tiles' band ends. Set by
-/// what the tiles cost to draw, not by the ladder's ratio; inside the
-/// stream radius, where the first level's band ends, so that level has a
-/// band to stand its trees on.
-pub const TILES_REACH_WU: f32 = 346.0;
 
 /// How far past a band's two edges its regions are built and their data
 /// sent, in world units: the ground a rider covers between two looks at
@@ -112,19 +100,6 @@ pub fn finer_level(r: u32) -> Option<u32> {
 pub fn transition_wu(r: u32) -> f32 {
     let band = ladder_band(r);
     coarser_level(r).map_or(0.0, |_| TRANSITION * (band.outer_wu - band.inner_wu))
-}
-
-/// Ground distance from the player at which level `r`'s band ends: the
-/// tiles' at [`TILES_REACH_WU`], and a level's above them by its width. At
-/// horizontal distance D the worst-case camera-to-ground distance is
-/// D + CAMERA_DISTANCE, so the camera-distance threshold
-/// `(2r+1)·2·BAND_QUALITY_K` is brought back to the ground by that much.
-pub fn threshold_horiz(r: u32) -> f32 {
-    if r == 0 {
-        return TILES_REACH_WU;
-    }
-    let scale = (2 * r + 1) as f32;
-    (scale * 2.0 * BAND_QUALITY_K - common::camera::CAMERA_DISTANCE).max(0.0)
 }
 
 /// The reach: the ground distance the world is drawn to, where the ladder
