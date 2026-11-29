@@ -350,7 +350,7 @@ pub fn setup(
         // Depth first, so the terrain's fragment shader runs once per pixel
         // that shows and never for one another tile covers.
         DepthPrepass,
-        Ink,
+        Ink::default(),
         grade(),
     ));
 }

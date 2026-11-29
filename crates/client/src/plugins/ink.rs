@@ -69,16 +69,29 @@ impl Plugin for InkPlugin {
     }
 }
 
+/// How many seams a camera's lines give way at.
+pub const SEAMS: usize = 8;
+
 /// Lines this camera's image. The camera must carry a `DepthPrepass`.
+/// The lines give way at each of its `seams`, a circle on the ground
+/// where one level of detail hands over to the next: its centre as
+/// rendered, its radius, and the width of the strip inside it the finer
+/// ground changes shape across. A step there grows or shrinks as the
+/// circle passes over it, and its line would come and go with it. A seam
+/// of no width is none.
 #[derive(Component, Clone, Copy, Default)]
-pub struct Ink;
+pub struct Ink {
+    pub seams: [Vec4; SEAMS],
+}
 
 /// What the shader needs of the camera: its near plane, which turns the
 /// reverse-z depth into a depth along the view; the haze's density, zero
 /// without an exponential fog; and the tangents of the half field of view
 /// across and up, which turn a pixel's depth into its distance; and the
 /// way up in the view's own frame with the camera's height over the sea,
-/// which turn it into how far under the sea the pixel's surface lies.
+/// which turn it into how far under the sea the pixel's surface lies; and
+/// each seam, its centre in the view's frame at the camera's height with
+/// its radius, and its strip's width.
 #[derive(Component, Clone, Copy, ShaderType)]
 pub struct InkUniform {
     near: f32,
@@ -86,6 +99,8 @@ pub struct InkUniform {
     ray: Vec2,
     up: Vec3,
     over_sea: f32,
+    seams: [Vec4; SEAMS],
+    strips: [Vec4; SEAMS],
 }
 
 impl SyncComponent<RenderApp> for Ink {
@@ -93,11 +108,11 @@ impl SyncComponent<RenderApp> for Ink {
 }
 
 impl ExtractComponent<RenderApp> for Ink {
-    type QueryData = (&'static Projection, &'static GlobalTransform, Option<&'static DistanceFog>);
+    type QueryData = (&'static Ink, &'static Projection, &'static GlobalTransform, Option<&'static DistanceFog>);
     type QueryFilter = With<Ink>;
     type Out = InkUniform;
 
-    fn extract_component((projection, at, fog): (&Projection, &GlobalTransform, Option<&DistanceFog>)) -> Option<InkUniform> {
+    fn extract_component((ink, projection, at, fog): (&Ink, &Projection, &GlobalTransform, Option<&DistanceFog>)) -> Option<InkUniform> {
         let haze = match fog.map(|f| &f.falloff) {
             Some(&FogFalloff::Exponential { density }) => density,
             _ => 0.0,
@@ -108,7 +123,11 @@ impl ExtractComponent<RenderApp> for Ink {
                 // The world's up along the view's right, up and back.
                 let world_up = Vec3::new(at.right().y, at.up().y, at.back().y);
                 let over_sea = at.translation().y - crate::plugins::water::SEA_LEVEL_Y;
-                Some(InkUniform { near: p.near, haze, ray: Vec2::new(up * p.aspect_ratio, up), up: world_up, over_sea })
+                let to_view = at.affine().inverse();
+                let height = at.translation().y;
+                let seams = ink.seams.map(|s| to_view.transform_point3(Vec3::new(s.x, height, s.y)).extend(s.z));
+                let strips = ink.seams.map(|s| Vec4::new(s.w, 0.0, 0.0, 0.0));
+                Some(InkUniform { near: p.near, haze, ray: Vec2::new(up * p.aspect_ratio, up), up: world_up, over_sea, seams, strips })
             }
             _ => None,
         }

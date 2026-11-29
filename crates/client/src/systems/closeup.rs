@@ -95,7 +95,7 @@ pub fn setup(
         RenderLayers::layer(LAYER),
         // The figure wears the world's look.
         bevy::core_pipeline::prepass::DepthPrepass,
-        crate::plugins::ink::Ink,
+        crate::plugins::ink::Ink::default(),
         crate::systems::camera::grade(),
     ));
     commands.spawn((

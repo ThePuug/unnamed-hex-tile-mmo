@@ -1298,6 +1298,7 @@ pub fn update_terrain_cut(
     player_query: Query<&Transform, With<crate::components::Viewed>>,
     mut stood: Local<Option<Vec2>>,
     (water_material, mut waters): (Res<crate::plugins::water::WaterMaterial>, ResMut<Assets<crate::plugins::water::Water>>),
+    mut inks: Query<&mut crate::plugins::ink::Ink, Without<crate::resources::OffWorld>>,
 ) {
     let Some(origin) = player_query.single().ok().map(|t| render_origin.world(t.translation)) else { return };
 
@@ -1305,6 +1306,18 @@ pub fn update_terrain_cut(
     let target = origin.xz();
     let stepped = stood.replace(target).map_or(0.0, |was| was.distance(target));
     advance_edges(&mut edges.0, &bands, target, stepped, &summary_meshes);
+
+    // The lines give way at every edge a level morphs toward.
+    let mut seams = [Vec4::ZERO; crate::plugins::ink::SEAMS];
+    let morphing = bands.iter().map(|band| level_cut(band.r, &bands, &edges.0, target).rendered(render_origin.world_vec().xz())).filter(|cut| cut.fade > 0.0);
+    for (seam, cut) in seams.iter_mut().zip(morphing) {
+        *seam = cut.outer_center.extend(cut.outer).extend(cut.fade);
+    }
+    for mut ink in &mut inks {
+        if ink.seams != seams {
+            ink.seams = seams;
+        }
+    }
 
     // A material is written only where its cut, a switch or the render
     // origin has changed: a changed material is prepared again and every
