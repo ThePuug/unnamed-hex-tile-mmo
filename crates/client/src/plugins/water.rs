@@ -397,16 +397,17 @@ fn read_bed(
     }));
 }
 
+/// How far the player strays from the map's centre before it is read
+/// again about them, in tiles.
+const SHORE_STRAY: i32 = 24;
 /// The shore map's side, in tiles: the surf is drawn by it this far round
-/// the player and no further.
-const SHORE_TILES: i32 = 256;
+/// the player and no further, which is as far as the tiles are drawn
+/// however the player has strayed from its centre.
+const SHORE_TILES: i32 = 2 * ((common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + SHORE_STRAY + 1);
 /// How far inland and how far out to sea the map tells distance, in world
 /// units: past either it says only that the shore is far.
 const SHORE_LAND: f32 = 8.0;
 const SHORE_SEA: f32 = 56.0;
-/// How far the player strays from the map's centre before it is read
-/// again about them, in tiles.
-const SHORE_STRAY: i32 = 24;
 /// The height the sea stands at, in levels: `SEA_LEVEL_Y` as a tile's
 /// ground is measured.
 const WATERLINE: f32 = 0.0;

@@ -3,13 +3,18 @@
 
 //! A region is a radius-9 hex ball of lattice cells (271) at the level's
 //! scale, one mesh each. At r = 0 the lattice is the tile grid and a region
-//! is a chunk; above it the cells are summaries. Every cell is a fan from its
-//! centre to six corners shared with its neighbours (`crate::surface`), so
-//! adjacent cells — and adjacent regions, which compute the same corners
-//! from the same heights — meet without seams. The only extra geometry is a
-//! curtain under each edge that faces a cell this mesh did not build: it
-//! closes the horizon and unbuilt ground, and once the neighbour exists it
-//! hangs under a closed surface where nothing can see it.
+//! is a chunk: every tile is a fan from its centre to six corners shared
+//! with its neighbours (`crate::surface`), with a wall where the corner
+//! rule leaves one. Above the tiles the cells are summaries and a level is
+//! a plain surface through their centres: one vertex to a cell, a triangle
+//! between each three that meet, no corner and no face, so a cliff there
+//! is a slope. Every centre of a level is a centre of the level below it,
+//! so a coarser level's vertices are all the finer's own. Adjacent regions
+//! place the vertices they share from the same heights and meet without
+//! seams. The only other geometry is a curtain under each edge on a
+//! region's rim: it closes the horizon and unbuilt ground, and once the
+//! neighbour exists it hangs under a closed surface where nothing can see
+//! it.
 
 //! Every vertex also carries the coarser level's surface at its position —
 //! height and normal, as that level draws them — so the renderer can morph
@@ -63,9 +68,8 @@ pub struct SummaryMeshResult {
     /// normal xyz, height w. The vertex's own normal and height at the
     /// coarsest level, which has nothing to morph onto.
     pub coarse: Vec<[f32; 4]>,
-    /// Per vertex, the canopy over it as [`canopy_vertex`] states it, a
-    /// corner's the mean of the three cells meeting there; empty when the
-    /// level was built without one.
+    /// Per vertex, the canopy over its cell as [`canopy_vertex`] states it;
+    /// empty when the level was built without one.
     pub canopy: Vec<[f32; 4]>,
     /// Per vertex of a water mesh, where it stands by a fall: how far down
     /// the fall's face, none at its lip to whole at its foot, then how far
@@ -110,10 +114,10 @@ pub const MESH_REGION_CELLS: u32 = hex_ball_tiles(crate::summary::MESH_REGION_RA
 /// to cover the relief between a built region and the ground beside it.
 pub const CURTAIN_DEPTH_WU: f32 = 24.0;
 
-/// A cell's fan as its level draws it: the centre in XZ from the centre of
-/// the frame's tile, centre and corner heights in world Y before the
-/// level's depth bias, and the vertex normals. Corners are the cell's own
-/// by [`own_corner_z`] at the level's width.
+/// A tile's fan as it is drawn: the centre in XZ from the centre of the
+/// frame's tile, centre and corner heights in world Y before the level's
+/// depth bias, and the vertex normals. Corners are the cell's own by
+/// [`own_corner_z`].
 pub struct Fan {
     pub centre: Vec2,
     pub centre_y: f32,
@@ -163,52 +167,92 @@ pub fn cell_fan(
     Some(Fan { centre, centre_y, corner_y, centre_n, corner_n })
 }
 
-/// The coarser level's surface, read at the finer level's vertices: the
-/// fan under the point, its height and vertex normals interpolated by the
-/// fan's own weights, so a vertex morphed onto it lands where that level's
-/// triangles are drawn. Fans are read once per cell across a build.
-/// A level's drawn surface from a height lookup over its lattice, its fans
-/// made as they are read: what a vertex morphs toward at the level below,
-/// and what stands on the level at its own.
+/// A cell of a level above the tiles as it is drawn: its one vertex, at
+/// its centre in XZ from the centre of the frame's tile, its height in
+/// world Y before the level's depth bias, and its normal.
+#[derive(Clone, Copy)]
+pub struct Post {
+    pub at: Vec2,
+    pub y: f32,
+    pub n: Vec3,
+}
+
+/// The post of `cell` on `lattice` from a height lookup over it, in the
+/// frame of tile `frame`, exact however far out as [`cell_fan`] is. Its
+/// normal is that of the six triangles meeting at it, so None while the
+/// cell or one of its six neighbours is absent.
+pub fn cell_post(
+    lattice: &SummaryLattice,
+    cell: (i32, i32),
+    frame: qrz::Qrz,
+    height: impl Fn(i32, i32) -> Option<Ground>,
+) -> Option<Post> {
+    let stands = |c: (i32, i32)| -> Option<Vec3> {
+        let (cq, cr) = lattice.cell_center(c);
+        let (wx, wz) = flat_top_tile_center(cq - frame.q, cr - frame.r, 1.0);
+        Some(Vec3::new(wx, height_y(height(c.0, c.1)?.above(0)), wz))
+    };
+    let centre = stands(cell)?;
+    let mut ring = [Vec3::ZERO; 6];
+    for (i, [d, _]) in CORNER_NEIGHBOURS.into_iter().enumerate() {
+        ring[i] = stands((cell.0 + d.0, cell.1 + d.1))?;
+    }
+    Some(Post { at: centre.xz(), y: centre.y, n: centre_normal(centre, ring) })
+}
+
+/// A level's drawn surface from a height lookup over its lattice, made as
+/// it is read: what a vertex morphs toward at the level below, and what
+/// stands on the level at its own. The tiles' is their fans; a level's
+/// above them the triangle of the three posts about the point, so a vertex
+/// morphed onto it lands where that level's triangles are drawn.
 /// Read in the frame of a tile, as the region's own vertices are.
 pub struct LevelSurface<'a> {
     lattice: SummaryLattice,
     frame: qrz::Qrz,
     height: &'a dyn Fn(i32, i32) -> Option<Ground>,
     fans: HashMap<(i32, i32), Option<Fan>>,
+    posts: HashMap<(i32, i32), Option<Post>>,
 }
-
-/// The steps to a world unit two landing heights are told apart by.
-const LANDS: f32 = 64.0;
-
-/// How far toward its side a point on a cell's edge is read, as a part of
-/// the way there: past any rounding of where the edge lies, and nowhere
-/// near the next edge.
-const BESIDE: f32 = 1e-3;
 
 impl<'a> LevelSurface<'a> {
     pub fn new(radius: u32, frame: qrz::Qrz, height: &'a dyn Fn(i32, i32) -> Option<Ground>) -> Self {
-        LevelSurface { lattice: summary_lattice(radius), frame, height, fans: HashMap::new() }
+        LevelSurface { lattice: summary_lattice(radius), frame, height, fans: HashMap::new(), posts: HashMap::new() }
+    }
+
+    /// The post of a cell of a level above the tiles, read once across a
+    /// build.
+    pub fn post(&mut self, cell: (i32, i32)) -> Option<Post> {
+        let (lattice, frame, height) = (&self.lattice, self.frame, self.height);
+        *self.posts.entry(cell).or_insert_with(|| cell_post(lattice, cell, frame, height))
     }
 
     /// Height (world Y, before any bias) and normal at `xz` from the
-    /// centre of the frame's tile. None while a cell the fan reads is
-    /// absent.
+    /// centre of the frame's tile. None while a cell the surface there
+    /// reads is absent. A level above the tiles stands no face, so a point
+    /// on an edge between two cells reads the same from either; on a
+    /// tile's wall it reads the tile it falls to.
     pub fn at(&mut self, xz: Vec2) -> Option<(f32, Vec3)> {
-        self.at_beside(xz, xz)
-    }
-
-    /// The surface at `xz` as the cell on `side`'s side of it draws it.
-    /// Where a face stands between two cells the level has two heights
-    /// along their edge, and a point on the edge has whichever its side
-    /// has; anywhere else this is [`LevelSurface::at`]. A side lying along
-    /// the edge itself, a finer cell centred on this level's corner, falls
-    /// to one cell of the two the same way whoever asks, by a lean no edge
-    /// runs along.
-    pub fn at_beside(&mut self, xz: Vec2, side: Vec2) -> Option<(f32, Vec3)> {
-        let to_side = side - xz;
-        let lean = Vec2::new(0.956, 0.292) * to_side.length() * 0.5;
-        let cell = self.lattice.cell_from((self.frame.q, self.frame.r), xz + (to_side + lean) * BESIDE);
+        let cell = self.lattice.cell_from((self.frame.q, self.frame.r), xz);
+        if self.lattice.scale > 1 {
+            // The cell's centre and the two neighbours' the point lies
+            // between: neighbour k stands at 60k − 30 degrees from +x.
+            let c = self.post(cell)?;
+            let d = xz - c.at;
+            if d.length_squared() < 1e-12 {
+                return Some((c.y, c.n));
+            }
+            let k = ((d.y.atan2(d.x).to_degrees() + 30.0) / 60.0).floor().rem_euclid(6.0) as usize;
+            let (da, db) = (CORNER_NEIGHBOURS[k][0], CORNER_NEIGHBOURS[(k + 1) % 6][0]);
+            let a = self.post((cell.0 + da.0, cell.1 + da.1))?;
+            let b = self.post((cell.0 + db.0, cell.1 + db.1))?;
+            let (ea, eb) = (a.at - c.at, b.at - c.at);
+            let det = ea.x * eb.y - ea.y * eb.x;
+            let u = (d.x * eb.y - d.y * eb.x) / det;
+            let v = (ea.x * d.y - ea.y * d.x) / det;
+            let y = c.y + u * (a.y - c.y) + v * (b.y - c.y);
+            let n = c.n * (1.0 - u - v) + a.n * u + b.n * v;
+            return Some((y, n.normalize_or(Vec3::Y)));
+        }
         let (lattice, frame, height) = (&self.lattice, self.frame, self.height);
         let fan = self
             .fans
@@ -222,6 +266,102 @@ impl<'a> LevelSurface<'a> {
     }
 }
 
+/// A region of a level above the tiles: a vertex at the centre of each of
+/// its cells, and to each cell the two triangles between it and the cells
+/// a step along q, along r and between the two, so every triangle of the
+/// lattice is one region's. A curtain hangs from each edge on the rim,
+/// following its vertices' targets. None until every cell a vertex stands
+/// on and the ring about each is there, and the coarser cells its targets
+/// read.
+fn build_level_region(
+    radius: u32,
+    region_key: MeshRegionKey,
+    height: &dyn Fn(i32, i32) -> Option<Ground>,
+    coarse: Option<&dyn Fn(i32, i32) -> Option<Ground>>,
+    canopy: Option<&dyn Fn(i32, i32) -> Option<[Canopy; PARTS]>>,
+) -> Option<SummaryMeshResult> {
+    let origin = region_key.origin();
+    let bias = level_depth_bias(radius);
+    let mut own = LevelSurface::new(radius, origin, height);
+    let mut coarse = coarse.map(|height| {
+        LevelSurface::new(coarser_level(radius).expect("a level with a coarser one"), origin, height)
+    });
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut coarse_attr: Vec<[f32; 4]> = Vec::new();
+    let mut canopy_attr: Vec<[f32; 4]> = Vec::new();
+    let mut index: HashMap<(i32, i32), u32> = HashMap::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for cell in mesh_region_lattice().tiles_in_cell((region_key.mn, region_key.mm)) {
+        let mut at = [0u32; 4];
+        for (k, (dq, dr)) in [(0, 0), (0, 1), (1, 0), (1, -1)].into_iter().enumerate() {
+            let c = (cell.0 + dq, cell.1 + dr);
+            if let Some(&i) = index.get(&c) {
+                at[k] = i;
+                continue;
+            }
+            let post = own.post(c)?;
+            let p = Vec3::new(post.at.x, post.y - bias, post.at.y);
+            let (ty, tn) = match coarse.as_mut() {
+                Some(surface) => {
+                    let (y, n) = surface.at(post.at)?;
+                    (y - bias, n)
+                }
+                None => (p.y, post.n),
+            };
+            positions.push(p.to_array());
+            normals.push(post.n.to_array());
+            coarse_attr.push([tn.x, tn.y, tn.z, ty]);
+            if let Some(canopy) = canopy {
+                canopy_attr.push(canopy_vertex(&canopy(c.0, c.1)?));
+            }
+            at[k] = (positions.len() - 1) as u32;
+            index.insert(c, at[k]);
+        }
+        let [here, south, east, north] = at;
+        tris.push([here, south, east]);
+        tris.push([here, east, north]);
+    }
+
+    let sides = |t: &[u32; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+    let edges: HashSet<(u32, u32)> = tris.iter().flat_map(sides).collect();
+    let mut indices: Vec<u32> = tris.iter().flatten().copied().collect();
+    for (u, v) in tris.iter().flat_map(sides) {
+        // An edge no other triangle runs back along is on the rim.
+        if edges.contains(&(v, u)) {
+            continue;
+        }
+        let (top0, top1) = (Vec3::from_array(positions[v as usize]), Vec3::from_array(positions[u as usize]));
+        let (ty0, ty1) = (coarse_attr[v as usize][3], coarse_attr[u as usize][3]);
+        let outward = (top1 - top0).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
+        let n = if outward.length_squared() > 0.5 { outward } else { Vec3::Z };
+        let drop = Vec3::Y * CURTAIN_DEPTH_WU;
+        let base = positions.len() as u32;
+        for (p, ty) in [(top0, ty0), (top1, ty1), (top1 - drop, ty1 - CURTAIN_DEPTH_WU), (top0 - drop, ty0 - CURTAIN_DEPTH_WU)] {
+            positions.push(p.to_array());
+            normals.push(n.to_array());
+            coarse_attr.push([n.x, n.y, n.z, ty]);
+            if canopy.is_some() {
+                canopy_attr.push([0.0; 4]);
+            }
+        }
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    Some(SummaryMeshResult {
+        tri_count: indices.len() as u32 / 3,
+        positions,
+        normals,
+        coarse: coarse_attr,
+        canopy: canopy_attr,
+        falls: Vec::new(),
+        courses: Vec::new(),
+        indices,
+        fall_indices: Vec::new(),
+    })
+}
+
 /// Build a mesh region at `radius` from a height lookup over that level's
 /// lattice: `height(sq, sr)` is the cell's ground, or None while its data
 /// is absent. At r = 0 the lattice coordinates are tile coordinates. `coarse`
@@ -232,9 +372,13 @@ impl<'a> LevelSurface<'a> {
 /// carried per vertex: a level that colours its ground by what stands on
 /// it rather than standing it.
 ///
+/// The tiles are built as fans here; a level above them by
+/// [`build_level_region`], a vertex to a cell.
+///
 /// Built only once every cell of the region and of the ring around it has a
-/// height — the ring is what the perimeter corners are made of — and every
-/// coarser cell under a vertex and around it has one, and then final:
+/// height — the ring is what the perimeter corners are made of, and a
+/// level above the tiles reads the ring about that for its normals — and
+/// every coarser cell a vertex's target reads has one, and then final:
 /// heights are durable. A canopy is not, since players fell what its
 /// samples hold, and the caller builds a region again when one it read
 /// is revised.
@@ -248,6 +392,9 @@ pub fn build_summary_mesh_region(
     coarse: Option<&dyn Fn(i32, i32) -> Option<Ground>>,
     canopy: Option<&dyn Fn(i32, i32) -> Option<[Canopy; PARTS]>>,
 ) -> Option<SummaryMeshResult> {
+    if radius > 0 {
+        return build_level_region(radius, region_key, height, coarse, canopy);
+    }
     let lattice = summary_lattice(radius);
     let region_lat = mesh_region_lattice();
     let region_id = (region_key.mn, region_key.mm);
@@ -277,15 +424,13 @@ pub fn build_summary_mesh_region(
     let mut coarse = coarse.map(|height| {
         LevelSurface::new(coarser_level(radius).expect("a level with a coarser one"), origin, height)
     });
-    // The morph target of a vertex at `p` with normal `n`, of the cell
-    // centred at `side`: the coarser surface there on that cell's side,
-    // in this level's frame, or the vertex itself. Finer corners lie along
-    // the coarser cells' edges, so where the coarser level stands a face
-    // each finer cell lands on its own side of it, and a finer face
-    // between two such cells becomes the coarser one.
-    let mut target = |p: Vec3, n: Vec3, side: Vec2| -> Option<(f32, Vec3)> {
+    // The morph target of a vertex at `p` with normal `n`: the coarser
+    // surface there, in this level's frame, or the vertex itself. The
+    // coarser level stands no face, so both ends of a tile's wall land on
+    // one height and the wall closes as it morphs.
+    let mut target = |p: Vec3, n: Vec3| -> Option<(f32, Vec3)> {
         match coarse.as_mut() {
-            Some(c) => c.at_beside(p.xz(), side).map(|(y, n)| (y - bias, n)),
+            Some(c) => c.at(p.xz()).map(|(y, n)| (y - bias, n)),
             None => Some((p.y, n)),
         }
     };
@@ -295,10 +440,9 @@ pub fn build_summary_mesh_region(
     let mut coarse_attr: Vec<[f32; 4]> = Vec::new();
     let mut canopy_attr: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    // A corner vertex is shared by the cells that hold the same height there
-    // and land on the same: all of them, but where the corner rule leaves a
-    // face at this level or the coarser.
-    let mut corner_index: HashMap<((i32, i32), u32, i32), u32> = HashMap::new();
+    // A corner vertex is shared by the cells that hold the same height
+    // there: all of them, but where the corner rule leaves the tiles a wall.
+    let mut corner_index: HashMap<((i32, i32), u32), u32> = HashMap::new();
     let span = lattice.scale;
 
     let mut push = |p: Vec3, n: Vec3, target: (f32, Vec3), canopy: [f32; 4]| -> u32 {
@@ -324,8 +468,8 @@ pub fn build_summary_mesh_region(
         for i in 0..6 {
             let p = Vec3::new(fan.centre.x + offsets[i].x, fan.corner_y[i] - bias, fan.centre.y + offsets[i].y);
             corner_pos[i] = p;
-            corner_target[i] = target(p, fan.corner_n[i], fan.centre)?;
-            let id = (canonical_vertex_id(cell.0, cell.1, i), fan.corner_y[i].to_bits(), (corner_target[i].0 * LANDS).round() as i32);
+            corner_target[i] = target(p, fan.corner_n[i])?;
+            let id = (canonical_vertex_id(cell.0, cell.1, i), fan.corner_y[i].to_bits());
             corner_idx[i] = *corner_index.entry(id).or_insert_with(|| {
                 let [a, b] = CORNER_NEIGHBOURS[i];
                 let (ca, cb) = (canopy_of((cell.0 + a.0, cell.1 + a.1)), canopy_of((cell.0 + b.0, cell.1 + b.1)));
@@ -335,16 +479,15 @@ pub fn build_summary_mesh_region(
         }
 
         let centre_pos = Vec3::new(fan.centre.x, fan.centre_y - bias, fan.centre.y);
-        let ci = push(centre_pos, fan.centre_n, target(centre_pos, fan.centre_n, fan.centre)?, centre_canopy);
+        let ci = push(centre_pos, fan.centre_n, target(centre_pos, fan.centre_n)?, centre_canopy);
         for i in 0..6 {
             let j = (i + 1) % 6;
             indices.extend([ci, corner_idx[j], corner_idx[i]]);
         }
 
-        // Faces: down each edge to a neighbour whose own corners there stand
-        // lower, a wall from this cell's corners to the neighbour's; and
-        // where the two stand level but land apart, a face of no height
-        // that opens into the coarser level's as they land.
+        // Walls: down each edge to a neighbour whose own corners there
+        // stand lower, from this cell's corners to the neighbour's. Top
+        // and foot land on the one coarser height under them.
         {
             let z = heights[&cell];
             for i in 0..6 {
@@ -362,33 +505,23 @@ pub fn build_summary_mesh_region(
                 // is the first sharer of corner i and the second of corner j.
                 let low_i = own_corner_z([Some(zd), Some(z), Some(zi)], span)?;
                 let low_j = own_corner_z([Some(zd), Some(zj), Some(z)], span)?;
-                let (yi, yj) = (height_y(low_i) - bias, height_y(low_j) - bias);
                 let (top0, top1) = (corner_pos[i], corner_pos[j]);
-                let outward = (top1 - top0).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
-                let n = if outward.length_squared() > 0.5 { outward } else { Vec3::Z };
-                // The face's top lands with this cell's corners and its
-                // foot with the neighbour's, whose centre lies across the
-                // edge.
-                let across = fan.centre + offsets[i] + offsets[j];
-                let (foot0, foot1) = (Vec3::new(top0.x, yi, top0.z), Vec3::new(top1.x, yj, top1.z));
-                let (lands0, lands1) = (target(foot0, n, across)?, target(foot1, n, across)?);
-                // Whether this cell's corner stands over the neighbour's:
-                // higher, or level with it and landing higher.
-                let over = |top: Vec3, own: (f32, Vec3), foot: Vec3, lands: (f32, Vec3)| {
-                    top.y > foot.y + 1e-4 || (top.y > foot.y - 1e-4 && own.0 > lands.0 + 1.0 / LANDS)
-                };
-                let (over0, over1) = (over(top0, corner_target[i], foot0, lands0), over(top1, corner_target[j], foot1, lands1));
+                let (foot0, foot1) = (height_y(low_i) - bias, height_y(low_j) - bias);
+                let (over0, over1) = (top0.y > foot0 + 1e-4, top1.y > foot1 + 1e-4);
                 if !over0 && !over1 {
                     continue;
                 }
-                // An end the neighbour stands over is the neighbour's face
+                // An end the neighbour stands over is the neighbour's wall
                 // to draw: this one closes on its own corner there.
-                let (bot0, lands0) = if over0 { (foot0, lands0) } else { (top0, corner_target[i]) };
-                let (bot1, lands1) = if over1 { (foot1, lands1) } else { (top1, corner_target[j]) };
-                let base = push(top0, n, (corner_target[i].0, n), centre_canopy);
-                push(top1, n, (corner_target[j].0, n), centre_canopy);
-                push(bot1, n, (lands1.0, n), centre_canopy);
-                push(bot0, n, (lands0.0, n), centre_canopy);
+                let bot0 = if over0 { Vec3::new(top0.x, foot0, top0.z) } else { top0 };
+                let bot1 = if over1 { Vec3::new(top1.x, foot1, top1.z) } else { top1 };
+                let outward = (top1 - top0).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
+                let n = if outward.length_squared() > 0.5 { outward } else { Vec3::Z };
+                let (ty0, ty1) = (corner_target[i].0, corner_target[j].0);
+                let base = push(top0, n, (ty0, n), centre_canopy);
+                push(top1, n, (ty1, n), centre_canopy);
+                push(bot1, n, (ty1, n), centre_canopy);
+                push(bot0, n, (ty0, n), centre_canopy);
                 indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             }
         }
@@ -884,13 +1017,14 @@ pub fn visible_lod_regions(
 
         // The coarser level over the band: a region built at this level
         // reads, for its morph targets, the coarser cell under each of its
-        // vertices and that cell's ring. A region's centre lies up to half
-        // its extent past the window and its vertices a circumradius past
-        // that; the cell under a vertex reaches its outer radius past it,
-        // its ring one summary more, and the region holding the cell a
-        // circumradius again.
+        // vertices, that cell's ring, and the ring about that, which the
+        // ring's normals read. A region's centre lies up to half its extent
+        // past the window and its vertices a circumradius past that; the
+        // cell under a vertex reaches its outer radius past it, each ring
+        // one summary more, and the region holding the cell a circumradius
+        // again.
         let Some(c) = coarser_level(band.r) else { continue };
-        let cell_reach = summary_lattice(c).scale as f32 + summary_width_wu(c);
+        let cell_reach = summary_lattice(c).scale as f32 + 2.0 * summary_width_wu(c);
         let reach = half_extent + circum(band.r) + cell_reach + circum(c) + margin;
         let outer_c = win_outer + reach;
         if outer_c <= local_boundary_wu { continue; }
@@ -908,12 +1042,6 @@ mod tests {
 
     const REGION: MeshRegionKey = MeshRegionKey { r: 1, mn: 0, mm: 0 };
 
-    /// Perimeter edges of a radius-R hex ball: 6(2R+1).
-    const PERIMETER_EDGES: u32 = 6 * (2 * 9 + 1);
-
-    /// Corner vertices of a radius-R hex ball: 6(R+1)².
-    const CORNER_VERTICES: usize = 6 * 10 * 10;
-
     /// The world vector of a region's origin tile.
     fn origin_of(key: MeshRegionKey) -> Vec3 {
         let o = key.origin();
@@ -921,7 +1049,8 @@ mod tests {
         Vec3::new(x, 0.0, z)
     }
 
-    /// The fan vertices of the region `key` built, in world coordinates.
+    /// The ground's vertices of the region `key` built, a curtain's left
+    /// out, in world coordinates.
     fn fan_vertices(key: MeshRegionKey, result: &SummaryMeshResult) -> Vec<(Vec3, Vec3)> {
         let origin = origin_of(key);
         result
@@ -1129,20 +1258,41 @@ mod tests {
         assert_eq!(near.indices, out.indices);
     }
 
+    /// A level above the tiles is two triangles to a cell, flat where its
+    /// ground is, and a curtain round its rim.
     #[test]
-    fn flat_region_is_fans_plus_perimeter_curtains() {
+    fn a_level_is_two_triangles_a_cell() {
         let result = build_summary_mesh_region(1, REGION, &|_, _| Some(Ground::level(5)), None, None).unwrap();
-        assert_eq!(result.tri_count, MESH_REGION_CELLS * 6 + PERIMETER_EDGES * 2);
+        let up = |i: &u32| result.normals[*i as usize][1] > 0.5;
+        let ground = result.indices.chunks(3).filter(|t| t.iter().all(up)).count() as u32;
+        assert_eq!(ground, MESH_REGION_CELLS * 2);
+        assert!(result.tri_count > ground, "no curtain hangs from the rim");
         let fans = fan_vertices(REGION, &result);
         let y = fans[0].0.y;
         assert!(fans.iter().all(|(p, _)| (p.y - y).abs() < 1e-5), "flat ground is not flat");
         assert!(fans.iter().all(|(_, n)| (n.y - 1.0).abs() < 1e-5), "flat ground normals are not up");
     }
 
+    /// The tiles are a fan each and a curtain under each edge of the
+    /// region's perimeter, 6(2R+1) of them.
     #[test]
-    fn shared_corners_are_single_vertices() {
-        let result = build_summary_mesh_region(1, REGION, &|_, _| Some(Ground::level(5)), None, None).unwrap();
-        assert_eq!(fan_vertices(REGION, &result).len(), MESH_REGION_CELLS as usize + CORNER_VERTICES);
+    fn flat_tiles_are_fans_plus_perimeter_curtains() {
+        let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
+        let result = build_summary_mesh_region(0, key, &|_, _| Some(Ground::level(5)), None, None).unwrap();
+        assert_eq!(result.tri_count, MESH_REGION_CELLS * 6 + 6 * (2 * 9 + 1) * 2);
+        // A centre to each tile and 6(R+1)² corners, each a single vertex.
+        assert_eq!(fan_vertices(key, &result).len(), MESH_REGION_CELLS as usize + 6 * 10 * 10);
+    }
+
+    /// A level's vertices stand one to a cell centre: no two in one place.
+    #[test]
+    fn a_cell_centre_is_a_single_vertex() {
+        let field = |q: i32, r: i32| Some(Ground::level((q * 7 + r * 3).rem_euclid(3)));
+        let result = build_summary_mesh_region(1, REGION, &field, None, None).unwrap();
+        let fans = fan_vertices(REGION, &result);
+        let places: HashSet<(i32, i32)> = fans.iter().map(|(p, _)| ((p.x * 16.0).round() as i32, (p.z * 16.0).round() as i32)).collect();
+        assert_eq!(places.len(), fans.len());
+        assert!(fans.len() >= MESH_REGION_CELLS as usize);
     }
 
     #[test]
@@ -1167,16 +1317,18 @@ mod tests {
         assert!(build_summary_mesh_region(1, REGION, &flat, Some(&far), None).is_none(), "built with a coarser ring cell missing");
     }
 
-    /// Morphed all the way, a region is closed wherever both levels stand
-    /// faces: every edge of its triangles inside it is another triangle's
-    /// too, so no face of the finer level opens from the ground it stood
-    /// on as the two land on the coarser level's.
+    /// Morphed all the way, a region of tiles is closed: every edge of its
+    /// triangles inside it is another triangle's too, each wall having
+    /// closed on the one coarser height under its top and its foot.
     #[test]
     fn a_morphed_region_is_closed() {
         let steps = |q: i32, r: i32, n: i32| Some(Ground::level(((q * 7 + r * 13).rem_euclid(5)) * n));
         let fine = |q: i32, r: i32| steps(q, r, 3);
         let coarse = |q: i32, r: i32| steps(q, r, 11);
-        let result = build_summary_mesh_region(1, REGION, &fine, Some(&coarse), None).unwrap();
+        let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
+        let result = build_summary_mesh_region(0, key, &fine, Some(&coarse), None).unwrap();
+        let wall = |i: usize| result.normals[i][1].abs() < 1e-3;
+        assert!((0..result.positions.len()).any(wall), "the tiles stand no wall");
         let at = |i: u32| {
             let (p, c) = (result.positions[i as usize], result.coarse[i as usize]);
             [(p[0] * 256.0).round() as i64, (c[3] * 256.0).round() as i64, (p[2] * 256.0).round() as i64]
@@ -1192,9 +1344,9 @@ mod tests {
             }
         }
         // Well inside the region's perimeter, where no curtain hangs.
-        let inside = |p: &[i64; 3]| ((p[0] * p[0] + p[2] * p[2]) as f64).sqrt() / 256.0 < 0.5 * crate::summary::mesh_region_extent_wu(1) as f64 * 0.6;
+        let inside = |p: &[i64; 3]| ((p[0] * p[0] + p[2] * p[2]) as f64).sqrt() / 256.0 < 0.5 * crate::summary::mesh_region_extent_wu(0) as f64 * 0.6;
+        assert!(!edges.keys().any(|(u, v)| inside(u) && inside(v) && u[0] == v[0] && u[2] == v[2] && u[1] != v[1]), "a wall stands morphed");
         let open: Vec<_> = edges.iter().filter(|((u, v), &n)| n == 1 && inside(u) && inside(v)).collect();
-        assert!(edges.keys().any(|(u, v)| inside(u) && inside(v) && u[0] == v[0] && u[2] == v[2] && u[1] != v[1]), "no face stands morphed: the fields stand none along one another");
         assert!(open.is_empty(), "{} open edges, the first {:?}", open.len(), open.first());
     }
 
@@ -1232,7 +1384,7 @@ mod tests {
         let result = build_summary_mesh_region(1, REGION, &fine, Some(&coarse), None).unwrap();
         let coarse_lat = summary_lattice(4);
         let mut centres = 0;
-        for (p, c) in result.positions.iter().zip(&result.coarse) {
+        for ((p, c), _) in result.positions.iter().zip(&result.coarse).zip(&result.normals).filter(|(_, n)| n[1].abs() > 1e-3) {
             let w = Vec3::from_array(*p) + origin_of(REGION);
             let cell = coarse_lat.cell_at(w.xz());
             let (cq, cr) = coarse_lat.cell_center(cell);
@@ -1268,19 +1420,28 @@ mod tests {
         assert!(shared > 0, "adjacent regions share no vertices");
     }
 
+    /// A cliff: half the field 20 steps higher, far out of reach. The
+    /// tiles keep each side's own corners and hang a wall between them; a
+    /// level above them stands no face, the cliff a slope between two
+    /// rows of its vertices.
     #[test]
-    fn a_cliff_out_of_reach_is_a_wall() {
-        // A cliff: half the field 20 steps higher, far past a 3-wide cell's
-        // reach. Each side keeps its own corners, and a wall hangs from the
-        // high side's down to the low side's.
+    fn a_cliff_is_a_wall_at_the_tiles_and_a_slope_above_them() {
         let field = |q: i32, _r: i32| Some(Ground::level(if q > 0 { 20 } else { 0 }));
-        let result = build_summary_mesh_region(1, REGION, &field, None, None).unwrap();
-        let bias = level_depth_bias(1);
-        let (top, foot) = (height_y(20.0) - bias, height_y(0.0) - bias);
-        let wall = |y: f32| result.positions.iter().zip(&result.normals).any(|(p, n)| n[1].abs() < 1e-3 && (p[1] - y).abs() < 1e-3);
-        assert!(wall(top) && wall(foot), "no wall spans the cliff from {top} to {foot}");
-        let between = result.positions.iter().zip(&result.normals).filter(|(p, n)| n[1].abs() > 1e-3 && p[1] > foot + 0.5 && p[1] < top - 0.5).count();
-        assert_eq!(between, 0, "a fan vertex stands partway down the cliff");
+        for radius in [0, 1] {
+            let result = build_summary_mesh_region(radius, MeshRegionKey { r: radius, mn: 0, mm: 0 }, &field, None, None).unwrap();
+            let bias = level_depth_bias(radius);
+            let (top, foot) = (height_y(20.0) - bias, height_y(0.0) - bias);
+            // Away from the region's rim, where curtains hang.
+            let inside = |p: &[f32; 3]| p[0].hypot(p[2]) < 0.3 * crate::summary::mesh_region_extent_wu(radius);
+            let wall = |y: f32| result.positions.iter().zip(&result.normals).any(|(p, n)| inside(p) && n[1].abs() < 1e-3 && (p[1] - y).abs() < 1e-3);
+            let between = result.positions.iter().zip(&result.normals).filter(|(p, n)| n[1].abs() > 1e-3 && p[1] > foot + 0.5 && p[1] < top - 0.5).count();
+            if radius == 0 {
+                assert!(wall(top) && wall(foot), "no wall spans the cliff from {top} to {foot}");
+                assert_eq!(between, 0, "a fan vertex stands partway down the cliff");
+            } else {
+                assert!(!wall(top) && !wall(foot), "a level above the tiles stands a face");
+            }
+        }
     }
 
     /// A region's layer puts every part of its cells and ring on a texel of
@@ -1321,11 +1482,10 @@ mod tests {
         assert!(layer.iter().all(|&t| t & PART_WET == 0), "the last level is dry");
     }
 
-    /// A level built with a canopy carries one per vertex: a cell's own at
-    /// its centre, the mean of the three cells meeting at a corner, none
-    /// under a curtain, and none at all when built without.
+    /// A level built with a canopy carries one per vertex, its cell's own,
+    /// none under a curtain, and none at all when built without.
     #[test]
-    fn canopy_rides_the_vertices_by_the_corner_rule() {
+    fn canopy_rides_each_cells_own_vertex() {
         use common::cover::{Canopy, Content, Cover};
         let flat = |_: i32, _: i32| Some(Ground::level(5));
         let bare = build_summary_mesh_region(1, REGION, &flat, None, None).unwrap();
@@ -1340,9 +1500,7 @@ mod tests {
         let at_centre = result.positions.iter().zip(&result.canopy).find(|(p, _)| p[0].abs() < 1e-4 && p[2].abs() < 1e-4);
         let (_, centre) = at_centre.expect("the origin cell's centre vertex");
         assert_eq!(*centre, own);
-        let thirds = result.canopy.iter().filter(|c| c.iter().zip(&own).all(|(a, b)| (a - b / 3.0).abs() < 1e-6)).count();
-        assert_eq!(thirds, 6, "each of the cell's six corners averages it with two bare cells");
         let none = result.canopy.iter().filter(|c| **c == [0.0; 4]).count();
-        assert_eq!(none, result.canopy.len() - 7, "everything else, curtains included, carries nothing");
+        assert_eq!(none, result.canopy.len() - 1, "everything else, curtains included, carries nothing");
     }
 }

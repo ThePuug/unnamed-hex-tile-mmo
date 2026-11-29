@@ -20,7 +20,7 @@ use bevy::{
 };
 use common::{
     grid::RISE,
-    horizon::{bearings, horizons, Level, LEVELS, SIDE, WAYS},
+    horizon::{all_due, bearings, due, horizons, placed, Level, LEVELS, SIDE, WAYS},
 };
 use common_bevy::{components::Loc, resources::map::Map, summary::LOD_LEVELS, summary_mesh::MeshRegionKey};
 
@@ -34,13 +34,18 @@ use crate::{
 /// How soon after more ground has arrived it is read again, in seconds,
 /// and how often it is read again whatever has arrived, which is how late
 /// a summary the server revised is in the shadows. Reading the ground is
-/// the lesser part: a level is looked over only where the reading finds
-/// its ground, or a coarser level's, changed ([`due`]).
+/// the lesser part: the ground is looked over only where the reading
+/// finds it due (`common::horizon::due`), the blocks that changed and
+/// the blocks that read them.
 const EVERY: f32 = 4.0;
 const AT_LEAST_EVERY: f32 = 60.0;
 /// How far the player strays from the tile a level is centred on before
 /// it is read about them again, in the level's cells.
 const STRAY: i32 = 16;
+/// The tiles' square holds the tiles' band however the player has strayed
+/// from its centre, and the cells at its rim that give way to the next
+/// level out (`RIM` in `shaders/horizon.wesl`).
+const _: () = assert!(SIDE as i32 / 2 >= (common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + STRAY + 8);
 /// How far the sun's path leans from the one the horizons were read for
 /// before they are read again, as a tangent.
 const LEANS: f32 = 0.004;
@@ -67,38 +72,26 @@ impl FromWorld for HorizonCells {
     }
 }
 
-/// What one reading found: each level's centre, the ground read, and a
-/// level's layer of bytes where it was due.
+/// Every cell's horizon, a level at a time, as `common::horizon` finds
+/// them.
+type Found = [Vec<[f32; WAYS]>; LEVELS];
+
+/// What one reading found: each level's centre, the ground read, every
+/// horizon of it, and a level's layer of bytes where any of it was due or
+/// its square moved.
 struct Read {
     centres: [(i32, i32); LEVELS],
     lean: f32,
     ground: Arc<[Level; LEVELS]>,
+    found: Arc<Found>,
     texels: [Vec<u8>; LEVELS],
-}
-
-/// Which levels are looked over again, the ground having been `before`
-/// and being `now`: a level whose own ground changed, in its heights or
-/// in where its square lies, and every finer level, since a look goes on
-/// from its own level through the coarser ones; all of them where none
-/// was read before or `all` says so.
-fn due(before: Option<&[Level; LEVELS]>, now: &[Level; LEVELS], all: bool) -> [bool; LEVELS] {
-    let Some(before) = before.filter(|_| !all) else { return [true; LEVELS] };
-    // Unknown ground is NaN, which is not itself: bits are compared.
-    let same = |a: &Level, b: &Level| a.origin == b.origin && a.heights.iter().zip(&b.heights).all(|(a, b)| a.to_bits() == b.to_bits());
-    let mut due = [false; LEVELS];
-    let mut coarser = false;
-    for k in (0..LEVELS).rev() {
-        coarser |= !same(&before[k], &now[k]);
-        due[k] = coarser;
-    }
-    due
 }
 
 #[derive(Resource, Default)]
 struct Horizon {
-    /// The tile each level is centred on, the lean they were read for
-    /// and the ground read, once a reading has landed.
-    held: Option<([(i32, i32); LEVELS], f32, Arc<[Level; LEVELS]>)>,
+    /// The tile each level is centred on, the lean they were read for,
+    /// the ground read and its horizons, once a reading has landed.
+    held: Option<([(i32, i32); LEVELS], f32, Arc<[Level; LEVELS]>, Arc<Found>)>,
     /// The bytes the texture holds, levels then placing.
     texels: Vec<u8>,
     reading: Option<Task<Read>>,
@@ -202,11 +195,11 @@ fn read(
                 changed = true;
             }
         }
-        horizon.held = Some((found.centres, found.lean, found.ground));
+        horizon.held = Some((found.centres, found.lean, found.ground, found.found));
     }
 
     // The placing follows the render origin and the levels' centre.
-    if let Some((_, _, ground)) = &horizon.held {
+    if let Some((_, _, ground, _)) = &horizon.held {
         let placed = placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin));
         let flat: Vec<u8> = placed.iter().flatten().flat_map(|part| part.to_le_bytes()).collect();
         if horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()] != flat[..] {
@@ -231,12 +224,12 @@ fn read(
     // A level that has not strayed keeps its centre, so its texels keep
     // their places; one that has is read about the player.
     let strayed: [bool; LEVELS] = std::array::from_fn(|k| {
-        horizon.held.as_ref().is_none_or(|(centres, _, _)| {
+        horizon.held.as_ref().is_none_or(|(centres, _, _, _)| {
             let (dq, dr) = (loc.q - centres[k].0, loc.r - centres[k].1);
             dq.abs().max(dr.abs()).max((dq + dr).abs()) > STRAY * common::summary::scale(LOD_LEVELS[k])
         })
     });
-    let leaned = horizon.held.as_ref().is_some_and(|(_, held, _)| (held - lean.0).abs() > LEANS);
+    let leaned = horizon.held.as_ref().is_some_and(|(_, held, _, _)| (held - lean.0).abs() > LEANS);
     // Counted only once a reading could follow: the count walks the map.
     let since = now - horizon.read;
     let counted = if since >= EVERY { (map.len(), summaries.len()) } else { horizon.counted };
@@ -249,10 +242,11 @@ fn read(
         horizon.counted = counted;
     }
     let centres: [(i32, i32); LEVELS] = std::array::from_fn(|k| match &horizon.held {
-        Some((centres, _, _)) if !strayed[k] => centres[k],
+        Some((centres, _, _, _)) if !strayed[k] => centres[k],
         _ => (loc.q, loc.r),
     });
-    let before = horizon.held.as_ref().map(|(_, _, ground)| ground.clone());
+    // A sun on another path is behind other ground: nothing found is kept.
+    let before = horizon.held.as_ref().filter(|_| !leaned).map(|(_, _, ground, found)| (ground.clone(), found.clone()));
     let (map, summaries, lean, timers) = (map.clone(), summaries.clone(), lean.0, timers.clone());
     horizon.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
         let ground = {
@@ -260,37 +254,28 @@ fn read(
             Arc::new(ground(&map, &summaries, centres))
         };
         let _t = timers.scope("horizon_looks");
-        let found = horizons(&ground, bearings(lean), crate::systems::world::CAST_ABOVE.tan(), due(before.as_deref(), &ground, leaned));
-        let texels = found.map(|level| level.into_iter().flatten().flat_map(|stands| stands.to_le_bytes()).collect());
-        Read { centres, lean, ground, texels }
+        let (ways, least) = (bearings(lean), crate::systems::world::CAST_ABOVE.tan());
+        // What was found is kept wherever the ground it was found of is
+        // not due, each cell at its place in a square that moved.
+        let (due, mut found): (_, Found) = match &before {
+            Some((was, found)) => (due(was, &ground, ways, least), placed(found, was, &ground)),
+            None => (all_due(), default()),
+        };
+        horizons(&ground, ways, least, &due, &mut found);
+        let texels = std::array::from_fn(|k| {
+            let moved = before.as_ref().is_some_and(|(was, _)| was[k].origin != ground[k].origin);
+            if !moved && !due[k].contains(&true) {
+                return Vec::new();
+            }
+            found[k].iter().flatten().flat_map(|stands| stands.to_le_bytes()).collect()
+        });
+        Read { centres, lean, ground, found: Arc::new(found), texels }
     }));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Ground changed at a level is looked over there and at every finer
-    /// level, and at no coarser one; ground as it was, at none; a level
-    /// whose square moved, as one whose heights did; and with no ground
-    /// read before, or told to, all of them.
-    #[test]
-    fn a_level_is_due_where_it_or_a_coarser_one_changed() {
-        let land = |centre| -> [Level; LEVELS] { std::array::from_fn(|k| Level::about(common::summary::scale(LOD_LEVELS[k]), centre)) };
-        let before = land((0, 0));
-        assert_eq!(due(Some(&before), &land((0, 0)), false), [false; LEVELS]);
-        assert_eq!(due(None, &before, false), [true; LEVELS]);
-        assert_eq!(due(Some(&before), &before.clone(), true), [true; LEVELS]);
-        for changed in 0..LEVELS {
-            let mut now = before.clone();
-            now[changed].heights[7] = 3.0;
-            assert_eq!(due(Some(&before), &now, false), std::array::from_fn(|k| k <= changed), "level {changed}");
-        }
-        // Ten tiles on, the finer squares have moved, and the widest
-        // level's cell still holds the tile.
-        let moved = due(Some(&before), &land((10, 0)), false);
-        assert!(moved[0] && moved[1] && !moved[LEVELS - 1]);
-    }
 
     /// A cell's texel is found from a rendered point by the placing as
     /// the shader finds it: the point's tiles from the render origin's

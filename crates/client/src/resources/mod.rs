@@ -42,12 +42,15 @@ pub struct TerrainCut {
     pub outer: f32,
     pub fade: f32,
     pub settle: f32,
+    /// The level's place in the ladder, the tiles' none: the level of the
+    /// land's horizons its ground reads (`shaders/horizon.wesl`).
+    pub rank: f32,
 }
 
 impl Default for TerrainCut {
     /// No cut: everything shows.
     fn default() -> Self {
-        Self { inner_center: Vec2::ZERO, outer_center: Vec2::ZERO, inner: 0.0, outer: f32::MAX, fade: 0.0, settle: 0.0 }
+        Self { inner_center: Vec2::ZERO, outer_center: Vec2::ZERO, inner: 0.0, outer: f32::MAX, fade: 0.0, settle: 0.0, rank: 0.0 }
     }
 }
 

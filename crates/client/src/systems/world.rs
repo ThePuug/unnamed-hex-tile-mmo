@@ -517,7 +517,7 @@ use crate::{
     },
 };
 use common_bevy::{
-    chunk::{self, loc_to_chunk, CHUNK_EXTENT_WU},
+    chunk::loc_to_chunk,
     components::{ *,
         entity_type::*,
     },
@@ -973,18 +973,17 @@ pub fn update(
         }
     }
 
-    // The shadow maps reach 80% of the streamed tile radius, inside the
-    // tiles: they are for what stands on the ground near, and the
-    // ground's own shadows are drawn from its horizons at any distance
-    // (`plugins::horizon`).
+    // The shadow maps reach as far as the tiles are drawn: they are for
+    // what stands on the ground, which stands as models to that edge and
+    // as cards past it, and the ground's own shadows are drawn from its
+    // horizons at any distance (`plugins::horizon`).
     // maximum_distance is measured from the camera, not the player, so
     // add the camera-to-player distance.
-    if let Ok(player_loc) = player_query.single() {
+    if player_query.single().is_ok() {
         use crate::systems::camera::{CAMERA_DISTANCE, MAX_GAMEPLAY_FOV, camera_height};
         let height = camera_height(MAX_GAMEPLAY_FOV);
-        let loading_r = chunk::terrain_chunk_radius(player_loc.z) as f32;
         let camera_to_player = (CAMERA_DISTANCE * CAMERA_DISTANCE + height * height).sqrt();
-        let max_dist = camera_to_player + loading_r * 0.8 * CHUNK_EXTENT_WU;
+        let max_dist = camera_to_player + common_bevy::summary::threshold_horiz(0);
         let current_max = cascade_config.bounds.last().copied().unwrap_or(0.0);
         if (max_dist - current_max).abs() > 1.0 {
             *cascade_config = CascadeShadowConfigBuilder {
@@ -1450,6 +1449,7 @@ fn level_cut(
         outer,
         fade,
         settle,
+        rank: common_bevy::summary::LOD_LEVELS.iter().position(|&level| level == r).unwrap_or(0) as f32,
     }
 }
 

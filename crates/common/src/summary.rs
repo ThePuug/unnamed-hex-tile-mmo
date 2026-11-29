@@ -1,9 +1,9 @@
 //! The summary sampling rule: what one height, one water surface and one
-//! outcrop stand for a group of tiles at a distance, read from seven of
-//! them, and what canopy each of its nine parts wears, read at the part's
-//! own tile. Every producer of a summary — the client's map, the server,
-//! the world viewer — reads this one rule, or their silhouettes differ
-//! where they meet.
+//! outcrop stand for a group of tiles at a distance, the height its centre
+//! tile's and the outcrop read from seven of them, and what canopy each of
+//! its nine parts wears, read at the part's own tile. Every producer of a
+//! summary — the client's map, the server, the world viewer — reads this
+//! one rule, or their silhouettes differ where they meet.
 
 use serde::{Deserialize, Serialize};
 
@@ -183,9 +183,9 @@ pub fn sampled_by(r: u32, q: i32, rr: i32) -> Option<(i32, i32)> {
 
 /// The summary at `(sq, sr)` on the lattice of radius `r`, read from its
 /// [`part_offsets`] tiles: the water by [`wet_parts`] and each part's
-/// canopy by [`Canopy::of`] from its own tile, and the height and the
-/// outcrop by [`select_center_z`] and [`Outcrop::of`] from the seven
-/// samples, unless the summary holds water: then it stands at the highest
+/// canopy by [`Canopy::of`] from its own tile, the outcrop by
+/// [`Outcrop::of`] from the seven samples, and the height its centre
+/// tile's, unless the summary holds water: then it stands at the highest
 /// ground its water covers, so the water is drawn on the ground and runs
 /// down its valley on the ground's own corners. Where the source holds the
 /// summary's own cell ([`SummarySource::cell`]), the height and the water
@@ -218,16 +218,14 @@ pub fn summarize(r: u32, sq: i32, sr: i32, source: &impl SummarySource) -> Optio
 }
 
 /// A summary's height and its wet parts from what its nine parts read: a
-/// step under its lowest water where any stands over it, else the height
-/// [`select_center_z`] takes of its seven samples.
+/// step under its lowest water where any stands over it, else its centre
+/// tile's height: the surface a level draws runs through its cells'
+/// centres, so a centre stands where the tiles do.
 pub fn ground_of(parts: &[TileSample; PARTS]) -> (i32, u16) {
     let (wet, surface) = wet_parts(parts);
     let z = match surface {
         Some(surface) => surface - 1,
-        None => {
-            let zs: [i32; SAMPLES] = std::array::from_fn(|i| parts[i].z);
-            select_center_z(&zs)
-        }
+        None => parts[0].z,
     };
     (z, wet)
 }
@@ -248,41 +246,13 @@ pub fn wet_parts(parts: &[TileSample; PARTS]) -> (u16, Option<i32>) {
     (wet, lowest)
 }
 
-/// Select center_z using extremal deviation from the mean: the tile
-/// furthest from the mean, and the higher on a tie, so a peak survives
-/// the summary and a valley does. 0 for no samples.
-pub fn select_center_z(tile_zs: &[i32]) -> i32 {
-    if tile_zs.is_empty() {
-        return 0;
-    }
-    if tile_zs.len() == 1 {
-        return tile_zs[0];
-    }
-
-    let sum: f64 = tile_zs.iter().map(|&z| z as f64).sum();
-    let mean = sum / tile_zs.len() as f64;
-
-    let mut best_z = tile_zs[0];
-    let mut best_dev = (tile_zs[0] as f64 - mean).abs();
-
-    for &z in &tile_zs[1..] {
-        let dev = (z as f64 - mean).abs();
-        if dev > best_dev || (dev == best_dev && z > best_z) {
-            best_z = z;
-            best_dev = dev;
-        }
-    }
-
-    best_z
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cover::Content;
 
-    /// A source with a hole gives no summary; a whole one gives the three
-    /// rules' answers from the seven samples, and a canopy at every part.
+    /// A source with a hole gives no summary; a whole one gives its centre
+    /// tile's height, and a canopy at every part.
     #[test]
     fn a_summary_needs_every_part() {
         /// Ground at 5 with a peak at 25 in the middle, missing one tile,
@@ -302,7 +272,7 @@ mod tests {
             assert_eq!(summarize(1, 0, 0, &Flat(Some((dq, dr)), false)), None);
         }
         let cell = summarize(1, 0, 0, &Flat(None, false)).expect("every part is there");
-        assert_eq!((cell.z, cell.wet), (25, 0), "the peak survives");
+        assert_eq!((cell.z, cell.wet), (25, 0), "the centre tile's height");
         assert_eq!(cell.canopy, [Canopy::of(Cover::NONE.with(0, Content::Pine)); PARTS]);
         let cell = summarize(1, 0, 0, &Flat(None, true)).expect("every part is there");
         assert_eq!((cell.z, cell.wet), (8, 1 << 1), "the summary stands under its water");
@@ -328,25 +298,6 @@ mod tests {
                     assert_eq!(sampled_by(r, q, rr), named.get(&(q, rr)).copied(), "r={r} tile ({q}, {rr})");
                 }
             }
-        }
-    }
-
-    /// The tile furthest from the mean stands for the group, the higher on
-    /// a tie, so a peak survives and a valley does; one tile is itself and
-    /// none is zero.
-    #[test]
-    fn select_center_z_takes_the_tile_furthest_from_the_mean() {
-        let cases: [(&[i32], i32); 7] = [
-            (&[], 0),
-            (&[42], 42),
-            (&[5, 5, 5, 5], 5),
-            (&[1, 2, 3, 2, 10], 10),
-            (&[10, 10, 10, 10, 0], 0),
-            (&[5, 0, 10, 5], 10),
-            (&[0, 10], 10),
-        ];
-        for (zs, expected) in cases {
-            assert_eq!(select_center_z(zs), expected, "{zs:?}");
         }
     }
 

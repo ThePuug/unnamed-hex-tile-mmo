@@ -13,7 +13,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use common::grid::RISE;
-use common::horizon::{bearings, horizons, Level, LEVELS, SIDE};
+use common::horizon::{all_due, bearings, horizons, Due, Level, BLOCKS, LEVELS, SIDE};
 use common::summary::SummarySource;
 use world::events::Composite;
 use world::WORLD_SEED;
@@ -56,10 +56,12 @@ fn horizon_probe() {
 
     // A sun whose path does not lean: due east all morning.
     let began = Instant::now();
-    let found = horizons(&ground, bearings(0.0), SUNS[0].to_radians().tan(), [true; LEVELS]);
+    let mut found = Default::default();
+    horizons(&ground, bearings(0.0), SUNS[0].to_radians().tan(), &all_due(), &mut found);
     println!("horizons: {:?} for {} cells", began.elapsed(), LEVELS * SIDE * SIDE);
     let began = Instant::now();
-    let _ = horizons(&ground, bearings(0.0), SUNS[0].to_radians().tan(), [true, false, false, false]);
+    let tiles: Due = std::array::from_fn(|k| vec![k == 0; BLOCKS * BLOCKS]);
+    horizons(&ground, bearings(0.0), SUNS[0].to_radians().tan(), &tiles, &mut Default::default());
     println!("the tiles alone: {:?}", began.elapsed());
 
     for (k, level) in ground.iter().enumerate() {
