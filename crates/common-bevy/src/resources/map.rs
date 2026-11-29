@@ -47,9 +47,9 @@ pub struct Map {
     rise: f32,
     /// Hot-path elevation index: single shard probe, no chunk derivation.
     flat: Arc<DashMap<(i32, i32), i32>>,
-    /// Flooded tiles only: the surface water stands at, as a z-level. A
-    /// tile absent here is dry.
-    water: Arc<DashMap<(i32, i32), i32>>,
+    /// Flooded tiles only: the water over each, its surface and the way it
+    /// runs. A tile absent here is dry.
+    water: Arc<DashMap<(i32, i32), common::grid::Water>>,
     /// How far each tile's surface runs from its level
     /// (`common::grid::Ground::fine`), where it is off it at all.
     fine: Arc<DashMap<(i32, i32), i8>>,
@@ -93,11 +93,13 @@ impl Map {
         self.touch();
     }
 
-    /// Set or clear the surface water stands at over a tile. Independent of
-    /// `insert`, so a tile's ground and its water may arrive in either order.
-    pub fn set_water(&self, q: i32, r: i32, water: Option<i32>) {
+    /// Set or clear the water over a tile: the level it stands at, or the
+    /// surface that level's height runs through, or that and the way it
+    /// runs. Independent of `insert`, so a tile's ground and its water may
+    /// arrive in either order.
+    pub fn set_water(&self, q: i32, r: i32, water: Option<impl Into<common::grid::Water>>) {
         match water {
-            Some(w) => { self.water.insert((q, r), w); }
+            Some(w) => { self.water.insert((q, r), w.into()); }
             None => { self.water.remove(&(q, r)); }
         }
         self.touch();
@@ -167,8 +169,22 @@ impl Map {
         self.flat.iter().map(|e| (e.key().0, e.key().1, *e.value())).collect()
     }
 
-    /// The surface water stands at over a tile, or None where it is dry.
+    /// The level water stands at over a tile, or None where it is dry:
+    /// what it covers and what is wet are the level's.
     pub fn water_at(&self, q: i32, r: i32) -> Option<i32> {
+        self.water.get(&(q, r)).map(|w| w.surface.z)
+    }
+
+    /// The water over a tile, its level and the height its surface runs
+    /// through, a river's sloping between one level and the next: what the
+    /// surface is drawn and floated on. None where it is dry.
+    pub fn water_through_at(&self, q: i32, r: i32) -> Option<common::grid::Ground> {
+        self.water.get(&(q, r)).map(|w| w.surface)
+    }
+
+    /// The water over a tile whole: its surface and the way it runs. None
+    /// where it is dry.
+    pub fn water_running_at(&self, q: i32, r: i32) -> Option<common::grid::Water> {
         self.water.get(&(q, r)).map(|w| *w)
     }
 

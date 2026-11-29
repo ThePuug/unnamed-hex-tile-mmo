@@ -92,6 +92,7 @@ fn ring(inner: f32, outer: f32, first: f32) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; positions.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; positions.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0, 0.0]; positions.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_indices(Indices::U32(indices))
 }
@@ -100,12 +101,14 @@ fn ring(inner: f32, outer: f32, first: f32) -> Mesh {
 #[derive(Component)]
 struct WaterSurface;
 
-/// The material the lakes and rivers the mesh regions build are drawn
+/// The materials the lakes and rivers the mesh regions build are drawn
 /// with: the sea's water, with the rim of its surf and none of its
 /// breakers, lit by the cel light as the ground is, so it holds its blue
-/// from every angle.
+/// from every angle; and the same made solid for a fall's face, which is
+/// drawn whole and stands in the depth pass, so the lines are drawn round
+/// the fall and never round what stands behind it.
 #[derive(Resource)]
-pub struct WaterMaterial(pub Handle<Water>);
+pub struct WaterMaterial(pub Handle<Water>, pub Handle<Water>);
 
 pub type Water = ExtendedMaterial<StandardMaterial, Level>;
 
@@ -578,7 +581,7 @@ impl MaterialExtension for Level {
         layout: &MeshVertexBufferLayoutRef,
         _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)])?];
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_UV_0.at_shader_location(2), Mesh::ATTRIBUTE_UV_1.at_shader_location(3)])?];
         Ok(())
     }
 }
@@ -631,11 +634,10 @@ fn setup_water_surface(
     let sea = materials.add(Water { base: clear.clone(), extension: Level::surfed(1.0, 1.0, shore.clone(), bed.clone()) });
     // A river is shallow from bank to bank, and breakers would cover it.
     let inland = materials.add(Water { base: clear, extension: Level::surfed(1.0, 0.0, shore.clone(), bed.clone()) });
-    commands.insert_resource(WaterMaterial(inland));
-    let solid = materials.add(Water {
-        base: StandardMaterial { base_color: Color::srgb(0.07, 0.26, 0.42), double_sided: true, cull_mode: None, ..default() },
-        extension: Level::surfed(0.0, 0.0, shore, bed),
-    });
+    let whole = StandardMaterial { base_color: Color::srgb(0.07, 0.26, 0.42), double_sided: true, cull_mode: None, ..default() };
+    let falls = materials.add(Water { base: whole.clone(), extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone()) });
+    commands.insert_resource(WaterMaterial(inland, falls));
+    let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 0.0, shore, bed) });
 
     for (mesh, material) in [(near, sea), (far, solid)] {
         commands.spawn((

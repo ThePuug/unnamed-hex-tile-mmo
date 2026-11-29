@@ -67,7 +67,23 @@ pub struct SummaryMeshResult {
     /// corner's the mean of the three cells meeting there; empty when the
     /// level was built without one.
     pub canopy: Vec<[f32; 4]>,
+    /// Per vertex of a water mesh, where it stands by a fall: how far down
+    /// the fall's face, none at its lip to whole at its foot, then how far
+    /// the water falls there, in world units. On a surface the first is
+    /// none and the second how much of a fall reaches that vertex: the
+    /// whole of it where it lands, and less out to [`FOAM_REACH`] of it
+    /// away. Empty for ground.
+    pub falls: Vec<[f32; 2]>,
+    /// Per vertex of a water mesh, the way the water runs there, a unit
+    /// vector on the ground, or nothing where it stands still: a cell's
+    /// own at its middle, and at a corner the way the cells sharing it
+    /// run between them. Empty for ground.
+    pub courses: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// The triangles of a water mesh that are its falls' faces, apart from
+    /// `indices`, over the same vertices: a fall is drawn whole, where the
+    /// water lying level is seen through. Empty for ground.
+    pub fall_indices: Vec<u32>,
     pub tri_count: u32,
 }
 
@@ -406,7 +422,10 @@ pub fn build_summary_mesh_region(
         normals,
         coarse: coarse_attr,
         canopy: canopy_attr,
+        falls: Vec::new(),
+        courses: Vec::new(),
         indices,
+        fall_indices: Vec::new(),
     })
 }
 
@@ -466,32 +485,49 @@ pub fn parts_layer(
     Some(layer)
 }
 
+/// How far out over the water it lands on a fall's foam reaches, in world
+/// units for each it fell, and the furthest any reaches, in cells: what a
+/// region reads past its own cells to know of falls beside it.
+pub const FOAM_REACH: f32 = 0.8;
+pub const FOAM_CELLS: i32 = 2;
+
 /// How far beyond its corners a water face lands where the water drops past
 /// its edge, in cells: off the plane of the ground's own face under that
 /// edge, so the two never fight for the same pixels.
 pub const DROP_OFFSET: f32 = 0.05;
 
-/// Build the water of a mesh region at `radius`: a flat hexagon at its
-/// surface over every cell with water, and a face down each edge where what
-/// lies beyond is lower than the surface, the neighbour's water or, where
-/// it is dry, its ground: the surface carried out over the edge to a foot
+/// Build the water of a mesh region at `radius`: a fan over every cell
+/// with water, from its surface at its centre to its corners, each met
+/// with the water of the cells sharing it by the corner rule as the
+/// ground's are, so a river slopes from one level to the next and stands
+/// a face only where it falls further than that; and a face down each edge
+/// where what lies beyond is lower than the surface, the neighbour's water
+/// or, where it is dry, its ground: the surface carried out over the edge to a foot
 /// [`DROP_OFFSET`] of a cell beyond each corner, toward the lower cells
 /// about it, then straight down to that, so it stands in front of the
 /// ground's face there, never in its plane, and every drop at one corner,
 /// from whichever cell, hangs on the one vertical line at its foot. Where the ground beyond stands
 /// at or over the surface it is the shore, and hides the water's edge
-/// itself. Every face shades as the surface does, facing up.
-/// `water(sq, sr)` is the surface over a cell as a z-level, `ground(sq, sr)`
-/// its ground, each None where unknown, and water None where the cell is
-/// dry. Water at zero is not built: the sea is one plane drawn to the
+/// itself. Every face shades as the surface does, facing up, and every
+/// vertex says how it stands by a fall ([`SummaryMeshResult::falls`]): a
+/// face's how far down it and how high, a surface's how much of a fall
+/// landing near it reaches it, spreading out from where the water lands.
+/// `running(sq, sr)` is the water over a cell, its surface and the way it
+/// runs, `ground(sq, sr)` its ground, each None where unknown, and water
+/// None where the cell is dry. Every vertex carries the way its water runs
+/// ([`SummaryMeshResult::courses`]). Water at zero is not built: the sea is one plane drawn to the
 /// horizon. Sinks by the level's depth bias with the ground, and is empty
 /// where nothing is flooded.
 pub fn build_water_mesh_region(
     radius: u32,
     region_key: MeshRegionKey,
-    water: &dyn Fn(i32, i32) -> Option<i32>,
+    running: &dyn Fn(i32, i32) -> Option<common::grid::Water>,
     ground: &dyn Fn(i32, i32) -> Option<Ground>,
 ) -> SummaryMeshResult {
+    let water = |q: i32, r: i32| running(q, r).map(|w| w.surface);
+    // The way a cell's water runs, on the ground; nowhere where it is
+    // still or dry.
+    let way_of = |cell: (i32, i32)| running(cell.0, cell.1).and_then(|w| w.way()).map_or(Vec2::ZERO, |(x, z)| Vec2::new(x, z));
     let lattice = summary_lattice(radius);
     let region_lat = mesh_region_lattice();
     let region_id = (region_key.mn, region_key.mm);
@@ -502,28 +538,90 @@ pub fn build_water_mesh_region(
     let offsets = corner_offsets(lattice.scale as f32);
     // A surface at a step lies between that step's ground and the one
     // below it: the tiles below the step are under it, the tiles at it dry.
-    let surface_y = |w: i32| height_y(w as f32 - 0.5) - bias;
+    let surface_y = |z: f32| height_y(crate::surface::water_under(z, 0.0)) - bias;
+    // A wet cell's own surface at a corner it shares with `others`: met
+    // with what water they hold. None where the cell is dry.
+    let own_at = |at: (i32, i32), others: [(i32, i32); 2]| -> Option<f32> {
+        let own = water(at.0, at.1)?;
+        own_corner_z([Some(own), water(others[0].0, others[0].1), water(others[1].0, others[1].1)], lattice.scale).map(surface_y)
+    };
+    // How far apart two heights at one corner are told: the same corner
+    // met from two of its cells sums them in another order.
+    const TOLD: f32 = 1e-4;
     let offset = DROP_OFFSET * lattice.scale as f32 * 3.0_f32.sqrt();
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    let push = |positions: &mut Vec<[f32; 3]>, normals: &mut Vec<[f32; 3]>, p: Vec3| -> u32 {
+    let mut fall_indices: Vec<u32> = Vec::new();
+    let mut falls: Vec<[f32; 2]> = Vec::new();
+    let mut courses: Vec<[f32; 2]> = Vec::new();
+    let mut push = |positions: &mut Vec<[f32; 3]>, normals: &mut Vec<[f32; 3]>, falls: &mut Vec<[f32; 2]>, p: Vec3, fall: [f32; 2], way: Vec2| -> u32 {
         positions.push([p.x, p.y, p.z]);
         normals.push([0.0, 1.0, 0.0]);
+        falls.push(fall);
+        courses.push(way.to_array());
         (positions.len() - 1) as u32
     };
 
+    // Where water lands from a fall, about the region and as far past it
+    // as foam reaches: the corner it lands on, the surface there, and how
+    // far it fell.
+    let centre_of = |cell: (i32, i32)| {
+        let (cq, cr) = lattice.cell_center(cell);
+        let (x, z) = flat_top_tile_center(cq - origin.q, cr - origin.r, 1.0);
+        Vec2::new(x, z)
+    };
+    let mut near: HashSet<(i32, i32)> = region_lat.tiles_in_cell(region_id).collect();
+    for _ in 0..FOAM_CELLS {
+        let edge: Vec<(i32, i32)> = near.iter().flat_map(|&(q, r)| [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)].map(|(dq, dr)| (q + dq, r + dr))).collect();
+        near.extend(edge);
+    }
+    let mut landings: Vec<(Vec2, f32, f32)> = Vec::new();
+    for &cell in &near {
+        if water(cell.0, cell.1).is_none_or(|w| w.z <= 0) {
+            continue;
+        }
+        for k in 0..6 {
+            let [a, b] = CORNER_NEIGHBOURS[k];
+            let (a, b) = ((cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1));
+            let Some(mine) = own_at(cell, [a, b]) else { continue };
+            let fell = [own_at(a, [cell, b]), own_at(b, [cell, a])].into_iter().flatten().map(|top| top - mine).fold(0.0, f32::max);
+            if fell > TOLD {
+                landings.push((centre_of(cell) + offsets[k], mine, fell));
+            }
+        }
+    }
+    // How much of a fall reaches a point of a surface: of those landing no
+    // lower than it, the most, each whole where it lands and none past its
+    // reach.
+    let furthest = FOAM_CELLS as f32 * lattice.scale as f32 * 3.0_f32.sqrt();
+    let foamed = |p: Vec3| -> f32 {
+        landings
+            .iter()
+            .filter(|landing| p.y <= landing.1 + TOLD)
+            .map(|&(at, _, fell)| fell * (1.0 - p.xz().distance(at) / (FOAM_REACH * fell).min(furthest)).max(0.0))
+            .fold(0.0, f32::max)
+    };
+
     for cell in region_lat.tiles_in_cell(region_id) {
-        let Some(w) = water(cell.0, cell.1).filter(|&w| w > 0) else { continue };
+        let Some(w) = water(cell.0, cell.1).filter(|w| w.z > 0) else { continue };
         let (cq, cr) = lattice.cell_center(cell);
         let (wx, wz) = flat_top_tile_center(cq - origin.q, cr - origin.r, 1.0);
-        let y = surface_y(w);
-        let ci = push(&mut positions, &mut normals, Vec3::new(wx, y, wz));
-        let corners = offsets.map(|o| Vec3::new(wx + o.x, y, wz + o.y));
+        let y = surface_y(w.above(0));
+        let way = way_of(cell);
+        let ci = push(&mut positions, &mut normals, &mut falls, Vec3::new(wx, y, wz), [0.0, foamed(Vec3::new(wx, y, wz))], way);
+        let corners: [Vec3; 6] = std::array::from_fn(|k| {
+            let [a, b] = CORNER_NEIGHBOURS[k];
+            let at = own_at(cell, [(cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1)]).unwrap_or(y);
+            Vec3::new(wx + offsets[k].x, at, wz + offsets[k].y)
+        });
         let mut idx = [0u32; 6];
         for i in 0..6 {
-            idx[i] = push(&mut positions, &mut normals, corners[i]);
+            // The cells sharing the corner run between them there.
+            let [a, b] = CORNER_NEIGHBOURS[i];
+            let between = (way + way_of((cell.0 + a.0, cell.1 + a.1)) + way_of((cell.0 + b.0, cell.1 + b.1))).normalize_or_zero();
+            idx[i] = push(&mut positions, &mut normals, &mut falls, corners[i], [0.0, foamed(corners[i])], between);
         }
         for i in 0..6 {
             let j = (i + 1) % 6;
@@ -536,12 +634,12 @@ pub fn build_water_mesh_region(
             [cell, (cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1)]
         };
         // A cell's top at a corner it shares with `others`, as it is drawn
-        // there: its water's surface where it is wet, level to its corners;
+        // there: its water's surface where it is wet, as it meets theirs;
         // else its ground's corner by the corner rule, as the ground's mesh
         // places it; over everything where unknown.
         let top_at = |at: (i32, i32), others: [(i32, i32); 2]| -> f32 {
-            if let Some(nw) = water(at.0, at.1) {
-                return surface_y(nw.max(0));
+            if let Some(top) = own_at(at, others) {
+                return top;
             }
             let cells = [ground(at.0, at.1), ground(others[0].0, others[0].1), ground(others[1].0, others[1].1)];
             match cells {
@@ -572,12 +670,12 @@ pub fn build_water_mesh_region(
             let step = toward.normalize_or_zero() * offset;
             Vec3::new(corners[k].x + step.x, 0.0, corners[k].z + step.y)
         };
-        let mut quad = |ps: [Vec3; 4]| {
+        let mut quad = |ps: [(Vec3, [f32; 2]); 4], face: bool| {
             let base = positions.len() as u32;
-            for p in ps {
-                push(&mut positions, &mut normals, p);
+            for (p, fall) in ps {
+                push(&mut positions, &mut normals, &mut falls, p, fall, way);
             }
-            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            (if face { &mut fall_indices } else { &mut indices }).extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         };
         // Edge (i, i+1) faces the neighbour listed first for corner i and
         // second for corner i+1. Where what that neighbour shows at either
@@ -589,27 +687,33 @@ pub fn build_water_mesh_region(
             let j = (i + 1) % 6;
             let (ai, aj) = (about(i), about(j));
             let beyond = [top_at(ai[1], [cell, ai[2]]), top_at(aj[2], [cell, aj[1]])];
-            if beyond.iter().all(|&t| t >= y) {
+            let (yi, yj) = (corners[i].y, corners[j].y);
+            if beyond[0] >= yi - TOLD && beyond[1] >= yj - TOLD {
                 continue;
             }
-            let [low_i, low_j] = beyond.map(|t| t.min(y));
+            let (low_i, low_j) = (beyond[0].min(yi), beyond[1].min(yj));
             let flat = |k: usize| Vec3::new(corners[k].x, 0.0, corners[k].z);
-            let fi = if low_i < y { foot(i) } else { flat(i) };
-            let fj = if low_j < y { foot(j) } else { flat(j) };
+            let fi = if low_i < yi - TOLD { foot(i) } else { flat(i) };
+            let fj = if low_j < yj - TOLD { foot(j) } else { flat(j) };
             let at = |f: Vec3, h: f32| f + Vec3::Y * h;
-            quad([corners[i], corners[j], at(fj, y), at(fi, y)]);
-            quad([at(fi, y), at(fj, y), at(fj, low_j), at(fi, low_i)]);
+            let level = [0.0; 2];
+            quad([(corners[i], level), (corners[j], level), (at(fj, yj), level), (at(fi, yi), level)], false);
+            let (high_i, high_j) = (yi - low_i, yj - low_j);
+            quad([(at(fi, yi), [0.0, high_i]), (at(fj, yj), [0.0, high_j]), (at(fj, low_j), [1.0, high_j]), (at(fi, low_i), [1.0, high_i])], true);
         }
     }
 
     // Water does not morph: it is drawn with a plain material and no cut.
     SummaryMeshResult {
-        tri_count: indices.len() as u32 / 3,
+        tri_count: (indices.len() + fall_indices.len()) as u32 / 3,
         positions,
         normals,
         coarse: Vec::new(),
         canopy: Vec::new(),
+        falls,
+        courses,
         indices,
+        fall_indices,
     }
 }
 
@@ -866,17 +970,17 @@ mod tests {
         assert!(build_summary_mesh_region(1, REGION, &|_, _| None, None, None).is_none());
     }
 
-    /// Water is a flat fan over each flooded cell at its surface, half a
-    /// step under the ground's height at that step, and the sea builds
-    /// nothing; every face shades as the surface.
+    /// Water standing level is a flat fan over each flooded cell at its
+    /// surface, half a step under the ground's height at that step, and
+    /// the sea builds nothing; every face shades as the surface.
     #[test]
     fn water_is_flat_at_its_surface() {
         let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
         let unknown = |_: i32, _: i32| None;
         assert_eq!(build_water_mesh_region(0, key, &|_, _| None, &unknown).tri_count, 0);
-        let sea = build_water_mesh_region(0, key, &|_, _| Some(0), &unknown);
+        let sea = build_water_mesh_region(0, key, &|_, _| Some(0.into()), &unknown);
         assert_eq!(sea.tri_count, 0, "the sea is the plane's, not the region's");
-        let built = build_water_mesh_region(0, key, &|q, r| ((q, r) == (0, 0)).then_some(4), &|_, _| Some(Ground::level(9)));
+        let built = build_water_mesh_region(0, key, &|q, r| ((q, r) == (0, 0)).then_some(common::grid::Water::from(4)), &|_, _| Some(Ground::level(9)));
         assert_eq!(built.tri_count, 6, "a fan, and nothing down an edge to a higher bank");
         let expect = height_y(4.0 - 0.5);
         assert!(built.positions.iter().all(|p| (p[1] - expect).abs() < 1e-4));
@@ -892,14 +996,15 @@ mod tests {
     #[test]
     fn water_drops_only_where_what_lies_beyond_is_lower() {
         let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
-        // A cell at 4 beside a cell of water at 4, one of water at 3, dry
-        // ground at 2, and dry ground at 4 all round otherwise.
+        // A cell at 6 beside a cell of water at 6, one of water at 4, out
+        // of its reach, dry ground at 2, and dry ground at 6 all round
+        // otherwise.
         let water = |q: i32, r: i32| match (q, r) {
-            (0, 0) | (-1, 0) => Some(4),
-            (1, 0) => Some(3),
+            (0, 0) | (-1, 0) => Some(6.into()),
+            (1, 0) => Some(4.into()),
             _ => None,
         };
-        let ground = |q: i32, r: i32| Some(Ground::level(if (q, r) == (0, 1) { 2 } else { 4 }));
+        let ground = |q: i32, r: i32| Some(Ground::level(if (q, r) == (0, 1) { 2 } else { 6 }));
         let built = build_water_mesh_region(0, key, &water, &ground);
         // Three fans; from (0, 0) a drop to the lower water and one to the
         // lower ground; from (1, 0) one to that same lower ground, which
@@ -912,7 +1017,7 @@ mod tests {
         };
         let offset = DROP_OFFSET * 3.0_f32.sqrt();
         let at = |y: f32| -> Vec<Vec2> { built.positions.iter().filter(|p| (p[1] - y).abs() < 1e-4).map(|p| Vec2::new(p[0], p[2])).collect() };
-        let (to_water, to_ground) = (height_y(3.0 - 0.5), height_y(2.0));
+        let (to_water, to_ground) = (height_y(4.0 - 0.5), height_y(2.0));
         for ((q, r), below) in [((1, 0), to_water), ((0, 1), to_ground)] {
             let edge = (centre(0, 0) + centre(q, r)) / 2.0;
             let across = (centre(q, r) - centre(0, 0)).normalize();
@@ -925,6 +1030,12 @@ mod tests {
         // to its own depth.
         let shared = at(to_water).iter().any(|a| at(to_ground).iter().filter(|b| a.distance(**b) < 1e-4).count() >= 2);
         assert!(shared, "the three drops from one corner hang on one line");
+        // A fall says how far down it each vertex stands and how high it
+        // is, and the water it lands on how far it came.
+        let fallen = height_y(6.0 - 0.5) - to_water;
+        let on_fall = |down: f32| built.falls.iter().filter(|f| (f[0] - down).abs() < 1e-6 && (f[1] - fallen).abs() < 1e-4).count();
+        assert!(on_fall(1.0) >= 2, "the fall's foot knows its height: {:?}", built.falls);
+        assert!(on_fall(0.0) >= 4, "its lip does, and the corners of the water it lands on");
         // Every foot hangs straight under its lip: a vertex over it, at the
         // surface it falls from. The feet on the ground are all drops'; on
         // the lower water, those just beyond the edge it falls over.
@@ -938,6 +1049,38 @@ mod tests {
         }
     }
 
+    /// Water a level apart is in reach: the two cells meet at the corners
+    /// they share, between their surfaces, and no face stands between
+    /// them, so a river slopes from one level to the next.
+    #[test]
+    fn water_slopes_between_levels_in_reach() {
+        let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
+        let water = |q: i32, r: i32| match (q, r) {
+            (0, 0) => Some(Ground::through(4.3).into()),
+            (1, 0) => Some(Ground::through(3.6).into()),
+            _ => None,
+        };
+        let built = build_water_mesh_region(0, key, &water, &|_, _| Some(Ground::level(9)));
+        assert_eq!(built.tri_count, 2 * 6, "two fans and no face between them");
+        assert!(built.courses.iter().all(|c| *c == [0.0, 0.0]), "water told no course runs nowhere");
+        let east = |q: i32, r: i32| water(q, r).map(|w: common::grid::Water| common::grid::Water::running(w.surface, (1.0, 0.0)));
+        let run = build_water_mesh_region(0, key, &east, &|_, _| Some(Ground::level(9)));
+        assert!(run.courses.iter().all(|c| (c[0] - 1.0).abs() < 1e-3 && c[1].abs() < 1e-3), "every vertex runs its river's way: {:?}", run.courses);
+        let origin = key.origin();
+        let centre = |q: i32, r: i32| {
+            let (x, z) = flat_top_tile_center(q - origin.q, r - origin.r, 1.0);
+            Vec2::new(x, z)
+        };
+        let edge = (centre(0, 0) + centre(1, 0)) / 2.0;
+        let shared: Vec<f32> = built.positions.iter().filter(|p| (Vec2::new(p[0], p[2]) - edge).length() < 0.6).map(|p| p[1]).collect();
+        assert_eq!(shared.len(), 4, "each cell's two corners on the edge");
+        let (high, low) = (height_y(4.3 - 0.5), height_y(3.6 - 0.5));
+        for y in &shared {
+            assert!(*y < high - 1e-3 && *y > low + 1e-3, "a shared corner at {y} lies between {low} and {high}");
+            assert!((y - shared[0]).abs() < 1e-3, "the cells meet: {shared:?}");
+        }
+    }
+
     /// A drop to lower dry ground reaches that ground as it is drawn at
     /// each corner of the edge: where the corner rule meets it with a lower
     /// tile still, lower than the tile itself, the drop goes down to there.
@@ -945,7 +1088,7 @@ mod tests {
     fn a_drop_reaches_the_ground_as_it_is_drawn() {
         let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
         let [beyond, third] = CORNER_NEIGHBOURS[0];
-        let water = |q: i32, r: i32| ((q, r) == (0, 0)).then_some(28);
+        let water = |q: i32, r: i32| ((q, r) == (0, 0)).then_some(common::grid::Water::from(28));
         let ground = move |q: i32, r: i32| {
             Some(Ground::level(match (q, r) {
                 (0, 0) => 27,

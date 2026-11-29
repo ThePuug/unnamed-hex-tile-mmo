@@ -38,11 +38,11 @@ const PATCHES: usize = 2048;
 
 /// A cell as its rivers carve it: how far they cut its ground at its
 /// centre, the surface of a river's water over it with how far that river
-/// falls a tile, and which of its nine children stand under a river's
-/// water.
+/// falls a tile and the way it runs on, and which of its nine children
+/// stand under a river's water.
 pub struct Carved {
     pub cut: f64,
-    pub water: Option<(f64, f64)>,
+    pub water: Option<(f64, f64, (f64, f64))>,
     pub parts: u16,
 }
 

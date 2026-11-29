@@ -10,7 +10,8 @@
 //! A cell of any level is its ground met by the valley of every river in
 //! reach ([`carve`]). Water stands on a cell where a bed covers its centre
 //! and is as wide as the cell, corner to corner, at the lowest such bed's
-//! floor rounded.
+//! floor: the height its surface runs through, falling as the river does,
+//! which a reader rounds for the level it stands at.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -467,9 +468,10 @@ impl Band {
 
 }
 
-/// The water over a cell: its surface, and how far its river falls a tile
-/// along its course, nothing over a lake.
-pub(super) type Wet = (f64, f64);
+/// The water over a cell: the height its surface runs through, its bed's
+/// floor there, how far its river falls a tile along its course, and the
+/// way that course runs on from there, in world units a tile apart.
+pub(super) type Wet = (f64, f64, (f64, f64));
 
 /// A cell of any level as one network's beds carve it: how far they cut its
 /// ground at its centre, the water a bed stands over it, and which of its
@@ -501,7 +503,7 @@ pub(super) fn carve(low: &[Sample], over: &[Sample], w: i64, i: i64, j: i64, gro
             .filter(|s| s.bed >= corner && back(s, at) <= half_step)
             .filter_map(|s| {
                 let (floor, d) = on_stretch(s, (s.x, s.y), s.on, at, half_step);
-                (d <= s.bed + depth(s.bed) / s.slope).then(|| ((floor + 0.5).floor(), s.fall))
+                (d <= s.bed + depth(s.bed) / s.slope).then(|| (floor, s.fall, s.on))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
     };
@@ -511,7 +513,7 @@ pub(super) fn carve(low: &[Sample], over: &[Sample], w: i64, i: i64, j: i64, gro
     } else {
         let d = w / 3;
         CHILD_OFFSETS.iter().enumerate().fold(0, |wet, (k, &(oi, oj))| match stands((i * w + oi * d) as f64, (j * w + oj * d) as f64, d) {
-            Some((surface, ..)) if surface > 0.0 => wet | 1 << k,
+            Some((surface, ..)) if (surface + 0.5).floor() > 0.0 => wet | 1 << k,
             _ => wet,
         })
     };

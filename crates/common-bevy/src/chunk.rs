@@ -135,17 +135,17 @@ impl ChunkId {
 }
 
 /// A chunk of terrain containing up to CHUNK_TILES tiles (hex ball of radius CHUNK_RADIUS).
-/// Each tile is its position, its type, and the surface water stands at over
-/// it, or None where it is dry.
+/// Each tile is its position, its type, and the water over it, its
+/// surface and the way it runs, or None where it is dry.
 #[derive(Clone, Debug)]
 pub struct TerrainChunk {
     /// Each tile: where it stands, what it is, the water over it and how
     /// far its surface runs from its level (`common::grid::Ground::fine`).
-    pub tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<i32>, i8); 272]>,
+    pub tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>,
 }
 
 impl TerrainChunk {
-    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<i32>, i8); 272]>) -> Self {
+    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>) -> Self {
         Self {
             tiles,
         }

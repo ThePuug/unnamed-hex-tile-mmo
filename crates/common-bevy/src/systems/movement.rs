@@ -177,10 +177,26 @@ pub fn surface_y_from(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> f32 {
 /// float it is a crossing, never a road.
 pub const SWIM_PACE: f32 = 0.4;
 
-/// The water's surface over tile `(q, r)` as a height over the level of
-/// `tile`, where it is drawn (`surface::water_z`); None where it is dry.
+/// The water's surface at the middle of tile `(q, r)` as a height over the
+/// level of `tile`, where it is drawn (`surface::water_under`); None where
+/// it is dry. What is read for the tile: whether it floats a body, how
+/// deep it is waded.
 pub fn water_y_from(tile: Qrz, q: i32, r: i32, map: &Map) -> Option<f32> {
-    map.water_at(q, r).map(|w| (crate::surface::water_z(w) + 1.0 - tile.z as f32) * map.rise())
+    map.water_through_at(q, r).map(|w| crate::surface::height_y(crate::surface::water_under(w.above(tile.z), -(tile.z as f32))))
+}
+
+/// The water's surface under a point given as `xz` from the centre of
+/// `tile`, over `floor`, as a height over the level of `tile`: the fan the
+/// water's mesh draws, its corners met between the tiles' waters by the
+/// corner rule as the ground's are, so a body rides a river's slope where
+/// it is drawn. None where `floor` is dry.
+pub fn water_y_under(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> Option<f32> {
+    let from = |g: common::grid::Ground| common::grid::Ground { z: g.z - tile.z, ..g };
+    let own = from(map.water_through_at(floor.q, floor.r)?).above(0);
+    let floor_centre: Vec3 = map.convert(floor - tile);
+    let y = |z: f32| crate::surface::height_y(crate::surface::water_under(z, -(tile.z as f32)));
+    let corners = crate::surface::cell_corner_zs((floor.q, floor.r), |q, r| map.water_through_at(q, r).map(from));
+    Some(crate::surface::fan_height(xz, floor_centre.xz(), common::grid::HEX_RADIUS, y(own), corners.map(|z| y(z.unwrap_or(own)))))
 }
 
 /// The height an actor whose body floats at `draft` is held at over the
@@ -190,7 +206,7 @@ pub fn water_y_from(tile: Qrz, q: i32, r: i32, map: &Map) -> Option<f32> {
 /// floor to a body it floats, and walked through by one it does not.
 pub fn support_y_from(tile: Qrz, xz: Vec2, floor: Qrz, draft: f32, map: &Map) -> f32 {
     let ground = surface_y_from(tile, xz, floor, map);
-    water_y_from(tile, floor.q, floor.r, map).map_or(ground, |water| ground.max(water - draft))
+    water_y_under(tile, xz, floor, map).map_or(ground, |water| ground.max(water - draft))
 }
 
 /// The height [`support_y_from`] holds an actor at, at the world point
@@ -1510,6 +1526,27 @@ mod tests {
         let out = calculate_movement(input, 16, &map, &nntree);
         assert!(out.position.offset.y.abs() < 1e-5, "wading stands on the bed: {}", out.position.offset.y);
         assert!(!swimming(out.position, DRAFT, &map));
+    }
+
+    /// A river's surface slopes from one tile's water to the next where
+    /// they stand in reach, and a body rides it: on the edge the two tiles
+    /// share it is held at one height from either, between their middles'.
+    #[test]
+    fn a_body_rides_a_rivers_slope() {
+        let map = create_test_map();
+        flat_ground(&map, 6);
+        map.set_water(0, 0, Some(common::grid::Ground::through(4.3)));
+        map.set_water(1, 0, Some(common::grid::Ground::through(3.6)));
+        let tile = Qrz { q: 0, r: 0, z: 0 };
+        let across: Vec3 = map.convert(Qrz { q: 1, r: 0, z: 0 });
+        let edge = across.xz() / 2.0;
+        let (high, low) = (water_y_from(tile, 0, 0, &map).unwrap(), water_y_from(tile, 1, 0, &map).unwrap());
+        let from_high = water_y_under(tile, edge, tile, &map).unwrap();
+        let from_low = water_y_under(tile, edge, Qrz { q: 1, r: 0, z: 0 }, &map).unwrap();
+        assert!((from_high - from_low).abs() < 1e-4, "the edge from either tile: {from_high} and {from_low}");
+        assert!(from_high < high - 1e-3 && from_high > low + 1e-3, "{from_high} between {low} and {high}");
+        assert!((water_y_under(tile, Vec2::ZERO, tile, &map).unwrap() - high).abs() < 1e-5, "its middle is the tile's own");
+        assert!((support_y_from(tile, edge, tile, DRAFT, &map) - (from_high - DRAFT)).abs() < 1e-5, "a body floats on the slope");
     }
 
     /// A body that declares no draft walks the bed at any depth.

@@ -42,6 +42,12 @@ impl EventRegistry {
         self.composite.water_at(q, r)
     }
 
+    /// The water over a tile, its surface and the way it runs; None where
+    /// the tile is dry.
+    pub fn water_through_at(&self, q: i32, r: i32) -> Option<common::grid::Water> {
+        self.composite.water_through_at(q, r)
+    }
+
     /// What stands in a tile's slots.
     pub fn cover_at(&self, q: i32, r: i32) -> Cover {
         self.composite.cover_at(q, r)

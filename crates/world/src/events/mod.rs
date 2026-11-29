@@ -136,14 +136,19 @@ pub struct TileOutput {
     /// along x and y, where the layer makes ground steep enough to read.
     /// Composes by the sum, as the deltas do.
     pub gradient: (f64, f64),
-    /// The surface water stands at over this tile, in z-levels, where the
-    /// layer puts one. Surfaces compose by the highest: water covers what
-    /// lies under it.
+    /// The height the surface of the water over this tile runs through,
+    /// in z-levels, where the layer puts one: the level it stands at is
+    /// this rounded, and a river's slopes between one level and the next.
+    /// Surfaces compose by the highest: water covers what lies under it.
     pub water: Option<f64>,
     /// How far that water falls a tile along its course, in z-levels: a
     /// river's fall, and nothing where it stands still. Goes with the
     /// surface that covers the tile.
     pub fall: f64,
+    /// The way that water runs, along its river's course: any length, and
+    /// nowhere where it stands still. Goes with the surface that covers
+    /// the tile.
+    pub run: (f64, f64),
     /// The rock at the surface, where the layer knows it. A later layer's
     /// replaces an earlier one's.
     pub rock: Option<Rock>,
@@ -200,6 +205,8 @@ pub struct TileView {
     /// How far that water falls a tile along its course, as
     /// [`TileOutput::fall`]: nothing over still water.
     pub fall: f64,
+    /// The way that water runs, as [`TileOutput::run`].
+    pub run: (f64, f64),
     /// The rock at the surface, as [`TileOutput::rock`].
     pub rock: Option<Rock>,
     /// What stands in the tile's seven slots.
@@ -223,7 +230,7 @@ pub struct TileView {
 impl TileView {
     fn on(w: i64, q: i32, r: i32) -> Self {
         let (wx, wy) = hex_to_world(q, r);
-        TileView { q, r, w, wx, wy, elevation: 0.0, fine: None, gradient: (0.0, 0.0), slopes: true, water: None, fall: 0.0, rock: None, cover: Cover::NONE, den: None, wet: None, crust: None, moisture: None, stand: None }
+        TileView { q, r, w, wx, wy, elevation: 0.0, fine: None, gradient: (0.0, 0.0), slopes: true, water: None, fall: 0.0, run: (0.0, 0.0), rock: None, cover: Cover::NONE, den: None, wet: None, crust: None, moisture: None, stand: None }
     }
 
     fn compose(&mut self, out: &TileOutput) {
@@ -234,6 +241,7 @@ impl TileView {
         if let Some(w) = out.water {
             if self.water.is_none_or(|v| w >= v) {
                 self.fall = out.fall;
+                self.run = out.run;
             }
             self.water = Some(self.water.map_or(w, |v| v.max(w)));
         }
@@ -1112,6 +1120,16 @@ impl Composite {
     /// under it would be called land.
     pub fn water_at(&self, q: i32, r: i32) -> Option<i32> {
         Self::water_of(&self.tile_at(q, r))
+    }
+
+    /// The water over a tile as it is drawn and floated on: its surface,
+    /// the level [`Composite::water_at`] gives and the height it runs
+    /// through, a river's sloping floor, which rounds to that level; and
+    /// the way it runs, along its river's course. Water that stands
+    /// level, a lake's and the sea's, runs through its level and nowhere.
+    pub fn water_through_at(&self, q: i32, r: i32) -> Option<common::grid::Water> {
+        let view = self.tile_at(q, r);
+        Self::water_of(&view).map(|level| common::grid::Water::running(Self::ground_through(level, view.water), view.run))
     }
 
     fn water_of(view: &TileView) -> Option<i32> {

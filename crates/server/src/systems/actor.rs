@@ -207,7 +207,7 @@ pub fn do_incremental(
 /// Generate a chunk of terrain tiles, and the den sites among them (pure
 /// computation, no ECS access).
 pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &EventRegistry) -> (TerrainChunk, Vec<(Qrz, Site)>) {
-    let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<i32>, i8); 272]> = tinyvec::ArrayVec::new();
+    let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]> = tinyvec::ArrayVec::new();
     let mut dens = Vec::new();
     let coords: Vec<(i32, i32)> = chunk::chunk_tiles(chunk_id).collect();
     registry.warm(&coords);
@@ -215,7 +215,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &EventRegistry) -> (Te
     for &(q, r) in &coords {
         let ground = registry.ground_at(q, r);
         let z = ground.z;
-        let water = registry.water_at(q, r);
+        let water = registry.water_through_at(q, r);
         let cover = registry.cover_at(q, r);
         let qrz = Qrz { q, r, z };
         let typ = EntityType::Decorator(Decorator { cover, is_solid: true });
@@ -231,7 +231,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &EventRegistry) -> (Te
 /// Merge a chunk's tiles into the server Map for physics, collision and AI,
 /// leaving ground already there alone, and build the tiles as sent: each
 /// as generated with what players changed laid over it.
-fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<i32>); 272]> {
+fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]> {
     for &(qrz, typ, water, fine) in &chunk.tiles {
         if map.get(qrz).is_none() {
             map.insert(qrz, changes.laid_over(qrz, typ));

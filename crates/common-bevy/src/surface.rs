@@ -55,7 +55,15 @@ pub fn height_y(z: f32) -> f32 {
 /// z-level `w` is drawn at: half a step under its level, over the ground
 /// it floods, and the sea, at zero, on its plane at the shore's ground.
 pub fn water_z(w: i32) -> f32 {
-    (w as f32 - 0.5).max(0.0)
+    water_under(w as f32, 0.0)
+}
+
+/// The lattice height, for [`height_y`], that water whose surface runs
+/// through `height` is drawn at, where the sea stands at `sea`: half a
+/// step under it, as [`water_z`] draws a level, and never under the sea's
+/// plane. Both in one frame, the world's or a tile's.
+pub fn water_under(height: f32, sea: f32) -> f32 {
+    (height - 0.5).max(sea)
 }
 
 /// A cell's own height at a corner from the cells meeting there, in z

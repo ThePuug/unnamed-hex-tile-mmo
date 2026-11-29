@@ -131,14 +131,12 @@ impl Carving {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             };
-            let fall = match (carved.water, lake) {
-                (Some(river), None) => river.1,
-                (Some(river), Some(level)) if river.0 >= level => river.1,
-                _ => 0.0,
-            };
+            // The river's, where its water is what stands over the cell.
+            let flowing = carved.water.filter(|river| lake.is_none_or(|level| river.0 >= level));
+            let (fall, run) = flowing.map_or((0.0, (0.0, 0.0)), |river| (river.1, river.2));
             // Past every plate's outline lies open ocean.
             let ocean = view.crust.is_none_or(|crust| !crust.continental);
-            Some(Cell { z, zd: (view.elevation + 0.5).floor(), fine, cut: carved.cut, water: water.or((ocean && z < 0.0).then_some(0.0)), fall, wet_parts: carved.parts })
+            Some(Cell { z, zd: (view.elevation + 0.5).floor(), fine, cut: carved.cut, water: water.or((ocean && z < 0.0).then_some(0.0)), fall, run, wet_parts: carved.parts })
         });
         if self.cells.len() >= REMEMBERED {
             self.cells.clear();
@@ -201,6 +199,7 @@ impl WorldEvent for CarveEvent {
             gradient: (gradient.0 - below.gradient.0, gradient.1 - below.gradient.1),
             water: cell.water,
             fall: cell.fall,
+            run: cell.run,
             wet: Some(cell.wet_parts),
             ..TileOutput::default()
         })

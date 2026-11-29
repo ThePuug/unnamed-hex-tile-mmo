@@ -214,7 +214,7 @@ player felled.
 **INV-009 — The world's stack is opaque.** Outside
 `crates/world/src/events`, the world is read through `Composite::tile_at` and
 its siblings (`tile_on`, a read standing on a coarser level of the water layer, `tiles_at`,
-`elevation_at`, `ground_at`, `water_at`, `tags_at`, `cover_at`, `cover_on`, `den_at`): a
+`elevation_at`, `ground_at`, `water_at`, `water_through_at`, `tags_at`, `cover_at`, `cover_on`, `den_at`): a
 tile, composed. No caller learns which layers exist, reads a
 layer's index, or skips a layer it thinks it does not need. A layer's work
 changes behind that contract, and a bypass becomes load-bearing. A layer too
@@ -574,14 +574,22 @@ from the world or to it where it enters or leaves play, and the store
 appends each to its ledger in the write that carries the holders. A path
 that gives, takes or moves an item without one unbalances the ledger.
 
-**Water.** A tile's water is one surface, a z-level, published by a layer
-and rounded once, in `Composite::water_at`: surface and ground round to the
-same steps, a surface's step covers the tiles below it and leaves the tiles
-at it dry, so a dry tile has none. `Map::water_at` holds it apart from the
-ground so either may arrive first. Movement reads it as a floor to a body
-it floats: an actor is held at the ground or at the water less its draft,
-whichever is higher (`movement::support_y_from`), where it is drawn
-(`surface::water_z`); the draft is its body's waterline, which its swim and
+**Water.** A tile's water is one surface: the height it runs through,
+published by a layer, a river's falling as its floor does, and the level
+that rounds to, once, in `Composite::water_at`. Surface and ground round to
+the same steps, a surface's step covers the tiles below it and leaves the
+tiles at it dry, so a dry tile has none; what is wet and what water covers
+are the level's. The wire and the `Map` carry the height beside the level
+(`Composite::water_through_at`, `Map::water_through_at`), apart from the
+ground so either may arrive first, and the surface is drawn and floated on
+through it: its corners met between tiles by the corner rule as the
+ground's are, so a river slopes from one level to the next and stands a
+face only where it falls further (`summary_mesh::build_water_mesh_region`,
+`movement::water_y_under`). A second rule for where the water's surface
+lies puts a swimmer off the water drawn. Movement reads it as a floor to a
+body it floats: an actor is held at the ground or at the water less its
+draft, whichever is higher (`movement::support_y_from`), where it is drawn
+(`surface::water_under`); the draft is its body's waterline, which its swim and
 tread declare and `common::body` bakes (`ActorIdentity::draft`), its horse's
 while it rides. Shallower it wades the bed, slowed; deeper it swims, at
 `SWIM_PACE`, uses no skill and gathers nothing. A body declaring none walks

@@ -466,7 +466,7 @@ impl WorldEvent for ForestEvent {
         // enough to hold them: the sea is the water at zero
         if let Some(water) = below.water {
             let cover = reeds_of(q, r, below.cover, reed_density(below.fall), seed);
-            let shallow = water.round() >= 1.0 && water - below.elevation <= REED_DEPTH;
+            let shallow = water.round() >= 1.0 && water.round() - below.elevation <= REED_DEPTH;
             return (shallow && cover != below.cover).then(|| TileOutput { cover, ..TileOutput::default() });
         }
         let reach = cell.downcast_ref::<Reach>()?;

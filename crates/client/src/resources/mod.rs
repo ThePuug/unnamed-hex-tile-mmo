@@ -529,7 +529,15 @@ impl SummaryMeshState {
 pub struct WaterGeometry {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// How each vertex stands by a fall
+    /// (`common_bevy::summary_mesh::SummaryMeshResult::falls`).
+    pub falls: Vec<[f32; 2]>,
+    /// The way the water runs at each vertex
+    /// (`common_bevy::summary_mesh::SummaryMeshResult::courses`).
+    pub courses: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// The triangles that are falls' faces, over the same vertices.
+    pub fall_indices: Vec<u32>,
 }
 
 /// Result from an async summary mesh build task: raw geometry, turned into

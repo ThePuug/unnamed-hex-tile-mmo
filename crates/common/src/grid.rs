@@ -54,6 +54,56 @@ impl Ground {
     }
 }
 
+/// The water over a tile: its surface, the level it stands at and the
+/// height it runs through, and the way it runs, a river's along its
+/// course, or still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Water {
+    pub surface: Ground,
+    /// The way it runs, one of [`Water::WAYS`] round the compass from
+    /// one, and none where it stands still.
+    course: u8,
+}
+
+impl Water {
+    /// How many ways water is told to run.
+    pub const WAYS: u8 = 255;
+
+    /// Water standing still at `surface`.
+    pub const fn still(surface: Ground) -> Self {
+        Water { surface, course: 0 }
+    }
+
+    /// Water at `surface` running the way `(x, y)` points in the world's
+    /// plane, still where that points nowhere.
+    pub fn running(surface: Ground, (x, y): (f64, f64)) -> Self {
+        if x.hypot(y) < 1e-9 {
+            return Water::still(surface);
+        }
+        let turn = y.atan2(x).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+        Water { surface, course: 1 + ((turn * Self::WAYS as f64).round() as u32 % Self::WAYS as u32) as u8 }
+    }
+
+    /// The way it runs, a unit `(x, y)` in the world's plane; None where
+    /// it stands still.
+    pub fn way(self) -> Option<(f32, f32)> {
+        let turn = self.course.checked_sub(1)? as f32 / Self::WAYS as f32 * std::f32::consts::TAU;
+        Some((turn.cos(), turn.sin()))
+    }
+}
+
+impl From<Ground> for Water {
+    fn from(surface: Ground) -> Self {
+        Water::still(surface)
+    }
+}
+
+impl From<i32> for Water {
+    fn from(level: i32) -> Self {
+        Water::still(Ground::level(level))
+    }
+}
+
 impl From<i32> for Ground {
     fn from(z: i32) -> Self {
         Ground::level(z)
