@@ -64,32 +64,103 @@ pub const SIGNS: usize = 4;
 /// equator it would pass over the top of that frame, seen only setting.
 const SIGN_FROM_POLE: f32 = 112.;
 
+/// A sign's star as it stands with the sign highest in the south: degrees
+/// to the right of the sign's middle and above it, facing south, how
+/// bright it is, and whether it is tinged warm.
+type Star = (f32, f32, f32, bool);
+
+/// The Wagon, Thaw's sign, when the roads open: a box of four and a bent
+/// shaft of three off its corner.
+const WAGON: [Star; 7] = [
+    (0.5, 2.2, 0.9, false),
+    (-7.0, 0.5, 0.65, false),
+    (-3.0, 0.5, 0.7, false),
+    (-7.0, -3.0, 0.55, false),
+    (-3.0, -3.0, 0.65, false),
+    (4.0, 3.5, 0.7, false),
+    (7.5, 6.5, 0.65, false),
+];
+
+/// The Crocodile, Blaze's sign: a long chain with two close eyes at its
+/// head, a warm heart a third of the way down it and a hooked tail.
+const CROCODILE: [Star; 8] = [
+    (0.7, 4.5, 0.9, true),
+    (-5.2, 10.4, 0.6, false),
+    (-3.5, 10.9, 0.6, false),
+    (-1.9, 7.8, 0.65, false),
+    (3.0, 0.6, 0.7, false),
+    (4.3, -3.6, 0.65, false),
+    (3.0, -7.5, 0.5, false),
+    (-1.6, -6.5, 0.6, false),
+];
+
+/// The Hearth, Ash's sign: half a ring of six stones, open toward the
+/// pole, and an ember within it.
+const HEARTH: [Star; 7] = [
+    (0.0, 1.3, 0.9, true),
+    (-4.7, 0.8, 0.65, false),
+    (-3.35, -1.2, 0.6, false),
+    (-1.2, -2.35, 0.7, false),
+    (1.2, -2.35, 0.65, false),
+    (3.35, -1.2, 0.7, false),
+    (4.7, 0.8, 0.6, false),
+];
+
+/// The Huddle, Freeze's sign: six stars in a knot closer than any others
+/// in the sky, and the Watcher standing off from them.
+const HUDDLE: [Star; 7] = [
+    (5.0, 0.8, 0.9, false),
+    (-3.5, 0.0, 0.7, false),
+    (-2.6, 0.5, 0.6, false),
+    (-4.3, 0.6, 0.45, false),
+    (-4.0, -0.7, 0.6, false),
+    (-2.9, -0.6, 0.45, false),
+    (-2.0, -0.1, 0.4, false),
+];
+
+/// The signs in the seasons' order, each a figure of its own: a box and
+/// its shaft, a chain, a ring, a knot. No two are told apart by size
+/// alone, and each keeps one mark with its faint stars lost.
+const FIGURES: [&[Star]; SIGNS] = [&WAGON, &CROCODILE, &HEARTH, &HUDDLE];
+
 /// How many stars the player steers and tells the time by.
-pub const GUIDES: usize = 1 + 4 + 3 * SIGNS;
+pub const GUIDES: usize = 1 + 4 + WAGON.len() + CROCODILE.len() + HEARTH.len() + HUDDLE.len();
+
+/// How much is added to a guide star's brightness to say it is tinged
+/// warm, which the sky's shader takes off again.
+pub const WARM: f32 = 2.;
+
+/// Which of the guide stars are sign `sign`'s, its lead first.
+pub fn sign_stars(sign: usize) -> std::ops::Range<usize> {
+    let first = 5 + FIGURES[..sign].iter().map(|figure| figure.len()).sum::<usize>();
+    first..first + FIGURES[sign].len()
+}
 
 /// The guide stars, each a place on the sphere and, in `w`, how bright
-/// it is, the brightest 1.
+/// it is, the brightest 1, and [`WARM`] more where it is tinged warm.
 ///
 /// The first is the pole star, which marks north and never moves. The
 /// next four are the Hand, a line out from the pole that sweeps round it
 /// once a night, against the sun: straight up from the pole at midnight
 /// on the year's first day, and a quarter of a turn further on at each
-/// season after. The rest are the signs, three stars to each, a wedge
-/// south of the sphere's equator: the sign highest in the south at
-/// midnight is the season's own, and for most of a night the only one up.
+/// season after. The rest are the signs ([`FIGURES`]), south of the
+/// sphere's equator: the sign highest in the south at midnight is the
+/// season's own, and for most of a night the only one up.
 pub fn guides() -> [Vec4; GUIDES] {
     let mut stars = [Vec4::ZERO; GUIDES];
     stars[0] = pole().extend(1.);
     for (k, degrees) in [6.0_f32, 10., 14., 18.].into_iter().enumerate() {
         stars[1 + k] = place(degrees.to_radians(), 0.).extend(0.8 - 0.1 * k as f32);
     }
-    for sign in 0..SIGNS {
+    for (sign, figure) in FIGURES.into_iter().enumerate() {
         let highest = (sign as f32 + 0.5) / SIGNS as f32;
-        // A wedge, its point toward the pole, wider for each later sign
-        let spread = (0.012 + 0.004 * sign as f32, 5. + 1.5 * sign as f32);
-        let wedge = [(SIGN_FROM_POLE - spread.1, 0., 0.9), (SIGN_FROM_POLE + spread.1 * 0.6, -spread.0, 0.7), (SIGN_FROM_POLE + spread.1 * 0.6, spread.0, 0.7)];
-        for (k, (degrees, aside, bright)) in wedge.into_iter().enumerate() {
-            stars[5 + 3 * sign + k] = place(f32::to_radians(degrees), highest + aside).extend(bright);
+        for (at, &(right, above, bright, warm)) in sign_stars(sign).zip(figure) {
+            let from_pole = (SIGN_FROM_POLE - above).to_radians();
+            // Facing south the east is on the left, and a star further
+            // east stands highest later; a degree along the sky is more
+            // of a turn the nearer the star is to a pole.
+            let later = -right / (360. * from_pole.sin());
+            stars[at] = place(from_pole, highest + later).extend(bright + if warm { WARM } else { 0. });
         }
     }
     stars
@@ -338,18 +409,21 @@ mod tests {
     }
 
     /// Each sign stands highest in the south at midnight in the middle
-    /// of its own season, and the Hand points up from the pole at
-    /// midnight on the year's first day.
+    /// of its own season, about the meridian and in the frame that holds
+    /// the pole, with no other sign's star as high as its lead; and the
+    /// Hand points up from the pole at midnight on the year's first day.
     #[test]
     fn the_signs_keep_the_seasons_and_the_hand_the_hour() {
         let stars = guides();
         for sign in 0..SIGNS {
             let year = (sign as f32 + 0.5) / SIGNS as f32;
-            let lead = stands(stars[5 + 3 * sign].truncate(), 0., year);
-            assert!(lead.x.abs() < 1e-3 && lead.z > 0. && lead.y > 0.5, "sign {sign} at its midnight: {lead:?}");
-            assert!(stars[5 + 3 * sign..][..3].iter().all(|star| stands(star.truncate(), 0., year).y < pole().y + 0.15), "sign {sign} stands in the frame that holds the pole");
-            let other = stands(stars[5 + 3 * ((sign + 2) % SIGNS)].truncate(), 0., year);
-            assert!(other.y < lead.y, "no other sign stands as high then");
+            let own: Vec<Vec3> = sign_stars(sign).map(|k| stands(stars[k].truncate(), 0., year)).collect();
+            let middle = own.iter().sum::<Vec3>() / own.len() as f32;
+            assert!(middle.x.abs() < 0.05 && middle.z > 0. && middle.y > 0.4, "sign {sign} at its midnight: {middle:?}");
+            assert!(own.iter().all(|star| star.y > 0.3 && star.y < pole().y + 0.2), "sign {sign} stands in the frame that holds the pole: {own:?}");
+            for other in (0..SIGNS).filter(|&other| other != sign) {
+                assert!(sign_stars(other).all(|k| stands(stars[k].truncate(), 0., year).y < own[0].y), "sign {other} stands as high as sign {sign}'s lead");
+            }
         }
         let tip = stars[4].truncate();
         let up = stands(tip, 0., 0.);
@@ -357,5 +431,22 @@ mod tests {
         let later = stands(tip, 0.25, 0.);
         assert!(later.x < -0.1, "a quarter of the night on, it has swung west of the pole");
         assert!(guides().iter().all(|star| (star.truncate().length() - 1.).abs() < 1e-4 && star.w > 0.));
+    }
+
+    /// The signs are four figures and not one figure four times: each
+    /// has its own count of stars or its own spread, the knot the
+    /// tightest of them and the chain the longest.
+    #[test]
+    fn no_two_signs_are_one_figure() {
+        let stars = guides();
+        let spread = |sign: usize| -> f32 {
+            let own: Vec<Vec3> = sign_stars(sign).map(|k| stars[k].truncate()).collect();
+            own.iter().flat_map(|a| own.iter().map(move |b| a.distance(*b))).fold(0., f32::max)
+        };
+        let knot: Vec<Vec3> = sign_stars(3).skip(1).map(|k| stars[k].truncate()).collect();
+        let tight = knot.iter().flat_map(|a| knot.iter().map(move |b| a.distance(*b))).fold(0., f32::max);
+        assert!(tight < 0.3 * spread(2), "the Huddle's knot is far tighter than the Hearth's ring");
+        assert!((0..SIGNS).all(|sign| spread(1) >= spread(sign)), "the Crocodile is the longest");
+        assert_eq!(GUIDES, sign_stars(SIGNS - 1).end);
     }
 }
