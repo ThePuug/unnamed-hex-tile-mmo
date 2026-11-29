@@ -55,7 +55,8 @@ pub struct SummaryCell {
     /// How far its surface runs from `z`, as [`crate::grid::Ground::fine`].
     pub fine: i8,
     /// A bit to each part in [`part_offsets`] order, set where the part's
-    /// tile stands under water above the sea.
+    /// tile stands under water above the sea, and [`UNDER`] where the
+    /// summary itself stands under its water.
     pub wet: u16,
     pub canopy: [Canopy; PARTS],
     pub outcrop: Outcrop,
@@ -105,6 +106,12 @@ pub fn sample_offsets(r: u32) -> [(i32, i32); SAMPLES] {
 
 /// How many parts a summary's ground divides into.
 pub const PARTS: usize = 9;
+
+/// The bit of [`SummaryCell::wet`], past its parts', set where the
+/// summary's own height is a step under its water's surface. A summary
+/// can hold wet parts and stand on dry ground, a bank with the water at
+/// its foot; only one with this bit says where the water's level lies.
+pub const UNDER: u16 = 1 << PARTS;
 
 /// The tiles a summary's parts are read at, as offsets from its center:
 /// the seven samples, then the two corners where it meets two neighbours
@@ -218,16 +225,16 @@ pub fn summarize(r: u32, sq: i32, sr: i32, source: &impl SummarySource) -> Optio
 }
 
 /// A summary's height and its wet parts from what its nine parts read: a
-/// step under its lowest water where any stands over it, else its centre
+/// step under its lowest water where any stands over it, saying so with
+/// [`UNDER`], else its centre
 /// tile's height: the surface a level draws runs through its cells'
 /// centres, so a centre stands where the tiles do.
 pub fn ground_of(parts: &[TileSample; PARTS]) -> (i32, u16) {
     let (wet, surface) = wet_parts(parts);
-    let z = match surface {
-        Some(surface) => surface - 1,
-        None => parts[0].z,
-    };
-    (z, wet)
+    match surface {
+        Some(surface) => (surface - 1, wet | UNDER),
+        None => (parts[0].z, wet),
+    }
 }
 
 /// Which of a summary's parts stand under water above the sea, a bit to
@@ -275,7 +282,7 @@ mod tests {
         assert_eq!((cell.z, cell.wet), (25, 0), "the centre tile's height");
         assert_eq!(cell.canopy, [Canopy::of(Cover::NONE.with(0, Content::Pine)); PARTS]);
         let cell = summarize(1, 0, 0, &Flat(None, true)).expect("every part is there");
-        assert_eq!((cell.z, cell.wet), (8, 1 << 1), "the summary stands under its water");
+        assert_eq!((cell.z, cell.wet), (8, 1 << 1 | UNDER), "the summary stands under its water");
     }
 
     /// Every tile a summary samples names that summary, and no other tile

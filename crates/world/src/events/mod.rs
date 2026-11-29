@@ -1393,9 +1393,12 @@ impl common::summary::SummarySource for Composite {
         };
         let ground = z.round() as i32;
         let surface = water.map(|s| s.round() as i32).filter(|&s| s > ground && s > 0);
-        // Under water the summary is level a step below the surface; dry,
-        // its ground runs through the cell's own height.
-        Some((surface.map_or(Self::ground_through(ground, Some(fine)), |s| common::grid::Ground::level(s - 1)), wet))
+        // Under water the summary is level a step below the surface, and
+        // says so; dry, its ground runs through the cell's own height.
+        Some(match surface {
+            Some(s) => (common::grid::Ground::level(s - 1), wet | common::summary::UNDER),
+            None => (Self::ground_through(ground, Some(fine)), wet),
+        })
     }
 }
 

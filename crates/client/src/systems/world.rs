@@ -1564,6 +1564,7 @@ fn collect_and_build_summary_mesh(
         normals: Vec::new(),
         coarse: Vec::new(),
         canopy: Vec::new(),
+        under: Vec::new(),
         parts: Vec::new(),
         indices: Vec::new(),
         tri_count: 0,
@@ -1593,6 +1594,27 @@ fn collect_and_build_summary_mesh(
             .as_ref()
             .and_then(|d| d.cells.get(&(sq, sr)).copied())
     };
+    // The floor a summary is drawn at where water crosses it and it
+    // stands on its own ground beside summaries standing under their
+    // water: the lowest of theirs, a bank's foot lying where the water
+    // does. With one vertex to a summary the ground would otherwise climb
+    // from the last summary wholly under water, through water the bank's
+    // own tiles hold. Nothing for any other summary, and unknown while
+    // one beside it is not there.
+    let floor = |level: u32, sq: i32, sr: i32, cell: &common_bevy::summary::SummaryCell| -> Option<Option<common::grid::Ground>> {
+        use common::summary::UNDER;
+        if cell.wet == 0 || cell.wet & UNDER != 0 {
+            return Some(None);
+        }
+        let mut floor: Option<common::grid::Ground> = None;
+        for (dq, dr) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)] {
+            let beside = cached(level, sq + dq, sr + dr)?;
+            if beside.wet & UNDER != 0 && floor.is_none_or(|lowest| beside.ground().height() < lowest.height()) {
+                floor = Some(beside.ground());
+            }
+        }
+        Some(floor.filter(|floor| floor.height() < cell.ground().height()))
+    };
     // A level's heights: the tile's own at r = 0, else the cached summary
     // or the same seven samples over the map's tiles.
     let level_z = |level: u32| {
@@ -1601,7 +1623,7 @@ fn collect_and_build_summary_mesh(
                 return tile_z(sq, sr);
             }
             if let Some(cell) = cached(level, sq, sr) {
-                return Some(cell.ground());
+                return Some(floor(level, sq, sr, &cell)?.unwrap_or(cell.ground()));
             }
             // A summary is the water layer's cell, which the tiles do not hold:
             // it is only ever the server's.
@@ -1621,7 +1643,7 @@ fn collect_and_build_summary_mesh(
     // a summary's is painted on its ground from its parts.
     if radius == 0 {
         let tile_water = |q: i32, r: i32| -> Option<common::grid::Water> { map.water_running_at(q, r) };
-        return common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, coarse, None)
+        return common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, coarse, None, None)
             .map_or(empty, |smr| {
                 let mut result = smr_to_result(smr);
                 let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height);
@@ -1645,7 +1667,22 @@ fn collect_and_build_summary_mesh(
     let canopied: Option<&dyn Fn(i32, i32) -> Option<[common::Canopy; common_bevy::summary::PARTS]>> =
         TerrainMaterial::canopied(radius).then_some(&summary_canopy);
 
-    common_bevy::summary_mesh::build_summary_mesh_region(radius, region_key, &height, coarse, canopied)
+    // Its water is painted on it, and only below the water's own level,
+    // which the summaries standing under their water tell.
+    let summary_wet = |sq: i32, sr: i32| -> Option<common_bevy::summary_mesh::Painted> {
+        use common_bevy::summary_mesh::Painted;
+        let cell = summary(sq, sr)?;
+        Some(match cell.wet {
+            0 => Painted::Dry,
+            wet if wet & common::summary::UNDER != 0 => Painted::Under,
+            // A bank drawn at the floor beside it is under that water.
+            _ if floor(radius, sq, sr, &cell)?.is_some() => Painted::Under,
+            _ => Painted::Crossed,
+        })
+    };
+    let painted: Option<&dyn Fn(i32, i32) -> Option<common_bevy::summary_mesh::Painted>> = canopied.is_some().then_some(&summary_wet);
+
+    common_bevy::summary_mesh::build_summary_mesh_region(radius, region_key, &height, coarse, canopied, painted)
         .map_or(empty, |smr| {
             let mut result = smr_to_result(smr);
             if canopied.is_some() {
@@ -1674,6 +1711,7 @@ fn smr_to_result(smr: common_bevy::summary_mesh::SummaryMeshResult) -> SummaryMe
         normals: smr.normals,
         coarse: smr.coarse,
         canopy: smr.canopy,
+        under: smr.under,
         parts: Vec::new(),
         indices: smr.indices,
         tri_count: smr.tri_count,
@@ -1691,6 +1729,7 @@ fn build_bevy_mesh(
     normals: &[[f32; 3]],
     coarse: Option<&[[f32; 4]]>,
     canopy: &[[f32; 4]],
+    under: &[[f32; 2]],
     indices: &[u32],
 ) -> Mesh {
     use bevy::render::render_resource::PrimitiveTopology;
@@ -1706,9 +1745,12 @@ fn build_bevy_mesh(
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, verts)
+    // The ground has no texture coordinates: the slot carries how far
+    // under its painted water each vertex stands, nothing where the level
+    // paints none.
     .with_inserted_attribute(
         Mesh::ATTRIBUTE_UV_0,
-        (0..vert_count).map(|_| [0.0f32, 0.0]).collect::<Vec<[f32; 2]>>(),
+        if under.len() == vert_count { under.to_vec() } else { vec![[0.0f32, 0.0]; vert_count] },
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, norms)
     .with_inserted_indices(Indices::U32(indices.to_vec()));
@@ -1763,7 +1805,7 @@ pub fn poll_summary_meshes(
     // Upload meshes, spawn/update entities.
     for (key, build) in builds {
 
-        let mesh = build_bevy_mesh(&build.positions, &build.normals, Some(&build.coarse), &build.canopy, &build.indices);
+        let mesh = build_bevy_mesh(&build.positions, &build.normals, Some(&build.coarse), &build.canopy, &build.under, &build.indices);
         let mesh_handle = meshes.add(mesh);
 
         let state = summary_meshes.states.get_mut(&key).unwrap();
@@ -1812,7 +1854,7 @@ pub fn poll_summary_meshes(
             // The water's shader reads how each vertex stands by a fall,
             // and the way its water runs, where a mesh's two sets of
             // texture coordinates go.
-            let water = build_bevy_mesh(&build.water.positions, &build.water.normals, None, &[], &build.water.indices)
+            let water = build_bevy_mesh(&build.water.positions, &build.water.normals, None, &[], &[], &build.water.indices)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, build.water.falls.clone())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, build.water.courses.clone());
             commands.entity(entity).with_child((
@@ -1824,7 +1866,7 @@ pub fn poll_summary_meshes(
             ));
         }
         if !build.water.fall_indices.is_empty() {
-            let falls = build_bevy_mesh(&build.water.positions, &build.water.normals, None, &[], &build.water.fall_indices)
+            let falls = build_bevy_mesh(&build.water.positions, &build.water.normals, None, &[], &[], &build.water.fall_indices)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, build.water.falls.clone())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, build.water.courses.clone());
             commands.entity(entity).with_child((

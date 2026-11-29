@@ -954,7 +954,7 @@ fn render_summaries(cli: &Cli, w: usize, h: usize, scale: f64, r: u32) -> Vec<u8
                     let cell = summaries[&cell_of(wx, wy)];
                     let ground = canopy_color(orogen_ramp(cell.z as f64), &cell.canopy);
                     let c = match river {
-                        Some(_) if cell.wet == (1 << common::summary::PARTS) - 1 => WATER,
+                        Some(_) if cell.wet & !common::summary::UNDER == (1 << common::summary::PARTS) - 1 => WATER,
                         // The sea is its own plane: a river is drawn to
                         // the shore.
                         Some(cover) if cell.z >= 0 => lerp_rgb(ground, WATER, cover[py * w + px] as f64),

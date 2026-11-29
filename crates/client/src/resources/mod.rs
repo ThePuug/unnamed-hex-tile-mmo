@@ -564,6 +564,9 @@ pub struct SummaryMeshBuildResult {
     /// The canopy per vertex where the level colours its ground by it,
     /// else empty.
     pub canopy: Vec<[f32; 4]>,
+    /// How far under its painted water the ground stands at each vertex
+    /// (`summary_mesh::SummaryMeshResult::under`), else empty.
+    pub under: Vec<[f32; 2]>,
     /// The region's canopy parts as its layer holds them
     /// (`summary_mesh::parts_layer`) where the level wears a canopy, else
     /// empty.
