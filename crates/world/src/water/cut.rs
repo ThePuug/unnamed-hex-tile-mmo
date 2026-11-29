@@ -44,6 +44,21 @@ pub(super) struct Edge {
     /// The edge leaving the vertex this one reaches, where its river runs
     /// on and that vertex's receiver is routed.
     pub(super) next: Option<Next>,
+    /// Where its river leaves this course to join the river it runs to,
+    /// set by the bake where it does.
+    pub(super) merge: Option<Merge>,
+}
+
+/// A river joining the one it runs to: where its course comes into that
+/// river's valley it leaves it and runs straight down the valley's wall to
+/// that river's water, never further than a valley's wall reaches.
+pub(super) struct Merge {
+    /// How far along its edge's way it leaves it, in tiles.
+    pub(super) cut: f64,
+    /// Where its run ends, in world units a tile apart, and its floor
+    /// there: the edge of the water it joins, at that water's floor.
+    pub(super) to: (f64, f64),
+    pub(super) floor: f64,
 }
 
 /// The edge a river runs on along: where it reaches, the floor there, and
@@ -85,7 +100,7 @@ pub struct Course {
 }
 
 /// A position in tiles as world units a tile apart.
-fn world(q: f64, r: f64) -> (f64, f64) {
+pub(super) fn world(q: f64, r: f64) -> (f64, f64) {
     (1.5 * q / SQRT_3, r + q / 2.0)
 }
 
@@ -222,6 +237,19 @@ struct Way {
     ends: [(f64, f64); 3],
     floors: [f64; 4],
     rivers: [River; 2],
+    /// Where it leaves its curve to join another river ([`Merge`]).
+    run: Option<Run>,
+}
+
+/// The straight run a way ends on where its river joins another: how far
+/// along the way it begins, its ends and the floor at each, its length,
+/// and the river that runs it.
+struct Run {
+    cut: f64,
+    ends: [(f64, f64); 2],
+    floors: [f64; 2],
+    length: f64,
+    river: River,
 }
 
 impl Way {
@@ -254,19 +282,35 @@ impl Way {
         // graded profile falls.
         let g2 = e.next.as_ref().map_or(e.graded.1, |n| (e.graded.1 + n.graded) / 2.0);
         let [g0, gm, g1, g2] = [e.graded.0, (e.graded.0 + e.graded.1) / 2.0, e.graded.1, g2].map(|g| FLAT_FALL * g);
-        Way {
+        let mut way = Way {
             head,
             length: run,
             curve,
             ends: [m1, b, m2],
             floors: [e.floors.0 + g0, (e.floors.0 + e.floors.1) / 2.0 + gm, e.floors.1 + g1, f2 + g2],
             rivers: [own, on],
+            run: None,
+        };
+        if let Some(merge) = &e.merge {
+            let cut = merge.cut.clamp(0.0, way.length);
+            let (from, (floor, river)) = way.at(cut);
+            let length = (merge.to.0 - from.0).hypot(merge.to.1 - from.1);
+            // It falls its whole drop over the run, however steep.
+            let fall = if length > 0.0 { (floor - merge.floor).max(0.0) / length } else { river.fall };
+            way.run = Some(Run { cut, ends: [from, merge.to], floors: [floor, merge.floor.min(floor)], length, river: River { fall, ..river } });
+            way.length = cut + length;
         }
+        way
     }
 
     /// The point `s` along the way, and its floor and river there.
     fn at(&self, s: f64) -> ((f64, f64), (f64, River)) {
         let lerp = |a: f64, b: f64, f: f64| a + (b - a) * f;
+        if let Some(run) = self.run.as_ref().filter(|run| s > run.cut) {
+            let f = if run.length > 0.0 { ((s - run.cut) / run.length).min(1.0) } else { 1.0 };
+            let [a, b] = run.ends;
+            return ((lerp(a.0, b.0, f), lerp(a.1, b.1, f)), (lerp(run.floors[0], run.floors[1], f), run.river));
+        }
         if let Some((a, len)) = self.head {
             if s < len {
                 let f = s / len;
@@ -309,6 +353,92 @@ impl Sample {
     pub(super) fn bed(&self) -> f64 {
         self.bed
     }
+}
+
+/// An edge's bed sampled along its way no more than `spacing` tiles apart,
+/// first to last, read out to `far` tiles: a sample where its river leaves
+/// its course to join another, so the turn is a sample's and no stretch
+/// cuts across it.
+pub(super) fn samples(e: &Edge, spacing: f64, far: f64, p: &Params) -> Vec<Sample> {
+    let way = Way::of(e);
+    let mut along: Vec<f64> = Vec::new();
+    let mut span = |from: f64, to: f64| {
+        let n = 1usize.max(((to - from) / spacing).ceil() as usize);
+        along.extend((0..n).map(|s| from + s as f64 / n as f64 * (to - from)));
+    };
+    match way.run.as_ref().map(|run| run.cut).filter(|&cut| cut > 0.0 && cut < way.length) {
+        Some(cut) => {
+            span(0.0, cut);
+            span(cut, way.length);
+        }
+        None => span(0.0, way.length),
+    }
+    along.push(way.length);
+    let points: Vec<_> = along.into_iter().map(|s| way.at(s)).collect();
+    points
+        .iter()
+        .enumerate()
+        .map(|(s, &((x, y), (floor, river)))| {
+            let (on, down) = points.get(s + 1).map_or(((0.0, 0.0), 0.0), |&((nx, ny), (next, _))| ((nx - x, ny - y), next - floor));
+            Sample {
+                x,
+                y,
+                on,
+                floor,
+                down,
+                bed: bed(river.flow, p),
+                fall: river.fall,
+                slope: wall_slope(river.erod, p.wall),
+                head: way.head.is_some() && s == 0,
+                far,
+                rank: (e.src, s as u32),
+            }
+        })
+        .collect()
+}
+
+/// How far along its way an edge's river first stands in the valley of
+/// the river it runs to, whose beds are `trunk`, in tiles: nothing where
+/// it nowhere does. A point is in the valley where the valley's wall
+/// stands below the river's floor at the edge of the river's own water:
+/// it has no bank on that side.
+pub(super) fn entering(e: &Edge, trunk: &[Sample], p: &Params) -> Option<f64> {
+    let way = Way::of(e);
+    let n = 1usize.max(way.length.ceil() as usize);
+    let along = |i: usize| i as f64 / n as f64 * way.length;
+    let inside = |s: f64| {
+        let (at, (floor, river)) = way.at(s);
+        let bed = bed(river.flow, p);
+        let water = bed + depth(bed) / wall_slope(river.erod, p.wall);
+        trunk.iter().any(|t| (t.x - at.0).hypot(t.y - at.1) <= t.far && profile(t, at, water) < floor)
+    };
+    (0..=n).map(along).find(|&s| inside(s))
+}
+
+/// The merge of an edge's river leaving its way `cut` tiles along it, or
+/// at its end where that is nearer, into the river whose beds are `trunk`:
+/// straight to the nearest edge of its water.
+pub(super) fn merging(e: &Edge, cut: f64, trunk: &[Sample]) -> Merge {
+    let way = Way::of(e);
+    let cut = cut.min(way.length);
+    let (at, (floor, _)) = way.at(cut);
+    // Each bed's nearest point, how far that lies and how far its water
+    // reaches from it.
+    let nearest = |t: &Sample| {
+        let (f, _) = project(at, (t.x, t.y), (t.x + t.on.0, t.y + t.on.1));
+        let onto = (t.x + f * t.on.0, t.y + f * t.on.1);
+        (f, onto, (at.0 - onto.0).hypot(at.1 - onto.1), t.bed + depth(t.bed) / t.slope)
+    };
+    let to_water = |t: &Sample| {
+        let (.., away, water) = nearest(t);
+        away - water
+    };
+    let Some(t) = trunk.iter().min_by(|a, b| to_water(a).total_cmp(&to_water(b))) else {
+        return Merge { cut, to: at, floor };
+    };
+    let (f, onto, away, water) = nearest(t);
+    let to = if away > water { (onto.0 + (at.0 - onto.0) * water / away, onto.1 + (at.1 - onto.1) * water / away) } else { at };
+    Merge { cut, to, floor: (t.floor + f * t.down).min(floor) }
 }
 
 /// One level's rivers as a level `read` wide reads them: their beds
@@ -395,34 +525,16 @@ impl Band {
             if !self.sampled.insert(e.src) {
                 continue;
             }
-            let way = Way::of(e);
             // Sampled at half the width of the level it was routed on, or
             // for a finer reader at half the reader's, never closer than
             // two tiles.
-            let length = way.length;
             let spacing = if read >= e.w { 0.5 * e.w as f64 } else { (0.5 * read as f64).max(2.0).min(0.5 * e.w as f64) };
-            let ns = 2usize.max((length / spacing).ceil() as usize + 1);
-            let points: Vec<_> = (0..ns).map(|s| way.at(s as f64 / (ns - 1) as f64 * length)).collect();
-            for (s, &((x, y), at)) in points.iter().enumerate() {
-                let (floor, river) = at;
-                let (on, down) = points.get(s + 1).map_or(((0.0, 0.0), 0.0), |&((nx, ny), (next, _))| ((nx - x, ny - y), next - floor));
-                let q = x * 2.0 / SQRT_3;
-                let r = y - q / 2.0;
+            for sample in samples(e, spacing, far, p) {
+                let q = sample.x * 2.0 / SQRT_3;
+                let r = sample.y - q / 2.0;
                 let at = cube_round(q / wf, r / wf);
                 touched.push(at);
-                self.cells.entry(at).or_default().samples.push(Sample {
-                    x,
-                    y,
-                    on,
-                    floor,
-                    down,
-                    bed: bed(river.flow, p),
-                    fall: river.fall,
-                    slope: wall_slope(river.erod, p.wall),
-                    head: way.head.is_some() && s == 0,
-                    far,
-                    rank: (e.src, s as u32),
-                });
+                self.cells.entry(at).or_default().samples.push(sample);
             }
         }
         touched.sort_unstable();

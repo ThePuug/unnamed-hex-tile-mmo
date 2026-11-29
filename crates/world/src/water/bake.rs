@@ -16,7 +16,7 @@
 use std::collections::{BinaryHeap, HashMap};
 use std::time::Instant;
 
-use super::cut::{self, Course, Edge, Next};
+use super::cut::{self, Course, Edge, Next, Sample};
 use super::geom::{cube_round, facet, hex_offsets, pos3, vnbr, wander, xy};
 use super::{drained, graded_slope, head_of, Bounds, Ground, Params, Point};
 use crate::SQRT_3;
@@ -515,7 +515,7 @@ fn route<G: Ground>(ground: &G, at: Lattice, p: &Params) -> (Vec<Edge>, HashMap<
     for v in (0..count).filter(|&v| runs(v)) {
         *ins.entry(rec[v]).or_default() += 1;
     }
-    let edges: Vec<Edge> = (0..count)
+    let mut edges: Vec<Edge> = (0..count)
         .filter(|&v| runs(v))
         .map(|v| {
             let to = rec[v] as usize;
@@ -544,9 +544,82 @@ fn route<G: Ground>(ground: &G, at: Lattice, p: &Params) -> (Vec<Edge>, HashMap<
                 w: at.w,
                 ins: ins.get(&(v as u32)).copied().unwrap_or(0),
                 next,
+                merge: None,
             }
         })
         .collect();
+    // How rivers merge, outlets first. Of the rivers meeting at a vertex
+    // the one carrying most runs on and the others join it: each leaves
+    // its course where it first comes into that river's valley and runs
+    // straight down to its water ([`cut::Merge`]), and the rest of its
+    // course is no river's. What ran into a course
+    // that is gone joins the river that course's did.
+    let far = p.ring * GRAIN as f64;
+    let leaving: HashMap<u32, u32> = edges.iter().enumerate().map(|(k, e)| (e.src as u32, k as u32)).collect();
+    let mut entering: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (k, e) in edges.iter().enumerate() {
+        entering.entry(rec[e.src]).or_default().push(k as u32);
+    }
+    let most = |edges: &[Edge], v: u32| {
+        entering.get(&v).and_then(|ins| ins.iter().copied().max_by(|&a, &b| edges[a as usize].flow.total_cmp(&edges[b as usize].flow).then(b.cmp(&a))))
+    };
+    let apart = |a: (f64, f64), b: (f64, f64)| {
+        let (a, b) = (cut::world(a.0, a.1), cut::world(b.0, b.1));
+        (a.0 - b.0).hypot(a.1 - b.1)
+    };
+    let mut gone = vec![false; edges.len()];
+    let mut joined = vec![NONE; edges.len()];
+    let mut trunks: HashMap<u32, Vec<Sample>> = HashMap::new();
+    for &m in &order {
+        let (Some(ins), Some(&out)) = (entering.get(&m), leaving.get(&m)) else { continue };
+        // The vertex whose river these join, and which of them is it.
+        let (into, on) = if gone[out as usize] { (joined[out as usize], None) } else { (m, most(&edges, m)) };
+        for &k in ins {
+            if Some(k) == on || gone[k as usize] || edges[k as usize].merge.is_some() {
+                continue;
+            }
+            let trunk = trunks.entry(into).or_insert_with(|| {
+                // The river through the vertex, down it and up it, as far
+                // as a valley is read from.
+                let here = at.tiles(into as usize);
+                let mut beds = Vec::new();
+                let mut next = leaving.get(&into).copied();
+                while let Some(k) = next.filter(|&k| !gone[k as usize]) {
+                    beds.push(k);
+                    let e = &edges[k as usize];
+                    next = if apart(e.to, here) > far { None } else { leaving.get(&rec[e.src]).copied() };
+                }
+                let mut next = most(&edges, into);
+                while let Some(k) = next.filter(|&k| !gone[k as usize]) {
+                    beds.push(k);
+                    let e = &edges[k as usize];
+                    next = if apart(e.from, here) > far { None } else { most(&edges, e.src as u32) };
+                }
+                beds.into_iter().flat_map(|k| cut::samples(&edges[k as usize], 0.5 * GRAIN as f64, far, p)).collect()
+            });
+            // Up its course from the vertex, edge by edge while each
+            // stands somewhere in the valley: it leaves where the
+            // furthest up first does.
+            let mut walked = vec![k];
+            let mut leaves: Option<(usize, f64)> = None;
+            while let Some(s) = cut::entering(&edges[walked[walked.len() - 1] as usize], trunk, p) {
+                leaves = Some((walked.len() - 1, s));
+                match most(&edges, edges[walked[walked.len() - 1] as usize].src as u32).filter(|&up| !gone[up as usize]) {
+                    Some(up) => walked.push(up),
+                    None => break,
+                }
+            }
+            // What ran into a course that is gone joins from its end.
+            let Some((last, s)) = leaves.or(gone[out as usize].then_some((0, f64::INFINITY))) else { continue };
+            let merge = cut::merging(&edges[walked[last] as usize], s, trunk);
+            edges[walked[last] as usize].merge = Some(merge);
+            for &k in &walked[..last] {
+                gone[k as usize] = true;
+                joined[k as usize] = into;
+            }
+        }
+    }
+    let edges: Vec<Edge> = edges.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(e, _)| e).collect();
     // A hollow fills to its rim, and the river leaving it cuts the rim
     // down: its water stands no higher than the floor its outlet was cut
     // to, the sea's level where it opens on the sea, and ground the
