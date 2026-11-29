@@ -16,7 +16,8 @@ use common_bevy::{
     resources::map::*,
 };
 use crate::resources::event_registry::EventRegistry;
-use crate::plugins::metrics::SystemTimings;
+use crate::plugins::metrics::Metrics;
+use common::metrics::server as m;
 use crate::systems::{dens::Dens, gathering::WorldChanges};
 use common::den::Site;
 
@@ -53,6 +54,8 @@ pub struct ChunkTaskQueue {
     /// when it lands: a chunk is generated once, but a second player's
     /// request for it is never lost to the first's.
     waiters: std::collections::HashMap<ChunkId, Vec<Entity>>,
+    /// When a player first asked for each chunk not yet released to it.
+    asked: std::collections::HashMap<ChunkId, std::time::Instant>,
 }
 
 impl ChunkTaskQueue {
@@ -60,6 +63,7 @@ impl ChunkTaskQueue {
     /// queued; false when it was queued or in flight already, so the request
     /// joins the waiters instead of raising a second task.
     fn enqueue(&mut self, chunk_id: ChunkId, ent: Entity) -> bool {
+        self.asked.entry(chunk_id).or_insert_with(std::time::Instant::now);
         match self.waiters.entry(chunk_id) {
             std::collections::hash_map::Entry::Occupied(mut waiting) => {
                 if !waiting.get().contains(&ent) {
@@ -80,7 +84,14 @@ impl ChunkTaskQueue {
     /// left its range and been told to evict it: sent it now, it would keep
     /// a chunk the server never evicts again (INV-005).
     fn release(&mut self, chunk_id: ChunkId, holds: impl Fn(Entity) -> bool) -> Vec<Entity> {
+        self.asked.remove(&chunk_id);
         self.waiters.remove(&chunk_id).unwrap_or_default().into_iter().filter(|&ent| holds(ent)).collect()
+    }
+
+    /// How long the chunk a player has waited on longest has been asked
+    /// for, in milliseconds; nought with none waited on.
+    pub fn oldest_wait_ms(&self) -> f32 {
+        self.asked.values().map(|asked| asked.elapsed().as_secs_f32() * 1000.0).fold(0.0, f32::max)
     }
 
     /// Queues `chunk_id` for no one, ahead of need: it is generated after
@@ -140,12 +151,12 @@ pub fn do_spawn_discover(
     mut writer: MessageWriter<Try>,
     mut player_states: Query<&mut PlayerDiscoveryState>,
     query: Query<&Loc>,
-    timings: Res<SystemTimings>,
+    metrics: Res<Metrics>,
 ) {
     let mut _t = None;
     for message in reader.read() {
         let Do { event: Event::Spawn { ent, .. } } = message else { continue };
-        _t.get_or_insert_with(|| timings.scope("spawn_disc"));
+        _t.get_or_insert_with(|| metrics.time(&m::SPAWN_DISC));
         let ent = *ent;
 
         // Only process entities with PlayerDiscoveryState (players)
@@ -178,7 +189,7 @@ pub fn do_incremental(
     mut reader: MessageReader<Do>,
     mut writer: MessageWriter<Try>,
     mut player_queries: Query<(&mut PlayerDiscoveryState, &mut VisibleChunkCache)>,
-    timings: Res<SystemTimings>,
+    metrics: Res<Metrics>,
 ) {
     let mut _t = None;
     for message in reader.read() {
@@ -188,7 +199,7 @@ pub fn do_incremental(
 
         // Only process Loc changes for chunk-based discovery
         let Component::Loc(loc) = component else { continue };
-        _t.get_or_insert_with(|| timings.scope("incremental"));
+        _t.get_or_insert_with(|| metrics.time(&m::INCREMENTAL));
 
         let Ok((mut player_state, mut cache)) = player_queries.get_mut(ent) else { continue };
 
@@ -256,10 +267,12 @@ pub fn try_discover_chunk(
     locs: Query<&Loc>,
     mut changes: ResMut<WorldChanges>,
     holders: Query<&VisibleChunkCache>,
+    metrics: Res<Metrics>,
 ) {
     for message in reader.read() {
         // Passthrough: EvictChunks Try → Do (server-authoritative eviction)
         if let Try { event: Event::EvictChunks { ent, chunks } } = message {
+            metrics.record(&m::CHUNKS_EVICTED, chunks.len() as f64);
             writer.write(Do { event: Event::EvictChunks { ent: *ent, chunks: chunks.clone() } });
             continue;
         }
@@ -269,6 +282,7 @@ pub fn try_discover_chunk(
 
             // Cache hit → immediate send
             if world_cache.chunks.contains_key(&chunk_id) {
+                metrics.record(&m::CHUNK_CACHE_HITS, 1);
                 send_cached_chunk(&[ent], chunk_id, &mut world_cache, &*map, &changes, &mut writer);
                 continue;
             }
@@ -312,6 +326,7 @@ pub fn try_discover_chunk(
             }
 
             task_queue.in_flight.insert(chunk_id);
+            metrics.record(&m::CHUNK_GENERATED, 1);
             let reg = registry.clone();
             let task = AsyncComputeTaskPool::get().spawn(async move {
                 let start = std::time::Instant::now();
@@ -353,8 +368,7 @@ pub fn poll_chunk_tasks(
     mut world_cache: ResMut<WorldDiscoveryCache>,
     map: ResMut<Map>,
     mut task_queue: ResMut<ChunkTaskQueue>,
-    snapshot: Res<crate::plugins::metrics::MetricSnapshot>,
-    timings: Res<SystemTimings>,
+    metrics: Res<Metrics>,
     changes: Res<WorldChanges>,
     mut den_sites: ResMut<Dens>,
     holders: Query<&VisibleChunkCache>,
@@ -365,8 +379,8 @@ pub fn poll_chunk_tasks(
 
     for (chunk_id, mut task) in current {
         if let Some((chunk, dens, duration_ms)) = block_on(poll_once(&mut task)) {
-            _t.get_or_insert_with(|| timings.scope("chunk_poll"));
-            snapshot.record(&[("chunk.dur_ms", duration_ms)]);
+            _t.get_or_insert_with(|| metrics.time(&m::CHUNK_POLL));
+            metrics.record(&m::CHUNK_DURATION, duration_ms);
             let chunk = Arc::new(chunk);
 
             // Insert into world cache

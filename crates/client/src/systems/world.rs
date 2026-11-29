@@ -645,7 +645,7 @@ pub fn evict_data(
     map: Res<common_bevy::resources::map::Map>,
     mut changes: ResMut<crate::systems::gathering::CoverChanges>,
     actor_query: Query<(Entity, &Loc, &EntityType)>,
-    client_timers: Res<crate::resources::ClientTimers>,
+    client_timers: Res<crate::resources::Metrics>,
 ) {
     let mut all_evicted = Vec::new();
 
@@ -655,7 +655,7 @@ pub fn evict_data(
     }
 
     if all_evicted.is_empty() { return; }
-    let _t = client_timers.scope("evict");
+    let _t = client_timers.time(&common::metrics::client::EVICT);
 
     // Despawn actors on evicted chunks
     for (entity, loc, entity_type) in actor_query.iter() {
@@ -722,9 +722,9 @@ pub fn do_spawn(
     mut reader: MessageReader<Do>,
     map: Res<common_bevy::resources::map::Map>,
     changes: Res<crate::systems::gathering::CoverChanges>,
-    client_timers: Res<crate::resources::ClientTimers>,
+    client_timers: Res<crate::resources::Metrics>,
 ) {
-    let _t = client_timers.scope("do_spawn");
+    let _t = client_timers.time(&common::metrics::client::DO_SPAWN);
     for message in reader.read() {
         let Do { event: Event::Spawn { typ: EntityType::Decorator(decorator), qrz, .. } } = message else { continue };
         map.insert(*qrz, changes.laid_over(*qrz, EntityType::Decorator(*decorator)));
@@ -1032,6 +1032,9 @@ fn region_center_world(key: &common_bevy::summary_mesh::MeshRegionKey) -> (f32, 
     common_bevy::geometry::flat_top_tile_center(origin.q, origin.r, 1.0)
 }
 
+/// How many region meshes build at once.
+const MAX_MESH_TASKS: usize = 16;
+
 /// Dispatches async builds of the summary mesh regions the bands want,
 /// every level from the tiles out through one pipeline.
 pub fn dispatch_summary_tasks(
@@ -1041,7 +1044,7 @@ pub fn dispatch_summary_tasks(
     mut summary_meshes: ResMut<SummaryMeshes>,
     summary_cache: Res<crate::resources::SummaryCache>,
     dens: Res<crate::systems::den::Dens>,
-    client_timers: Res<crate::resources::ClientTimers>,
+    client_timers: Res<crate::resources::Metrics>,
     edges: Res<crate::resources::EdgeCenters>,
     origin: Res<crate::resources::RenderOrigin>,
     player_query: Query<&Transform, With<crate::components::Viewed>>,
@@ -1058,6 +1061,7 @@ pub fn dispatch_summary_tasks(
     for key in summary_cache.take_revised() {
         if let Some(state) = summary_meshes.states.get_mut(&key) {
             state.stale = true;
+            client_timers.record(&common::metrics::client::MESH_REVISED, 1);
         }
     }
     let moved = match (*last_eval_pos, camera_pos) {
@@ -1084,7 +1088,7 @@ pub fn dispatch_summary_tasks(
         *last_eval_pos = Some(pos);
     }
     *last_eval_edges = edges.0.clone();
-    let _t = client_timers.scope("sum_disp");
+    let _t = client_timers.time(&common::metrics::client::SUMMARY_DISPATCH);
 
     // Local-data boundary: the largest circle inside guaranteed chunk
     // coverage (the hexagonal chunk set's APOTHEM — the circumradius
@@ -1163,7 +1167,6 @@ pub fn dispatch_summary_tasks(
     // in front of the camera fills before the horizon (matches the server's
     // dispatch order).
     let pool = bevy::tasks::AsyncComputeTaskPool::get();
-    const MAX_MESH_TASKS: usize = 16;
     let mut mesh_dispatched = 0;
     let mut queued = 0;
 
@@ -1220,9 +1223,13 @@ pub fn dispatch_summary_tasks(
         let map_snap = map.clone();
         let cache_snap = summary_cache.clone();
         let dens_snap = dens.0.clone();
+        let metrics = client_timers.clone();
 
         let task = pool.spawn(async move {
-            collect_and_build_summary_mesh(radius, rk, &map_snap, &cache_snap, &dens_snap)
+            let start = std::time::Instant::now();
+            let built = collect_and_build_summary_mesh(radius, rk, &map_snap, &cache_snap, &dens_snap);
+            metrics.record(&common::metrics::client::MESH_BUILD, start.elapsed().as_secs_f64() * 1000.0);
+            built
         });
 
         if let Some(state) = summary_meshes.states.get_mut(&region_key) {
@@ -1238,6 +1245,8 @@ pub fn dispatch_summary_tasks(
                     entity: None,
                     mesh_handle: None,
                     tri_count: 0,
+                    bytes: 0,
+                    asked: std::time::Instant::now(),
                     cover: Vec::new(),
                     models_spawned: false,
                     cards_spawned: false,
@@ -1253,6 +1262,8 @@ pub fn dispatch_summary_tasks(
 
     // Regions left undispatched with the budget spent are picked up next frame.
     summary_meshes.queued = queued;
+    client_timers.record(&common::metrics::client::MESH_WAITING, queued as f64);
+    client_timers.record(&common::metrics::client::MESH_BUDGET, MAX_MESH_TASKS as f64);
     *backlog = queued > 0;
 }
 
@@ -1725,11 +1736,11 @@ pub fn poll_summary_meshes(
     mut terrain_material: ResMut<TerrainMaterial>,
     mut materials: ResMut<Assets<crate::resources::TerrainMaterialAsset>>,
     water_material: Res<crate::plugins::water::WaterMaterial>,
-    client_timers: Res<crate::resources::ClientTimers>,
+    client_timers: Res<crate::resources::Metrics>,
     mut canopy_parts: ResMut<crate::plugins::canopy::CanopyParts>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let _t = client_timers.scope("sum_poll");
+    let _t = client_timers.time(&common::metrics::client::SUMMARY_POLL);
 
     // A layer outlives its region by a frame at most: the regions gone
     // since the last run give theirs back before any is claimed.
@@ -1758,6 +1769,9 @@ pub fn poll_summary_meshes(
         let state = summary_meshes.states.get_mut(&key).unwrap();
         state.mesh_handle = Some(mesh_handle.clone());
         state.tri_count = build.tri_count;
+        // Position, normal and texture coordinate to a vertex, then its
+        // morph target and canopy, and the indices.
+        state.bytes = build.positions.len() * (12 + 12 + 8) + (build.coarse.len() + build.canopy.len()) * 16 + build.indices.len() * 4;
         let canopied = crate::resources::TerrainMaterial::canopied(key.r);
         let parts = canopy_parts.image(key.r, canopied, &mut images);
 
@@ -1782,6 +1796,7 @@ pub fn poll_summary_meshes(
                     ))
                     .id();
                 state.entity = Some(entity);
+                client_timers.record(&common::metrics::client::MESH_SHOWN, state.asked.elapsed().as_secs_f64());
                 entity
             }
         };
@@ -1825,10 +1840,12 @@ pub fn poll_summary_meshes(
     // Diagnostics.
     let mut total_tris = 0u64;
     let mut mesh_count = 0u32;
+    let mut mesh_bytes = 0u64;
     tri_stats.per_band.clear();
     for (&region_key, state) in summary_meshes.states.iter() {
         if state.entity.is_some() {
             total_tris += state.tri_count as u64;
+            mesh_bytes += state.bytes as u64;
             mesh_count += 1;
             let entry = tri_stats.per_band.entry(region_key.r).or_insert((0, 0));
             entry.0 += state.tri_count as u64;
@@ -1837,6 +1854,7 @@ pub fn poll_summary_meshes(
     }
     tri_stats.total_tris = total_tris;
     tri_stats.mesh_count = mesh_count;
+    tri_stats.mesh_bytes = mesh_bytes;
     tri_stats.async_mesh = summary_meshes.states.values().filter(|s| s.task.is_some()).count() as u32;
 }
 
@@ -2068,6 +2086,8 @@ mod tests {
                         entity: Some(Entity::from_raw_u32(1).unwrap()),
                         mesh_handle: None,
                         tri_count: 0,
+                        bytes: 0,
+                        asked: std::time::Instant::now(),
                         cover: Vec::new(),
                         models_spawned: false,
                         cards_spawned: false,
@@ -2112,6 +2132,8 @@ mod tests {
             entity: None,
             mesh_handle: None,
             tri_count: 0,
+            bytes: 0,
+            asked: std::time::Instant::now(),
             cover: Vec::new(),
             models_spawned: false,
             cards_spawned: false,

@@ -81,7 +81,7 @@ impl Feed {
 
     /// Every field whose name starts with `prefix`, with the rest of its
     /// name, in the order first heard.
-    pub fn under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+    pub fn under<'a, 'p>(&'a self, prefix: &'p str) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a, 'p> {
         self.order.iter().filter_map(move |name| name.strip_prefix(prefix).map(|rest| (name.as_str(), rest)))
     }
 

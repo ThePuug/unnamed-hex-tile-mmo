@@ -91,17 +91,23 @@ impl ServerNet {
     /// On a reliable channel it is queued until the next send tick, under
     /// the client's per-tick byte budget; on the unreliable one it goes at
     /// once, never budget-gated.
-    pub fn send(&mut self, client_id: ClientId, channel: DefaultChannel, message: &Do) {
-        self.send_bytes(client_id, channel.into(), encode(message));
+    pub fn send(&mut self, client_id: ClientId, channel: DefaultChannel, message: &Do) -> usize {
+        let bytes = encode(message);
+        let sent = bytes.len();
+        self.send_bytes(client_id, channel.into(), bytes);
+        sent
     }
 
     /// Sends `message` to every client of `clients` on `channel`, encoded
     /// once.
-    pub fn send_each(&mut self, clients: impl IntoIterator<Item = ClientId>, channel: DefaultChannel, message: &Do) {
+    pub fn send_each(&mut self, clients: impl IntoIterator<Item = ClientId>, channel: DefaultChannel, message: &Do) -> usize {
         let (bytes, channel): (Vec<u8>, u8) = (encode(message), channel.into());
+        let mut sent = 0;
         for client_id in clients {
+            sent += bytes.len();
             self.send_bytes(client_id, channel, bytes.clone());
         }
+        sent
     }
 
     fn send_bytes(&mut self, client_id: ClientId, channel: u8, bytes: Vec<u8>) {

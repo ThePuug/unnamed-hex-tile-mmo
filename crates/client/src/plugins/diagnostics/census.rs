@@ -21,8 +21,8 @@ use crate::resources::SummaryMesh;
 use common_bevy::components::Actor;
 
 /// How often the census is retaken: as often as the metrics are
-/// published. Walking every visible mesh costs real time, timed as
-/// `census`.
+/// published. Walking every visible mesh costs real time, which is timed
+/// as part of what the metrics cost.
 const EVERY: Duration = Duration::from_millis(500);
 
 /// One group's share of the scene.
@@ -77,7 +77,7 @@ fn triangles_of(mesh: &Mesh) -> u64 {
 #[allow(clippy::type_complexity)]
 pub fn take_census(
     mut census: ResMut<RenderCensus>,
-    timers: Res<crate::resources::ClientTimers>,
+    timers: Res<crate::resources::Metrics>,
     time: Res<Time>,
     mut due: Local<Duration>,
     meshes: Res<Assets<Mesh>>,
@@ -95,7 +95,7 @@ pub fn take_census(
         return;
     }
     *due = EVERY;
-    let _t = timers.scope("census");
+    let _t = timers.time(&common::metrics::client::CENSUS);
 
     let mut next = RenderCensus::default();
     for (entity, mesh, visible, summary) in &drawn {

@@ -495,29 +495,21 @@ pub fn send_do(
     mut reader: MessageReader<Do>,
     loaded_by_query: Query<&common_bevy::components::loaded_by::LoadedBy>,
     lobby: Res<Lobby>,
-    timings: Res<crate::plugins::metrics::SystemTimings>,
+    metrics: Res<crate::plugins::metrics::Metrics>,
     characters: Query<(), With<PlayerControlled>>,
 ) {
     let mut _t = None;
     for message in reader.read() {
         let Some(route) = route(&message.event) else { continue };
-        _t.get_or_insert_with(|| timings.scope("send_do"));
+        _t.get_or_insert_with(|| metrics.time(&common::metrics::server::SEND_DO));
         let owner = |ent: Entity| lobby.get_by_right(&ent);
-        match route {
+        let sent = match route {
             Route::Everyone => {
                 let everyone = conn.clients_id();
-                conn.send_each(everyone, DefaultChannel::ReliableOrdered, message);
+                conn.send_each(everyone, DefaultChannel::ReliableOrdered, message)
             }
-            Route::Owner(ent) => {
-                if let Some(client_id) = owner(ent) {
-                    conn.send(*client_id, DefaultChannel::ReliableOrdered, message);
-                }
-            }
-            Route::OwnerUnordered(ent) => {
-                if let Some(client_id) = owner(ent) {
-                    conn.send(*client_id, DefaultChannel::ReliableUnordered, message);
-                }
-            }
+            Route::Owner(ent) => owner(ent).map_or(0, |client_id| conn.send(*client_id, DefaultChannel::ReliableOrdered, message)),
+            Route::OwnerUnordered(ent) => owner(ent).map_or(0, |client_id| conn.send(*client_id, DefaultChannel::ReliableUnordered, message)),
             Route::Seen(ent) => {
                 let Ok(loaded_by) = loaded_by_query.get(ent) else {
                     if matches!(message.event, Event::Despawn { .. }) {
@@ -527,7 +519,7 @@ pub fn send_do(
                 };
                 // Its owner too: a client viewing the actor sees what befalls it
                 let seeing = loaded_by.players.iter().filter(|&&player| player != ent).filter_map(|player| lobby.get_by_right(player));
-                conn.send_each(owner(ent).into_iter().chain(seeing).copied(), DefaultChannel::ReliableOrdered, message);
+                conn.send_each(owner(ent).into_iter().chain(seeing).copied(), DefaultChannel::ReliableOrdered, message)
             }
             Route::Moving(ent) => {
                 let Ok(loaded_by) = loaded_by_query.get(ent) else { continue };
@@ -535,8 +527,14 @@ pub fn send_do(
                 // a character's own client predicts it and wants none
                 let viewer = owner(ent).filter(|_| !characters.contains(ent));
                 let simulating = loaded_by.players.iter().filter_map(|player| lobby.get_by_right(player)).chain(viewer);
-                conn.send_each(simulating.copied(), DefaultChannel::Unreliable, message);
+                conn.send_each(simulating.copied(), DefaultChannel::Unreliable, message)
             }
+        };
+        // The terrain's share of what is sent
+        match message.event {
+            Event::ChunkData { .. } => metrics.record(&common::metrics::server::CHUNK_BYTES, sent as f64),
+            Event::SummaryBatch { .. } => metrics.record(&common::metrics::server::SUMMARY_BYTES, sent as f64),
+            _ => {}
         }
     }
 }

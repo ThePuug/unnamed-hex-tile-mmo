@@ -260,16 +260,18 @@ impl Recorder {
 /// The pages: each a name and the patterns of the fields it draws, in the
 /// order it draws them.
 const PAGES: &[(&str, &[&str])] = &[
-    ("frame", &["client*/frame/*", "client*/diag/frame_time", "client*/process/memory_mb"]),
-    ("memory", &["client*/process/*", "client*/heap/rust_mb", "client*/heap/large_mb", "client*/world/tiles", "client*/diag/entity_count", "client*/cover/models", "client*/cover/cards", "client*/census/total/triangles"]),
+    ("frame", &["client*/frame/*", "client*/timings/render.p95", "client*/process/memory_mb"]),
+    ("memory", &["client*/process/*", "client*/heap/rust_mb", "client*/heap/large_mb", "client*/world/tiles", "client*/diag/entity_count", "client*/cover/models", "client*/cover/cards", "client*/census/total_triangles"]),
     ("heap", &["client*/process/committed_mb", "client*/heap/rust_mb", "client*/heap/large_mb", "client*/heap/site/*"]),
     ("terrain", &["client*/world/*", "client*/terrain/*"]),
     ("render", &["client*/cover/*", "client*/census/*", "client*/diag/entity_count"]),
-    ("passes", &["client*/diag/render/*/elapsed_cpu", "client*/diag/render/*/elapsed_gpu"]),
+    ("passes", &["client*/diag/pass_cpu/*", "client*/diag/pass_gpu/*"]),
+    ("shadows", &["client*/shadows/*", "client*/timings/horizon*.p95", "client*/diag/pass_*/*shadow*"]),
     ("network", &["client*/network/*"]),
     ("timings", &["client*/timings/*.p95"]),
     ("server", &["server*/server/frame_peak_ms", "server*/server/tick_peak_ms", "server*/server/memory_mb", "server*/server/memory_map_mb", "server*/server/loaded_hexes", "server*/server/npc_count", "server*/server/chunk.*", "server*/server/summary.*", "server*/server/net_*"]),
     ("server-timings", &["server*/timings/*.p95"]),
+    ("metrics", &["*/metrics/*", "*/timings/keeping.*", "*/timings/publishing.*", "*/timings/gathering.*", "client*/timings/census.*", "client*/timings/heap_tracing.*"]),
 ];
 
 /// How many characters a page's line takes.

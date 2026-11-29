@@ -203,22 +203,22 @@ pub struct CardStand {
 pub trait Stand: Component {
     /// What the overlay calls the time spent queueing stands of this kind
     /// into the opaque pass, and into the depth prepass before it.
-    const TIMER: &'static str;
-    const DEPTH_TIMER: &'static str;
+    const TIMER: &'static common::metrics::Metric;
+    const DEPTH_TIMER: &'static common::metrics::Metric;
 
     fn draw(&self) -> &StandDraw;
 }
 
 impl Stand for ModelStand {
-    const TIMER: &'static str = "model_q";
-    const DEPTH_TIMER: &'static str = "model_z";
+    const TIMER: &'static common::metrics::Metric = &common::metrics::client::MODEL_Q;
+    const DEPTH_TIMER: &'static common::metrics::Metric = &common::metrics::client::MODEL_Z;
 
     fn draw(&self) -> &StandDraw { &self.0 }
 }
 
 impl Stand for CardStand {
-    const TIMER: &'static str = "card_q";
-    const DEPTH_TIMER: &'static str = "card_z";
+    const TIMER: &'static common::metrics::Metric = &common::metrics::client::CARD_Q;
+    const DEPTH_TIMER: &'static common::metrics::Metric = &common::metrics::client::CARD_Z;
 
     fn draw(&self) -> &StandDraw { &self.draw }
 }
@@ -324,9 +324,9 @@ pub fn update_stands(
     mut model_stands: Query<&mut ModelStand>,
     mut card_stands: Query<&mut CardStand>,
     render_device: Res<RenderDevice>,
-    timers: Res<crate::resources::ClientTimers>,
+    timers: Res<crate::resources::Metrics>,
 ) {
-    let _t = timers.scope("stands");
+    let _t = timers.time(&common::metrics::client::STANDS);
     let stands = stands.into_inner();
     for entity in gone.read() {
         if regions.contains(entity) {
@@ -711,9 +711,9 @@ fn queue_stands<S: Stand, P: BatchPipeline, D: 'static, I: BatchPhase>(
     meshes: Res<RenderAssets<RenderMesh>>,
     render_mesh_instances: Res<RenderMeshInstances>,
     mesh_allocator: Res<MeshAllocator>,
-    timers: Res<crate::resources::ClientTimers>,
+    timers: Res<crate::resources::Metrics>,
 ) {
-    let _t = timers.scope(if I::DEPTH_ONLY { S::DEPTH_TIMER } else { S::TIMER });
+    let _t = timers.time(if I::DEPTH_ONLY { S::DEPTH_TIMER } else { S::TIMER });
     let draw_function = draw_functions.read().id::<D>();
     for (visible, view) in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
@@ -799,9 +799,9 @@ fn prepare_cover_buffers(
     marked: Option<Res<Marked>>,
     table: Res<RegionTable>,
     buffers: ResMut<CoverBuffers>,
-    timers: Res<crate::resources::ClientTimers>,
+    timers: Res<crate::resources::Metrics>,
 ) {
-    let _t = timers.scope("regions");
+    let _t = timers.time(&common::metrics::client::REGIONS);
     let buffers = buffers.into_inner();
     let (ring, dissolve, far_in, far_out) = band.map_or((Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO), |b| {
         (Vec4::new(b.center.x, b.center.y, b.inner, b.overlap), b.dissolve, b.far_in, b.far_out)
@@ -830,9 +830,9 @@ fn prepare_cover_bind_groups(
     horizon: Res<HorizonCells>,
     buffers: ResMut<CoverBuffers>,
     cards: Query<&CardStand>,
-    timers: Res<crate::resources::ClientTimers>,
+    timers: Res<crate::resources::Metrics>,
 ) {
-    let _t = timers.scope("bgroups");
+    let _t = timers.time(&common::metrics::client::BGROUPS);
     let CoverBuffers { cover, frames, models, cards: groups, .. } = buffers.into_inner();
     let (Some(cover), Some(frames)) = (cover.binding(), frames.binding()) else { return };
     // The one texture from the first frame on: a reading changes its
@@ -903,9 +903,9 @@ fn prepare_stand_draws(
     meshes: Res<RenderAssets<RenderMesh>>,
     render_mesh_instances: Res<RenderMeshInstances>,
     mesh_allocator: Res<MeshAllocator>,
-    timers: Res<crate::resources::ClientTimers>,
+    timers: Res<crate::resources::Metrics>,
 ) {
-    let _t = timers.scope("stand_draws");
+    let _t = timers.time(&common::metrics::client::STAND_DRAWS);
     let draws = draws.into_inner();
     draws.args.clear();
     draws.at.clear();

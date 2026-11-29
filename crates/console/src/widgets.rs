@@ -16,6 +16,9 @@ pub const COLOR_NORMAL: Color32 = Color32::from_rgb(180, 255, 180);
 pub const COLOR_CRITICAL: Color32 = Color32::from_rgb(255, 80, 80);
 pub const COLOR_WARN: Color32 = Color32::from_rgb(255, 200, 60);
 pub const COLOR_DIM: Color32 = Color32::from_rgb(120, 160, 120);
+/// What changes the server, where the rest of the console only reads.
+pub const COLOR_CONTROL: Color32 = Color32::from_rgb(120, 200, 255);
+pub const COLOR_CONTROL_DIM: Color32 = Color32::from_rgb(70, 120, 160);
 pub const COLOR_BORDER: Color32 = Color32::from_rgb(80, 120, 80);
 pub const COLOR_BG: Color32 = Color32::from_rgb(10, 15, 10);
 const COLOR_SPARK_BG: Color32 = Color32::from_rgb(30, 30, 35);
@@ -146,6 +149,11 @@ impl Seg<'_> {
         self.emit(s, 3, color);
     }
 
+    /// A row's last segment, as long as it is: a name no column holds.
+    pub fn tail(&mut self, s: &str, color: Color32) {
+        self.emit(s, s.chars().count(), color);
+    }
+
     pub fn spark(&mut self, history: &[f32], scale: SparkScale, alarm: &Alarm) {
         if self.count > 0 {
             self.ui.add_space(self.cw);
@@ -162,9 +170,32 @@ pub fn seg_row(ui: &mut egui::Ui, cw: f32, rh: f32, f: impl FnOnce(&mut Seg)) {
     });
 }
 
+/// Text that is clicked: whether it was, this frame.
+pub fn button(ui: &mut egui::Ui, text: &str, color: Color32) -> bool {
+    ui.add(egui::Label::new(colored_mono(text, color)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// A labelled box as wide as its column.
 pub fn draw_section(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
     ui.label(colored_mono(label, COLOR_BORDER));
+    boxed(ui, content);
+}
+
+/// A section with a button before its label: whether it was clicked.
+pub fn draw_panel(ui: &mut egui::Ui, label: &str, action: &str, content: impl FnOnce(&mut egui::Ui)) -> bool {
+    let clicked = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let clicked = button(ui, action, COLOR_NORMAL);
+            ui.label(colored_mono(&format!(" {label}"), COLOR_BORDER));
+            clicked
+        })
+        .inner;
+    boxed(ui, content);
+    clicked
+}
+
+fn boxed(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     let avail = ui.available_width();
     egui::Frame::NONE.stroke(egui::Stroke::new(1.0_f32, COLOR_BORDER)).inner_margin(4.0).show(ui, |ui| {
         ui.set_min_width(avail - 10.0);

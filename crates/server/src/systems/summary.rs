@@ -31,6 +31,8 @@ pub struct VisibleSummaryCache {
     /// (`Event::Look`): the far view streams first where the heading so
     /// turned looks.
     look: u8,
+    /// When this client first wanted each region it has not been sent.
+    asked: HashMap<MeshRegionKey, std::time::Instant>,
 }
 
 impl VisibleSummaryCache {
@@ -98,9 +100,10 @@ pub fn pass_summary_regions(
     mut writer: MessageWriter<Do>,
     mut query: Query<(Entity, &Loc, &Heading, &mut VisibleSummaryCache)>,
     summary_cache: Res<SummaryCache>,
-    timings: Res<crate::plugins::metrics::SystemTimings>,
+    task_queue: Res<SummaryTaskQueue>,
+    metrics: Res<crate::plugins::metrics::Metrics>,
 ) {
-    let _t = timings.scope("summary_pass");
+    let _t = metrics.time(&common::metrics::server::SUMMARY_PASS);
     let region_lat = mesh_region_lattice();
     for (ent, loc, heading, mut vis_cache) in query.iter_mut() {
         let bearing = vis_cache.facing(*heading);
@@ -121,6 +124,7 @@ pub fn pass_summary_regions(
         let kept = streamed_regions(cam_wx, cam_wz, KEEP_RINGS);
         let removals: Vec<MeshRegionKey> = vis_cache.sent_regions.iter().filter(|rk| !kept.contains(rk)).copied().collect();
         if !removals.is_empty() {
+            metrics.record(&common::metrics::server::REGIONS_TAKEN_BACK, removals.len() as f64);
             vis_cache.sent_regions.retain(|rk| kept.contains(rk));
             writer.write(Do { event: Event::SummaryBatch { ent, additions: Vec::new(), removals } });
         }
@@ -155,6 +159,15 @@ pub fn pass_summary_regions(
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
         });
+        // A region is waited on from when it is first wanted until it is
+        // sent or wanted no longer.
+        let wanted: HashSet<MeshRegionKey> = pending.iter().copied().collect();
+        let in_flight = |rk: &MeshRegionKey| task_queue.waiting.get(rk).is_some_and(|waiting| waiting.contains(&ent));
+        vis_cache.asked.retain(|rk, _| wanted.contains(rk) || in_flight(rk));
+        let now = std::time::Instant::now();
+        for rk in &pending {
+            vis_cache.asked.entry(*rk).or_insert(now);
+        }
         vis_cache.pending = pending;
 
         if !cached_additions.is_empty() {
@@ -173,10 +186,9 @@ pub fn dispatch_summary_tasks(
     registry: Res<EventRegistry>,
     mut changes: ResMut<WorldChanges>,
     mut task_queue: ResMut<SummaryTaskQueue>,
-    timings: Res<crate::plugins::metrics::SystemTimings>,
-    snapshot: Res<crate::plugins::metrics::MetricSnapshot>,
+    metrics: Res<crate::plugins::metrics::Metrics>,
 ) {
-    let _t = timings.scope("summary_dispatch");
+    let _t = metrics.time(&common::metrics::server::SUMMARY_DISPATCH);
     let mut budget = MAX_SUMMARY_TASKS.saturating_sub(task_queue.tasks.len());
     let mut players: Vec<(Entity, Mut<VisibleSummaryCache>)> = query.iter_mut().collect();
     let mut any = true;
@@ -235,10 +247,10 @@ pub fn dispatch_summary_tasks(
     }
 
     let backlog: usize = players.iter().map(|(_, c)| c.pending.len()).sum();
-    snapshot.record(&[
-        ("summary.in_flight", task_queue.tasks.len() as f32),
-        ("summary.pending", backlog as f32),
-    ]);
+    metrics.record(&common::metrics::server::SUMMARY_IN_FLIGHT, task_queue.tasks.len() as f32);
+    metrics.record(&common::metrics::server::SUMMARY_PENDING, backlog as f32);
+    let oldest = players.iter().flat_map(|(_, c)| c.asked.values()).map(|asked| asked.elapsed().as_secs_f32() * 1000.0).fold(0.0, f32::max);
+    metrics.record(&common::metrics::server::SUMMARY_OLDEST_WAIT, oldest);
 }
 
 /// Poll completed async summary tasks: into the cache, then to every
@@ -248,10 +260,9 @@ pub fn poll_summary_tasks(
     mut summary_cache: ResMut<SummaryCache>,
     mut task_queue: ResMut<SummaryTaskQueue>,
     mut query: Query<&mut VisibleSummaryCache>,
-    timings: Res<crate::plugins::metrics::SystemTimings>,
-    snapshot: Res<crate::plugins::metrics::MetricSnapshot>,
+    metrics: Res<crate::plugins::metrics::Metrics>,
 ) {
-    let _t = timings.scope("summary_poll");
+    let _t = metrics.time(&common::metrics::server::SUMMARY_POLL);
     let current = std::mem::take(&mut task_queue.tasks);
     let mut pending = Vec::new();
 
@@ -260,7 +271,7 @@ pub fn poll_summary_tasks(
             pending.push((region_key, task));
             continue;
         };
-        snapshot.record(&[("summary.dur_ms", duration_ms)]);
+        metrics.record(&common::metrics::server::SUMMARY_DURATION, duration_ms);
         let results: Vec<SummaryData> = results
             .into_iter()
             .map(|data| {
@@ -271,6 +282,7 @@ pub fn poll_summary_tasks(
         for ent in task_queue.waiting.remove(&region_key).unwrap_or_default() {
             let Ok(mut vis_cache) = query.get_mut(ent) else { continue };
             vis_cache.sent_regions.insert(region_key);
+            vis_cache.asked.remove(&region_key);
             writer.write(Do {
                 event: Event::SummaryBatch { ent, additions: results.clone(), removals: Vec::new() },
             });

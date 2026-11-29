@@ -98,6 +98,11 @@ impl WorldChanges {
 
     /// Whether every change kept on `chunk` is laid here. One that is not
     /// is asked after, and held once recalled.
+    /// How many tiles players changed are laid here.
+    pub fn len(&self) -> usize {
+        self.tiles.len()
+    }
+
     pub fn holds(&mut self, chunk: ChunkId) -> bool {
         let held = self.recalled.as_ref().is_none_or(|recalled| recalled.contains(&chunk));
         if !held && self.wanted.insert(chunk) {

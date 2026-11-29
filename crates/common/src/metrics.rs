@@ -6,11 +6,15 @@
 //! A packet is one topic of one publication: its `group` names the topic,
 //! and a reader names a field as `topic/field`. A publisher sends every
 //! topic it has each time it publishes, whether or not anyone is listening.
+//!
+//! What goes in a packet is declared and recorded one way (`record`): a
+//! process's metrics are in `client` and `server`.
 
 use std::{
     borrow::Cow,
     io,
     net::{Ipv4Addr, SocketAddrV4, UdpSocket},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -25,17 +29,11 @@ pub const CLIENT_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 255,
 /// The group the server publishes to.
 pub const SERVER_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 255, 51, 2), 5100);
 
-/// How a snapshot field combines multiple `record()` calls between flushes.
-#[derive(Clone, Copy, Debug)]
-pub enum Aggregator {
-    /// Most recent value wins. Not reset after flush.
-    Last,
-    /// Maximum of all recorded values. Reset to 0 after flush.
-    Peak,
-    /// Sum of all recorded values. Reset to 0 after flush.
-    /// Console receives per-snapshot deltas, not cumulative totals.
-    Sum,
-}
+pub mod client;
+mod record;
+pub mod server;
+
+pub use record::{Family, Kind, Metric, Recorder, Scope, ALL as OWN, BYTES, FIELDS, KEEPING, LARGEST, PACKETS, PUBLISHING, RECORDED, TIMINGS, TOPIC_BYTES};
 
 /// Packet cadence — tells the console how to handle the data.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,7 +83,7 @@ pub fn publisher(group: SocketAddrV4) -> io::Result<Publisher> {
     socket.set_multicast_ttl_v4(1)?;
     socket.bind(&SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into())?;
     socket.set_nonblocking(true)?;
-    Ok(Publisher { socket: socket.into(), group })
+    Ok(Publisher { socket: socket.into(), group, sent: AtomicU64::new(0) })
 }
 
 /// A socket joined to `group` on the loopback interface. Several share the
@@ -101,14 +99,23 @@ pub fn subscriber(group: SocketAddrV4) -> io::Result<UdpSocket> {
 pub struct Publisher {
     socket: UdpSocket,
     group: SocketAddrV4,
+    sent: AtomicU64,
 }
 
 impl Publisher {
     /// Sends `packet` to the group. A packet that cannot be sent is dropped.
     pub fn send(&self, packet: &MetricsPacket) {
         if let Some(buf) = packet.encode() {
-            let _ = self.socket.send_to(&buf, self.group);
+            if let Ok(n) = self.socket.send_to(&buf, self.group) {
+                self.sent.fetch_add(n as u64, Ordering::Relaxed);
+            }
         }
+    }
+
+    /// Every byte sent since the socket opened: what publishing costs the
+    /// wire, which a publisher reports of itself.
+    pub fn sent(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
     }
 }
 

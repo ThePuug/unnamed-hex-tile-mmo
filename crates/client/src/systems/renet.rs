@@ -98,10 +98,10 @@ pub fn write_do(
     map: Res<common_bevy::resources::map::Map>,
     mut network_metrics: ResMut<NetworkMetrics>,
     time: Res<Time>,
-    client_timers: Res<crate::resources::ClientTimers>,
+    client_timers: Res<crate::resources::Metrics>,
 ) {
     let Some(mut conn) = conn else { return };
-    let _t = client_timers.scope("write_do");
+    let _t = client_timers.time(&common::metrics::client::WRITE_DO);
     // Out of the world every message is about a world the client has left,
     // or not yet entered: what was in flight when it left is drained unread.
     let in_world = entered.0;
@@ -311,6 +311,7 @@ pub fn write_do(
                 }
                 // The server took these back (INV-005): their heights go,
                 // and the mesh standing on them
+                client_timers.record(&common::metrics::client::REGIONS_DROPPED, removals.len() as f64);
                 for key in &removals {
                     summary_cache.remove_region(key);
                     summary_meshes.drop_region(key, &mut commands);

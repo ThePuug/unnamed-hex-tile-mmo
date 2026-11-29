@@ -458,6 +458,8 @@ pub struct LodTriangleStats {
     pub per_band: std::collections::BTreeMap<u32, (u64, u32)>,
     /// Summary mesh tasks in flight.
     pub async_mesh: u32,
+    /// The bytes of every mesh standing, as built.
+    pub mesh_bytes: u64,
 }
 
 /// Tracks which chunks have been received on the client
@@ -486,6 +488,11 @@ pub struct SummaryMeshState {
     pub entity: Option<Entity>,
     pub mesh_handle: Option<Handle<Mesh>>,
     pub tri_count: u32,
+    /// The mesh's bytes as built: its vertices' attributes and its indices.
+    pub bytes: usize,
+    /// When the region's first build was dispatched: how long it took to
+    /// stand on screen is counted from here.
+    pub asked: std::time::Instant,
     /// The region's cover, placed with the ground and spawned as children
     /// of its entity once the cover kit has loaded.
     pub cover: Vec<crate::plugins::cover::CoverInstance>,
@@ -661,6 +668,15 @@ impl SummaryCache {
         self.regions.len()
     }
 
+    /// How many regions are held of each level.
+    pub fn held(&self) -> std::collections::BTreeMap<u32, usize> {
+        let mut held = std::collections::BTreeMap::new();
+        for region in self.regions.iter() {
+            *held.entry(region.key().r).or_default() += 1;
+        }
+        held
+    }
+
     pub fn contains_region(&self, key: &MeshRegionKey) -> bool {
         self.regions.contains_key(key)
     }
@@ -682,48 +698,57 @@ impl SummaryCache {
     }
 }
 
-/// Client-side system timers. Wraps `common::timers::SystemTimers`, which
-/// keeps every sample until drained; only admin builds publish the metrics
-/// that drain it, so elsewhere a timer records nothing. Shared, because a
-/// frame is main-thread work and render-thread work and the render app
-/// holds a clone of the same accumulator.
+/// The client's metrics (`common::metrics::client`), recorded by any
+/// system: `metrics.record(&m::X, value)`, `metrics.time(&m::X)`. The
+/// recorder keeps what it is given until it publishes, and only admin
+/// builds publish (`plugins::diagnostics::publish`), so elsewhere this
+/// records nothing. Shared, because a frame is main-thread work and
+/// render-thread work and the render app holds a clone of the same
+/// recorder.
 #[derive(Resource, Clone)]
-pub struct ClientTimers {
+pub struct Metrics {
     #[cfg(feature = "admin")]
-    timers: Arc<common::timers::SystemTimers>,
+    recorder: Arc<common::metrics::Recorder>,
 }
 
-impl Default for ClientTimers {
+impl Default for Metrics {
     fn default() -> Self {
         Self {
             #[cfg(feature = "admin")]
-            timers: Arc::new(common::timers::SystemTimers::new()),
+            recorder: {
+                let group = common::metrics::CLIENT_GROUP;
+                let publisher = common::metrics::publisher(group).inspect_err(|e| warn!("metrics: no publisher on {group}: {e}")).ok();
+                Arc::new(common::metrics::Recorder::new(publisher))
+            },
         }
     }
 }
 
-impl ClientTimers {
-    /// Times `name` until the guard drops.
-    pub fn scope(&self, name: &'static str) -> Option<common::timers::ScopeTimer<'_>> {
+#[cfg_attr(not(feature = "admin"), allow(unused_variables))]
+impl Metrics {
+    /// Times `timer` until the guard drops.
+    pub fn time(&self, timer: &'static common::metrics::Metric) -> Option<common::metrics::Scope<'_>> {
         #[cfg(feature = "admin")]
-        return Some(self.timers.scope(name));
+        return Some(self.recorder.time(timer));
         #[cfg(not(feature = "admin"))]
-        {
-            let _ = name;
-            None
-        }
+        None
     }
 
-    /// Records `ms` against `name`.
-    #[cfg(feature = "admin")]
-    pub fn record(&self, name: &'static str, ms: f32) {
-        self.timers.record(name, ms);
+    pub fn record(&self, metric: &'static common::metrics::Metric, value: impl Into<f64>) {
+        #[cfg(feature = "admin")]
+        self.recorder.record(metric, value);
     }
 
-    /// Each timer's p95 and count since the last drain.
+    /// Records `label`'s of a family.
+    pub fn record_in(&self, family: &'static common::metrics::Family, label: &str, value: impl Into<f64>) {
+        #[cfg(feature = "admin")]
+        self.recorder.record_in(family, label, value);
+    }
+
+    /// Publishes everything recorded, stamped `now` of the client's clock.
     #[cfg(feature = "admin")]
-    pub fn drain(&self) -> Vec<(&'static str, f32, f32)> {
-        self.timers.drain()
+    pub fn publish(&self, now: f64) {
+        self.recorder.publish(now);
     }
 }
 

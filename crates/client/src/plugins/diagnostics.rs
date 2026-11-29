@@ -23,8 +23,8 @@ pub struct DiagnosticsPlugin;
 impl Plugin for DiagnosticsPlugin {
     fn build(&self, app: &mut App) {
         // The render app's systems time themselves too, from a clone.
-        app.init_resource::<crate::resources::ClientTimers>();
-        let timers = app.world().resource::<crate::resources::ClientTimers>().clone();
+        app.init_resource::<crate::resources::Metrics>();
+        let timers = app.world().resource::<crate::resources::Metrics>().clone();
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.insert_resource(timers);
         }
@@ -74,6 +74,7 @@ struct RenderMark(std::time::Instant);
 #[cfg(feature = "admin")]
 fn time_render_phases(app: &mut App) {
     use bevy::render::{Render, RenderSystems as S};
+    use common::metrics::client as m;
     use std::time::Instant;
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app.insert_resource(RenderStart(Instant::now()));
@@ -86,29 +87,29 @@ fn time_render_phases(app: &mut App) {
                 mark.0 = start.0;
             })
             .before(S::ExtractCommands),
-            (|start: Res<RenderStart>, timers: Res<crate::resources::ClientTimers>| {
-                timers.record("render", start.0.elapsed().as_secs_f32() * 1000.0);
+            (|start: Res<RenderStart>, timers: Res<crate::resources::Metrics>| {
+                timers.record(&m::RENDER, start.0.elapsed().as_secs_f32() * 1000.0);
             })
             .after(S::PostCleanup),
         ),
     );
     // The schedule's phases run as one chain; a mark between each pair.
-    let phases: [(S, S, &'static str); 10] = [
-        (S::ExtractCommands, S::PrepareMeshes, "render_extract_commands"),
-        (S::PrepareMeshes, S::CreateViews, "render_prepare_meshes"),
-        (S::CreateViews, S::Specialize, "render_create_views"),
-        (S::Specialize, S::PrepareViews, "render_specialize"),
-        (S::PrepareViews, S::Queue, "render_prepare_views"),
-        (S::Queue, S::PhaseSort, "render_queue"),
-        (S::PhaseSort, S::Prepare, "render_phase_sort"),
-        (S::Prepare, S::Render, "render_prepare"),
-        (S::Render, S::Cleanup, "render_render"),
-        (S::Cleanup, S::PostCleanup, "render_cleanup"),
+    let phases: [(S, S, &'static common::metrics::Metric); 10] = [
+        (S::ExtractCommands, S::PrepareMeshes, &m::RENDER_EXTRACT_COMMANDS),
+        (S::PrepareMeshes, S::CreateViews, &m::RENDER_PREPARE_MESHES),
+        (S::CreateViews, S::Specialize, &m::RENDER_CREATE_VIEWS),
+        (S::Specialize, S::PrepareViews, &m::RENDER_SPECIALIZE),
+        (S::PrepareViews, S::Queue, &m::RENDER_PREPARE_VIEWS),
+        (S::Queue, S::PhaseSort, &m::RENDER_QUEUE),
+        (S::PhaseSort, S::Prepare, &m::RENDER_PHASE_SORT),
+        (S::Prepare, S::Render, &m::RENDER_PREPARE),
+        (S::Render, S::Cleanup, &m::RENDER_RENDER),
+        (S::Cleanup, S::PostCleanup, &m::RENDER_CLEANUP),
     ];
     for (done, next, name) in phases {
         render_app.add_systems(
             Render,
-            (move |mut mark: ResMut<RenderMark>, timers: Res<crate::resources::ClientTimers>| {
+            (move |mut mark: ResMut<RenderMark>, timers: Res<crate::resources::Metrics>| {
                 let now = Instant::now();
                 timers.record(name, (now - mark.0).as_secs_f32() * 1000.0);
                 mark.0 = now;

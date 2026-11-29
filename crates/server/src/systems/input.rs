@@ -147,7 +147,7 @@ pub fn try_input(
     mut net: ResMut<ServerNet>,
     lobby: Res<Lobby>,
     time: Res<Time<Real>>,
-    snapshot: Res<crate::plugins::metrics::MetricSnapshot>,
+    metrics: Res<crate::plugins::metrics::Metrics>,
 ) {
     let now = Moment::ZERO + time.elapsed();
     let (mut clamped_ms, mut drops, mut violations, mut disconnects) = (0.0, 0.0, 0.0, 0.0);
@@ -181,13 +181,12 @@ pub fn try_input(
     // The tightest connection's remaining credit: what is left before a
     // client's own timing starts being clamped.
     let lowest = guards.0.values().map(|g| g.credit_ms).fold(f32::INFINITY, f32::min);
-    snapshot.record(&[
-        ("input.credit_pct", if lowest.is_finite() { lowest / CREDIT_CAP_MS * 100.0 } else { 100.0 }),
-        ("input.clamped_ms", clamped_ms),
-        ("input.drops", drops),
-        ("input.violations", violations),
-        ("input.disconnects", disconnects),
-    ]);
+    use common::metrics::server as m;
+    metrics.record(&m::INPUT_CREDIT, if lowest.is_finite() { lowest / CREDIT_CAP_MS * 100.0 } else { 100.0 });
+    metrics.record(&m::INPUT_CLAMPED, clamped_ms);
+    metrics.record(&m::INPUT_DROPS, drops);
+    metrics.record(&m::INPUT_VIOLATIONS, violations);
+    metrics.record(&m::INPUT_DISCONNECTS, disconnects);
 }
 
 /// Applies accepted inputs to physics in arrival order. The queue holds one

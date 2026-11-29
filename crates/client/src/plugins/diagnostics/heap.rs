@@ -1,23 +1,21 @@
-//! Debug builds: where the Rust heap is held, published as the `heap`
-//! topic. Every allocation is counted while it lives (`rust_mb`); each of
-//! `LARGE` bytes or more is kept with the stack that made it until it is
-//! freed, and the stacks holding the most are published by the functions
-//! that made them (`site/<caller < its caller < …>`, megabytes, and `#n`,
-//! how many). A leak is a site whose bytes only grow.
+//! Debug builds: where the Rust heap is held. Every allocation is counted
+//! while it lives; each of `LARGE` bytes or more is kept with the stack
+//! that made it until it is freed, and the stacks holding the most are
+//! recorded by the functions that made them (`caller < its caller < …`):
+//! megabytes, and how many. A leak is a site whose bytes only grow.
 //!
 //! A thread resolves the stacks to names, never the allocating one, so
 //! reading the symbols holds no frame up.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Mutex, Once,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The smallest allocation kept with its stack.
@@ -41,6 +39,21 @@ pub struct Tracking;
 static ALLOCATOR: Tracking = Tracking;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// What keeping the large allocations has taken the threads that made
+/// and freed them, in nanoseconds, since last asked: the stack walked and
+/// the wait for the lock. Counting a small one is an atomic add, and is
+/// not timed, since the timing would cost more than the add.
+static SPENT: AtomicU64 = AtomicU64::new(0);
+
+/// Adds the time since it was made to [`SPENT`] as it drops.
+struct Spent(Instant);
+
+impl Drop for Spent {
+    fn drop(&mut self) {
+        SPENT.fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
 
 type Stack = [usize; FRAMES];
 
@@ -82,6 +95,7 @@ fn made(ptr: *mut u8, size: usize) {
     if size < LARGE {
         return;
     }
+    let _spent = Spent(Instant::now());
     outside(|| {
         let mut stack = [0usize; FRAMES];
         let mut n = 0;
@@ -109,6 +123,7 @@ fn freed(ptr: *mut u8, size: usize) {
     if size < LARGE {
         return;
     }
+    let _spent = Spent(Instant::now());
     outside(|| {
         let mut held = HELD.lock().unwrap();
         let Some(held) = held.as_mut() else { return };
@@ -151,21 +166,23 @@ unsafe impl GlobalAlloc for Tracking {
     }
 }
 
-/// The heap topic's fields: everything live, everything large, and the
-/// sites holding the most. Starts the resolver on first call.
-pub fn report() -> Vec<(Cow<'static, str>, f32)> {
+/// Records the heap: everything live, everything large, the sites
+/// holding the most, and what keeping the large ones took since the last
+/// call. Starts the resolver on first call.
+pub fn report(metrics: &crate::resources::Metrics) {
+    use common::metrics::client as m;
     static RESOLVER: Once = Once::new();
     RESOLVER.call_once(|| {
         std::thread::Builder::new().name("heap sites".into()).spawn(resolve).expect("a thread to name heap sites on");
     });
-    let mut fields = vec![(Cow::Borrowed("rust_mb"), (LIVE.load(Ordering::Relaxed) as f64 / MB) as f32)];
+    metrics.record(&m::HEAP, LIVE.load(Ordering::Relaxed) as f64 / MB);
     let large: usize = outside_lock(|held| held.sites.values().map(|&(bytes, _)| bytes).sum());
-    fields.push((Cow::Borrowed("large_mb"), (large as f64 / MB) as f32));
+    metrics.record(&m::HEAP_LARGE, large as f64 / MB);
     for (name, mb, count) in REPORT.lock().unwrap().iter() {
-        fields.push((Cow::Owned(format!("site/{name}")), *mb as f32));
-        fields.push((Cow::Owned(format!("site/{name}#n")), *count as f32));
+        metrics.record_in(&m::HEAP_SITE, name, *mb);
+        metrics.record_in(&m::HEAP_SITE_COUNT, name, *count as f64);
     }
-    fields
+    metrics.record(&m::HEAP_TRACING, SPENT.swap(0, Ordering::Relaxed) as f64 / 1e6);
 }
 
 /// Reads what is held, inside the tracker so nothing this allocates is kept.

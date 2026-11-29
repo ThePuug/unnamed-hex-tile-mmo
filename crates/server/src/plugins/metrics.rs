@@ -1,300 +1,54 @@
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+//! The server's metrics (`common::metrics::server`), recorded by any
+//! system through [`Metrics`] and published to `metrics::SERVER_GROUP`
+//! every [`INTERVAL`].
+
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
-use common::metrics::{self, Aggregator, Cadence, MetricsPacket};
+use common::metrics::{self, server as m, Recorder};
 use common_bevy::resources::map::Map;
 use crate::resources::Lobby;
 
-/// How often each resource's packet goes out.
+/// How often the metrics are published.
 const INTERVAL: Duration = Duration::from_secs(2);
 
-/// The socket every packet goes out on, to the group the console and the
-/// `metrics` CLI read.
-type Transport = Arc<metrics::Publisher>;
+/// The fixed tick's budget, in milliseconds.
+const TICK_BUDGET_MS: f32 = 125.0;
 
-/// Where a resource's packets go and when: every `interval` since the
-/// last, judged on `Time`'s elapsed milliseconds. The last is atomic so a
-/// flush records itself through `Res`.
-struct Flush {
-    transport: Transport,
-    interval: Duration,
-    last_ms: AtomicU64,
-}
+/// The server's recorder: `metrics.record(&m::X, value)`,
+/// `metrics.time(&m::X)`.
+#[derive(Resource, Deref)]
+pub struct Metrics(Recorder);
 
-impl Flush {
-    fn new(transport: Transport, interval: Duration) -> Self {
-        Self { transport, interval, last_ms: AtomicU64::new(0) }
-    }
+/// When the metrics were last published, on `Time`.
+#[derive(Resource, Default)]
+struct Published(Duration);
 
-    /// Whether `interval` has passed at `time` since the last flush.
-    fn due(&self, time: &Time) -> bool {
-        let elapsed_ms = time.elapsed().as_millis() as u64;
-        elapsed_ms.saturating_sub(self.last_ms.load(Ordering::Relaxed)) >= self.interval.as_millis() as u64
-    }
-
-    /// Records a flush made at `time`.
-    fn done(&self, time: &Time) {
-        self.last_ms.store(time.elapsed().as_millis() as u64, Ordering::Relaxed);
-    }
-}
-
-// ── MetricSnapshot ──
-
-struct SnapshotField {
-    name: Cow<'static, str>,
-    aggregator: Aggregator,
-    value: f32,
-}
-
-/// The fields and the index of each by name, under one lock: a field whose
-/// name is only known at runtime is added while other systems record.
-#[derive(Default)]
-struct SnapshotState {
-    fields: Vec<SnapshotField>,
-    indices: HashMap<Cow<'static, str>, usize>,
-}
-
-impl SnapshotState {
-    /// The slot `name` records into, added at the end if this is its first.
-    /// Fields keep the order they were first named in, and the flush sends
-    /// them in it, so a reader recovers the order a producer reports in.
-    fn slot(&mut self, name: &str, aggregator: Aggregator) -> usize {
-        if let Some(&idx) = self.indices.get(name) { return idx; }
-        let name: Cow<'static, str> = Cow::Owned(name.to_owned());
-        let idx = self.fields.len();
-        self.indices.insert(name.clone(), idx);
-        self.fields.push(SnapshotField { name, aggregator, value: 0.0 });
-        idx
-    }
-
-    fn accumulate(&mut self, idx: usize, val: f32) {
-        let f = &mut self.fields[idx];
-        match f.aggregator {
-            Aggregator::Last => f.value = val,
-            Aggregator::Peak => f.value = f.value.max(val),
-            Aggregator::Sum => f.value += val,
-        }
-    }
-}
-
-/// Accumulates field values from multiple systems. Flushes as one UDP
-/// packet every 2 seconds. Interior mutability via Mutex so systems
-/// access it through `Res<MetricSnapshot>` (no exclusive borrow).
-#[derive(Resource)]
-pub struct MetricSnapshot {
-    group: &'static str,
-    state: std::sync::Mutex<SnapshotState>,
-    flush: Flush,
-}
-
-impl MetricSnapshot {
-    fn new(group: &'static str, transport: Transport, interval: Duration) -> Self {
-        Self {
-            group,
-            state: std::sync::Mutex::new(SnapshotState::default()),
-            flush: Flush::new(transport, interval),
-        }
-    }
-
-    fn register(&mut self, name: &'static str, aggregator: Aggregator) {
-        self.state.get_mut().unwrap().slot(name, aggregator);
-    }
-
-    /// Record one or more registered field values. Thread-safe, takes &self.
-    /// A name that was never registered is dropped, so a typo stays a typo
-    /// instead of becoming a field.
-    pub fn record(&self, fields: &[(&str, f32)]) {
-        let mut state = self.state.lock().unwrap();
-        for &(name, val) in fields {
-            if let Some(&idx) = state.indices.get(name) {
-                state.accumulate(idx, val);
-            }
-        }
-    }
-
-    /// Record under a name learned at runtime — a world layer's, whose set
-    /// the stack decides — registering it the first time it is seen.
-    pub fn record_named(&self, name: &str, aggregator: Aggregator, val: f32) {
-        let mut state = self.state.lock().unwrap();
-        let idx = state.slot(name, aggregator);
-        state.accumulate(idx, val);
-    }
-
-    fn flush(&self, timestamp_secs: f64) {
-        let mut state = self.state.lock().unwrap();
-
-        let fields: Vec<(Cow<'static, str>, f32)> = state
-            .fields
-            .iter()
-            .map(|f| (f.name.clone(), f.value))
-            .collect();
-
-        let packet = MetricsPacket {
-            group: Cow::Borrowed(self.group),
-            cadence: Cadence::Snapshot,
-            timestamp_secs,
-            fields,
-        };
-        self.flush.transport.send(&packet);
-
-        // Reset Peak and Sum fields after flush
-        for f in state.fields.iter_mut() {
-            match f.aggregator {
-                Aggregator::Peak | Aggregator::Sum => f.value = 0.0,
-                Aggregator::Last => {}
-            }
-        }
-    }
-}
-
-// ── SystemTimings (wraps common::timers::SystemTimers + UDP transport) ──
-
-/// Server-side timing accumulator. Wraps `common::timers::SystemTimers` and
-/// periodically flushes drained p95/count data to the console via UDP.
-#[derive(Resource)]
-pub struct SystemTimings {
-    timers: common::timers::SystemTimers,
-    flush: Flush,
-}
-
-impl SystemTimings {
-    fn new(transport: Transport, interval: Duration) -> Self {
-        Self {
-            timers: common::timers::SystemTimers::new(),
-            flush: Flush::new(transport, interval),
-        }
-    }
-
-    /// Create a scoped timer. Records elapsed milliseconds on drop.
-    pub fn scope(&self, name: &'static str) -> common::timers::ScopeTimer<'_> {
-        self.timers.scope(name)
-    }
-
-    fn flush(&self, timestamp_secs: f64) {
-        let drained = self.timers.drain();
-        if drained.is_empty() { return; }
-
-        let mut fields = Vec::new();
-        for (name, p95, count) in drained {
-            fields.push((Cow::Owned(format!("{name}.p95")), p95));
-            fields.push((Cow::Owned(format!("{name}.n")), count));
-        }
-
-        self.flush.transport.send(&MetricsPacket {
-            group: Cow::Borrowed("timings"),
-            cadence: Cadence::Event,
-            timestamp_secs,
-            fields,
-        });
-    }
-}
-
-fn maybe_flush_timings(timings: Res<SystemTimings>, time: Res<Time>) {
-    if timings.flush.due(&time) {
-        timings.flush(time.elapsed().as_secs_f64());
-        timings.flush.done(&time);
-    }
-}
-
-// ── Plugin ──
-
-/// Publishes the server's gauges and system timings to
-/// `metrics::SERVER_GROUP`, each as a packet every [`INTERVAL`].
 pub struct MetricsPlugin;
 
 impl Plugin for MetricsPlugin {
     fn build(&self, app: &mut App) {
         let group = metrics::SERVER_GROUP;
-        let transport: Transport = Arc::new(metrics::publisher(group).unwrap_or_else(|e| panic!("no metrics publisher on {group}: {e}")));
-
-        // ── Snapshot: server gauges ──
-        let mut snapshot = MetricSnapshot::new("server", transport.clone(), INTERVAL);
-        snapshot.register("tick_count", Aggregator::Sum);
-        snapshot.register("tick_duration_ms", Aggregator::Last);
-        snapshot.register("tick_peak_ms", Aggregator::Peak);
-        snapshot.register("tick_overruns", Aggregator::Sum);
-        snapshot.register("loaded_hexes", Aggregator::Last);
-        snapshot.register("connected_players", Aggregator::Last);
-        snapshot.register("npc_count", Aggregator::Last);
-        snapshot.register("memory_mb", Aggregator::Last);
-        snapshot.register("memory_map_mb", Aggregator::Last);
-        snapshot.register("frame_duration_ms", Aggregator::Last);
-        snapshot.register("frame_peak_ms", Aggregator::Peak);
-        snapshot.register("frame_overruns", Aggregator::Sum);
-        snapshot.register("net_sent_bps", Aggregator::Last);
-        snapshot.register("net_recv_bps", Aggregator::Last);
-        snapshot.register("net_clients", Aggregator::Last);
-        snapshot.register("net_ord_buf_pct", Aggregator::Last);
-        snapshot.register("net_ord_queue", Aggregator::Last);
-        snapshot.register("net_unord_buf_pct", Aggregator::Last);
-        snapshot.register("net_unord_queue", Aggregator::Last);
-        // Event metrics — deform/query cascade health
-        snapshot.register("evt.visible", Aggregator::Last);
-        snapshot.register("evt.tile_hits", Aggregator::Last);
-        snapshot.register("evt.tile_misses", Aggregator::Last);
-        snapshot.register("spawners.active", Aggregator::Last);
-        // Per-layer fields are named by the stack, not here: see
-        // `drain_event_metrics`.
-        // Async pipelines: what each costs, how much of its task budget is
-        // spent, and what is behind it. The budget travels with them so the
-        // console scales against the limit the server actually enforces.
-        snapshot.register("chunk.dur_ms", Aggregator::Peak);
-        snapshot.register("chunk.in_flight", Aggregator::Last);
-        snapshot.register("chunk.pending", Aggregator::Last);
-        snapshot.register("chunk.budget", Aggregator::Last);
-        snapshot.register("summary.dur_ms", Aggregator::Peak);
-        snapshot.register("summary.in_flight", Aggregator::Last);
-        snapshot.register("summary.pending", Aggregator::Last);
-        snapshot.register("summary.budget", Aggregator::Last);
-        // The clock guard on client-timed input (INV-007)
-        snapshot.register("input.credit_pct", Aggregator::Last);
-        snapshot.register("input.clamped_ms", Aggregator::Sum);
-        snapshot.register("input.drops", Aggregator::Sum);
-        snapshot.register("input.violations", Aggregator::Sum);
-        snapshot.register("input.disconnects", Aggregator::Sum);
-        let timings = SystemTimings::new(transport.clone(), INTERVAL);
-        app.insert_resource(snapshot)
-            .insert_resource(timings)
+        let publisher = metrics::publisher(group).unwrap_or_else(|e| panic!("no metrics publisher on {group}: {e}"));
+        app.insert_resource(Metrics(Recorder::new(Some(publisher))))
+            .init_resource::<Published>()
             .insert_resource(TickTimer::default())
             .add_systems(FixedFirst, tick_timer_start)
             .add_systems(FixedLast, tick_timer_end)
-            .add_systems(Update, (track_frame_time, maybe_flush_snapshot, maybe_flush_timings))
-            .add_systems(
-                Update,
-                (refresh_metric_gauges, drain_event_metrics).run_if(flush_due),
-            );
+            .add_systems(Update, track_frame_time)
+            .add_systems(Update, (gather, publish).chain().run_if(due));
     }
 }
 
-fn drain_event_metrics(
-    registry: Res<crate::resources::event_registry::EventRegistry>,
-    engagements: Query<(), With<combat::engagement::Engagement>>,
-    snapshot: Res<MetricSnapshot>,
-) {
-    let m = registry.drain_metrics();
-    snapshot.record(&[
-        ("evt.visible", m.visible as f32),
-        ("evt.tile_hits", m.tile_hits as f32),
-        ("evt.tile_misses", m.tile_misses as f32),
-        ("spawners.active", engagements.iter().count() as f32),
-    ]);
-    // The stack names its own layers, in the order it evaluates them, and
-    // the flush keeps that order — a fixed list here would go stale the
-    // next time the stack gains a layer.
-    for layer in &m.layers {
-        let name = &layer.name;
-        snapshot.record_named(&format!("evt.{name}.index"), Aggregator::Last, layer.indexed as f32);
-        snapshot.record_named(&format!("evt.{name}.cell_hits"), Aggregator::Last, layer.cell_hits as f32);
-        snapshot.record_named(&format!("evt.{name}.cell_misses"), Aggregator::Last, layer.cell_misses as f32);
-    }
+fn due(published: Res<Published>, time: Res<Time>) -> bool {
+    time.elapsed().saturating_sub(published.0) >= INTERVAL
 }
 
-// ── Systems ──
+fn publish(metrics: Res<Metrics>, mut published: ResMut<Published>, time: Res<Time>) {
+    metrics.publish(time.elapsed().as_secs_f64());
+    published.0 = time.elapsed();
+}
 
 #[derive(Resource, Default)]
 struct TickTimer(Option<Instant>);
@@ -303,57 +57,58 @@ fn tick_timer_start(mut timer: ResMut<TickTimer>) {
     timer.0 = Some(Instant::now());
 }
 
-fn tick_timer_end(timer: Res<TickTimer>, snapshot: Res<MetricSnapshot>) {
+fn tick_timer_end(timer: Res<TickTimer>, metrics: Res<Metrics>) {
     if let Some(start) = timer.0 {
         let ms = start.elapsed().as_secs_f64() as f32 * 1000.0;
-        snapshot.record(&[
-            ("tick_duration_ms", ms),
-            ("tick_peak_ms", ms),
-            ("tick_count", 1.0),
-        ]);
-        if ms > 125.0 {
-            snapshot.record(&[("tick_overruns", 1.0)]);
+        metrics.record(&m::TICK_DURATION, ms);
+        metrics.record(&m::TICK_PEAK, ms);
+        metrics.record(&m::TICK_COUNT, 1);
+        if ms > TICK_BUDGET_MS {
+            metrics.record(&m::TICK_OVERRUNS, 1);
         }
     }
 }
 
-fn track_frame_time(time: Res<Time>, snapshot: Res<MetricSnapshot>) {
+fn track_frame_time(time: Res<Time>, metrics: Res<Metrics>) {
     let ms = time.delta().as_secs_f64() as f32 * 1000.0;
-    snapshot.record(&[
-        ("frame_duration_ms", ms),
-        ("frame_peak_ms", ms),
-    ]);
-    if ms > 125.0 {
-        snapshot.record(&[("frame_overruns", 1.0)]);
-        warn!("frame took {:.1}ms (budget 125ms)", ms);
+    metrics.record(&m::FRAME_DURATION, ms);
+    metrics.record(&m::FRAME_PEAK, ms);
+    if ms > TICK_BUDGET_MS {
+        metrics.record(&m::FRAME_OVERRUNS, 1);
+        warn!("frame took {:.1}ms (budget {TICK_BUDGET_MS}ms)", ms);
     }
 }
 
-fn flush_due(snapshot: Res<MetricSnapshot>, time: Res<Time>) -> bool {
-    snapshot.flush.due(&time)
-}
-
-fn refresh_metric_gauges(
-    snapshot: Res<MetricSnapshot>,
+/// The gauges read only as a publication is due: the world, the process,
+/// the network and the event stack's caches.
+#[allow(clippy::too_many_arguments)]
+fn gather(
+    metrics: Res<Metrics>,
     map: Res<Map>,
     lobby: Res<Lobby>,
     conn: Res<crate::network::ServerNet>,
     npc_query: Query<(), (With<common_bevy::components::entity_type::EntityType>, Without<common_bevy::components::behaviour::PlayerControlled>)>,
     chunk_tasks: Res<crate::systems::actor::ChunkTaskQueue>,
+    registry: Res<crate::resources::event_registry::EventRegistry>,
+    engagements: Query<(), With<combat::engagement::Engagement>>,
+    changes: Res<crate::systems::gathering::WorldChanges>,
 ) {
-    snapshot.record(&[
-        ("loaded_hexes", map.len() as f32),
-        ("connected_players", lobby.len() as f32),
-        ("npc_count", npc_query.iter().count() as f32),
-        ("memory_mb", common::metrics::memory().working_set as f32 / 1_048_576.0),
-        ("memory_map_mb", map.heap_size_estimate() as f32 / 1_048_576.0),
-        ("chunk.in_flight", chunk_tasks.in_flight_len() as f32),
-        ("chunk.pending", chunk_tasks.pending_len() as f32),
-        ("chunk.budget", crate::systems::actor::MAX_CHUNK_TASKS as f32),
-        ("summary.budget", crate::systems::summary::MAX_SUMMARY_TASKS as f32),
-    ]);
+    let _t = metrics.time(&m::GATHERING);
+    const MB: f32 = 1_048_576.0;
+    metrics.record(&m::LOADED_HEXES, map.len() as f32);
+    metrics.record(&m::PLAYERS, lobby.len() as f32);
+    metrics.record(&m::NPCS, npc_query.iter().count() as f32);
+    metrics.record(&m::ENGAGEMENTS, engagements.iter().count() as f32);
+    metrics.record(&m::MEMORY, metrics::memory().working_set as f32 / MB);
+    metrics.record(&m::MEMORY_MAP, map.heap_size_estimate() as f32 / MB);
+    metrics.record(&m::CHUNK_IN_FLIGHT, chunk_tasks.in_flight_len() as f32);
+    metrics.record(&m::CHUNK_PENDING, chunk_tasks.pending_len() as f32);
+    metrics.record(&m::CHUNK_BUDGET, crate::systems::actor::MAX_CHUNK_TASKS as f32);
+    metrics.record(&m::CHUNK_OLDEST_WAIT, chunk_tasks.oldest_wait_ms());
+    metrics.record(&m::CHANGES_HELD, changes.len() as f32);
+    metrics.record(&m::SUMMARY_BUDGET, crate::systems::summary::MAX_SUMMARY_TASKS as f32);
 
-    // Aggregate network stats across all connected clients
+    // The network over every connected client
     let mut total_sent = 0.0f64;
     let mut total_recv = 0.0f64;
     let mut client_count = 0u32;
@@ -364,21 +119,23 @@ fn refresh_metric_gauges(
             client_count += 1;
         }
     }
-    snapshot.record(&[
-        ("net_sent_bps", total_sent as f32),
-        ("net_recv_bps", total_recv as f32),
-        ("net_clients", client_count as f32),
-        ("net_ord_buf_pct", conn.peak_buffer_occupancy(common::network::CH_RELIABLE_ORDERED) * 100.0),
-        ("net_ord_queue", conn.p95_queue_depth(|s| &s.ordered.queue) as f32),
-        ("net_unord_buf_pct", conn.peak_buffer_occupancy(common::network::CH_RELIABLE_UNORDERED) * 100.0),
-        ("net_unord_queue", conn.p95_queue_depth(|s| &s.unordered.queue) as f32),
-    ]);
-}
+    metrics.record(&m::NET_SENT, total_sent);
+    metrics.record(&m::NET_RECEIVED, total_recv);
+    metrics.record(&m::NET_CLIENTS, client_count);
+    metrics.record(&m::NET_ORDERED_BUFFER, conn.peak_buffer_occupancy(common::network::CH_RELIABLE_ORDERED) * 100.0);
+    metrics.record(&m::NET_ORDERED_QUEUE, conn.p95_queue_depth(|s| &s.ordered.queue) as f32);
+    metrics.record(&m::NET_UNORDERED_BUFFER, conn.peak_buffer_occupancy(common::network::CH_RELIABLE_UNORDERED) * 100.0);
+    metrics.record(&m::NET_UNORDERED_QUEUE, conn.p95_queue_depth(|s| &s.unordered.queue) as f32);
 
-fn maybe_flush_snapshot(snapshot: Res<MetricSnapshot>, time: Res<Time>) {
-    if snapshot.flush.due(&time) {
-        snapshot.flush(time.elapsed().as_secs_f64());
-        snapshot.flush.done(&time);
+    // The stack names its own layers, in the order it evaluates them, and
+    // a family keeps the order its labels were first recorded in.
+    let events = registry.drain_metrics();
+    metrics.record(&m::TILES_CACHED, events.visible as f32);
+    metrics.record(&m::TILE_HITS, events.tile_hits as f32);
+    metrics.record(&m::TILE_MISSES, events.tile_misses as f32);
+    for layer in &events.layers {
+        metrics.record_in(&m::LAYER_INDEXED, &layer.name, layer.indexed as f32);
+        metrics.record_in(&m::LAYER_CELL_HITS, &layer.name, layer.cell_hits as f32);
+        metrics.record_in(&m::LAYER_CELL_MISSES, &layer.name, layer.cell_misses as f32);
     }
 }
-

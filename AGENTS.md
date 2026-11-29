@@ -111,7 +111,7 @@ flat-top hex grid. All crates under `crates/`:
 | `world` | World event system + terrain generation, no Bevy |
 | `world-viewer` | CLI rendering the event stack, or one event's field or index, to an image; its README says what a view may read |
 | `qrz` | Hex grid library — see `crates/qrz/AGENTS.md` |
-| `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — and a page that changes the server's settings in the store and asks a running server to start again |
+| `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — and the Control page, which changes the server's settings in the store and starts, stops and restarts the server |
 | `metrics-cli` | `metrics`: records what the game's processes publish to their multicast groups (`common::metrics`) and reads it back — snapshots, stats over a window, pages |
 | `music` | Music composed from a seed and rendered through a SoundFont — the pieces and their vocabulary; the client composes from it as it plays, `assets/crates/musicgen` checks and proofs it, and its `AGENTS.md` binds the pieces |
 | `music-player` | A window playing fresh variations of the chosen pieces as they are composed, a rest between |
@@ -294,6 +294,20 @@ on that client and on the world through `Try`. The admin console is the
 program `crates/console` (`cargo run --bin console`): metrics, the
 server's settings, and the server itself. Neither is called the other's
 name.
+
+**Metrics.** A metric is made one way: declared in its process's module
+of `common::metrics` (`client`, `server`) as a `Metric`, or a `Family`
+where its labels are only known as the program runs, and recorded
+through the process's `Metrics` resource, `record`, `record_in` or
+`time`. A declaration says what producing the number needs, its topic,
+its name and how what is recorded between two publications becomes the
+one published, and whether it is time the metrics themselves take
+(`overhead`), which the console sums into what measuring costs. How it
+reads is its panel's: a console page is panels laid by hand in fixed
+segments (`console::panel`), each a few rows on the page's summary and
+everything of its subject when opened, and a panel names a number by its
+declaration, never by a field's name. A number published or laid by a
+string of its own is on no panel and in no cost.
 
 **The server is the admin console's child.** Nothing else starts one:
 `server::main` does not run without `common::settings::CONSOLE_ENV`,

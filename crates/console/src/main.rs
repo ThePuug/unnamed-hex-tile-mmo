@@ -2,8 +2,13 @@
 //! client draws over the game, and the one thing that starts a server
 //! (`child`). It has a page for each process publishing metrics to its
 //! kind's multicast group (`common::metrics`) and, last, a page for the
-//! server and its settings as the store keeps them (`settings`),
-//! switched with the number keys, Tab, or a click on the strip at the top. Processes of one
+//! server's control, its settings as the store keeps them and the server
+//! itself (`control`),
+//! switched with a click on the strip at the top. The console is driven
+//! by the mouse alone, but for a setting's value being typed.
+//! A process's page is panels (`panel`): a summary of them all, and one
+//! opened onto its detail by a click and closed again by another.
+//! Processes of one
 //! kind share a group, and each is told apart by the address it sends
 //! from: every client running gets a page of its own, numbered in the
 //! order first heard, and loses it once silent for `FORGET`. Every source
@@ -12,8 +17,9 @@
 mod child;
 mod client;
 mod feed;
+mod panel;
 mod server;
-mod settings;
+mod control;
 mod widgets;
 
 use std::{
@@ -61,10 +67,12 @@ impl Kind {
         }
     }
 
-    fn draw(self, ui: &mut egui::Ui, feed: &Feed, cw: f32, rh: f32) {
+    /// Its page's panels, the budget its timers are judged against, and
+    /// every metric it declares.
+    fn page(self) -> (&'static [panel::Panel], &'static panel::Budget, &'static [&'static metrics::Metric]) {
         match self {
-            Kind::Server => server::draw(ui, feed, cw, rh),
-            Kind::Client => client::draw(ui, feed, cw, rh),
+            Kind::Server => (server::PANELS, &server::BUDGET, metrics::server::ALL),
+            Kind::Client => (client::PANELS, &client::BUDGET, metrics::client::ALL),
         }
     }
 }
@@ -98,7 +106,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             load_fonts(&cc.egui_ctx);
-            Ok(Box::new(Console { rx, sources: Vec::new(), shown: Shown::Kind(Kind::Server), settings: settings::Page::new(), server: child::Server::default(), char_width: None, row_height: None }))
+            Ok(Box::new(Console { rx, sources: Vec::new(), shown: Shown::Kind(Kind::Server), open: [None; Kind::ALL.len()], control: control::Page::new(), server: child::Server::default(), char_width: None, row_height: None }))
         }),
     )
 }
@@ -141,19 +149,22 @@ impl Source {
 }
 
 /// The page up: a source, a kind none of whose processes is heard, or
-/// the server's settings.
+/// the server's control.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     Source(SocketAddr),
     Kind(Kind),
-    Settings,
+    Control,
 }
 
 struct Console {
     rx: mpsc::Receiver<(Kind, SocketAddr, MetricsPacket)>,
     sources: Vec<Source>,
     shown: Shown,
-    settings: settings::Page,
+    /// The panel open on each kind's pages, none on its summary: every
+    /// client's page opens onto the same one.
+    open: [Option<usize>; Kind::ALL.len()],
+    control: control::Page,
     server: child::Server,
     char_width: Option<f32>,
     row_height: Option<f32>,
@@ -177,10 +188,10 @@ impl Console {
         self.sources.retain(|s| s.feed.heard().is_some_and(|t| t.elapsed() < FORGET));
     }
 
-    /// The pages in the strip's order: each kind's sources by number, or
-    /// the kind alone while none is heard; then the settings.
+    /// The pages in the strip's order: the control; then each kind's
+    /// sources by number, or the kind alone while none is heard.
     fn pages(&self) -> Vec<Shown> {
-        let mut pages = Vec::new();
+        let mut pages = vec![Shown::Control];
         for kind in Kind::ALL {
             let mut ofkind: Vec<&Source> = self.sources.iter().filter(|s| s.kind == kind).collect();
             ofkind.sort_by_key(|s| s.number);
@@ -189,7 +200,6 @@ impl Console {
             }
             pages.extend(ofkind.iter().map(|s| Shown::Source(s.sender)));
         }
-        pages.push(Shown::Settings);
         pages
     }
 
@@ -201,7 +211,7 @@ impl Console {
         match page {
             Shown::Source(sender) => self.source(sender).map(|s| s.kind),
             Shown::Kind(kind) => Some(kind),
-            Shown::Settings => None,
+            Shown::Control => None,
         }
     }
 
@@ -209,7 +219,7 @@ impl Console {
         match page {
             Shown::Source(sender) => self.source(sender).map_or_else(String::new, Source::label),
             Shown::Kind(kind) => kind.label().to_string(),
-            Shown::Settings => "SETTINGS".to_string(),
+            Shown::Control => "CONTROL".to_string(),
         }
     }
 
@@ -223,74 +233,81 @@ impl Console {
         self.shown = pages.iter().copied().find(|&p| self.kind_of(p) == before).unwrap_or(pages[0]);
     }
 
-    fn switch(&mut self, ctx: &egui::Context) {
-        // A value being typed on the settings page has the keys
-        if ctx.wants_keyboard_input() {
-            return;
-        }
-        let pages = self.pages();
-        let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
-        ctx.input(|input| {
-            for (page, key) in pages.iter().zip(keys) {
-                if input.key_pressed(key) {
-                    self.shown = *page;
-                }
-            }
-            if input.key_pressed(egui::Key::Tab) {
-                let at = pages.iter().position(|&p| p == self.shown).unwrap_or(0);
-                self.shown = pages[(at + 1) % pages.len()];
-            }
-        });
-    }
-
-    /// The strip of pages, each lit while it shows and dark while it is a
-    /// kind none of whose processes is heard; then the shown source's
-    /// state, its clock, and the address it sends from.
+    /// The strip of pages: the control first, in the colour of what
+    /// changes the server where a process's page only reads it; then
+    /// each process's, lit while it shows and dark while it is a kind
+    /// none of whose processes is heard; and at the right edge the shown
+    /// page's state.
     fn status(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (number, page) in self.pages().into_iter().enumerate() {
+            for page in self.pages() {
                 let lit = page == self.shown;
-                let text = format!("{}{} {}{} ", if lit { "[" } else { " " }, number + 1, self.label(page), if lit { "]" } else { " " });
+                let text = format!("{}{}{} ", if lit { "[" } else { " " }, self.label(page), if lit { "]" } else { " " });
                 let color = match (lit, page) {
+                    (true, Shown::Control) => COLOR_CONTROL,
+                    (false, Shown::Control) => COLOR_CONTROL_DIM,
                     (true, _) => COLOR_NORMAL,
-                    (false, Shown::Source(_) | Shown::Settings) => COLOR_DIM,
                     (false, Shown::Kind(_)) => COLOR_BORDER,
+                    (false, _) => COLOR_DIM,
                 };
-                if ui.add(egui::Label::new(colored_mono(&text, color)).sense(egui::Sense::click())).clicked() {
+                if button(ui, &text, color) {
                     self.shown = page;
                 }
             }
-            ui.label(colored_mono("   ", COLOR_DIM));
-            if self.shown == Shown::Settings {
-                let (text, color) = self.settings.status();
-                ui.label(colored_mono(text, color));
-                return;
-            }
-            let Some(source) = (match self.shown {
-                Shown::Source(sender) => self.source(sender),
-                Shown::Kind(_) | Shown::Settings => None,
-            }) else {
-                ui.label(colored_mono("NO SIGNAL", COLOR_CRITICAL));
-                return;
-            };
-            if source.feed.is_live() {
-                ui.label(colored_mono("CONNECTED", COLOR_NORMAL));
-            } else {
-                ui.label(colored_mono("NO SIGNAL", COLOR_CRITICAL));
-            }
-            let (secs, _) = source.feed.clock(source.kind.clock_topic());
-            ui.label(colored_mono(
-                &format!("   T+ {:02}:{:02}:{:02}", (secs / 3600.0) as u64, ((secs % 3600.0) / 60.0) as u64, (secs % 60.0) as u64),
-                COLOR_DIM,
-            ));
-            if let Some(heard) = source.feed.heard() {
-                let ago = heard.elapsed().as_secs_f64();
-                ui.label(colored_mono(&format!("   {ago:.0}s"), if ago < 4.0 { COLOR_DIM } else { COLOR_CRITICAL }));
-            }
-            ui.label(colored_mono(&format!("   {}", source.sender), COLOR_BORDER));
+            // Laid from the right edge leftward: the first is rightmost.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.state(ui);
+            });
         });
     }
+
+    /// The shown page's state, laid from the right, a gap between its
+    /// parts: whether what it reads answers, a source's clock and how long
+    /// since it was heard, and where it is, a source's address or the
+    /// control's store.
+    fn state(&self, ui: &mut egui::Ui) {
+        if self.shown == Shown::Control {
+            let (text, color) = self.control.status();
+            ui.label(colored_mono(&control::store_address(), COLOR_BORDER));
+            gap(ui);
+            ui.label(colored_mono(text, color));
+            return;
+        }
+        let Some(source) = (match self.shown {
+            Shown::Source(sender) => self.source(sender),
+            Shown::Kind(_) | Shown::Control => None,
+        }) else {
+            ui.label(colored_mono("NO SIGNAL", COLOR_CRITICAL));
+            return;
+        };
+        ui.label(colored_mono(&source.sender.to_string(), COLOR_BORDER));
+        if let Some(heard) = source.feed.heard() {
+            let ago = heard.elapsed().as_secs_f64();
+            gap(ui);
+            ui.label(colored_mono(&format!("{ago:.0}s"), if ago < 4.0 { COLOR_DIM } else { COLOR_CRITICAL }));
+        }
+        let (secs, _) = source.feed.clock(source.kind.clock_topic());
+        gap(ui);
+        ui.label(colored_mono(
+            &format!("T+ {:02}:{:02}:{:02}", (secs / 3600.0) as u64, ((secs % 3600.0) / 60.0) as u64, (secs % 60.0) as u64),
+            COLOR_DIM,
+        ));
+        gap(ui);
+        if source.feed.is_live() {
+            ui.label(colored_mono("CONNECTED", COLOR_NORMAL));
+        } else {
+            ui.label(colored_mono("NO SIGNAL", COLOR_CRITICAL));
+        }
+    }
+}
+
+/// The space between two parts of the strip: three characters, laid as
+/// space and never as blanks in a label's text, which the row laid from
+/// the right did not show.
+fn gap(ui: &mut egui::Ui) {
+    let character = ui.fonts(|fonts| fonts.glyph_width(&mono_font(), '0'));
+    ui.add_space(3.0 * character);
 }
 
 impl eframe::App for Console {
@@ -301,7 +318,6 @@ impl eframe::App for Console {
         }
         self.forget_silent();
         self.settle(before);
-        self.switch(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(COLOR_BG).inner_margin(8.0)).show(ctx, |ui| {
@@ -312,18 +328,21 @@ impl eframe::App for Console {
             self.status(ui);
             ui.add_space(4.0);
 
-            if self.shown == Shown::Settings {
-                self.settings.draw(ui, &mut self.server);
+            if self.shown == Shown::Control {
+                self.control.draw(ui, &mut self.server);
                 return;
             }
             let Some(source) = (match self.shown {
-                Shown::Source(sender) => self.source(sender),
-                Shown::Kind(_) | Shown::Settings => None,
+                Shown::Source(sender) => self.sources.iter().find(|s| s.sender == sender),
+                Shown::Kind(_) | Shown::Control => None,
             }) else {
                 ui.label(colored_mono("\n  AWAITING TELEMETRY...", COLOR_DIM));
                 return;
             };
-            source.kind.draw(ui, &source.feed, cw, rh);
+            let (panels, budget, declared) = source.kind.page();
+            let (_, interval) = source.feed.clock(source.kind.clock_topic());
+            let view = panel::View { feed: &source.feed, declared, cw, rh, interval, budget };
+            panel::draw(ui, panels, &mut self.open[source.kind as usize], &view);
         });
     }
 }

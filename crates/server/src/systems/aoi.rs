@@ -28,7 +28,7 @@ use common_bevy::{
     systems::targeting::unseen,
 };
 use crate::{
-    plugins::metrics::SystemTimings,
+    plugins::metrics::Metrics,
     resources::Lobby,
     systems::world::Synced,
 };
@@ -97,13 +97,13 @@ pub fn update_area_of_interest(
     nntree: Res<NNTree>,
     lobby: Res<Lobby>,
     mut conn: ResMut<ServerNet>,
-    timings: Res<SystemTimings>,
+    metrics: Res<Metrics>,
     mut buf_nearby: Local<Vec<Entity>>,
     mut buf_exited: Local<Vec<Entity>>,
     mut buf_nearby_set: Local<HashSet<Entity>>,
 ) {
     if changed_query.is_empty() { return; }
-    let _t = timings.scope("aoi");
+    let _t = metrics.time(&common::metrics::server::AOI);
     for (ent, loc, status) in &changed_query {
         // A status changes each tick its effects count down; of those
         // changes only a lurk begun or ended changes who sees it

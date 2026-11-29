@@ -1,4 +1,4 @@
-//! The Settings page: the server's settings (`common::settings`) as the
+//! The Control page: the server's settings (`common::settings`) as the
 //! store keeps them, changed there directly, so it works with no server
 //! running; and the server itself (`child`), started, stopped and
 //! restarted here. A server that is running hears each change from the
@@ -45,6 +45,18 @@ enum Order {
 
 /// Every setting kept, by its number, or why the store did not answer.
 type Answer = Result<Vec<(i32, i32)>, String>;
+
+/// Where the store is, as the strip shows it: its host, port and
+/// database, without the role and password its address carries.
+pub fn store_address() -> String {
+    address_of(&store_url())
+}
+
+fn address_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let place = rest.rsplit_once('@').map_or(rest, |(_, place)| place);
+    place.split('?').next().unwrap_or(place).to_owned()
+}
 
 pub struct Page {
     asks: mpsc::Sender<Ask>,
@@ -101,8 +113,8 @@ impl Page {
     /// The store's state, for the status line.
     pub fn status(&self) -> (&'static str, egui::Color32) {
         match &self.kept {
-            None => ("ASKING THE STORE", COLOR_DIM),
-            Some(Ok(_)) => ("STORE OPEN", COLOR_NORMAL),
+            None => ("ASKING", COLOR_DIM),
+            Some(Ok(_)) => ("CONNECTED", COLOR_NORMAL),
             Some(Err(_)) => ("NO STORE", COLOR_CRITICAL),
         }
     }
@@ -280,6 +292,13 @@ async fn answer(pool: &mut Option<PgPool>, ask: Ask) -> Result<Vec<(i32, i32)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stores_address_is_shown_without_its_role_or_password() {
+        assert_eq!(address_of("postgres://mmo:secret@localhost:5432/mmo"), "localhost:5432/mmo");
+        assert_eq!(address_of("postgres://mmo:p@ss@db.example:5432/mmo?sslmode=require"), "db.example:5432/mmo");
+        assert_eq!(address_of("postgres://localhost/mmo"), "localhost/mmo");
+    }
 
     /// On the store `DATABASE_URL` names: the console starts a server,
     /// which hears a hot setting written here; a restart leaves another

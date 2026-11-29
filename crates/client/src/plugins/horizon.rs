@@ -19,6 +19,7 @@ use bevy::{
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
 use common::{
+    metrics::client as m,
     grid::RISE,
     horizon::{all_due, bearings, due, horizons, placed, Level, LEVELS, SIDE, WAYS},
 };
@@ -28,7 +29,7 @@ use std::sync::Arc;
 
 use crate::{
     components::Viewed,
-    resources::{ClientTimers, RenderOrigin, SummaryCache},
+    resources::{Metrics, RenderOrigin, SummaryCache},
 };
 
 /// How soon after more ground has arrived it is read again, in seconds,
@@ -96,10 +97,15 @@ struct Horizon {
     texels: Vec<u8>,
     reading: Option<Task<Read>>,
     read: f32,
+    /// When the last reading landed, on the same clock.
+    landed: f32,
     /// How many tiles and summary regions were held as the whole was
     /// last read.
     counted: (usize, usize),
 }
+
+/// The texture's size in bytes.
+const TEXTURE_BYTES: usize = LAYER * (LEVELS + 1);
 
 /// How far the sun's whole path leans toward the south, as a tangent: its
 /// rising and setting bearings are east and west turned by it.
@@ -112,7 +118,7 @@ impl Plugin for HorizonPlugin {
     fn build(&self, app: &mut App) {
         // A material built before this plugin has made the texture already.
         app.init_resource::<HorizonCells>()
-            .insert_resource(Horizon { texels: vec![0; LAYER * (LEVELS + 1)], ..default() })
+            .insert_resource(Horizon { texels: vec![0; TEXTURE_BYTES], ..default() })
             .init_resource::<SunLean>()
             .add_plugins(ExtractResourcePlugin::<HorizonCells>::default())
             .add_systems(Update, read);
@@ -181,9 +187,9 @@ fn read(
     player: Query<&Loc, With<Viewed>>,
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
-    timers: Res<ClientTimers>,
+    metrics: Res<Metrics>,
 ) {
-    let _t = timers.scope("horizon");
+    let _t = metrics.time(&m::HORIZON);
     let mut changed = false;
     let landed = horizon.reading.as_mut().and_then(|task| block_on(future::poll_once(task)));
     if let Some(found) = landed {
@@ -196,7 +202,12 @@ fn read(
             }
         }
         horizon.held = Some((found.centres, found.lean, found.ground, found.found));
+        horizon.landed = time.elapsed_secs();
+        metrics.record(&m::HORIZON_LEVELS, found.texels.iter().filter(|texels| !texels.is_empty()).count() as u32);
     }
+    metrics.record(&m::HORIZON_AGE, if horizon.held.is_some() { time.elapsed_secs() - horizon.landed } else { 0.0 });
+    metrics.record(&m::HORIZON_READING, u8::from(horizon.reading.is_some()));
+    metrics.record(&m::HORIZON_TEXTURE, TEXTURE_BYTES as f64 / 1_048_576.0);
 
     // The placing follows the render origin and the levels' centre.
     if let Some((_, _, ground, _)) = &horizon.held {
@@ -208,6 +219,7 @@ fn read(
         }
     }
     if changed {
+        metrics.record(&m::HORIZON_UPLOADS, 1);
         if let Some(mut image) = images.get_mut(&cells.0) {
             match image.data.as_mut() {
                 Some(data) => data.copy_from_slice(&horizon.texels),
@@ -247,13 +259,13 @@ fn read(
     });
     // A sun on another path is behind other ground: nothing found is kept.
     let before = horizon.held.as_ref().filter(|_| !leaned).map(|(_, _, ground, found)| (ground.clone(), found.clone()));
-    let (map, summaries, lean, timers) = (map.clone(), summaries.clone(), lean.0, timers.clone());
+    let (map, summaries, lean, timers) = (map.clone(), summaries.clone(), lean.0, metrics.clone());
     horizon.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
         let ground = {
-            let _t = timers.scope("horizon_ground");
+            let _t = timers.time(&common::metrics::client::HORIZON_GROUND);
             Arc::new(ground(&map, &summaries, centres))
         };
-        let _t = timers.scope("horizon_looks");
+        let _t = timers.time(&common::metrics::client::HORIZON_LOOKS);
         let (ways, least) = (bearings(lean), crate::systems::world::CAST_ABOVE.tan());
         // What was found is kept wherever the ground it was found of is
         // not due, each cell at its place in a square that moved.

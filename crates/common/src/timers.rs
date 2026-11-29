@@ -1,38 +1,4 @@
-//! Generic system timing — transport-agnostic accumulator + RAII scope guard.
-
-//! Usage:
-//! ```ignore
-//! let timers = SystemTimers::new();
-//! let _t = timers.scope("my_system");
-//! // ... work ...
-//! // _t drops, records elapsed ms
-
-//! // Periodically drain:
-//! for (name, p95, count) in timers.drain() { ... }
-//! ```
-
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::Instant;
-
-struct TimingBuffer {
-    observations: Vec<f32>,
-}
-
-impl TimingBuffer {
-    fn new() -> Self { Self { observations: Vec::with_capacity(64) } }
-
-    fn record(&mut self, ms: f32) { self.observations.push(ms); }
-
-    /// Compute p95 and sample count, then clear. Returns (p95_ms, count).
-    fn drain(&mut self) -> (f32, f32) {
-        self.observations.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let p95 = quantile(&self.observations, 0.95).unwrap_or(0.0);
-        let count = self.observations.len() as f32;
-        self.observations.clear();
-        (p95, count)
-    }
-}
+//! The quantile every p95 of a metric is taken by.
 
 /// The value at quantile `q` (0 to 1) of `sorted`, nearest rank: the
 /// element at rank `ceil(q·n)` counted from one, so `q = 1` is the last
@@ -43,58 +9,6 @@ pub fn quantile<T: Copy>(sorted: &[T], q: f64) -> Option<T> {
     }
     let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
     Some(sorted[rank - 1])
-}
-
-/// Transport-agnostic timing accumulator. Thread-safe via interior Mutex.
-/// Each side (server, client) wraps this in a Bevy Resource and decides
-/// how to report the drained data (UDP to console, local display, etc).
-pub struct SystemTimers {
-    buffers: Mutex<HashMap<&'static str, TimingBuffer>>,
-}
-
-impl SystemTimers {
-    pub fn new() -> Self {
-        Self { buffers: Mutex::new(HashMap::new()) }
-    }
-
-    /// Create a scoped timer. Records elapsed milliseconds on drop.
-    pub fn scope(&self, name: &'static str) -> ScopeTimer<'_> {
-        ScopeTimer { name, start: Instant::now(), timers: self }
-    }
-
-    /// Record an observation directly (ms).
-    pub fn record(&self, name: &'static str, ms: f32) {
-        self.buffers.lock().unwrap()
-            .entry(name)
-            .or_insert_with(TimingBuffer::new)
-            .record(ms);
-    }
-
-    /// Drain all buffers. Returns (name, p95_ms, count) per system.
-    /// Clears observations after draining.
-    pub fn drain(&self) -> Vec<(&'static str, f32, f32)> {
-        let mut buffers = self.buffers.lock().unwrap();
-        buffers.iter_mut()
-            .map(|(&name, buf)| {
-                let (p95, count) = buf.drain();
-                (name, p95, count)
-            })
-            .collect()
-    }
-}
-
-/// RAII timer guard. Records elapsed milliseconds into [`SystemTimers`] on drop.
-pub struct ScopeTimer<'a> {
-    name: &'static str,
-    start: Instant,
-    timers: &'a SystemTimers,
-}
-
-impl Drop for ScopeTimer<'_> {
-    fn drop(&mut self) {
-        let ms = self.start.elapsed().as_secs_f64() as f32 * 1000.0;
-        self.timers.record(self.name, ms);
-    }
 }
 
 #[cfg(test)]
