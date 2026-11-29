@@ -32,14 +32,9 @@ impl EventRegistry {
         self.composite.elevation_at(q, r)
     }
 
-    /// The surface water stands at over a tile as a z-level, or None where
-    /// the tile is dry.
+    /// The ground at a tile: its level and the height it runs through.
     pub fn ground_at(&self, q: i32, r: i32) -> common::grid::Ground {
         self.composite.ground_at(q, r)
-    }
-
-    pub fn water_at(&self, q: i32, r: i32) -> Option<i32> {
-        self.composite.water_at(q, r)
     }
 
     /// The water over a tile, its surface and the way it runs; None where
