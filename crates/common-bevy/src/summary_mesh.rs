@@ -299,11 +299,13 @@ impl<'a> LevelSurface<'a> {
 /// following its vertices' targets. `wet`, where given, says how each
 /// summary stands to its water, and every vertex then says how far under
 /// water its ground stands ([`SummaryMeshResult::under`]): one standing
-/// under its water by [`PAINTED_DEPTH`]; any other against the mean
-/// surface of those beside it that do, so a bank is over the water at its
-/// foot; and where none beside it does, one water crosses is under as if
-/// it stood under it, its water painted as its parts lie with no level to
-/// hold it to, and a dry one a step over. None until every
+/// under its water by [`PAINTED_DEPTH`], and so one water crosses on its
+/// own ground: that water is its own, a stream narrower than it, and is
+/// held to no level of the wider water beside it, which it may stand
+/// above. A dry one is held against the mean surface of those beside it
+/// standing under theirs, so a bank is over the water at its foot, and
+/// where none does it is under as the others are, so a stream runs on
+/// between the summaries it crosses and those it does not. None until every
 /// cell a vertex stands on and the ring about each is there, and the
 /// coarser cells its targets read.
 fn build_level_region(
@@ -360,6 +362,7 @@ fn build_level_region(
             if let Some(wet) = wet {
                 let over = match surface(wet, c)? {
                     Some(own) => own,
+                    None if wet(c.0, c.1)? == Painted::Crossed => post.y + PAINTED_DEPTH,
                     None => {
                         let (mut sum, mut count) = (0.0, 0);
                         for [d, _] in CORNER_NEIGHBOURS {
@@ -368,13 +371,7 @@ fn build_level_region(
                                 count += 1;
                             }
                         }
-                        if count > 0 {
-                            sum / count as f32
-                        } else if wet(c.0, c.1)? == Painted::Crossed {
-                            post.y + PAINTED_DEPTH
-                        } else {
-                            post.y - common::grid::RISE
-                        }
+                        if count > 0 { sum / count as f32 } else { post.y + PAINTED_DEPTH }
                     }
                 };
                 under.push([over - post.y, 0.0]);
@@ -1519,18 +1516,18 @@ mod tests {
 
     /// A level built with its water says at each vertex how far under it
     /// the ground stands: a summary standing under its water by the
-    /// painted depth; the bank beside it over by its height above that
-    /// surface, though water crosses it, so the ground crosses the
-    /// water's level between the two; a summary water crosses with none
-    /// beside it to tell its level, under; and a level built without says
-    /// nothing.
+    /// painted depth; the dry bank beside it over by its height above
+    /// that surface, so the ground crosses the water's level between the
+    /// two; a summary water crosses under by the same depth, beside that
+    /// water or not, its stream its own; dry ground with none beside it
+    /// to tell a level, under; and a level built without says nothing.
     #[test]
     fn a_level_says_how_far_under_water_its_ground_stands() {
         let ground = |q: i32, r: i32| Some(Ground::level(if (q, r) == (0, 0) { 4 } else { 9 }));
         let wet = |q: i32, r: i32| {
             Some(match (q, r) {
                 (0, 0) => Painted::Under,
-                (1, 0) | (5, 0) => Painted::Crossed,
+                (-1, 0) | (5, 0) => Painted::Crossed,
                 _ => Painted::Dry,
             })
         };
@@ -1545,10 +1542,12 @@ mod tests {
         let (x, z) = flat_top_tile_center(3, 0, 1.0);
         let bank = PAINTED_DEPTH - (height_y(9.0) - height_y(4.0));
         assert!((at(x, z) - bank).abs() < 1e-3 && bank < 0.0, "the bank beside it: {} for {bank}", at(x, z));
+        let (x, z) = flat_top_tile_center(-3, 0, 1.0);
+        assert!((at(x, z) - PAINTED_DEPTH).abs() < 1e-4, "a stream above the water beside it");
         let (x, z) = flat_top_tile_center(15, 0, 1.0);
         assert!((at(x, z) - PAINTED_DEPTH).abs() < 1e-4, "a stream with no level beside it");
         let (x, z) = flat_top_tile_center(9, 0, 1.0);
-        assert!(at(x, z) < 0.0, "dry ground");
+        assert!((at(x, z) - PAINTED_DEPTH).abs() < 1e-4, "dry ground with no level beside it");
     }
 
     /// A region's layer puts every part of its cells and ring on a texel of

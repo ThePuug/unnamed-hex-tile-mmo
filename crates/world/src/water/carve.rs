@@ -72,9 +72,9 @@ impl Reach {
 
     /// The beds that can matter within `radius` tiles of the tile
     /// `middle`, as the level `read` wide samples them: those that can
-    /// stand below `high` there, and those at least `least` in half width
-    /// whose water can stand over a point of it.
-    fn patch(&self, read: i64, middle: (i64, i64), radius: f64, high: f64, least: f64) -> Patch {
+    /// stand below `high` there, and those wide enough to hold water at
+    /// the tiles whose water can stand over a point of it.
+    fn patch(&self, read: i64, middle: (i64, i64), radius: f64, high: f64) -> Patch {
         let p = self.rivers.params();
         let far = p.ring * GRAIN as f64;
         let mut band = Band::empty(GRAIN, far, read);
@@ -85,26 +85,23 @@ impl Reach {
         band.below(mq, mr, far + radius, radius, high, &mut found);
         let low = found.iter().map(|(_, s)| *s).collect();
         band.below(mq, mr, radius + OVER, radius, f64::INFINITY, &mut found);
-        Patch { high, low, over: found.iter().map(|(_, s)| *s).filter(|s| s.bed() >= least).collect() }
+        Patch { high, low, over: found.iter().map(|(_, s)| *s).filter(|s| s.bed() >= cut::TILE_CORNER).collect() }
     }
 
     /// The cell (i, j) of the level `w` wide, its centre's ground at
     /// `ground`, carved by the rivers in reach.
     pub fn carve(&self, w: i64, i: i64, j: i64, ground: f64) -> Carved {
         let (q, r) = (i * w, j * w);
-        // Water stands on a cell where a bed is as wide as it, and on a
-        // coarser cell's child where one is as wide as the child.
-        let least = (w / 3).max(1) as f64 / SQRT_3;
         let carving = if w >= GRAIN {
             // Sampled no closer than the rivers were routed.
-            let patch = self.patch(GRAIN, (q, r), w as f64, ground, least);
+            let patch = self.patch(GRAIN, (q, r), w as f64, ground);
             cut::carve(&patch.low, &patch.over, w, i, j, ground)
         } else {
             let (gi, gj) = cube_round(q as f64 / GRAIN as f64, r as f64 / GRAIN as f64);
             let key = (w, gi, gj);
             let held = self.patches.get(&key).map(|patch| patch.clone()).filter(|patch| patch.high >= ground);
             let patch = held.unwrap_or_else(|| {
-                let patch = Arc::new(self.patch(w, (gi * GRAIN, gj * GRAIN), GRAIN as f64 / SQRT_3 + 2.0 * w as f64, ground + SLACK, least));
+                let patch = Arc::new(self.patch(w, (gi * GRAIN, gj * GRAIN), GRAIN as f64 / SQRT_3 + 2.0 * w as f64, ground + SLACK));
                 if self.patches.len() >= PATCHES {
                     self.patches.clear();
                 }

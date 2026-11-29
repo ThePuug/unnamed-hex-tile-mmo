@@ -489,33 +489,47 @@ pub(super) struct Carving {
 /// every level, so a cell stands where the tile at its centre does and a
 /// coarser level moves no ground a finer one shares. Its water and its wet
 /// children are read from `over`, every bed whose water can stand over a
-/// point of the cell. Every level reads the same beds, so a river lies
-/// where it lies at each of them.
+/// point of the cell. Water stands over the cell itself where a bed is as
+/// wide as it, so a brook lowers no wide cell to its floor; a child is wet
+/// where a tile of it would be, however narrow the bed, so a river wet at
+/// the tiles is wet at every level. Every level reads the same beds, so a
+/// river lies where it lies at each of them.
 pub(super) fn carve(low: &[Sample], over: &[Sample], w: i64, i: i64, j: i64, ground: f64) -> Carving {
     let (q, r) = ((i * w) as f64, (j * w) as f64);
     let at = world(q, r);
-    let cut = low.iter().map(|s| profile(s, at, 1.0 / SQRT_3 / 2.0)).fold(ground, f64::min) - ground;
-    let stands = |q: f64, r: f64, w: i64| {
+    let cut = low.iter().map(|s| profile(s, at, TILE_CORNER / 2.0)).fold(ground, f64::min) - ground;
+    // The lowest water of a bed at least `least` in half width standing
+    // within `nearer` of a position, upstream of no stretch by more than
+    // `behind`.
+    let stands = |q: f64, r: f64, least: f64, behind: f64, nearer: f64| {
         let at = world(q, r);
-        let corner = w as f64 / SQRT_3;
-        let half_step = corner / 2.0;
         over.iter()
-            .filter(|s| s.bed >= corner && back(s, at) <= half_step)
+            .filter(|s| s.bed >= least && back(s, at) <= behind)
             .filter_map(|s| {
-                let (floor, d) = on_stretch(s, (s.x, s.y), s.on, at, half_step);
+                let (floor, d) = on_stretch(s, (s.x, s.y), s.on, at, nearer);
                 (d <= s.bed + depth(s.bed) / s.slope).then(|| (floor, s.fall, s.on))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
     };
-    let wet = stands(q, r, w);
+    let corner = w as f64 * TILE_CORNER;
+    let wet = stands(q, r, corner, corner / 2.0, corner / 2.0);
     let parts = if w < 3 {
         0
     } else {
         let d = w / 3;
-        CHILD_OFFSETS.iter().enumerate().fold(0, |wet, (k, &(oi, oj))| match stands((i * w + oi * d) as f64, (j * w + oj * d) as f64, d) {
-            Some((surface, ..)) if (surface + 0.5).floor() > 0.0 => wet | 1 << k,
-            _ => wet,
+        // A tile's own reach, and as far as the child's tiles lie from its
+        // centre: at a child one tile wide, the tile's rule exactly.
+        let nearer = TILE_CORNER / 2.0 + (d - 1) as f64 * SQRT_3 / 2.0;
+        CHILD_OFFSETS.iter().enumerate().fold(0, |wet, (k, &(oi, oj))| {
+            match stands((i * w + oi * d) as f64, (j * w + oj * d) as f64, TILE_CORNER, TILE_CORNER / 2.0, nearer) {
+                Some((surface, ..)) if (surface + 0.5).floor() > 0.0 => wet | 1 << k,
+                _ => wet,
+            }
         })
     };
     Carving { cut, wet, parts }
 }
+
+/// A tile's corner from its centre, in world units a tile apart: the
+/// narrowest bed water stands in.
+pub(super) const TILE_CORNER: f64 = 1.0 / SQRT_3;

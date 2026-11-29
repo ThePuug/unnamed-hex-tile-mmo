@@ -30,6 +30,7 @@ use crate::hex_to_world;
 use crate::lattice::DIRECTIONS;
 use crate::water::bake::GRAIN;
 use crate::water::carve::Reach;
+use crate::water::geom::CHILD_OFFSETS;
 use crate::water::terrain::Cell;
 use crate::water::RING;
 
@@ -136,7 +137,22 @@ impl Carving {
             let (fall, run) = flowing.map_or((0.0, (0.0, 0.0)), |river| (river.1, river.2));
             // Past every plate's outline lies open ocean.
             let ocean = view.crust.is_none_or(|crust| !crust.continental);
-            Some(Cell { z, zd: (view.elevation + 0.5).floor(), fine, cut: carved.cut, water: water.or((ocean && z < 0.0).then_some(0.0)), fall, run, wet_parts: carved.parts })
+            // A child is wet under a lake as the cell is: where the lake
+            // stands above the sea and over the ground at its centre,
+            // which is read only where a lake lies round it.
+            let d = w / 3;
+            let lakes = if d == 0 {
+                0
+            } else {
+                CHILD_OFFSETS.iter().enumerate().fold(0, |wet, (k, &(oi, oj))| {
+                    let (cq, cr) = (q + oi * d, r + oj * d);
+                    let Some(level) = rivers.lake(cq, cr).map(|level| (level + 0.5).floor()).filter(|&level| level > 0.0) else { return wet };
+                    let ground = self.below.tile(cq as i32, cr as i32).elevation;
+                    let floor = (ground + reach.carve(d, i * 3 + oi, j * 3 + oj, ground).cut + 0.5).floor();
+                    if level > floor { wet | 1 << k } else { wet }
+                })
+            };
+            Some(Cell { z, zd: (view.elevation + 0.5).floor(), fine, cut: carved.cut, water: water.or((ocean && z < 0.0).then_some(0.0)), fall, run, wet_parts: carved.parts | lakes })
         });
         if self.cells.len() >= REMEMBERED {
             self.cells.clear();
