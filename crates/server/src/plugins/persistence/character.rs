@@ -97,8 +97,10 @@ mod tests {
     fn a_character_is_recalled_as_it_was_kept() {
         let mut was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 });
         was.inventory.add(Stack { kind: common::Stackable::Material(common::Material::Softwood), count: 5 });
-        let vest = was.equipment.worn(common_bevy::components::equipment::Slot::Torso).unwrap();
-        was.equipment.take_off(vest);
+        // It owns two pieces and wears one of them
+        let piece = |seed| common_bevy::components::equipment::Item::of(common_bevy::components::equipment::Piece::named("sentinel-cuirass"), seed);
+        was.inventory.items.extend([piece(0), piece(1)]);
+        was.equipment.wear(piece(0));
         let text = kept(&was, &Dormant::default());
         let (back, dormant) = recalled(serde_json::from_str(&text).unwrap()).unwrap();
         assert_eq!(dormant, Dormant::default());
