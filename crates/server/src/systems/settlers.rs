@@ -143,9 +143,10 @@ impl Settling {
         }
     }
 
-    /// Everything `times` as fast.
-    pub fn hastened(self, times: u32) -> Self {
-        Self { arrives: self.arrives / times, tent: self.tent / times, stakes: self.stakes / times, wagon: self.wagon / times, post: self.post / times, store: self.store / times }
+    /// Everything `tenths` tenths as fast, which is not zero: 10 as it is.
+    pub fn hastened(self, tenths: u32) -> Self {
+        let by = |work: Duration| work * 10 / tenths;
+        Self { arrives: by(self.arrives), tent: by(self.tent), stakes: by(self.stakes), wagon: by(self.wagon), post: by(self.post), store: by(self.store) }
     }
 }
 
@@ -1427,7 +1428,7 @@ fn carts(site: &Site, camp: &Camp, key: (i32, i32)) -> bool {
 }
 
 /// Holds the settlers and the hubs to the settings as they change: how
-/// many times as fast settlers come and work, and how many players
+/// many tenths as fast settlers come and work, and how many players
 /// every hearth counts as at home besides those who are.
 pub fn heed_settings(settings: Res<Settings>, mut settling: ResMut<Settling>, mut hubs: ResMut<Hubs>, mut heeded: Local<Option<(i32, i32)>>) {
     if !settings.is_changed() {

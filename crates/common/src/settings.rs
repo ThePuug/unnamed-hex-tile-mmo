@@ -22,7 +22,8 @@ pub enum Setting {
     DensShown,
     /// How far a player is told of a den from, in tiles.
     DenSight,
-    /// How many times as fast settlers come and work.
+    /// How many tenths as fast settlers come and work: 10 is as fast as
+    /// the game is made, 5 half as fast, 1000 a hundred times.
     SettlerHaste,
     /// How many players every hearth counts as at home besides those
     /// who are.
@@ -57,7 +58,8 @@ impl Setting {
         match self {
             Setting::DensShown => 1,
             Setting::DenSight => 2,
-            Setting::SettlerHaste => 3,
+            // 3 is given: the haste in whole times, a row a store may still hold
+            Setting::SettlerHaste => 9,
             Setting::HearthPlayers => 4,
             Setting::PlayerSlots => 5,
             Setting::FreeMaterials => 6,
@@ -88,7 +90,7 @@ impl Setting {
         match self {
             Setting::DensShown => "The compass pins this many dens, the nearest",
             Setting::DenSight => "A player is told of a den from this many tiles",
-            Setting::SettlerHaste => "Settlers come and work this many times as fast",
+            Setting::SettlerHaste => "Settlers come and work this many tenths as fast: 10 as made",
             Setting::HearthPlayers => "Every hearth counts as this many more at home",
             Setting::PlayerSlots => "The server takes this many clients at once",
             Setting::FreeMaterials => "On, a build and a settler are given what they lack, for trying things",
@@ -107,7 +109,7 @@ impl Setting {
         match self {
             Setting::DensShown => 10,
             Setting::DenSight => DEN_REACH,
-            Setting::SettlerHaste => 1,
+            Setting::SettlerHaste => 10,
             Setting::HearthPlayers => 0,
             Setting::PlayerSlots => 64,
             Setting::FreeMaterials => 0,
