@@ -179,21 +179,23 @@ impl Page {
                 (true, _) => "ON".to_string(),
             };
             if switch {
-                let on = self.shown[at] != 0;
-                let flip = egui::Button::new(colored_mono(&says(self.shown[at]), if on { COLOR_WARN } else { COLOR_DIM })).fill(COLOR_FIELD);
-                if ui.add_sized([90.0, 18.0], flip).clicked() {
-                    self.shown[at] = 1 - on as i32;
+                if flip_switch(ui, self.shown[at] != 0) {
+                    self.shown[at] = (self.shown[at] == 0) as i32;
                     self.ask(Ask::Set(setting, self.shown[at]));
                 }
             } else {
-                let field = ui.add_sized([90.0, 18.0], egui::DragValue::new(&mut self.shown[at]).range(least..=most));
+                let field = ui.add_sized(VALUE_SIZE, egui::DragValue::new(&mut self.shown[at]).range(least..=most));
                 editing = field.has_focus() || field.dragged();
                 let done = field.lost_focus() || field.drag_stopped();
                 if done && self.shown[at] != kept {
                     self.ask(Ask::Set(setting, self.shown[at]));
                 }
             }
-            if button(ui, &format!("AS BUILT {}", says(setting.default())), COLOR_NORMAL, kept != setting.default()) {
+            let unchanged = kept == setting.default();
+            let color = if unchanged { COLOR_BORDER } else { COLOR_NORMAL };
+            let sense = if unchanged { egui::Sense::hover() } else { egui::Sense::click() };
+            let reset = egui::Button::new(colored_mono(RESET, color)).fill(COLOR_FIELD).stroke(egui::Stroke::new(1.0_f32, color)).sense(sense);
+            if ui.add_sized(RESET_SIZE, reset).on_hover_text(format!("as built: {}", says(setting.default()))).clicked() {
                 self.shown[at] = setting.default();
                 self.ask(Ask::Set(setting, setting.default()));
             }
@@ -245,6 +247,40 @@ impl Page {
 /// What a button and a value's field are filled with: a step off the
 /// page's ground, so their bright text and edge carry them.
 const COLOR_FIELD: egui::Color32 = egui::Color32::from_rgb(22, 34, 22);
+
+/// The slot a setting's value takes, field or switch, so every column
+/// after it starts at one place on every row.
+const VALUE_SIZE: [f32; 2] = [90.0, 18.0];
+
+/// The reset button's size and glyph (nf-md-restore), the same on every row.
+/// The glyph advances one cell and draws across two, so the space after it
+/// gives the button the width it is drawn at to centre.
+const RESET_SIZE: [f32; 2] = [26.0, 18.0];
+const RESET: &str = "\u{F099B} ";
+
+/// What a switch's track is filled with when on: lit, where off it is the
+/// value fields' dark.
+const COLOR_FIELD_LIT: egui::Color32 = egui::Color32::from_rgb(40, 72, 40);
+
+/// A switch filling the value's slot: a square knob half its width that
+/// slides right as it turns on, the track lighting as it goes, and OFF or
+/// ON in the half the knob leaves. Whether it was clicked.
+fn flip_switch(ui: &mut egui::Ui, on: bool) -> bool {
+    let (track, response) = ui.allocate_exact_size(VALUE_SIZE.into(), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let how_on = ui.ctx().animate_bool_responsive(response.id, on);
+    let between = |off: egui::Color32, on: egui::Color32| egui::Color32::from(egui::lerp(egui::Rgba::from(off)..=egui::Rgba::from(on), how_on));
+    let lit = between(COLOR_DIM, COLOR_NORMAL);
+    let edge = if response.hovered() { COLOR_NORMAL } else { lit };
+    let half = 0.5 * track.width();
+    let painter = ui.painter();
+    painter.rect(track, 0.0, between(COLOR_FIELD, COLOR_FIELD_LIT), egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+    let (says, side) = if on { ("ON", track.left()) } else { ("OFF", track.left() + half) };
+    painter.text(egui::pos2(side + 0.5 * half, track.center().y), egui::Align2::CENTER_CENTER, says, mono_font(), lit);
+    let knob = egui::Rect::from_min_size(egui::pos2(track.left() + how_on * half, track.top()), egui::vec2(half, track.height())).shrink(3.0);
+    painter.rect_filled(knob, 0.0, lit);
+    response.clicked()
+}
 
 /// A button reading `text` in `color`, edged in it; one that cannot be
 /// pressed is edged and lettered in the page's border colour and takes
