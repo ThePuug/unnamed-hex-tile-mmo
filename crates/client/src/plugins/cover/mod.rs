@@ -893,8 +893,8 @@ fn update_cover(
     for (key, state) in summary_meshes.states.iter_mut() {
         let Some(entity) = state.entity else { continue };
         // The tiles' cover is models and the summaries' is cards; the
-        // ring between the two levels is where one dithers out and the
-        // other in, which is the shaders' to do. A region of tiles keeps
+        // ring between the two levels is where one leaves and the
+        // other comes in, which is the shaders' to do. A region of tiles keeps
         // its models while it can reach the ring, and a summary's cards
         // stand from the moment its ground does.
         if key.r == 0 {

@@ -48,6 +48,7 @@ use bevy::render::render_phase::{
     RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
 };
 use bevy::render::render_resource::binding_types::{sampler, storage_buffer_read_only, texture_2d_array, uniform_buffer};
+use crate::plugins::horizon::HorizonCells;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_component::SyncComponent;
@@ -571,7 +572,12 @@ fn init_pipelines(
 ) {
     let cover = BindGroupLayoutEntries::sequential(
         ShaderStages::VERTEX_FRAGMENT,
-        (uniform_buffer::<CoverUniform>(false), storage_buffer_read_only::<Mat4>(false)),
+        (
+            uniform_buffer::<CoverUniform>(false),
+            storage_buffer_read_only::<Mat4>(false),
+            // The land's horizons, read a texel at a time.
+            texture_2d_array(TextureSampleType::Float { filterable: false }),
+        ),
     );
     commands.insert_resource(ModelPipeline {
         shader: asset_server.load(MODEL_SHADER),
@@ -584,6 +590,7 @@ fn init_pipelines(
         (
             uniform_buffer::<CoverUniform>(false),
             storage_buffer_read_only::<Mat4>(false),
+            texture_2d_array(TextureSampleType::Float { filterable: false }),
             uniform_buffer::<CardUniform>(false),
             texture_2d_array(TextureSampleType::Float { filterable: true }),
             sampler(SamplerBindingType::Filtering),
@@ -820,6 +827,7 @@ fn prepare_cover_bind_groups(
     card_pipeline: Res<CardPipeline>,
     render_device: Res<RenderDevice>,
     images: Res<RenderAssets<GpuImage>>,
+    horizon: Res<HorizonCells>,
     buffers: ResMut<CoverBuffers>,
     cards: Query<&CardStand>,
     timers: Res<crate::resources::ClientTimers>,
@@ -827,11 +835,14 @@ fn prepare_cover_bind_groups(
     let _t = timers.scope("bgroups");
     let CoverBuffers { cover, frames, models, cards: groups, .. } = buffers.into_inner();
     let (Some(cover), Some(frames)) = (cover.binding(), frames.binding()) else { return };
+    // The one texture from the first frame on: a reading changes its
+    // texels and never the view these groups hold.
+    let Some(horizon) = images.get(&horizon.0) else { return };
     if models.is_none() {
         *models = Some(render_device.create_bind_group(
             "models_cover",
             &model_pipeline.bind_group_layout,
-            &BindGroupEntries::sequential((cover.clone(), frames.clone())),
+            &BindGroupEntries::sequential((cover.clone(), frames.clone(), &horizon.texture_view)),
         ));
     }
     for stand in &cards {
@@ -853,6 +864,7 @@ fn prepare_cover_bind_groups(
             &BindGroupEntries::sequential((
                 cover.clone(),
                 frames.clone(),
+                &horizon.texture_view,
                 uniform.as_entire_binding(),
                 &image.texture_view,
                 &image.sampler,

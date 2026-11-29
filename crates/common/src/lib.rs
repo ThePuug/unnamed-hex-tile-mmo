@@ -8,6 +8,7 @@ pub mod gathering;
 pub mod glyphs;
 pub mod grid;
 pub mod hex_lattice;
+pub mod horizon;
 pub mod hex_spatial_grid;
 pub mod kit;
 pub mod metrics;

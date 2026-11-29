@@ -42,7 +42,7 @@ const MATCH: f32 = 0.05;
 pub struct OutlineMaterial {
     /// The way this copy is shifted over the screen, a unit; then the
     /// line's width, and how near the camera nothing is drawn, where the
-    /// thing itself is dithered away.
+    /// thing itself is not drawn.
     #[uniform(0)]
     pub shift: Vec4,
     #[uniform(0)]

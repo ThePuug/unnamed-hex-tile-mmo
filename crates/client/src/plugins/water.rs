@@ -129,6 +129,9 @@ pub struct Level {
     #[texture(103)]
     #[sampler(104)]
     bed: Handle<Image>,
+    /// The land's horizons (`plugins::horizon::HorizonCells`).
+    #[texture(105, dimension = "2d_array", sample_type = "float", filterable = false)]
+    horizon: Handle<Image>,
 }
 
 /// How much of the surf a water takes, each none to whole, and the origin
@@ -157,7 +160,7 @@ struct Surf {
 }
 
 impl Level {
-    fn surfed(lap: f32, swell: f32, shore: Handle<Image>, bed: Handle<Image>) -> Self {
+    fn surfed(lap: f32, swell: f32, shore: Handle<Image>, bed: Handle<Image>, horizon: Handle<Image>) -> Self {
         let surf = Surf {
             origin: TerrainOrigin::default(),
             lap,
@@ -170,7 +173,7 @@ impl Level {
             swell_told: Vec4::new(SWELLS[0].3, SWELLS[1].3, SWELL_DEEPENS, 0.0),
             seam: Vec4::ZERO,
         };
-        Self { surf, shore, bed }
+        Self { surf, shore, bed, horizon }
     }
 
     /// The strip the tiles' ground morphs across, which the water over it
@@ -604,7 +607,9 @@ fn setup_water_surface(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Water>>,
     mut images: ResMut<Assets<Image>>,
+    horizon: Res<crate::plugins::horizon::HorizonCells>,
 ) {
+    let horizon = &horizon.0;
     // Far out to sea everywhere until the first reading lands.
     let size = Extent3d { width: SHORE_TILES as u32, height: SHORE_TILES as u32, depth_or_array_layers: 1 };
     let mut image = Image::new_fill(size, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
@@ -631,13 +636,13 @@ fn setup_water_surface(
         cull_mode: None,
         ..default()
     };
-    let sea = materials.add(Water { base: clear.clone(), extension: Level::surfed(1.0, 1.0, shore.clone(), bed.clone()) });
+    let sea = materials.add(Water { base: clear.clone(), extension: Level::surfed(1.0, 1.0, shore.clone(), bed.clone(), horizon.clone()) });
     // A river is shallow from bank to bank, and breakers would cover it.
-    let inland = materials.add(Water { base: clear, extension: Level::surfed(1.0, 0.0, shore.clone(), bed.clone()) });
+    let inland = materials.add(Water { base: clear, extension: Level::surfed(1.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
     let whole = StandardMaterial { base_color: Color::srgb(0.07, 0.26, 0.42), double_sided: true, cull_mode: None, ..default() };
-    let falls = materials.add(Water { base: whole.clone(), extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone()) });
+    let falls = materials.add(Water { base: whole.clone(), extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
     commands.insert_resource(WaterMaterial(inland, falls));
-    let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 0.0, shore, bed) });
+    let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 0.0, shore, bed, horizon.clone()) });
 
     for (mesh, material) in [(near, sea), (far, solid)] {
         commands.spawn((

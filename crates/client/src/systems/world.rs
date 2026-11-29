@@ -394,7 +394,7 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
 /// sine: under this a hill's shadow crosses the map and its tip runs
 /// faster than a player as the sun climbs. The disc and the light's
 /// strength and colour keep to the true sun.
-const CAST_ABOVE: f32 = 14_f32.to_radians();
+pub(crate) const CAST_ABOVE: f32 = 14_f32.to_radians();
 
 /// The direction the sun's light is cast from while the sun stands at
 /// `toward`: its own while it is above [`CAST_ABOVE`], and under that the
@@ -748,6 +748,7 @@ pub fn update(
     (weather, q_clouds, mut cloud_materials): (Res<SkyWeather>, Query<&MeshMaterial3d<CloudMaterial>, With<CloudDeck>>, ResMut<Assets<CloudMaterial>>),
     server: Res<Server>,
     player_query: Query<&Loc, With<crate::components::Viewed>>,
+    mut lean: ResMut<crate::plugins::horizon::SunLean>,
 ) {
     // The sky keeps wall-clock time (`Server::wall`), whole milliseconds
     // until each fraction below. The sun keeps the clock's hour, noon at
@@ -771,6 +772,9 @@ pub fn update(
     let s_tilt = tan(SEASON_SWING) * cos(dty * 2. * PI);
     let s_toward = toward(s_orbit, s_tilt);
     let s_elevation = elevation(s_toward);
+    if lean.0 != s_tilt {
+        lean.0 = s_tilt;
+    }
 
     // The visitor: behind the sun on the sun's track by as much of a day
     // as it stands east of it, and as wide as it is near.
@@ -969,10 +973,12 @@ pub fn update(
         }
     }
 
-    // Shadows reach 80% of the streamed tile radius, inside the tiles: the
-    // summaries beyond are too coarse to shadow. The haze is slight there
-    // and does not hide the seam. maximum_distance is measured from the
-    // camera, not the player, so add the camera-to-player distance.
+    // The shadow maps reach 80% of the streamed tile radius, inside the
+    // tiles: they are for what stands on the ground near, and the
+    // ground's own shadows are drawn from its horizons at any distance
+    // (`plugins::horizon`).
+    // maximum_distance is measured from the camera, not the player, so
+    // add the camera-to-player distance.
     if let Ok(player_loc) = player_query.single() {
         use crate::systems::camera::{CAMERA_DISTANCE, MAX_GAMEPLAY_FOV, camera_height};
         let height = camera_height(MAX_GAMEPLAY_FOV);
@@ -1756,6 +1762,9 @@ pub fn poll_summary_meshes(
                         Mesh3d(mesh_handle),
                         MeshMaterial3d(terrain_material.for_level(key.r, &mut materials, parts)),
                         Transform::from_translation(origin.render_tile(&map, key.origin())),
+                        // The land's shadows are drawn from its heights
+                        // (`plugins::horizon`), never from a shadow map.
+                        NotShadowCaster,
                         SummaryMesh,
                     ))
                     .id();

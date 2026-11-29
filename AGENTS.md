@@ -614,6 +614,18 @@ ground below zero (`water::Level::sea`), and routing floods a continent's
 ground below zero from there; a rule that takes the sea from height alone
 makes an outlet of every pit inland.
 
+**Shade.** The ground casts into no shadow map: its meshes are
+`NotShadowCaster`, and its shadows are drawn from its heights. The
+client reads the ground about the player, the tiles and each wider
+level, into how high it stands against the sky toward the sun at a few
+moments of its day (`common::horizon`, `client::plugins::horizon`), one
+texture every lit material binds, and `cel_lit` takes what
+`land_lit` makes of it (`shaders/horizon.wesl`), so a material that
+lights by the cel light reads the ground's shade or does not build. The
+shadow maps are for what stands on the ground. A second source of the
+ground's shade, the ground in a shadow map again, puts its texels'
+staircase back along every hill's shadow and darkens both at once.
+
 ## Pinned system ordering
 
 Ordering appears in about twenty places, most of it UI setup chaining off

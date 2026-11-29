@@ -71,11 +71,10 @@ pub struct EdgeCenters(pub HashMap<u32, Vec2>);
 /// Where the tiles' models hand over to the summaries' cards, as the
 /// shaders see it: the ring at the first summary level's edge, its
 /// centre and radius, the width of the overlap inside it over which the
-/// models dither out and the cards dither in; the edge the cards dissolve
-/// out across, the first summary level's outer edge with the outer half
-/// of that level's band as its overlap, so the cards thin into the ground
-/// that wears their colour over a stretch the eye reads as distance and
-/// never end on a line. And the band the far cards stand in, the crags a
+/// models leave and the cards come in, at its middle; the edge the cards
+/// end across, the first summary level's outer edge with the outer half
+/// of that level's band as its overlap, at whose middle they give way to
+/// the ground that wears their colour. And the band the far cards stand in, the crags a
 /// summary past the tiles stands: from the first summary level's outer
 /// edge, where the tiles' own boulders end, to the next level's, each as
 /// its centre, radius and overlap. Rendered coordinates, as the regions'
@@ -198,6 +197,9 @@ pub struct TerrainExtension {
     pub lattice: CanopyLattice,
     #[uniform(110)]
     pub origin: TerrainOrigin,
+    /// The land's horizons (`plugins::horizon::HorizonCells`).
+    #[texture(111, dimension = "2d_array", sample_type = "float", filterable = false)]
+    pub horizon: Handle<Image>,
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -207,9 +209,8 @@ impl MaterialExtension for TerrainExtension {
     fn fragment_shader() -> ShaderRef {
         "shaders/terrain.wesl".into()
     }
-    /// Depth-only passes (shadow maps) morph and cut too, so a plate the
-    /// main pass drops casts no shadow onto the plate that replaces it and
-    /// the depth the main pass tests against is the surface it draws.
+    /// The depth prepass morphs and cuts too, so the depth the main pass
+    /// tests against is the surface it draws.
     fn prepass_vertex_shader() -> ShaderRef {
         "shaders/terrain_prepass_vertex.wesl".into()
     }
@@ -322,6 +323,7 @@ pub struct TerrainMaterial {
     grass: Handle<Image>,
     cliff: Handle<Image>,
     scree: Handle<Image>,
+    horizon: Handle<Image>,
     /// The kinds' looks once the tree kit has handed them over: pine,
     /// deciduous, scrub.
     kinds: Option<[KindLook; 3]>,
@@ -329,6 +331,7 @@ pub struct TerrainMaterial {
 
 impl FromWorld for TerrainMaterial {
     fn from_world(world: &mut World) -> Self {
+        let horizon = world.get_resource_or_init::<crate::plugins::horizon::HorizonCells>().0.clone();
         let assets = world.resource::<AssetServer>();
         let repeating = |path: &'static str| {
             assets
@@ -350,6 +353,7 @@ impl FromWorld for TerrainMaterial {
             grass: repeating("textures/grass-plain.dds"),
             cliff: repeating("textures/cliff-stone.dds"),
             scree: repeating("textures/mountain-scree.dds"),
+            horizon,
             kinds: None,
         }
     }
@@ -418,7 +422,7 @@ impl TerrainMaterial {
                         perceptual_roughness: 1.,
                         double_sided: true,
                         cull_mode: None,
-                        // Mask is what gives the shadow pipeline a fragment
+                        // Mask is what gives the depth-only pipeline a fragment
                         // stage; base colour alpha is 1, so the cutoff itself
                         // never discards.
                         alpha_mode: AlphaMode::Mask(0.5),
@@ -428,6 +432,7 @@ impl TerrainMaterial {
                         grass: self.grass.clone(),
                         cliff: self.cliff.clone(),
                         scree: self.scree.clone(),
+                        horizon: self.horizon.clone(),
                         canopy,
                         parts,
                         lattice,
@@ -648,6 +653,11 @@ impl SummaryCache {
     }
 
     /// Check if a region exists in the cache.
+    /// How many regions are held.
+    pub fn len(&self) -> usize {
+        self.regions.len()
+    }
+
     pub fn contains_region(&self, key: &MeshRegionKey) -> bool {
         self.regions.contains_key(key)
     }

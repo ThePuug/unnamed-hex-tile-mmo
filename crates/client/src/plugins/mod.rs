@@ -2,6 +2,7 @@ pub mod canopy;
 pub mod cel;
 pub mod console;
 pub mod diagnostics;
+pub mod horizon;
 pub mod ink;
 #[cfg(feature = "admin")]
 pub mod recorder;

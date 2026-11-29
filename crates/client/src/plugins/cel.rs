@@ -28,9 +28,14 @@ impl Plugin for CelPlugin {
 
 pub type CelMaterial = ExtendedMaterial<StandardMaterial, Cel>;
 
-/// The cel light over a standard material: its fragment stage only.
+/// The cel light over a standard material: its fragment stage only, and
+/// the land's horizons it reads its shade from
+/// (`plugins::horizon::HorizonCells`).
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
-pub struct Cel {}
+pub struct Cel {
+    #[texture(100, dimension = "2d_array", sample_type = "float", filterable = false)]
+    horizon: Handle<Image>,
+}
 
 impl MaterialExtension for Cel {
     fn fragment_shader() -> ShaderRef {
@@ -54,6 +59,7 @@ fn swap_materials(
     standard: Res<Assets<StandardMaterial>>,
     mut cel: ResMut<Assets<CelMaterial>>,
     mut swapped: ResMut<CelMaterials>,
+    horizon: Res<crate::plugins::horizon::HorizonCells>,
 ) {
     for (entity, material) in &meshes {
         let id = material.id();
@@ -64,7 +70,7 @@ fn swap_materials(
                     continue;
                 }
                 let Some(base) = standard.get(id) else { continue };
-                let handle = cel.add(CelMaterial { base: base.clone(), extension: Cel {} });
+                let handle = cel.add(CelMaterial { base: base.clone(), extension: Cel { horizon: horizon.0.clone() } });
                 swapped.0.insert(id, handle.clone());
                 handle
             }
