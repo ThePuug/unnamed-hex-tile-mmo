@@ -15,7 +15,7 @@ use renet::DefaultChannel;
 use crate::network::ServerNet;
 
 use common_bevy::{
-    chunk::{FOV_CHUNK_RADIUS, CHUNK_SPACING, CHUNK_RADIUS},
+    chunk::CHUNK_SPACING,
     components::{
         behaviour::Side,
         loaded_by::LoadedBy,
@@ -33,9 +33,13 @@ use crate::{
     systems::world::Synced,
 };
 
-/// AOI radius: entities within this distance are visible to players.
-/// Covers FOV_CHUNK_RADIUS + 1 buffer chunk in all directions (hex chunks).
-pub(crate) const AOI_RADIUS: i32 = (FOV_CHUNK_RADIUS as i32 + 1) * CHUNK_SPACING as i32 + CHUNK_RADIUS as i32;
+/// AOI radius: entities within this many tiles are visible to players,
+/// which is as far as the tiles are drawn
+/// (`common_bevy::summary::TILES_REACH_WU`): an actor stands on tiles, and
+/// past them the ground is a summary with nothing on it to stand an actor
+/// by. Counted in tiles the way the neighbour index measures, by which a
+/// tile is as little as a world unit and a half from the next.
+pub(crate) const AOI_RADIUS: i32 = (common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + 1;
 
 /// Exit radius: hysteresis buffer to prevent enter/exit flicker at the boundary.
 pub(crate) const EXIT_RADIUS: i32 = AOI_RADIUS + CHUNK_SPACING as i32;

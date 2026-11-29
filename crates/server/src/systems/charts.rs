@@ -34,7 +34,7 @@ use std::{
 use bevy::prelude::*;
 use common_bevy::{
     chart::{Chart, Leaf},
-    chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, FOV_CHUNK_RADIUS},
+    chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_SPACING},
     components::{
         behaviour::PlayerControlled,
         equipment::{Equipment, Inventory, Item, Piece, Slot, BAG_STACKS},
@@ -53,8 +53,8 @@ use crate::systems::{
 };
 
 /// How many chunks out from its holder's a map charts: the reach a
-/// player sees other actors at (`aoi::AOI_RADIUS`).
-const REACH: u8 = FOV_CHUNK_RADIUS + 1;
+/// player sees other actors at (`aoi::AOI_RADIUS`), in whole chunks.
+const REACH: u8 = ((crate::systems::aoi::AOI_RADIUS - CHUNK_RADIUS + CHUNK_SPACING - 1) / CHUNK_SPACING) as u8;
 
 /// The number of the map `worn` has out, in its main hand.
 pub fn held(worn: &Equipment) -> Option<u32> {

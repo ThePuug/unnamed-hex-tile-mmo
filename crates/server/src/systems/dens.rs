@@ -61,7 +61,7 @@ use common_bevy::{
     moment::Moment,
     settings::{Setting, Settings},
     systems::When,
-    chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId},
+    chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_SPACING},
     components::{
         behaviour::Side,
         entity_type::{actor::{ActorIdentity, ActorImpl, Origin}, EntityType},
@@ -78,11 +78,15 @@ use crate::{
     systems::gathering::{roll, Ground},
 };
 
-/// How near a player a den's nest and pack are out in the world, in tiles
-pub const PLACE_RANGE: i32 = 80;
+/// How near a player a den's nest and pack are out in the world, in
+/// tiles: as far as a player is told of an actor (`aoi::AOI_RADIUS`),
+/// which is as far as the tiles are drawn, so no nest comes to stand on
+/// ground a player already sees
+pub const PLACE_RANGE: i32 = crate::systems::aoi::AOI_RADIUS;
 
-/// Chunks round a player's that hold every site within [`PLACE_RANGE`]
-const PLACE_CHUNKS: u8 = 5;
+/// Chunks round a player's that hold every site within [`PLACE_RANGE`]:
+/// the player stands anywhere in its chunk and a site anywhere in its own
+const PLACE_CHUNKS: u8 = ((PLACE_RANGE + 2 * CHUNK_RADIUS + CHUNK_SPACING - 1) / CHUNK_SPACING) as u8;
 
 /// How often dens are tended: packs brought back, broken nests raised
 const TEND: Duration = Duration::from_secs(1);
