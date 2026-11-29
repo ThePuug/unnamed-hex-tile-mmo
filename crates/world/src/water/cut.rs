@@ -487,17 +487,43 @@ pub(super) struct Carving {
 /// valley of each, its channel and its walls, at its lowest within half a
 /// tile's step of the centre, met by the ground: the tile's own reach at
 /// every level, so a cell stands where the tile at its centre does and a
-/// coarser level moves no ground a finer one shares. Its water and its wet
+/// coarser level moves no ground a finer one shares. No valley cuts
+/// below the water nearest the centre, of the beds of `over` whose water
+/// lies within `within` tiles of it: under water the ground is that
+/// water's channel and no lower, and beside it the ground stands no lower
+/// than its surface, out to where another water lies nearer. So a river
+/// keeps the ground it was routed over, and a deeper valley's wall steps
+/// down to it past the line between them. Its water and its wet
 /// children are read from `over`, every bed whose water can stand over a
 /// point of the cell. Water stands over the cell itself where a bed is as
 /// wide as it, so a brook lowers no wide cell to its floor; a child is wet
 /// where a tile of it would be, however narrow the bed, so a river wet at
 /// the tiles is wet at every level. Every level reads the same beds, so a
 /// river lies where it lies at each of them.
-pub(super) fn carve(low: &[Sample], over: &[Sample], w: i64, i: i64, j: i64, ground: f64) -> Carving {
+pub(super) fn carve(low: &[Sample], over: &[Sample], within: f64, w: i64, i: i64, j: i64, ground: f64) -> Carving {
     let (q, r) = ((i * w) as f64, (j * w) as f64);
     let at = world(q, r);
-    let cut = low.iter().map(|s| profile(s, at, TILE_CORNER / 2.0)).fold(ground, f64::min) - ground;
+    let nearer = TILE_CORNER / 2.0;
+    let lowest = low.iter().map(|s| profile(s, at, nearer)).fold(ground, f64::min);
+    // The lowest channel of the waters standing over the centre, and of
+    // the others the surface of the one whose edge lies nearest.
+    let mut channel = f64::INFINITY;
+    let mut beside: Option<(f64, f64)> = None;
+    for s in over.iter().filter(|s| s.bed >= TILE_CORNER && (s.on.0 != 0.0 || s.on.1 != 0.0)) {
+        let (floor, d) = on_stretch(s, (s.x, s.y), s.on, at, nearer);
+        let beyond = d - s.bed - depth(s.bed) / s.slope;
+        if beyond > within {
+            continue;
+        }
+        if beyond <= 0.0 && back(s, at) <= nearer {
+            channel = channel.min(floor - depth(s.bed) + s.slope * (d - s.bed).max(0.0));
+        }
+        if beside.is_none_or(|(least, level)| beyond < least || (beyond == least && floor < level)) {
+            beside = Some((beyond, floor));
+        }
+    }
+    let held = if channel.is_finite() { channel } else { beside.map_or(f64::NEG_INFINITY, |(_, level)| level) };
+    let cut = lowest.max(held).min(ground) - ground;
     // The lowest water of a bed at least `least` in half width standing
     // within `nearer` of a position, upstream of no stretch by more than
     // `behind`.

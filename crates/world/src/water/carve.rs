@@ -27,6 +27,7 @@ use crate::SQRT_3;
 
 /// How far past a patch a bed whose water may stand over a point of it
 /// lies, in tiles: a trunk's half width and the wall its water climbs.
+/// As far from a point as a water holds the ground beside it.
 const OVER: f64 = 160.0;
 
 /// How far above the ground that first asked a patch's list is made for,
@@ -95,7 +96,7 @@ impl Reach {
         let carving = if w >= GRAIN {
             // Sampled no closer than the rivers were routed.
             let patch = self.patch(GRAIN, (q, r), w as f64, ground);
-            cut::carve(&patch.low, &patch.over, w, i, j, ground)
+            cut::carve(&patch.low, &patch.over, OVER, w, i, j, ground)
         } else {
             let (gi, gj) = cube_round(q as f64 / GRAIN as f64, r as f64 / GRAIN as f64);
             let key = (w, gi, gj);
@@ -108,7 +109,7 @@ impl Reach {
                 self.patches.insert(key, patch.clone());
                 patch
             });
-            cut::carve(&patch.low, &patch.over, w, i, j, ground)
+            cut::carve(&patch.low, &patch.over, OVER, w, i, j, ground)
         };
         Carved { cut: carving.cut, water: carving.wet, parts: carving.parts }
     }
