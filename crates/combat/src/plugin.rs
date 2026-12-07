@@ -11,8 +11,7 @@ use crate::{self as combat, behaviour, targeting};
 /// fights by the rules players meet. Movement, behaviour (`BehaviourPlugin`)
 /// and the removal of the dead (`actor::cleanup_despawned`) are the
 /// installer's, since the live server orders removal after the network send.
-/// A player's own step mid-activation is the installer's to tell
-/// (`combat::Cancel`).
+/// A player's own step is the installer's to tell (`combat::Stepped`).
 pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
@@ -25,7 +24,11 @@ impl Plugin for CombatPlugin {
         app.insert_resource(behaviour::mind::Minds::tuned());
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::dice::Rolls>();
 
-        app.add_observer(combat::abilities::cancel);
+        app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Wounds>();
+        app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Hurt>();
+        app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Deferred>();
+
+        app.add_observer(combat::abilities::stepped);
 
         app.add_systems(FixedUpdate, (
             common_bevy::systems::combat::resources::regenerate_resources,

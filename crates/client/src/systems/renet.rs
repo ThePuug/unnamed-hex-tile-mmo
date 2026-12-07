@@ -80,6 +80,8 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::View { .. } => "View",
         Event::Wearing { .. } => "Wearing",
         Event::SetLoadout { .. } => "SetLoadout",
+        Event::RespecAttributes { .. } => "RespecAttributes",
+        Event::Queued { .. } => "Queued",
         _ => "Other",
     }
 }
@@ -253,6 +255,7 @@ pub fn write_do(
                 | Event::Recharge { .. }
                 | Event::RespecAttributes { .. }
                 | Event::SetLoadout { .. }
+                | Event::Queued { .. }
             ) } => {
                 let Some(ent) = event.ent_mut() else { continue };
                 let Some(&local) = l2r.get_by_right(ent) else {
@@ -389,7 +392,8 @@ pub fn send_try(
             | Event::Look { .. }
             | Event::SpawnParty { .. }
             | Event::RespecAttributes { .. }
-            | Event::SetLoadout { .. } => {
+            | Event::SetLoadout { .. }
+            | Event::Release { .. } => {
                 // One the server never told the client of has nothing to ask
                 let Some(ent) = event.ent_mut() else { continue };
                 let Some(&remote) = l2r.get_by_left(ent) else { continue };

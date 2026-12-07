@@ -415,6 +415,7 @@ pub fn write_try(
                 | Event::UseAbility { .. }
                 | Event::RespecAttributes { .. }
                 | Event::SetLoadout { .. }
+                | Event::Release { .. }
                 | Event::Wear { .. }
                 | Event::Mount { .. }
                 | Event::Look { .. }
@@ -458,11 +459,12 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Respawn { ent, .. }
         | Event::Teleport { ent, .. }
         | Event::Activate { ent, .. }
+        | Event::RespecAttributes { ent, .. }
         | Event::Resolved { ent, .. } => Some(Route::Seen(*ent)),
         // Only its owner's bar shows a recharge
         Event::Recharge { ent, .. }
+        | Event::Queued { ent, .. }
         | Event::Confirm { ent, .. }
-        | Event::RespecAttributes { ent, .. }
         | Event::SetLoadout { ent, .. }
         | Event::Inventory { ent, .. }
         | Event::CoverChanged { ent, .. }

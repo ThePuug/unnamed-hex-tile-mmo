@@ -8,7 +8,7 @@ pub mod camera;
 pub mod character_panel;
 pub mod chart;
 pub mod character_panel_respec;
-pub mod skill_text;
+pub use common_bevy::skill_text;
 pub mod skills_panel;
 pub mod closeup;
 pub mod combat;

@@ -46,11 +46,17 @@ pub struct View {
     pub health: f32,
     pub health_max: f32,
     pub endurance: f32,
+    /// The endurance it may spend, its health paying past its pool where
+    /// its build has it (`ActorAttributes::funds`)
+    pub funds: f32,
     pub endurance_max: f32,
     /// The game's clock as it weighs
     pub now: Moment,
-    /// It is activating a skill
+    /// It is activating a skill and may queue none behind it yet
     pub activating: bool,
+    /// How much of its own numbers each skill on its bar would land with
+    /// now, as its commitments make it (`Abilities::strength`)
+    pub strengths: Vec<(AbilityType, f32)>,
     /// Its skills' recharges
     pub recharges: Recharges,
     /// Its own timed effects
@@ -74,6 +80,13 @@ pub struct View {
     pub foe: Option<Foe>,
     /// The kinds of its own runes standing
     pub runes: Vec<common_bevy::components::rune::RuneKind>,
+}
+
+impl View {
+    /// How much of its own numbers the skill it weighs would land with now
+    pub fn strength(&self) -> f32 {
+        self.strengths.iter().find(|(ability, _)| *ability == self.ability).map_or(1.0, |&(_, strength)| strength)
+    }
 }
 
 /// Its target, as it sees it.
@@ -145,8 +158,6 @@ type Considered = Consideration<View>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Part {
     Strike,
-    /// A strike that interrupts
-    Interrupt,
     Block,
     /// A leap clear of a foe in reach
     Clear,
@@ -156,6 +167,8 @@ enum Part {
     Step,
     /// A lunge or a drag that closes on a foe out of reach
     Close,
+    /// A hold or a slow laid on a foe in reach
+    Bind,
     /// A stance it takes
     Stance,
     /// A rune cut ahead
@@ -169,22 +182,30 @@ enum Part {
 fn parts(ability: AbilityType) -> &'static [(&'static str, Part)] {
     match ability {
         AbilityType::AutoAttack => &[],
-        AbilityType::Frenzy | AbilityType::Overpower | AbilityType::Backstab | AbilityType::Kick | AbilityType::Defy => &[("strike", Part::Strike)],
+        AbilityType::Frenzy | AbilityType::Overpower | AbilityType::Backstab | AbilityType::Kick | AbilityType::Defy | AbilityType::Lunge => &[("strike", Part::Strike)],
         AbilityType::Punish => &[("punish", Part::Strike)],
-        AbilityType::Feint => &[("interrupt", Part::Interrupt)],
-        AbilityType::Parry | AbilityType::Counter | AbilityType::Clash => &[("block", Part::Block)],
+        AbilityType::Counter | AbilityType::Clash => &[("block", Part::Block)],
         AbilityType::Leap => &[("dodge", Part::Clear), ("dive", Part::Dive)],
         AbilityType::Sidestep => &[("flank", Part::Step)],
         AbilityType::Pounce => &[("close", Part::Close)],
-        AbilityType::Yank => &[("pull", Part::Close)],
+        AbilityType::Yank => &[("bind", Part::Bind), ("pull", Part::Close)],
         AbilityType::PerfectStride => &[("stride", Part::Stance)],
         AbilityType::Bloodlust => &[("bloodlust", Part::Stance)],
         AbilityType::Brace => &[("brace", Part::Stance)],
         AbilityType::Surge => &[("surge", Part::Stance)],
         AbilityType::Vigil => &[("vigil", Part::Stance)],
         AbilityType::Lurk => &[("lurk", Part::Stance)],
-        AbilityType::Drag => &[("rune", Part::Rune)],
+        AbilityType::Rend | AbilityType::Shiv | AbilityType::Skewer | AbilityType::Reprisal
+        | AbilityType::Maul | AbilityType::Graze => &[("wound", Part::Strike)],
+        AbilityType::Drag | AbilityType::Distract | AbilityType::Push => &[("rune", Part::Rune)],
+        // Unbuilt: a mind weighs no rune that works on blows
+        AbilityType::Empower | AbilityType::SharpenedBlades | AbilityType::Ward => &[],
     }
+}
+
+/// Whether `ability` is a strike it lands from within its reach
+pub fn strikes(ability: AbilityType) -> bool {
+    parts(ability).first().is_some_and(|&(_, part)| part == Part::Strike)
 }
 
 /// What `ability` does for what `view` perceives, and its considerations
@@ -210,12 +231,12 @@ fn considerations(part: Part) -> Vec<Considered> {
     let mut considerations = vec![USABLE, ENDURANCE_LEFT];
     considerations.extend(match part {
         Part::Strike => vec![CAPACITY, LANDS, STRIKE_WORTH],
-        Part::Interrupt => vec![CAPACITY, INTERRUPTS],
         Part::Block => vec![THREATENED, WORTH_ANSWERING],
         Part::Clear => vec![THREATENED, WORTH_ANSWERING, LEASH_LEFT],
         Part::Dive => vec![CAPACITY, LANDS, STRIKE_WORTH, LEASH_LEFT],
         Part::Step => vec![FACED],
         Part::Close => vec![FOE_BEYOND],
+        Part::Bind => vec![LANDS, EFFECT_ADDED],
         Part::Stance => vec![TAKES_HOLD, EFFECT_ADDED],
         Part::Rune => vec![RUNE_CATCHES],
     });
@@ -291,7 +312,7 @@ const USABLE: Considered = step("usable", |view| {
         pinned: view.status.is_pinned(),
         activating: view.activating,
         recharged: view.recharges.is_ready(view.ability, view.now),
-        endurance: view.endurance,
+        endurance: view.funds,
     };
     let foe = view.foe.map(|foe| (foe.distance, foe.in_arc));
     flag(admits(&view.tuning, view.ability, &standing, &view.attrs, view.reach, foe).is_ok())
@@ -321,46 +342,61 @@ const LANDS: Considered = step("lands", |view| flag(view.foe.is_some_and(|foe| {
     reaches && (!view.ability.flanks() || foe.flanked)
 })));
 
-/// What a strike would deal, with every modifier it carries, as a share of
-/// the health its foe has left: how much nearer it brings the kill, a
-/// finishing blow most. Authored and no mind's to set, or a search would
+/// What a strike would deal, with every modifier it carries, as strong as
+/// its user's commitments make it now and the wound it leaves as deep as
+/// it sees its foe caught, as a share of the health its foe has left: how much nearer
+/// it brings the kill, a finishing blow most. Nothing into a block it
+/// sees up. Authored and no mind's to set, or a search would
 /// flatten it until a heavy blow counted no more than a light one
 const STRIKE_WORTH: Considered = Consideration {
     name: "strike_worth",
     read: |view| {
         let Some(foe) = view.foe else { return 0.0 };
+        if foe.status.blocking().is_some() {
+            return 0.0;
+        }
         let tuning = &view.tuning;
         let lost = 1.0 - view.health / view.health_max.max(f32::EPSILON);
         let share = match view.ability {
-            AbilityType::Leap => tuning.damage(AbilityType::Leap) * view.attrs.line_power(tuning, AbilityType::Leap),
-            ability => strike::share(tuning, &view.attrs, ability, foe.activation.is_some(), lost),
-        };
+            AbilityType::Leap => tuning.damage(AbilityType::Leap),
+            ability => strike::share(tuning, ability, foe.activation.is_some(), lost),
+        } * view.attrs.force(tuning) + wound(view, &foe);
         let ambush = view.status.stance(Stance::Lurk).map_or(1.0, |lurk| 1.0 + lurk.pace);
-        view.attrs.base_potency(tuning) * share * ambush / foe.health.max(1.0)
+        view.attrs.base_potency(tuning) * share * ambush * view.strength() / foe.health.max(1.0)
     },
     bounds: (0.0, 0.25),
     curve: Curve::RISING.floored(0.3),
 };
 
-/// Its foe is activating a skill, and the interrupt would land first, as
-/// it judges when that skill lands
-const INTERRUPTS: Considered = step("interrupts", |view| {
-    flag(view.lands_in.is_some_and(|lands_in| view.tuning.activation(view.ability) < lands_in))
-});
+/// The share of base potency the wound `view`'s skill leaves would run
+/// to on `foe`: deep where it sees its foe caught as the skill's rule
+/// asks. Unbuilt: a Reprisal is weighed shallow, since who last hurt it is
+/// in no view.
+fn wound(view: &View, foe: &Foe) -> f32 {
+    let tuning = &view.tuning;
+    let deep = match view.ability {
+        AbilityType::Shiv => foe.flanked,
+        AbilityType::Skewer => foe.activation.is_some(),
+        AbilityType::Maul => crate::abilities::wound::bound(&foe.status),
+        _ => false,
+    };
+    let (_, secs) = tuning.bleeds(view.ability);
+    crate::abilities::wound::stacks(tuning, view.ability, deep) as f32 * tuning.bleed_tick * secs
+}
 
 // --- Block, and a leap clear to dodge ---
 
 /// Something is coming that a block would stop ([`incoming`])
 const THREATENED: Considered = step("threatened", |view| flag(incoming(view) > 0.0));
 
-/// What it would stop, and what a Counter would strike back of that as its
-/// line has it, over its health
+/// What it would stop, and what a Counter would strike back of that, over
+/// its health
 const WORTH_ANSWERING: Considered = Consideration {
     name: "worth_answering",
     read: |view| {
         let stopped = incoming(view);
         let returned = match view.ability {
-            AbilityType::Counter => stopped * view.tuning.counter_reflect * view.attrs.line_power(&view.tuning, AbilityType::Counter),
+            AbilityType::Counter => stopped * view.tuning.counter_reflect,
             _ => 0.0,
         };
         (stopped + returned) / health(view)
@@ -394,16 +430,22 @@ const FOE_BEYOND: Considered = step("foe_beyond", |view| flag(view.foe.is_some_a
 /// rule ([`takes_hold`])
 const TAKES_HOLD: Considered = step("takes_hold", |view| flag(Stance::of(view.ability).is_some_and(|stance| takes_hold(stance, view))));
 
-/// How much of the stance it would take is new: what a fresh one lasts
-/// less what is left of the same on it, over what a fresh one lasts.
-/// Nothing new vetoes it
+/// How much of the timed effect it would lay is new: what a fresh one
+/// lasts less what is left of the same, on itself for a stance and on its
+/// foe for a slow, over what a fresh one lasts. Nothing new vetoes it
 const EFFECT_ADDED: Considered = Consideration {
     name: "effect_added",
-    read: |view| Stance::of(view.ability).map_or(1.0, |taken| {
-        let lasts = stance::timed(&view.tuning, &view.attrs, taken).remaining.max(f32::EPSILON);
-        let left = view.status.stance(taken).map_or(0.0, |timed| timed.remaining.max(0.0));
-        (lasts - left) / lasts
-    }),
+    read: |view| {
+        let (lasts, left) = match Stance::of(view.ability) {
+            Some(taken) => (stance::timed(&view.tuning, taken, 1.0).remaining, view.status.stance(taken).map_or(0.0, |timed| timed.remaining)),
+            None if view.ability == AbilityType::Yank => {
+                (view.tuning.yank_slow_secs, view.foe.and_then(|foe| foe.status.slow).map_or(0.0, |slow| slow.remaining))
+            }
+            None => return 1.0,
+        };
+        let lasts = lasts.max(f32::EPSILON);
+        (lasts - left.max(0.0)) / lasts
+    },
     bounds: (0.0, 1.0),
     curve: Curve::RISING,
 };
@@ -418,7 +460,7 @@ const RUNE_CATCHES: Considered = step("rune_catches", |view| {
     let Some(rune) = view.ability.rune() else { return 0.0 };
     let Some(foe) = view.foe else { return 0.0 };
     let lands = crate::runes::distance(&view.tuning, rune) as i32;
-    let reach = crate::runes::reach_of(&view.tuning, &view.attrs, rune);
+    let reach = crate::runes::reach_of(&view.tuning, rune);
     flag(foe.in_arc && foe.distance > view.reach && (foe.distance - lands).abs() <= reach && !view.runes.contains(&rune.kind()))
 });
 
@@ -438,9 +480,11 @@ mod tests {
             health: 600.0,
             health_max: 600.0,
             endurance: attrs.max_endurance(tuning),
+            funds: attrs.max_endurance(tuning),
             endurance_max: attrs.max_endurance(tuning),
             now: NOW,
             activating: false,
+            strengths: Vec::new(),
             recharges: Recharges::default(),
             status: Status::default(),
             swimming: false,
@@ -505,11 +549,11 @@ mod tests {
     #[test]
     fn a_heavy_blow_is_blocked_and_a_light_one_let_land() {
         let tuning = Tuning::DEFAULT;
-        let mut heavy = struck_at(view(&tuning, AbilityType::Parry, ActorAttributes::default()), 150.0, 1.0);
-        let mut light = struck_at(view(&tuning, AbilityType::Parry, ActorAttributes::default()), 20.0, 1.0);
+        let mut heavy = struck_at(view(&tuning, AbilityType::Clash, ActorAttributes::default()), 150.0, 1.0);
+        let mut light = struck_at(view(&tuning, AbilityType::Clash, ActorAttributes::default()), 20.0, 1.0);
         assert!(scored(&mut heavy, "block") > WAIT, "a blow of a quarter of its health is blocked");
         assert!(scored(&mut light, "block") < WAIT, "one light blow is let land");
-        let mut swung = view(&tuning, AbilityType::Parry, ActorAttributes::default());
+        let mut swung = view(&tuning, AbilityType::Clash, ActorAttributes::default());
         swung.foe = Some(Foe { swing: Some(NOW + Duration::from_millis(500)), auto: 150.0, ..swung.foe.unwrap() });
         assert!(scored(&mut swung, "block") > WAIT, "a heavy swing coming due is blocked as a strike is");
         swung.foe = Some(Foe { flanked: true, ..swung.foe.unwrap() });
@@ -519,24 +563,12 @@ mod tests {
     #[test]
     fn a_block_waits_until_the_blow_would_land_within_it() {
         let tuning = Tuning::DEFAULT;
-        let mut soon = struck_at(view(&tuning, AbilityType::Parry, ActorAttributes::default()), 150.0, tuning.block_secs * 0.5);
-        let mut far = struck_at(view(&tuning, AbilityType::Parry, ActorAttributes::default()), 150.0, tuning.block_secs * 2.0);
+        let mut soon = struck_at(view(&tuning, AbilityType::Clash, ActorAttributes::default()), 150.0, tuning.block_secs * 0.5);
+        let mut far = struck_at(view(&tuning, AbilityType::Clash, ActorAttributes::default()), 150.0, tuning.block_secs * 2.0);
         assert!(scored(&mut soon, "block") > WAIT);
         assert_eq!(scored(&mut far, "block"), 0.0, "a block up now would run out before it lands");
         let mut dodge = struck_at(view(&tuning, AbilityType::Leap, ActorAttributes::default()), 150.0, tuning.block_secs * 0.5);
         assert!(scored(&mut dodge, "dodge") > WAIT, "and a leap clear answers the same blow");
-    }
-
-    #[test]
-    fn an_interrupt_is_held_for_a_foe_mid_activation_it_would_land_before() {
-        let tuning = Tuning::DEFAULT;
-        let feint = tuning.activation(AbilityType::Feint);
-        let mut idle = view(&tuning, AbilityType::Feint, ActorAttributes::default());
-        assert_eq!(scored(&mut idle, "interrupt"), 0.0, "a foe activating nothing has nothing to interrupt");
-        let mut caught = struck_at(view(&tuning, AbilityType::Feint, ActorAttributes::default()), 100.0, feint * 2.0);
-        assert!(scored(&mut caught, "interrupt") > WAIT, "one it would land before is interrupted");
-        let mut late = struck_at(view(&tuning, AbilityType::Feint, ActorAttributes::default()), 100.0, feint * 0.5);
-        assert_eq!(scored(&mut late, "interrupt"), 0.0, "one that lands first is not");
     }
 
     #[test]
@@ -558,6 +590,7 @@ mod tests {
         assert_eq!(scored(&mut committed, "strike"), 0.0, "mid-activation");
         let mut spent = plain();
         spent.endurance = 0.0;
+        spent.funds = 0.0;
         assert_eq!(scored(&mut spent, "strike"), 0.0, "without its endurance");
     }
 
@@ -628,12 +661,27 @@ mod tests {
     }
 
     #[test]
-    fn a_counter_is_worth_more_than_a_parry_by_what_it_returns() {
+    fn a_strike_is_worth_more_the_stronger_it_would_land_and_nothing_into_a_block() {
         let tuning = Tuning::DEFAULT;
-        let mut parry = struck_at(view(&tuning, AbilityType::Parry, ActorAttributes::default()), 60.0, 1.0);
+        let mut plain = view(&tuning, AbilityType::Overpower, ActorAttributes::default());
+        plain.foe = Some(Foe { health: 6000.0, ..plain.foe.unwrap() });
+        let mut strong = plain.clone();
+        strong.strengths = vec![(AbilityType::Overpower, 1.5)];
+        assert!(response(&mut strong, "strike_worth") > response(&mut plain, "strike_worth"));
+        let mut blocked = plain.clone();
+        let mut foe = blocked.foe.unwrap();
+        foe.status.block = Some(common_bevy::components::status::Block { ability: AbilityType::Counter, attacks: 1, remaining: 2.0, power: 0.0 });
+        blocked.foe = Some(foe);
+        assert!(scored_by(&mut blocked, "strike", &Mind::default()) < scored_by(&mut plain, "strike", &Mind::default()));
+    }
+
+    #[test]
+    fn a_counter_is_worth_more_than_a_clash_by_what_it_returns() {
+        let tuning = Tuning::DEFAULT;
+        let mut clash = struck_at(view(&tuning, AbilityType::Clash, ActorAttributes::default()), 60.0, 1.0);
         let mut counter = struck_at(view(&tuning, AbilityType::Counter, ActorAttributes::new(0, 0, 0, 0, 0, 0, 25, 0, 0)), 60.0, 1.0);
-        counter.health = parry.health;
-        assert!(response(&mut counter, "worth_answering") > response(&mut parry, "worth_answering"));
+        counter.health = clash.health;
+        assert!(response(&mut counter, "worth_answering") > response(&mut clash, "worth_answering"));
     }
 
     #[test]

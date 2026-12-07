@@ -1,5 +1,6 @@
 //! `arena curves`: every archetype's decisions as the code scores them, as
-//! JSON for the skills reference page (`arena/skill_curves.html`): its bar,
+//! JSON for the spec site's figure of them (`site/figures.js` in the
+//! specs' repo, staged by `site.mjs`): its bar,
 //! each skill's decisions with their considerations, each its own curve and
 //! as the archetype's mind shapes it, its steps' likewise, and its mind's
 //! thresholds.

@@ -1,4 +1,5 @@
-//! Damage arithmetic: the level gap and the spread.
+//! Damage arithmetic: the level gap, the spread, and the contest that
+//! weighs one actor's stat against another's.
 
 use crate::tuning::Tuning;
 
@@ -17,6 +18,25 @@ pub fn level_factor(tuning: &Tuning, striker_level: u32, target_level: u32) -> f
 /// every time.
 pub fn spread(damage: f32, spread: f32, draw: f32) -> f32 {
     damage * (1.0 + spread * draw.clamp(-1.0, 1.0))
+}
+
+/// A contest: whose way it goes and how far, from -1, wholly the
+/// defender's, to 1, wholly the attacker's, and 0 between equals.
+/// `attack` and `defence` are the two attributes' shares of their builds
+/// (`ActorAttributes::share`), and `gap` the attacker's level less the
+/// defender's: each level is worth `Tuning::contest_level` of a build, so
+/// only the gap counts, as in `level_factor`.
+pub fn contest(tuning: &Tuning, attack: f32, defence: f32, gap: i32) -> f32 {
+    (attack - defence + tuning.contest_level * gap as f32).clamp(-1.0, 1.0)
+}
+
+/// Where a damage roll falls once a contest has leaned it: `draw`, from
+/// -1 to 1, drawn evenly, and `edge` the contest's. With the whole edge
+/// every roll is the top of the range, against it the bottom, and with
+/// none the draw as it fell.
+pub fn leaned(draw: f32, edge: f32) -> f32 {
+    let edge = edge.clamp(-1.0, 1.0);
+    draw.clamp(-1.0, 1.0) * (1.0 - edge.abs()) + edge
 }
 
 #[cfg(test)]
@@ -38,5 +58,25 @@ mod tests {
         assert_eq!(level_factor(&tuning, 10, 10), 1.0, "equals, as struck");
         assert!(level_factor(&tuning, 10, 6) > 1.0 && level_factor(&tuning, 6, 10) < 1.0, "harder down, lighter up");
         assert_eq!(level_factor(&tuning, 14, 10), level_factor(&tuning, 34, 30), "only the gap counts");
+    }
+
+    #[test]
+    fn a_contest_reads_the_two_shares_and_only_the_gap_in_level() {
+        let tuning = Tuning::DEFAULT;
+        assert_eq!(contest(&tuning, 0.4, 0.4, 0), 0.0, "equals, even");
+        assert!(contest(&tuning, 0.6, 0.2, 0) > 0.0 && contest(&tuning, 0.2, 0.6, 0) < 0.0);
+        assert!(contest(&tuning, 0.4, 0.4, 3) > 0.0, "a level's edge leans it");
+        assert_eq!(contest(&tuning, 0.4, 0.4, 4), contest(&tuning, 0.9, 0.9, 4), "only the difference counts");
+        assert_eq!(contest(&tuning, 1.0, 0.0, 30), 1.0, "never past whole");
+    }
+
+    #[test]
+    fn a_roll_leans_with_the_contest_and_stays_in_its_range() {
+        assert_eq!(leaned(0.3, 0.0), 0.3, "no edge, the draw as it fell");
+        assert!(leaned(-0.5, 0.5) > -0.5 && leaned(0.5, -0.5) < 0.5);
+        assert_eq!((leaned(-1.0, 1.0), leaned(1.0, -1.0)), (1.0, -1.0), "the whole edge takes the whole roll");
+        for draw in [-1.0, 0.0, 1.0] {
+            assert!((-1.0..=1.0).contains(&leaned(draw, 0.7)));
+        }
     }
 }

@@ -1,5 +1,6 @@
 pub mod chart;
 pub mod chunk;
+pub mod commitment;
 pub mod components;
 pub mod den;
 pub mod geometry;
@@ -12,6 +13,7 @@ pub mod sky;
 pub mod plugins;
 pub mod resources;
 pub mod settings;
+pub mod skill_text;
 pub mod archetype;
 pub mod haven;
 pub mod hubs;

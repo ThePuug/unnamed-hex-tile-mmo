@@ -91,21 +91,19 @@ pub fn handle_numpad(
     }
 }
 
-/// Handle Do event - apply confirmed respec
+/// Puts the build the server says an actor holds now on that actor,
+/// whoever it is. The client's own character's ends the draft in hand.
 pub fn handle_respec_confirmed(
     mut state: ResMut<CharacterPanelState>,
     mut reader: MessageReader<Do>,
-    mut player_query: Query<&mut ActorAttributes, With<Actor>>,
+    mut actors: Query<(&mut ActorAttributes, Has<Actor>)>,
 ) {
     for message in reader.read() {
-        if let GameEvent::RespecAttributes { ent, pairs } = &message.event {
-            // Apply to player's ActorAttributes
-            if let Ok(mut attrs) = player_query.get_mut(*ent) {
-                attrs.apply_respec(*pairs);
-
-                // Clear pending state now that server confirmed
-                state.pending_respec = None;
-            }
+        let GameEvent::RespecAttributes { ent, pairs } = &message.event else { continue };
+        let Ok((mut attrs, own)) = actors.get_mut(*ent) else { continue };
+        attrs.apply_respec(*pairs);
+        if own {
+            state.pending_respec = None;
         }
     }
 }
@@ -131,6 +129,8 @@ mod tests {
     use super::*;
 
     const LEVEL: u32 = 6;
+    /// The level a new character starts at, with no step placed
+    const NEW: u32 = ActorAttributes::STEPS;
     const CHANGES: [Change; 6] = [
         Change::Axis(-1),
         Change::Axis(1),
@@ -163,6 +163,23 @@ mod tests {
             peak = peak.max(ActorAttributes::invested(&draft));
         }
         assert_eq!(peak, LEVEL);
+    }
+
+    /// A new character's build is empty, a draft of it never complete
+    /// until every step it holds is placed, and the keys place them all.
+    #[test]
+    fn an_empty_build_takes_every_step_a_new_character_holds() {
+        let fresh = ActorAttributes::default().at_level(NEW);
+        let mut draft = fresh.pairs();
+        assert_eq!(ActorAttributes::invested(&draft), 0);
+        assert!(ActorAttributes::fits(&draft, NEW) && !ActorAttributes::is_complete(&draft, NEW));
+        for placed in 0..NEW {
+            assert!(!ActorAttributes::is_complete(&draft, NEW), "{placed} of {NEW} placed");
+            let change = if placed % 2 == 0 { Change::Axis(-1) } else { Change::Spectrum(1) };
+            draft = step(draft, placed as usize % 3, change, NEW);
+        }
+        assert!(ActorAttributes::is_complete(&draft, NEW));
+        assert_eq!(step(draft, 0, Change::Axis(-1), NEW), draft, "and not one more");
     }
 
     /// With every level in, a change that puts one more in is refused, a

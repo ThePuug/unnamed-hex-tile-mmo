@@ -47,12 +47,15 @@ pub struct Standing {
     pub activating: bool,
     /// The skill asked for is recharged
     pub recharged: bool,
+    /// The endurance it may spend: its pool, and by Exertion what its
+    /// health pays for past it (`ActorAttributes::funds`)
     pub endurance: f32,
 }
 
 /// What the gate asks of `ability` before it does anything, in order: its
 /// caster unheld and not swimming, activating nothing unless the skill is
-/// a stance, the
+/// a stance, or an auto-attack of one that swings through its activations
+/// (`ActorAttributes::swings_through`), the
 /// skill recharged and its endurance held (`standing`); for one that is
 /// only a move, no pin; for
 /// one with a reach (`AbilityType::reach`), a target at `foe`'s distance and
@@ -65,7 +68,8 @@ pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, attrs:
     if standing.swimming {
         return Err(AbilityFailReason::Swimming);
     }
-    if standing.activating && ability.kind() != SkillKind::Stance {
+    let through = ability == AbilityType::AutoAttack && attrs.swings_through();
+    if standing.activating && ability.kind() != SkillKind::Stance && !through {
         return Err(AbilityFailReason::Activating);
     }
     if !standing.recharged {
@@ -77,7 +81,7 @@ pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, attrs:
     if standing.pinned && ability.moves() {
         return Err(AbilityFailReason::Pinned);
     }
-    if let Some(within) = ability.reach(tuning, attrs, reach) {
+    if let Some(within) = ability.reach(tuning, reach) {
         let (distance, in_arc) = foe.ok_or(AbilityFailReason::NoTargets)?;
         if !within.contains(&distance) {
             return Err(AbilityFailReason::OutOfRange);
@@ -103,7 +107,7 @@ mod tests {
     fn a_stance_alone_is_admitted_mid_activation() {
         let busy = Standing { activating: true, ..FREE };
         assert_eq!(asked(AbilityType::Brace, busy, None), Ok(()));
-        assert_eq!(asked(AbilityType::Parry, busy, None), Err(AbilityFailReason::Activating));
+        assert_eq!(asked(AbilityType::Clash, busy, None), Err(AbilityFailReason::Activating));
         assert_eq!(asked(AbilityType::Frenzy, busy, Some((1, true))), Err(AbilityFailReason::Activating));
     }
 

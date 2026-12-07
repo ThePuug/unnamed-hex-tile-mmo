@@ -7,17 +7,15 @@ use crate::landing;
 /// user, a strike or an auto-attack, is stopped whole (`Status::stop`,
 /// `Abilities::attack`).
 ///
-/// - Parry, of no line: stops it and no more.
-/// - Clash, Might's: its striker is stunned `Tuning::clash_stun` seconds
-///   as its line has it (`ActorAttributes::line_power`).
-/// - Counter, Resolve's: its striker is struck at once for
-///   `Tuning::counter_reflect` of the blow, as its line has it.
+/// - Clash: its striker is stunned `Tuning::clash_stun` seconds, longer by
+///   its user's Grasp (`Abilities::attack`).
+/// - Counter: its striker is struck at once for `Tuning::counter_reflect`
+///   of the blow, as strong as it was taken (`Cast::strength`).
 pub fn take(abilities: &mut Abilities, cast: &Cast) {
     let tuning = *abilities.tuning;
-    let line = cast.attrs.line_power(&tuning, cast.ability);
     let power = match cast.ability {
-        AbilityType::Clash => tuning.clash_stun * line,
-        AbilityType::Counter => tuning.counter_reflect * line,
+        AbilityType::Clash => tuning.clash_stun,
+        AbilityType::Counter => tuning.counter_reflect * cast.strength,
         _ => 0.0,
     };
     let block = Block { ability: cast.ability, attacks: 1, remaining: tuning.block_secs, power };

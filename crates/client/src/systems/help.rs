@@ -67,6 +67,13 @@ impl Keys<'_> {
         !self.help.spent.contains(&key) && self.input.pressed(key)
     }
 
+    /// Whether `key` was let go this frame. Letting go says nothing of its
+    /// own: it ends what the key's press or hold said it does, and a key
+    /// pressed while help was asked began nothing to end.
+    pub fn released(&self, key: KeyCode) -> bool {
+        self.input.just_released(key) && !self.help.spent.contains(&key)
+    }
+
     fn read(&mut self, key: KeyCode, does: Cow<'static, str>, take: bool) -> bool {
         if !self.input.just_pressed(key) {
             return false;
@@ -227,6 +234,23 @@ mod tests {
         assert_eq!(read(&mut app), (false, false));
         let asked = app.world().resource::<Help>().asked.clone().map(|(key, _, said)| (key, said));
         assert_eq!(asked, Some((KeyCode::KeyG, vec![Cow::from("Gather")])));
+    }
+
+    #[test]
+    fn a_key_let_go_is_read_once_unless_its_press_was_only_asked_about() {
+        let released = |app: &mut App| app.world_mut().run_system_once(|keys: Keys| keys.released(KeyCode::KeyA)).unwrap();
+        let mut app = app();
+        press(&mut app, &[KeyCode::KeyA]);
+        assert!(!released(&mut app));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyA);
+        assert!(released(&mut app));
+        press(&mut app, &[]);
+        assert!(!released(&mut app), "the frame after, it is not let go again");
+
+        press(&mut app, &[KEYCODE_HELP, KeyCode::KeyA]);
+        assert_eq!(read(&mut app), (false, false));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyA);
+        assert!(!released(&mut app), "a press that only asked ends nothing");
     }
 
     #[test]

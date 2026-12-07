@@ -57,9 +57,9 @@ pub fn lot(lot: Lot) -> Value {
     }
 }
 
-/// A bar, a skill's number to a slot.
+/// A bar, a skill's number to a key and nothing for an empty one.
 pub fn loadout(loadout: &Loadout) -> Value {
-    loadout.0.iter().map(|ability| ability.id()).collect()
+    loadout.0.iter().map(|ability| ability.map(|ability| ability.id())).collect()
 }
 
 fn number(value: &Value, field: &str) -> Option<u32> {
@@ -121,20 +121,14 @@ pub fn stacks(kept: Vec<Value>) -> (Vec<Stack>, Vec<Value>) {
     sorted(kept, read_stack)
 }
 
-/// The bar `kept` holds. A slot whose skill the game no longer has, or
-/// holds twice, takes the first skill the bar lacks, a new character's
-/// first; anything that is no bar is a new character's.
+/// The bar `kept` holds. A key whose skill the game no longer has, or
+/// holds twice, is empty; anything that is no bar is a new character's.
 pub fn bar(kept: &Value) -> Loadout {
     let Some(kept) = kept.as_array().filter(|kept| kept.len() == Loadout::DEFAULT.0.len()) else { return Loadout::DEFAULT };
-    let mut held: Vec<Option<AbilityType>> = Vec::new();
-    for slot in kept {
-        let ability = slot.as_u64().and_then(|id| AbilityType::kept_as(id.try_into().ok()?));
-        held.push(ability.filter(|ability| *ability != AbilityType::AutoAttack && !held.contains(&Some(*ability))));
-    }
-    let mut spare = Loadout::DEFAULT.0.into_iter().chain(Loadout::pool()).filter(|ability| !held.contains(&Some(*ability))).collect::<Vec<_>>().into_iter();
-    let mut bar = Loadout::DEFAULT;
-    for (slot, ability) in held.into_iter().enumerate() {
-        bar.0[slot] = ability.or_else(|| spare.next()).expect("the pool fills a bar");
+    let mut bar = Loadout([None; 8]);
+    for (key, kept) in kept.iter().enumerate() {
+        let ability = kept.as_u64().and_then(|id| AbilityType::kept_as(id.try_into().ok()?));
+        bar.0[key] = ability.filter(|ability| *ability != AbilityType::AutoAttack && !bar.holds(*ability));
     }
     bar
 }
@@ -178,10 +172,13 @@ mod tests {
         let mut was = Loadout::DEFAULT.placed(AbilityType::Kick, 2);
         assert_eq!(bar(&loadout(&was)), was);
         let mut kept = loadout(&was);
-        kept[5] = json!(4_000_000);
-        was.0[5] = bar(&kept).0[5];
-        assert_eq!(bar(&kept), was, "only the slot whose skill is gone changes");
-        assert!(bar(&kept).fits());
+        kept[0] = json!(4_000_000);
+        kept[1] = kept[2].clone();
+        was.0[0] = None;
+        was.0[1] = was.0[2];
+        was.0[2] = None;
+        assert_eq!(bar(&kept), was, "a key whose skill is gone, or held twice, is empty, and no other changes");
+        assert!(bar(&kept).sound());
         assert_eq!(bar(&json!("no bar")), Loadout::DEFAULT);
     }
 }

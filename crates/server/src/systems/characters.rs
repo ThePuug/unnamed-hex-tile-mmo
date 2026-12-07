@@ -38,12 +38,14 @@ pub struct Kept {
 
 impl Kept {
     /// A player's first character, standing at `at`: nothing worn, an
-    /// empty bag and the starting build.
+    /// empty bag, a whole build's steps to place and none placed, and the
+    /// bar such a build carries. Unbuilt: levels are not earned, so a
+    /// character is made holding every step.
     pub fn fresh(at: Qrz) -> Self {
         Self {
             equipment: Equipment::default(),
             inventory: Inventory::default(),
-            attrs: ActorAttributes::new(-3, 4, 0, 1, 0, 0, -3, 4, 0),
+            attrs: ActorAttributes::default().at_level(ActorAttributes::STEPS),
             loadout: Loadout::default(),
             at,
             heading: Heading::default(),

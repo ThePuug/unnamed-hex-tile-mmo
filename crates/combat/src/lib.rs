@@ -53,13 +53,15 @@ impl RunTime {
     }
 }
 
-/// `ent` stepped of its own: the skill it was activating, if any, is
-/// cancelled (`abilities::cancel`). Whatever walks a settled player by its
-/// input triggers it, and a turn never does; an NPC mid-activation stands
-/// still instead (`behaviour::chase`). The server's own; it never crosses
-/// the wire.
+/// `ent` stepped of its own (`abilities::stepped`): the skill it was
+/// activating, if any, is cancelled once it has settled, unless its build
+/// moves through its activations; the skill it had queued is let go and
+/// its chain of queued skills ends. Whatever walks a player by its input
+/// triggers it, and a turn never does; an NPC mid-activation stands still
+/// unless it moves through them (`behaviour::chase`). The server's own; it
+/// never crosses the wire.
 #[derive(Event, Debug, Clone, Copy)]
-pub struct Cancel {
+pub struct Stepped {
     pub ent: Entity,
 }
 

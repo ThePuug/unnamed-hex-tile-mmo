@@ -42,10 +42,18 @@ fn off_heading(heading: Heading, from: Loc, to: Loc) -> f32 {
 }
 
 /// Whether an attacker at `from` facing `heading` may strike `to`: every
-/// attack, auto-attack or ability, lands only on a target in its arc. An
-/// entity with no heading faces every way.
+/// attack, auto-attack or ability, lands only on a target in its arc,
+/// [`FACING_ARC`] either side of its heading. An entity with no heading
+/// faces every way.
 pub fn faces(heading: Option<&Heading>, from: &Loc, to: &Loc) -> bool {
-    heading.is_none_or(|heading| is_in_facing_cone(*heading, *from, *to))
+    faces_within(heading, from, to, FACING_ARC)
+}
+
+/// [`faces`] for an attacker that strikes within `arc` degrees either side
+/// of its heading (`ActorAttributes::strike_arc`). A target on its own tile
+/// is always in it.
+pub fn faces_within(heading: Option<&Heading>, from: &Loc, to: &Loc, arc: f32) -> bool {
+    heading.is_none_or(|heading| **from == **to || off_heading(*heading, *from, *to) <= arc)
 }
 
 /// Whether a strike from `from` lands on a target at `at` facing `heading`

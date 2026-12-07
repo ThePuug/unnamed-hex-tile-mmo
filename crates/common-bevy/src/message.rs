@@ -241,11 +241,19 @@ pub enum Event {
     /// to its owner only.
     Wants { ent: Entity, wants: Option<common::building::Wants> },
     /// Client → Server (Try): put `ent`'s levels into `pairs` instead
-    /// Server → Client (Do): the respec was taken
+    /// Server → Client (Do): the build `ent` holds now, sent to everyone
+    /// who sees it
     RespecAttributes { ent: Entity, pairs: [Pair; 3] },
     /// Client → Server (Try): put `loadout` on `ent`'s bar
-    /// Server → Client (Do): the bar was taken
+    /// Server → Client (Do): the bar `ent` holds now
     SetLoadout { ent: Entity, loadout: crate::components::loadout::Loadout },
+    /// Client → Server (Try): `ent` let go of the key of the skill it is
+    /// activating, which ends a hold (Momentum's facet)
+    Release { ent: Entity },
+    /// Server → Client: the skill `ent` has queued behind the one it is
+    /// activating, None with none queued (Cadence's core). Sent to its
+    /// owner only.
+    Queued { ent: Entity, ability: Option<AbilityType> },
     /// Client → Server: put this connection's character in the world. The
     /// server answers with `Init`; a connection already playing is ignored.
     Play,
@@ -327,6 +335,8 @@ impl Event {
             | Event::Sheltered { ent, .. }
             | Event::RespecAttributes { ent, .. }
             | Event::SetLoadout { ent, .. }
+            | Event::Release { ent }
+            | Event::Queued { ent, .. }
             | Event::View { ent } => Some(ent),
             Event::Ping { .. }
             | Event::Pong { .. }
@@ -342,101 +352,128 @@ impl Event {
     }
 }
 
-/// What an actor uses in a fight: the auto-attack, and the kit, a strike, a
-/// defence and a stance to each attribute's line, with a strike and a block
-/// of no line.
+/// What an actor uses in a fight: the auto-attack, and the kit, each
+/// skill the same in every build. Every skill is filed under the Approach
+/// it plays as ([`AbilityType::approach`]), which binds no bar to it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum AbilityType {
     /// The swing every actor makes on its own clock, free
     AutoAttack,
-    /// Might's strike, quick to return
+    /// A strike, quick to return
     Frenzy,
-    /// A light, quick strike of no line that interrupts
-    Feint,
-    /// Physique's strike: one heavy blow, slow to land
+    /// A strike: one heavy blow, slow to land
     Overpower,
-    /// Instinct's strike, harder on a target mid-activation
+    /// A strike, harder on a target mid-activation
     Punish,
-    /// A block of no line: stops the next attack
-    Parry,
-    /// Resolve's defence: blocks the next attack and strikes its striker
+    /// A defence: blocks the next attack and strikes its striker
     /// for a share of it
     Counter,
-    /// Discipline's defence: clear of a target in its reach, or onto one
+    /// A defence: clear of a target in its reach, or onto one
     /// out of it, striking as it arrives
     Leap,
-    /// Agility's stance: for a while it runs faster
+    /// A stance: for a while it runs faster
     PerfectStride,
-    /// Might's defence: blocks the next attack and stuns its striker
+    /// A defence: blocks the next attack and stuns its striker
     Clash,
-    /// Agility's defence: steps round its target toward that one's back
+    /// A defence: steps round its target toward that one's back
     Sidestep,
-    /// Physique's defence: drags its target to its user
+    /// A defence: drags its target to its user
     Yank,
-    /// Agility's strike: a heavy blow that lands only from past its
+    /// A strike: a heavy blow that lands only from past its
     /// target's forward faces
     Backstab,
-    /// Instinct's defence: lunges toward its target
+    /// A defence: lunges toward its target
     Pounce,
-    /// Discipline's strike: a blow that knocks its target back as it lands
+    /// A strike: a blow that knocks its target back as it lands
     Kick,
-    /// Resolve's strike: a blow the harder the more of its user's health
+    /// A strike: a blow the harder the more of its user's health
     /// is lost
     Defy,
-    /// Might's stance: for a while a share of the damage its attacks land
+    /// A strike: one heavy blow, quick to land and long to come ready
+    Lunge,
+    /// A stance: for a while a share of the damage its attacks land
     /// comes back to it as health
     Bloodlust,
-    /// Physique's stance: for a while nothing a foe lays on it holds or
+    /// A stance: for a while nothing a foe lays on it holds or
     /// moves it
     Brace,
-    /// Discipline's stance: for a moment each tile it moves adds to its
+    /// A stance: for a moment each tile it moves adds to its
     /// next skill strike
     Surge,
-    /// Resolve's stance: for a while every attack from outside its arc is
+    /// A stance: for a while every attack from outside its arc is
     /// blocked
     Vigil,
-    /// Instinct's stance: for a while no foe beyond its reach sees it,
+    /// A stance: for a while no foe beyond its reach sees it,
     /// until it attacks, and a skill struck out of it lands harder
     Lurk,
-    /// Physique's rune, cut ahead: drags each foe in its reach straight
+    /// A rune, cut ahead: drags each foe in its reach straight
     /// toward it (`rune::Rune::Drag`)
     Drag,
+    /// A wound: a blow that tears one open, the deepest of them
+    Rend,
+    /// A wound, deeper struck from past its target's forward faces
+    Shiv,
+    /// A wound, deeper on a target mid-activation
+    Skewer,
+    /// A wound, deeper on the foe that last hurt its user
+    Reprisal,
+    /// A wound, deeper on a foe that is held, rooted or slowed
+    Maul,
+    /// A wound left in passing: its user springs clear as it lands
+    Graze,
+    /// A rune: blows struck from its reach land harder
+    /// (`rune::Rune::Empower`)
+    Empower,
+    /// A rune: turns each foe in its reach to face it
+    /// (`rune::Rune::Distract`)
+    Distract,
+    /// A rune: pushes each foe in its reach straight away from it
+    /// (`rune::Rune::Push`)
+    Push,
+    /// A rune: hits struck from its reach leave a wound
+    /// (`rune::Rune::SharpenedBlades`)
+    SharpenedBlades,
+    /// A rune: the next skill a foe lands on an ally in its reach lands
+    /// lighter, and spends it (`rune::Rune::Ward`)
+    Ward,
 }
 
 /// The kinds of skill ([`AbilityType::kind`]): a strike, a blow on a
 /// target in reach; a defence, which stops or escapes what is coming; a
-/// stance, a while of something on its user; a rune, a while of something
-/// on a place
+/// stance, a while of something on its user; a wound, a blow that leaves
+/// damage running on its target; a rune, a while of something on a place
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SkillKind {
     Strike,
     Defence,
     Stance,
+    Wound,
     Rune,
 }
 
 impl AbilityType {
     /// Every ability, the auto-attack first
-    pub const ALL: [AbilityType; 22] = [
-        AbilityType::AutoAttack, AbilityType::Frenzy, AbilityType::Feint, AbilityType::Overpower, AbilityType::Punish,
-        AbilityType::Parry, AbilityType::Counter, AbilityType::Leap, AbilityType::PerfectStride,
+    pub const ALL: [AbilityType; 32] = [
+        AbilityType::AutoAttack, AbilityType::Frenzy, AbilityType::Overpower, AbilityType::Punish,
+        AbilityType::Counter, AbilityType::Leap, AbilityType::PerfectStride,
         AbilityType::Clash, AbilityType::Sidestep, AbilityType::Yank, AbilityType::Backstab,
         AbilityType::Pounce, AbilityType::Kick, AbilityType::Defy, AbilityType::Bloodlust, AbilityType::Brace,
         AbilityType::Surge, AbilityType::Vigil, AbilityType::Lurk, AbilityType::Drag,
+        AbilityType::Rend, AbilityType::Shiv, AbilityType::Skewer, AbilityType::Reprisal, AbilityType::Maul,
+        AbilityType::Graze, AbilityType::Empower, AbilityType::Distract, AbilityType::Push,
+        AbilityType::SharpenedBlades, AbilityType::Ward, AbilityType::Lunge,
     ];
 
     /// The number a store keeps the skill by. It is given once: a skill
     /// renamed or reworked keeps it, a new one takes the next never used,
     /// and a removed one's is never given again, or a bar kept with it
-    /// holds something else.
+    /// holds something else. 3 and 6 were skills the game no longer has.
     pub fn id(self) -> u32 {
         match self {
             AbilityType::AutoAttack => 1,
             AbilityType::Frenzy => 2,
-            AbilityType::Feint => 3,
             AbilityType::Overpower => 4,
             AbilityType::Punish => 5,
-            AbilityType::Parry => 6,
             AbilityType::Counter => 7,
             AbilityType::Leap => 8,
             AbilityType::PerfectStride => 9,
@@ -453,6 +490,18 @@ impl AbilityType {
             AbilityType::Vigil => 20,
             AbilityType::Lurk => 21,
             AbilityType::Drag => 22,
+            AbilityType::Rend => 23,
+            AbilityType::Shiv => 24,
+            AbilityType::Skewer => 25,
+            AbilityType::Reprisal => 26,
+            AbilityType::Maul => 27,
+            AbilityType::Graze => 28,
+            AbilityType::Empower => 29,
+            AbilityType::Distract => 30,
+            AbilityType::Push => 31,
+            AbilityType::SharpenedBlades => 32,
+            AbilityType::Ward => 33,
+            AbilityType::Lunge => 34,
         }
     }
 
@@ -463,25 +512,35 @@ impl AbilityType {
 
     /// The kind of skill it is, the row it stands in
     pub fn kind(self) -> SkillKind {
+        use AbilityType::*;
         match self {
-            AbilityType::PerfectStride | AbilityType::Bloodlust | AbilityType::Brace | AbilityType::Surge | AbilityType::Vigil | AbilityType::Lurk => SkillKind::Stance,
-            AbilityType::Parry | AbilityType::Counter | AbilityType::Clash | AbilityType::Sidestep | AbilityType::Yank
-            | AbilityType::Pounce | AbilityType::Leap => SkillKind::Defence,
-            AbilityType::Drag => SkillKind::Rune,
-            AbilityType::AutoAttack | AbilityType::Frenzy | AbilityType::Feint | AbilityType::Overpower | AbilityType::Punish
-            | AbilityType::Backstab | AbilityType::Kick | AbilityType::Defy => SkillKind::Strike,
+            PerfectStride | Bloodlust | Brace | Surge | Vigil | Lurk => SkillKind::Stance,
+            Counter | Clash | Sidestep | Yank | Pounce | Leap => SkillKind::Defence,
+            Rend | Shiv | Skewer | Reprisal | Maul | Graze => SkillKind::Wound,
+            Drag | Empower | Distract | Push | SharpenedBlades | Ward => SkillKind::Rune,
+            AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => SkillKind::Strike,
+        }
+    }
+
+    /// The Approach it plays as, which groups the skills and binds
+    /// nothing: none for the auto-attack, which is every actor's
+    pub fn approach(self) -> Option<crate::components::entity_type::actor::Approach> {
+        use crate::components::entity_type::actor::Approach;
+        use AbilityType::*;
+        match self {
+            Frenzy | Overpower | Defy | Bloodlust | Rend | Empower | SharpenedBlades => Some(Approach::Direct),
+            Backstab | Sidestep | PerfectStride | Shiv | Distract => Some(Approach::Subversive),
+            Punish | Kick | Lurk | Skewer => Some(Approach::Opportunistic),
+            Counter | Clash | Vigil | Brace | Reprisal | Ward => Some(Approach::Vigilant),
+            Yank | Maul | Drag | Push => Some(Approach::Binding),
+            Leap | Pounce | Surge | Graze | Lunge => Some(Approach::Fluid),
+            AutoAttack => None,
         }
     }
 
     /// Whether it puts up a block (`Status::block`)
     pub fn blocks(self) -> bool {
-        matches!(self, AbilityType::Parry | AbilityType::Counter | AbilityType::Clash)
-    }
-
-    /// Whether it is a strike that ends the activation of the foe it
-    /// lands on
-    pub fn interrupts(self) -> bool {
-        self == AbilityType::Feint
+        matches!(self, AbilityType::Counter | AbilityType::Clash)
     }
 
     /// Whether it lands only from past its target's forward faces
@@ -495,21 +554,33 @@ impl AbilityType {
         matches!(self, AbilityType::Leap | AbilityType::Sidestep | AbilityType::Pounce)
     }
 
-    /// How near and how far, in tiles, it takes a target from an actor with
-    /// `attrs` whose own reach is `own`: a strike as far as the actor
-    /// reaches, a Yank as far past that as it drags. None for one the gate
-    /// checks no reach for.
-    pub fn reach(self, tuning: &crate::tuning::Tuning, attrs: &ActorAttributes, own: i32) -> Option<std::ops::RangeInclusive<i32>> {
+    /// Whether it lands a blow on a target in its user's reach: a strike
+    /// or a wound
+    pub fn strikes(self) -> bool {
+        matches!(self.kind(), SkillKind::Strike | SkillKind::Wound)
+    }
+
+    /// How near and how far, in tiles, it takes a target from an actor
+    /// whose own reach is `own`: a blow as far as the actor reaches, a
+    /// Yank as far past that as it drags. None for one the gate checks no
+    /// reach for.
+    pub fn reach(self, tuning: &crate::tuning::Tuning, own: i32) -> Option<std::ops::RangeInclusive<i32>> {
         match self {
-            AbilityType::Yank => Some(0..=own + attrs.line_tiles(tuning, AbilityType::Yank, tuning.yank_tiles) as i32),
-            ability => (ability.kind() == SkillKind::Strike).then_some(0..=own),
+            AbilityType::Yank => Some(0..=own + crate::components::tiles(tuning.yank_tiles) as i32),
+            ability => ability.strikes().then_some(0..=own),
         }
     }
 
     /// The rune it cuts, for a rune's skill
     pub fn rune(self) -> Option<crate::components::rune::Rune> {
+        use crate::components::rune::Rune;
         match self {
-            AbilityType::Drag => Some(crate::components::rune::Rune::Drag),
+            AbilityType::Drag => Some(Rune::Drag),
+            AbilityType::Empower => Some(Rune::Empower),
+            AbilityType::Distract => Some(Rune::Distract),
+            AbilityType::Push => Some(Rune::Push),
+            AbilityType::SharpenedBlades => Some(Rune::SharpenedBlades),
+            AbilityType::Ward => Some(Rune::Ward),
             _ => None,
         }
     }

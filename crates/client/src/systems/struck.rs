@@ -1,7 +1,8 @@
 //! What a skill shows as it resolves (`Event::Resolved`). A blow that
 //! landed flashes the body it lands on, and its damage rises from that
 //! body; one blocked or missed raises that word from its target in the
-//! number's place, a pull that lands raises its word from the one pulled,
+//! number's place, a landing that moves or turns its target and does not
+//! hurt it raises its word from that one,
 //! and a skill interrupted or cancelled raises that from its user. The
 //! colour and the word of each outcome are told here, for everything that
 //! shows one.
@@ -53,12 +54,21 @@ pub fn outcome_word(outcome: Outcome) -> &'static str {
 /// pressed: no outcome's, since nothing began
 pub const REFUSED: Color = Color::srgb(0.95, 0.45, 0.4);
 
-/// The word over one a landing moved and did not hurt
-const PULLED: &str = "Pulled";
-
-/// Whether `ability` lands by pulling its target, with no damage of its own
-fn pulls(ability: AbilityType) -> bool {
-    matches!(ability, AbilityType::Yank | AbilityType::Drag)
+/// The word over one `ability` works on as it lands with no damage of
+/// its own: pulled, pushed or turned. None for a skill that lands by its
+/// damage, or on its user, or as a rune that works on no foe.
+fn worked(ability: AbilityType) -> Option<&'static str> {
+    use AbilityType::*;
+    match ability {
+        Yank | Drag => Some("Pulled"),
+        Push => Some("Pushed"),
+        Distract => Some("Turned"),
+        AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => None,
+        Rend | Shiv | Skewer | Reprisal | Maul | Graze => None,
+        Counter | Clash | Leap | Sidestep | Pounce => None,
+        PerfectStride | Bloodlust | Brace | Surge | Vigil | Lurk => None,
+        Empower | SharpenedBlades | Ward => None,
+    }
 }
 
 /// Raises `text` in `color` from over `body`, at `now` on the client's
@@ -90,14 +100,14 @@ pub struct Flashing(Handle<CelMaterial>);
 
 /// What rises as `ability` resolves `outcome` for `damage`, and from which
 /// of the two it names, its user or its target: None where nothing does.
-/// A landing rises as its damage, or as a word where it pulled and did not
-/// hurt; a landing that does neither is one its user took on itself, told
-/// by what it leaves on them. A rune letting a foe go is no miss: its rope
+/// A landing rises as its damage, or as a word where it moved or turned
+/// its target and did not hurt it ([`worked`]); a landing that does
+/// neither is one its user took on itself, told by what it leaves on them. A rune letting a foe go is no miss: its rope
 /// falls away.
 fn rises(ability: AbilityType, outcome: Outcome, damage: f32) -> Option<(String, bool)> {
     match outcome {
         Outcome::Landed if damage > 0.0 => Some((format!("{damage:.0}"), true)),
-        Outcome::Landed => pulls(ability).then(|| (PULLED.to_string(), true)),
+        Outcome::Landed => worked(ability).map(|word| (word.to_string(), true)),
         Outcome::Missed if ability.rune().is_some() => None,
         Outcome::Blocked | Outcome::Missed => Some((outcome_word(outcome).to_string(), true)),
         Outcome::Interrupted | Outcome::Cancelled => Some((outcome_word(outcome).to_string(), false)),
@@ -238,10 +248,30 @@ mod tests {
     #[test]
     fn a_rune_letting_a_foe_go_and_a_skill_taken_on_oneself_raise_nothing() {
         let (mut app, striker, foe) = app();
-        app.world_mut().write_message(resolved(striker, AbilityType::Drag, Some(foe), 0.0, Outcome::Missed));
+        for rune in [AbilityType::Drag, AbilityType::Push, AbilityType::Distract] {
+            app.world_mut().write_message(resolved(striker, rune, Some(foe), 0.0, Outcome::Missed));
+        }
         app.world_mut().write_message(resolved(striker, AbilityType::Vigil, None, 0.0, Outcome::Landed));
+        for cut in [AbilityType::Empower, AbilityType::SharpenedBlades, AbilityType::Ward] {
+            app.world_mut().write_message(resolved(striker, cut, None, 0.0, Outcome::Landed));
+        }
         app.update();
         assert!(risen(&mut app).is_empty());
+    }
+
+    #[test]
+    fn every_control_rune_says_what_its_pulse_did_and_no_other_rune_or_blow_does() {
+        use common_bevy::components::rune::{Rune, RuneKind};
+        let mut words = std::collections::HashSet::new();
+        for rune in Rune::ALL {
+            let word = worked(rune.ability());
+            assert_eq!(word.is_some(), rune.kind() == RuneKind::Control, "{rune:?}");
+            if let Some(word) = word {
+                assert!(words.insert(word), "{rune:?} says a word of its own");
+                assert_eq!(rises(rune.ability(), Outcome::Landed, 0.0), Some((word.to_string(), true)));
+            }
+        }
+        assert!(AbilityType::ALL.into_iter().filter(|ability| ability.strikes()).all(|ability| worked(ability).is_none()));
     }
 
     #[test]

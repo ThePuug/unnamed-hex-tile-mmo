@@ -266,7 +266,8 @@ pub fn update_activation_bars(
     let own = actors.iter().find(|(.., viewed)| *viewed).map(|(actor, ..)| actor);
     let ended: Vec<(Entity, AbilityType, Outcome)> = reader.read()
         .filter_map(|message| match message.event {
-            GameEvent::Resolved { ent, ability, outcome, .. } => Some((ent, ability, outcome)),
+            // A wound's tick is its skill's from an earlier use
+            GameEvent::Resolved { ent, ability, outcome, dot: false, .. } => Some((ent, ability, outcome)),
             _ => None,
         })
         .collect();

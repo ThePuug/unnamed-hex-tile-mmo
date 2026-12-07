@@ -62,7 +62,7 @@ pub fn update_keybits(
     menu: Res<crate::plugins::shell::menu::GameMenu>,
     focus: Res<crate::systems::focus::NumpadFocus>,
     panel: Res<crate::systems::character_panel::CharacterPanelState>,
-    mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>), With<Actor>>,
+    mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>, Option<&common_bevy::components::activation::Activating>), With<Actor>>,
     tuning: Res<common_bevy::tuning::Tuning>,
     mut writer: MessageWriter<Try>,
     mut buffers: ResMut<InputQueues>,
@@ -70,6 +70,7 @@ pub fn update_keybits(
     mut look: ResMut<crate::systems::camera::Look>,
     mut looked_steps: Local<u8>,
     mut settling: ResMut<Settling>,
+    mut used: Local<Option<AbilityType>>,
 ) {
     // The menu and the console's world clock, whose arrows scrub the
     // clock, are modal: while one is open every gameplay key reads as
@@ -80,7 +81,10 @@ pub fn update_keybits(
         || (console.visible && console.current_menu == crate::plugins::console::MenuPath::WorldClock)
         // The plan of a hub has the arrows for its cursor
         || focus.has(crate::systems::focus::Panel::Planning);
-    let Ok((ent, mut keybits0, target, held, attrs)) = query.single_mut() else { return };
+    let Ok((ent, mut keybits0, target, held, attrs, activating)) = query.single_mut() else { return };
+    let attrs = attrs.copied().unwrap_or_default();
+    let bar = held.copied().unwrap_or_default().0;
+    let under_way = activating.and_then(|activating| activating.0).map(|activation| activation.ability);
 
     let delta_ns = dt.delta().as_nanos();
     keybits0.accumulator += delta_ns;
@@ -89,19 +93,26 @@ pub fn update_keybits(
     let mut keybits = KeyBits::default();
     if !modal {
         // The player's kit: each key's ability, used on the hostile it
-        // faces. A skill picked in the skills tab is placed by the keys
-        // instead (`skills_panel::place`).
-        let attrs = attrs.copied().unwrap_or_default();
-        let kit = held.copied().unwrap_or_default().0.into_iter().filter(|_| panel.placing().is_none());
+        // faces, an empty key doing nothing. A skill picked in the skills
+        // tab is placed by the keys instead (`skills_panel::place`).
+        let kit = bar.into_iter().map(|ability| ability.filter(|_| panel.placing().is_none()));
         for (key, ability) in crate::systems::action_bar::KEYS.into_iter().zip(kit) {
+            let Some(ability) = ability else { continue };
             // Asked here only to show it: the server's gate is the one
             // that refuses, so the press is sent whatever this one says
             let refused = presses.refusal(ability);
             if keys.pressed(key, crate::systems::skill_text::describe_now(ability, &attrs, &tuning, refused)) {
                 if let Some(reason) = refused {
                     presses.refuse(ability, reason);
-                } else if tuning.activation(ability) > 0.0 {
-                    settling.begin();
+                } else {
+                    if tuning.activation(ability) > 0.0 {
+                        settling.begin();
+                    }
+                    // Behind a skill under way the press queues, and
+                    // begins nothing its key holds
+                    if under_way.is_none() {
+                        *used = Some(ability);
+                    }
                 }
                 writer.write(Try { event: Event::UseAbility { ent, ability, target: target.entity }});
             }
@@ -123,6 +134,23 @@ pub fn update_keybits(
     } else {
         *look = default();
     }
+    // Letting go of the key of the skill under way ends its hold, read
+    // whatever is open so a hold never outlasts its key. The skill is the
+    // one the server says is activating, or the one just asked for whose
+    // answer is still to come. A build that holds nothing sends none.
+    for (key, ability) in crate::systems::action_bar::KEYS.into_iter().zip(bar) {
+        if ability.is_none() || !keys.released(key) {
+            continue;
+        }
+        let asked = *used == ability;
+        if asked {
+            *used = None;
+        }
+        if (asked || under_way == ability) && attrs.hold_limit(&tuning) > 1.0 {
+            writer.write(Try { event: Event::Release { ent } });
+        }
+    }
+
     // The far view streams around where the camera looks.
     if look.steps() != *looked_steps {
         *looked_steps = look.steps();

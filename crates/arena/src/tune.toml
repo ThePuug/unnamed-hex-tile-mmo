@@ -12,11 +12,11 @@ skill = "sharp"
 level = 25
 
 # The game's numbers searched by `screen` and `balance`, each a
-# `[[knobs]]` table of `name`, `min` and `max`: none. The game's numbers
-# are tuned by hand, in `Tuning`'s defaults, and only the minds are
-# searched; a balance search cuts each archetype's signature until every
-# pairing is even and no style is left
-knobs = []
+# `[[knobs]]` table of `name`, `min` and `max`, at the end of this file:
+# those the designer has opened to the search, each no lower than the
+# floor set for it. Every other number is tuned by hand, in `Tuning`'s
+# defaults; a balance search over them all cuts each archetype's signature
+# until every pairing is even and no style is left
 
 # Held in every scenario, over the game's own numbers
 [fixed]
@@ -70,7 +70,22 @@ flanker = [
 ]
 defender = [
 ]
+# Keeping its distance while its strikes recharge is the Fluid style, and
+# no other mind's to find: open to all, every archetype stands off between
+# its skills and the fights run long
 skirmisher = [
+    { name = "exposed.to", min = 0.5, max = 4.0, start = 2.0 },
+    { name = "exposed.floor", min = 0.0, max = 1.0, start = 1.0 },
 ]
 ambusher = [
 ]
+
+[[knobs]]
+name = "composure"
+min = 0.2
+max = 0.4
+
+[[knobs]]
+name = "counter_reflect"
+min = 0.5
+max = 1.0

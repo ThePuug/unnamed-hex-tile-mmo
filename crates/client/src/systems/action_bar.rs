@@ -2,10 +2,10 @@ use bevy::{ecs::{query::QueryData, system::SystemParam}, prelude::*};
 
 use common_bevy::{
     components::{
-        activation::{Activating, Recharges}, entity_type::EntityType, heading::Heading, loadout::Loadout, resources::Endurance,
+        activation::{Activating, Recharges}, entity_type::EntityType, heading::Heading, loadout::Loadout, resources::{Endurance, Health},
         status::Status, target::Target, Actor, ActorAttributes, AttackRange, Loc,
     },
-    message::AbilityType,
+    message::{AbilityType, Do, Event as GameEvent},
     moment::Moment,
     systems::{combat::gate::{admits, AbilityFailReason, Standing}, targeting},
 };
@@ -22,6 +22,11 @@ pub struct AbilitySlot {
 /// The row the viewed actor's ability slots stand in
 #[derive(Component)]
 pub struct AbilitySlots;
+
+/// The skill an actor has queued behind the one it is activating, as the
+/// server last said (`Event::Queued`): on the client's own character alone.
+#[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
+pub struct Queued(pub AbilityType);
 
 /// Marker for ability slot icon
 #[derive(Component)]
@@ -89,12 +94,13 @@ pub const KEYS: [KeyCode; 8] = [
 ];
 
 /// What stands on each of the bar's keys for an actor of `typ`: a player's
-/// own bar, `held`; an NPC's skills in its bar's order from the first key.
+/// own bar, `held`, an empty key empty; an NPC's skills in its bar's order
+/// from the first key.
 pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>; 8] {
     use common_bevy::components::entity_type::actor::ActorIdentity;
     match typ {
         EntityType::Actor(actor) => match actor.identity {
-            ActorIdentity::Player => held.copied().unwrap_or_default().0.map(Some),
+            ActorIdentity::Player => held.copied().unwrap_or_default().0,
             ActorIdentity::Npc(npc) => {
                 let mut bar = [None; 8];
                 for (slot, ability) in bar.iter_mut().zip(npc.bar()) {
@@ -149,6 +155,8 @@ pub fn icon_path(ability: AbilityType) -> String {
 
 
 pub const READY: Color = Color::srgb(0.3, 0.8, 0.3);
+/// The border of the slot whose skill is queued
+const QUEUED: Color = Color::srgb(0.45, 0.8, 1.0);
 const EMPTY: Color = Color::srgb(0.2, 0.2, 0.2);
 
 /// How the bar lays its slots: four to a line.
@@ -221,6 +229,8 @@ pub struct Stands {
     activating: Option<&'static Activating>,
     recharges: Option<&'static Recharges>,
     endurance: Option<&'static Endurance>,
+    health: Option<&'static Health>,
+    queued: Option<&'static Queued>,
     reach: Option<&'static AttackRange>,
     target: Option<&'static Target>,
     attrs: Option<&'static ActorAttributes>,
@@ -246,24 +256,32 @@ impl StandsItem<'_, '_> {
     /// The gate's answer for `ability` at `now` on the game clock, as far
     /// as the client can give it (`gate::admits`), with its target standing
     /// at `target`, and `swimming` or not. A pool the client holds none of
-    /// is never short; an actor viewed and not controlled is taken to have
-    /// its target in reach.
+    /// is never short, and health it holds none of pays for nothing; an
+    /// actor viewed and not controlled is taken to have its target in
+    /// reach. Near enough the end of an activation it is not busy: the
+    /// server takes a skill asked for then behind the one under way
+    /// (`ActorAttributes::queue_window`), and the skill under way asked
+    /// for again is abandoned.
     fn asks(&self, tuning: &Tuning, ability: AbilityType, now: Moment, target: Option<&Loc>, swimming: bool) -> Result<(), AbilityFailReason> {
         let status = self.status.copied().unwrap_or_default();
+        let attrs = self.attrs.copied().unwrap_or_default();
+        let health = self.health.map_or(0.0, |health| health.state);
         let standing = Standing {
             held: status.is_held(),
             swimming,
             pinned: status.is_pinned(),
-            activating: self.activating.is_some_and(|activating| activating.0.is_some()),
+            activating: self.activating.and_then(|activating| activating.0).is_some_and(|activation| {
+                activation.ability != ability && now.until(activation.ends()).as_secs_f32() > attrs.queue_window(tuning)
+            }),
             recharged: self.recharges.is_none_or(|recharges| recharges.is_ready(ability, now)),
-            endurance: self.endurance.map_or(f32::INFINITY, |endurance| endurance.state),
+            endurance: self.endurance.map_or(f32::INFINITY, |endurance| attrs.funds(tuning, endurance.state, health)),
         };
         let foe = if self.controlled {
-            target.map(|target| (self.loc.distance(target), targeting::faces(self.heading, self.loc, target)))
+            target.map(|target| (self.loc.distance(target), targeting::faces_within(self.heading, self.loc, target, attrs.strike_arc(tuning))))
         } else {
             Some((0, true))
         };
-        admits(tuning, ability, &standing, &self.attrs.copied().unwrap_or_default(), self.reach.copied().unwrap_or_default().0, foe)
+        admits(tuning, ability, &standing, &attrs, self.reach.copied().unwrap_or_default().0, foe)
     }
 }
 
@@ -390,12 +408,25 @@ fn recharge_left(recharges: &Recharges, ability: AbilityType, now: Moment) -> f3
         .map_or(0.0, |recharge| (recharge.left(now).as_secs_f32() / recharge.length.as_secs_f32()).clamp(0.0, 1.0))
 }
 
+/// Keeps what the server says an actor has queued on that actor.
+pub fn do_queued(mut commands: Commands, mut reader: MessageReader<Do>) {
+    for message in reader.read() {
+        let GameEvent::Queued { ent, ability } = message.event else { continue };
+        let Ok(mut actor) = commands.get_entity(ent) else { continue };
+        match ability {
+            Some(ability) => actor.try_insert(Queued(ability)),
+            None => actor.try_remove::<Queued>(),
+        };
+    }
+}
+
 /// Shows each slot's skill as the gate would answer the viewed actor for
 /// it now: lit where it would be used; lit from the bottom as its recharge
 /// runs; greyed while its holder is held or busy, while it recharges,
-/// costs more endurance than its holder has, or is a move and its holder
-/// pinned; orange-bordered and dim while its target is none, out of reach
-/// or outside the arc. A slot whose press was refused flashes its border.
+/// costs more endurance than its holder may spend, or is a move and its
+/// holder pinned; orange-bordered and dim while its target is none, out of
+/// reach or outside the arc. The slot of the skill queued takes a border
+/// of its own, and a slot whose press was refused flashes its border.
 pub fn update(
     mut commands: Commands,
     gate: Gate,
@@ -422,7 +453,14 @@ pub fn update(
         if refused.is_some() && !flashing {
             commands.entity(ent).remove::<Refused>();
         }
-        let border = BorderColor::all(if flashing { FLASHED } else { state.as_ref().map_or(EMPTY, AbilityState::border) });
+        let queued = slot.ability.is_some() && slot.ability == stands.queued.map(|queued| queued.0);
+        let border = BorderColor::all(if flashing {
+            FLASHED
+        } else if queued {
+            QUEUED
+        } else {
+            state.as_ref().map_or(EMPTY, AbilityState::border)
+        });
         if *border_color != border {
             *border_color = border;
         }
@@ -499,6 +537,39 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_is_shown_busy_until_the_one_under_way_is_near_enough_its_end_to_queue_behind() {
+        let tuning = Tuning::DEFAULT;
+        let ending = |left: f32| Activating(Some(Activation { ability: AbilityType::Overpower, target: None, began: Moment::ZERO, length: Duration::from_secs_f32(1.0 + left) }));
+        assert_eq!(shown(AbilityType::Frenzy, Some(AHEAD), |actor| { actor.insert(ending(tuning.queue_window + 1.0)); }), refused(AbilityFailReason::Activating));
+        assert_eq!(shown(AbilityType::Frenzy, Some(AHEAD), |actor| { actor.insert(ending(tuning.queue_window * 0.5)); }), AbilityState(Ok(())));
+        assert_eq!(shown(AbilityType::Overpower, Some(AHEAD), |actor| { actor.insert(ending(tuning.queue_window + 1.0)); }), AbilityState(Ok(())), "the skill under way may be abandoned");
+    }
+
+    #[test]
+    fn health_pays_past_an_empty_pool_for_one_that_exerts_and_no_other() {
+        use common_bevy::components::Attribute;
+        let exerts = ActorAttributes::in_one(Attribute::Vitality, ActorAttributes::STEPS as i8);
+        let spent = (Endurance { state: 0.0, max: 100.0 }, Health { state: 1_000.0, max: 1_000.0 });
+        assert_eq!(shown(AbilityType::Frenzy, Some(AHEAD), |actor| { actor.insert((spent, exerts)); }), AbilityState(Ok(())));
+        assert_eq!(shown(AbilityType::Frenzy, Some(AHEAD), |actor| { actor.insert(spent); }), refused(AbilityFailReason::NoEndurance));
+    }
+
+    #[test]
+    fn a_wider_strike_arc_lights_a_target_the_cone_leaves_out() {
+        use common_bevy::components::Attribute;
+        let tuning = Tuning::DEFAULT;
+        let flows = ActorAttributes::in_one(Attribute::Talent, ActorAttributes::STEPS as i8);
+        let from = Loc::from_qrz(0, 0, 0);
+        let wide = flows.strike_arc(&tuning);
+        let beside = (1..=5u32).flat_map(|ring| from.ring(ring)).map(Loc::new)
+            .find(|at| !targeting::faces(Some(&Heading::NORTH), &from, at) && targeting::faces_within(Some(&Heading::NORTH), &from, at, wide))
+            .expect("a tile the wider arc takes in and the cone leaves out");
+        let far = AttackRange(5);
+        assert_eq!(shown(AbilityType::Frenzy, Some((beside.q, beside.r)), |actor| { actor.insert(far); }), refused(AbilityFailReason::NotFacing));
+        assert_eq!(shown(AbilityType::Frenzy, Some((beside.q, beside.r)), |actor| { actor.insert((far, flows)); }), AbilityState(Ok(())));
+    }
+
+    #[test]
     fn an_actor_viewed_and_not_controlled_is_never_shown_out_of_reach() {
         assert_eq!(shown(AbilityType::Frenzy, None, |actor| { actor.remove::<Actor>(); }), AbilityState(Ok(())));
     }
@@ -543,11 +614,12 @@ mod loadout_tests {
     }
 
     #[test]
-    fn a_player_fills_every_key_from_its_own_bar() {
+    fn a_player_shows_each_key_as_its_own_bar_holds_it() {
         let player = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player));
-        assert_eq!(loadout(&player, None), Loadout::DEFAULT.0.map(Some));
-        let held = Loadout::DEFAULT.placed(AbilityType::Lurk, 0);
-        assert_eq!(loadout(&player, Some(&held)), held.0.map(Some));
+        assert_eq!(loadout(&player, None), Loadout::DEFAULT.0);
+        let held = Loadout::DEFAULT.placed(AbilityType::Lurk, 0).cleared(1);
+        assert_eq!(loadout(&player, Some(&held)), held.0);
+        assert_eq!(loadout(&player, Some(&held))[1], None, "a key emptied stands empty");
     }
 
     #[test]
@@ -579,5 +651,12 @@ mod icon_tests {
     fn an_icon_is_named_in_kebab_case() {
         assert_eq!(icon_path(AbilityType::PerfectStride), "icons/skills/perfect-stride.png");
         assert_eq!(icon_path(AbilityType::Leap), "icons/skills/leap.png");
+        assert_eq!(icon_path(AbilityType::SharpenedBlades), "icons/skills/sharpened-blades.png");
+    }
+
+    #[test]
+    fn no_two_skills_share_an_icon() {
+        let paths: std::collections::HashSet<String> = AbilityType::ALL.into_iter().map(icon_path).collect();
+        assert_eq!(paths.len(), AbilityType::ALL.len());
     }
 }

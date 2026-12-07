@@ -6,8 +6,9 @@
 //! where it strikes it soonest. The best is taken where it beats holding,
 //! which scores [`HOLD`]; the decision under way scores [`MOMENTUM`] more,
 //! so two scoring alike do not trade places every tick. Every reading is
-//! the candidate's own: the seconds from it to striking and how far round
-//! toward its target's back it stands. Its leash is no reading: a step may
+//! the candidate's own: the seconds from it to striking, how far round
+//! toward its target's back it stands, and how long it would stand in its
+//! target's reach with no skill to strike with. Its leash is no reading: a step may
 //! carry it past, which is how its pursuit lets go ([`super::chase`]), whose
 //! also is how a step is walked.
 
@@ -26,7 +27,7 @@ pub const MOMENTUM: f32 = 0.15;
 /// The considerations a mind may tune ([`super::mind`]): those with a
 /// curve to shape, where a condition only holds or fails.
 pub const TUNABLE: &[&str] = &[
-    "detour", "behind",
+    "detour", "behind", "exposed",
 ];
 
 /// What a step is for.
@@ -52,9 +53,16 @@ pub struct Candidate {
     /// How far round toward its target's back the tile stands, off its
     /// target's heading: 0 straight before it, 1 straight behind. Past a
     /// third it stands outside its target's forward faces. 1 on every
-    /// tile for one with no strike ready that lands only from there: it
-    /// has nothing to step round for
+    /// tile for one with no strike ready that lands only from there, or
+    /// standing beyond its reach of its target: it has nothing to step
+    /// round for
     pub behind: f32,
+    /// Seconds it would stand within its target's reach with no skill to
+    /// strike with, were it to walk clear from the tile: until a strike of
+    /// its bar is ready or it is clear, whichever comes first. Nothing on
+    /// a tile beyond that reach, or with a strike ready; an auto-attack is
+    /// no skill
+    pub exposed: f32,
 }
 
 /// What it weighs a step by: the candidate.
@@ -87,7 +95,7 @@ fn weigh(candidate: &Candidate, mind: &Mind) -> f32 {
 }
 
 /// What a step to engage is weighed by
-pub const ENGAGE: &[Consideration<Ground>] = &[DETOUR, BEHIND];
+pub const ENGAGE: &[Consideration<Ground>] = &[DETOUR, BEHIND, EXPOSED];
 
 /// Seconds more the step costs it on its way to strike than the best one:
 /// the best step answers whole however far it has to go
@@ -109,6 +117,17 @@ const BEHIND: Consideration<Ground> = Consideration {
     curve: Curve::RISING.floored(1.0),
 };
 
+/// How long the tile leaves it in its target's reach with no skill to
+/// strike with, every second of it worth less: a step out is worth taking
+/// while its strikes recharge, and nothing once one is ready. Weighed only
+/// as far as a mind lowers its floor
+const EXPOSED: Consideration<Ground> = Consideration {
+    name: "exposed",
+    read: |ground| ground.candidate.exposed,
+    bounds: (0.0, 2.0),
+    curve: Curve::FALLING.floored(1.0),
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +141,7 @@ mod tests {
             time_to_strike: (gap - 2).max(0) as f32 * 0.25,
             detour: 0.0,
             behind: 0.0,
+            exposed: 0.0,
         }
     }
 
@@ -161,6 +181,24 @@ mod tests {
         candidates[0].behind = 0.0;
         let plain = choose(&candidates, Move::Engage, &Mind::default()).1;
         assert_eq!(plain.map(|step| step.tile.q), Some(6), "a mind that does not weigh it keeps to its tile");
+    }
+
+    #[test]
+    fn a_mind_weighing_its_exposure_steps_clear_while_it_has_no_strike_and_stands_once_it_has() {
+        let mut minds = crate::behaviour::mind::Minds::default();
+        minds.set("all.exposed.floor", "0.2").unwrap();
+        let mind = minds.mind(None);
+        let mut candidates = around(6, 8);
+        candidates[0].exposed = 1.5;
+        candidates[1].exposed = 2.0;
+        candidates[2].exposed = 1.0;
+        let (_, step) = choose(&candidates, Move::Engage, &mind);
+        assert_eq!(step.map(|step| step.tile.q), Some(5), "with nothing to strike with, it gives ground");
+        let plain = choose(&candidates, Move::Engage, &Mind::default()).1;
+        assert_eq!(plain.map(|step| step.tile.q), Some(6), "a mind that does not weigh it keeps to its tile");
+        let ready = around(6, 8);
+        let (_, step) = choose(&ready, Move::Engage, &mind);
+        assert_eq!(step.map(|step| step.tile.q), Some(6), "with a strike ready it stands and strikes");
     }
 
 }

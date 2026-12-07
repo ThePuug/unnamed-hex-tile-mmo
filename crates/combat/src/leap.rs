@@ -92,6 +92,25 @@ pub fn toward(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -
     (landing != at).then_some(landing)
 }
 
+/// The standing tile up to `tiles` steps toward `to`, walking the ground
+/// from `at`, each step the neighbour nearest `to`, onto it where it gets
+/// that far; `None` when not even the first step closes on it.
+pub fn onto(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
+    let (mut ground, _) = map.get_by_qr(at.q, at.r)?;
+    for _ in 0..tiles {
+        let Some((next, _)) = map.neighbors(ground).into_iter()
+            .min_by_key(|(neighbor, _)| neighbor.flat_distance(&to))
+            .filter(|(neighbor, _)| neighbor.flat_distance(&to) < ground.flat_distance(&to))
+            .filter(|(neighbor, _)| Leash::holds(leash, *neighbor))
+        else {
+            break;
+        };
+        ground = next;
+    }
+    let landing = ground + Qrz::Z;
+    (landing != at).then_some(landing)
+}
+
 /// The standing tile up to `steps` steps round `center` from `at`, walking
 /// the ground along the ring at `to`'s distance the shorter way toward `to`
 /// (`Qrz::circling`), stopping there or where the ground or its `leash`

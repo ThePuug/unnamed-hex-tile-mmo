@@ -36,7 +36,7 @@ HAVEN=<q>,<r> cargo run --bin console  # the haven and the spawn elsewhere, for 
 cargo run --bin music-player       # needs a SoundFont: $SOUNDFONT or ~/soundfonts/GeneralUser.sf2
 cargo run --bin arena               # archetype v archetype balance, headless; keys in arena/src/main.rs
 cargo run --bin arena -- tune screen|balance|minds|settle|loop|show|apply   # searches; bounds in arena/src/tune.toml
-cargo run --bin arena -- curves > data.json   # the Skill Curves page's data; publish arena/skill_curves.html beside it
+cargo run --bin arena -- curves|skills   # the minds and the kit as JSON, which the spec site's build runs and draws (`../internal` `site/site.mjs`)
 cargo run --bin metrics -- serve   # records the server's and client's published metrics; then `metrics page|stats|snapshot|list|subscribe`
 cargo test                         # all tests
 cargo test -p common-bevy physics  # specific module
@@ -352,12 +352,13 @@ squared distance: `locate_within_distance(loc, 100)` searches radius 10, not
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `mounted`, the rider sitting its horse, and
-the four a skill plays of its own, `frenzy`, `parry`, `rattle` for a
-Feint and `disengage` for a Leap, whichever way it goes — and
+the three a skill plays of its own, `frenzy`, `parry` and `disengage`
+for a Leap, whichever way it goes, and for a Graze as it springs clear — and
 `client::systems::animator::Clips` finds each by name from
 `Gltf::named_animations` when the scene is ready, so a new clip is a new
-name and an actor lacking one has no node for it: a Frenzy or a Feint it
-lacks plays its `attack`, a Parry its `counter` (`Clip::stand_in`). A
+name and an actor lacking one has no node for it: a Frenzy it
+lacks plays its `attack`, a Clash lacking its `parry` its `counter`
+(`Clip::stand_in`). A
 swing that arrives while a leap's slide runs waits for it to end
 (`animator::Held`), or the swing due as a Leap lands would cut the
 flight off. A clip that lands a blow declares its `strike`, the moment

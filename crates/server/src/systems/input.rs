@@ -193,16 +193,14 @@ pub fn try_input(
 /// entry, the open input (INV-002); a message with the next sequence closes
 /// it, confirming the position and turn state it left the entity at, and
 /// replaces it in place. A dead player's inputs keep the sequence moving but
-/// do not move it. An input that walks a player mid-activation cancels the
-/// skill (`combat::Cancel`) once its user has settled
-/// (`Activation::settled`); a turn or a jump in place never does.
+/// do not move it. An input that walks a player is told as its step
+/// (`combat::Stepped`), which cancels the skill it is activating once its
+/// user has settled; a turn or a jump in place never is.
 pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
-    runtime: Res<combat::RunTime>,
-    time: Res<Time>,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&common_bevy::components::status::Status>, Option<&activation::Activating>, Option<&common_bevy::components::entity_type::EntityType>)>,
+    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&common_bevy::components::status::Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
     nntree: Res<NNTree>,
 ) {
@@ -210,7 +208,7 @@ pub fn apply(
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
         let Some(buffer) = buffers.get_mut(&ent) else { continue };
-        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, status, activating, typ)) = query.get_mut(ent) else { continue };
+        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, status, typ)) = query.get_mut(ent) else { continue };
         let Some(front) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
@@ -251,8 +249,8 @@ pub fn apply(
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status),
         }, dt as i16, &map, &nntree);
         let walked = key_bits.moving() && out.position.offset.xz() != position.offset.xz();
-        if walked && activating.and_then(|activating| activating.0).is_some_and(|activation| activation.settled(runtime.now(&time))) {
-            commands.trigger(combat::Cancel { ent });
+        if walked {
+            commands.trigger(combat::Stepped { ent });
         }
         position.offset = out.position.offset;
         airtime.state = out.airtime;
@@ -326,24 +324,34 @@ pub fn broadcast_movement_intent(
 }
 
 /// Takes the respec a client asks for out of combat where it places every
-/// step the actor holds (`ActorAttributes::is_complete`), and says so to its
-/// client. The pools the attributes set, health and endurance, are resized
-/// with it at once, each as full as it was, so a respec neither heals nor
-/// wounds. Unbuilt: a respec at a haven only.
+/// step the actor holds (`ActorAttributes::is_complete`), and tells every
+/// client that sees it the build it holds now, since a build sets what its
+/// skills do to others. The pools the attributes set, health and
+/// endurance, are resized with it at once, each as full as it was, so a
+/// respec neither heals nor wounds; a bar heavier than the new build
+/// carries lets go its last skills (`Loadout::carried`). Unbuilt: a
+/// respec at a haven only, with a shift alone taken anywhere out of combat.
 pub fn try_respec_attributes(
     tuning: Res<Tuning>,
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
-    mut attrs_query: Query<(&mut ActorAttributes, &mut Health, Option<&mut Endurance>, Option<&common_bevy::components::resources::CombatState>)>,
+    mut attrs_query: Query<(&mut ActorAttributes, &mut Health, Option<&mut Endurance>, Option<&common_bevy::components::resources::CombatState>, Option<&mut common_bevy::components::loadout::Loadout>)>,
 ) {
     for message in reader.read() {
         let Try { event: Event::RespecAttributes { ent, pairs } } = message else { continue };
-        let Ok((mut attrs, mut health, endurance, combat)) = attrs_query.get_mut(*ent) else { continue };
+        let Ok((mut attrs, mut health, endurance, combat, loadout)) = attrs_query.get_mut(*ent) else { continue };
         if combat.is_some_and(|combat| combat.in_combat) || !ActorAttributes::is_complete(pairs, attrs.total_level()) {
             continue;
         }
         attrs.apply_respec(*pairs);
-        writer.write(Do { event: message.event.clone() });
+        writer.write(Do { event: Event::RespecAttributes { ent: *ent, pairs: attrs.pairs() } });
+        if let Some(mut loadout) = loadout {
+            let carried = loadout.carried(&tuning, &attrs);
+            if carried != *loadout {
+                *loadout = carried;
+                writer.write(Do { event: Event::SetLoadout { ent: *ent, loadout: carried } });
+            }
+        }
 
         health.resize(attrs.max_health(&tuning));
         writer.write(Do { event: Event::Incremental { ent: *ent, component: common_bevy::message::Component::Health(*health) } });
@@ -355,17 +363,19 @@ pub fn try_respec_attributes(
 }
 
 /// Takes a player's choice of bar (`Event::SetLoadout`) where it holds no
-/// skill twice and nothing off the pool (`Loadout::fits`), out of combat,
-/// and says so to its client. Unbuilt: a bar chosen at a haven only.
+/// skill twice, nothing off the pool and no more load than its build's
+/// Repertoire carries (`Loadout::fits`), out of combat, and says so to its
+/// client. Unbuilt: a bar chosen at a haven only.
 pub fn try_set_loadout(
+    tuning: Res<Tuning>,
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
-    mut loadouts: Query<(&mut common_bevy::components::loadout::Loadout, Option<&common_bevy::components::resources::CombatState>)>,
+    mut loadouts: Query<(&mut common_bevy::components::loadout::Loadout, &ActorAttributes, Option<&common_bevy::components::resources::CombatState>)>,
 ) {
     for message in reader.read() {
         let Try { event: Event::SetLoadout { ent, loadout } } = message else { continue };
-        let Ok((mut held, combat)) = loadouts.get_mut(*ent) else { continue };
-        if combat.is_some_and(|combat| combat.in_combat) || !loadout.fits() {
+        let Ok((mut held, attrs, combat)) = loadouts.get_mut(*ent) else { continue };
+        if combat.is_some_and(|combat| combat.in_combat) || !loadout.fits(&tuning, attrs) {
             continue;
         }
         *held = *loadout;
@@ -386,23 +396,22 @@ mod tests {
         world.init_resource::<Messages<Try>>();
         world.init_resource::<Messages<Do>>();
         world.init_resource::<Tuning>();
-        let mighty = ActorAttributes::new(-10, 0, 0, 0, 0, 0, 0, 0, 0);
+        let mighty = ActorAttributes::new(0, 0, 0, -10, 0, 0, 0, 0, 0);
         let ent = world.spawn((
             mighty,
             Health { state: mighty.max_health(&tuning) / 2.0, max: mighty.max_health(&tuning) },
             Endurance { state: mighty.max_endurance(&tuning) / 4.0, max: mighty.max_endurance(&tuning) },
         )).id();
 
-        // Every level moved out of Might, half to Physique and half spread
-        // across Instinct and Resolve
-        let pairs = [Pair::new(0, 0, 0), Pair::new(-5, 0, 0), Pair::new(0, 5, 0)];
+        // Every level moved out of Power, half to Vitality and half to Talent
+        let pairs = [Pair::new(-5, 0, 0), Pair::new(0, 0, 0), Pair::new(-5, 0, 0)];
         world.write_message(Try { event: Event::RespecAttributes { ent, pairs } });
         world.run_system_once(try_respec_attributes).unwrap();
 
         let (health, endurance) = (*world.get::<Health>(ent).unwrap(), *world.get::<Endurance>(ent).unwrap());
-        assert!(health.max > mighty.max_health(&tuning), "Physique deepens health at once");
+        assert!(health.max > mighty.max_health(&tuning), "Vitality deepens health at once");
         assert!((health.state / health.max - 0.5).abs() < 1e-4, "and it is as full as it was");
-        assert!(endurance.max > mighty.max_endurance(&tuning), "Instinct and Resolve deepen endurance at once");
+        assert!(endurance.max > mighty.max_endurance(&tuning), "Talent deepens endurance at once");
         assert!((endurance.state / endurance.max - 0.25).abs() < 1e-4, "as full as it was");
     }
 
@@ -424,24 +433,22 @@ mod tests {
         assert_eq!(world.get::<ActorAttributes>(ent).unwrap().pairs(), mighty.pairs(), "refused in a fight");
     }
 
-    /// The actors `apply` cancelled, after the open input of a player
-    /// `into` its activation is extended by `dt` ms of `keys`.
-    fn cancelled_by(keys: u8, dt: u16, into: Duration) -> usize {
+    /// The steps `apply` told of, after the open input of a player
+    /// activating a skill is extended by `dt` ms of `keys`.
+    fn stepped_by(keys: u8, dt: u16) -> usize {
         use common_bevy::components::activation::{Activating, Activation};
         #[derive(Default, Resource)]
-        struct Cancelled(usize);
+        struct Steps(usize);
 
         let mut app = App::new();
         app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
         app.add_message::<Do>();
         app.init_resource::<InputQueues>();
-        app.init_resource::<Cancelled>();
+        app.init_resource::<Steps>();
         app.init_resource::<combat::RunTime>();
-        let mut time = Time::<()>::default();
-        time.advance_by(into);
-        app.insert_resource(time);
+        app.init_resource::<Time>();
         app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
-        app.add_observer(|_: On<combat::Cancel>, mut cancelled: ResMut<Cancelled>| cancelled.0 += 1);
+        app.add_observer(|_: On<combat::Stepped>, mut steps: ResMut<Steps>| steps.0 += 1);
         app.add_systems(Update, apply);
 
         let activation = Activation { ability: AbilityType::Overpower, target: None, began: Moment::ZERO, length: Duration::from_secs(1) };
@@ -453,18 +460,16 @@ mod tests {
             queue: [Event::Input { ent, key_bits, dt: 0, seq: 1 }].into(), ..default() }));
         app.world_mut().write_message(Do { event: Event::Input { ent, key_bits, dt, seq: 1 } });
         app.update();
-        app.world().resource::<Cancelled>().0
+        app.world().resource::<Steps>().0
     }
 
     #[test]
-    fn a_step_cancels_what_a_settled_player_is_activating() {
-        use common_bevy::components::activation::SETTLE;
-        assert_eq!(cancelled_by(0, 200, SETTLE), 0, "standing, the skill runs on");
-        assert_eq!(cancelled_by(KB_JUMP, 200, SETTLE), 0, "as it does through a jump in place");
-        assert_eq!(cancelled_by(KB_RIGHT, 200, SETTLE), 0, "and through a turn");
-        assert_eq!(cancelled_by(KB_FORWARD, 200, SETTLE), 1, "a step cancels it");
-        assert_eq!(cancelled_by(KB_FORWARD, 200, SETTLE / 2), 0, "but not one still arriving as the skill begins");
-        assert_eq!(cancelled_by(KB_FORWARD, 0, SETTLE), 0, "keys held for no time move nothing");
+    fn a_walk_is_told_as_a_step_and_a_turn_or_a_jump_is_not() {
+        assert_eq!(stepped_by(0, 200), 0, "standing, nothing is told");
+        assert_eq!(stepped_by(KB_JUMP, 200), 0, "nor through a jump in place");
+        assert_eq!(stepped_by(KB_RIGHT, 200), 0, "nor through a turn");
+        assert_eq!(stepped_by(KB_FORWARD, 200), 1, "a step is");
+        assert_eq!(stepped_by(KB_FORWARD, 0), 0, "keys held for no time move nothing");
     }
 
     fn moving() -> KeyBits {

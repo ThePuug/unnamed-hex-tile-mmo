@@ -40,7 +40,6 @@ pub enum Clip {
     Counter,
     Frenzy,
     Parry,
-    Rattle,
     Disengage,
     Chop,
     Mine,
@@ -53,14 +52,14 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 20] = [
+    pub const ALL: [Clip; 19] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread, Clip::Jump, Clip::Attack, Clip::Counter,
-        Clip::Frenzy, Clip::Parry, Clip::Rattle, Clip::Disengage,
+        Clip::Frenzy, Clip::Parry, Clip::Disengage,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Mounted,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
-    const ONE_SHOTS: [Clip; 6] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Rattle, Clip::Disengage];
+    const ONE_SHOTS: [Clip; 5] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
 
     /// The cycles that cover ground ahead, slowest first.
     const GAITS: [Clip; 2] = [Clip::Walk, Clip::Run];
@@ -84,7 +83,6 @@ impl Clip {
             Clip::Counter => "counter",
             Clip::Frenzy => "frenzy",
             Clip::Parry => "parry",
-            Clip::Rattle => "rattle",
             Clip::Disengage => "disengage",
             Clip::Chop => "chop",
             Clip::Mine => "mine",
@@ -109,16 +107,19 @@ impl Clip {
     }
 
     /// The one-shot an ability plays: a swing, an Overpower and a Punish the attack,
-    /// a Frenzy its snap, a Feint the rattle, a Parry its sweep, a Counter the counter,
-    /// a Leap the disengage, whichever way it goes, a rune cut ahead the
-    /// attack. A Perfect Stride plays none: the gait it keeps shows it.
+    /// a Frenzy its snap, a Clash its sweep, a Counter the counter,
+    /// a Leap the disengage, whichever way it goes, a blow that wounds
+    /// and a rune cut ahead the attack. A stance plays none: what it
+    /// leaves on its user shows it.
     pub fn of(ability: AbilityType) -> Option<Clip> {
         match ability {
             AbilityType::AutoAttack | AbilityType::Overpower | AbilityType::Punish | AbilityType::Backstab
-            | AbilityType::Kick | AbilityType::Defy | AbilityType::Drag => Some(Clip::Attack),
+            | AbilityType::Kick | AbilityType::Defy | AbilityType::Lunge => Some(Clip::Attack),
+            AbilityType::Rend | AbilityType::Shiv | AbilityType::Skewer | AbilityType::Reprisal | AbilityType::Maul
+            | AbilityType::Graze => Some(Clip::Attack),
+            AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
+            | AbilityType::SharpenedBlades | AbilityType::Ward => Some(Clip::Attack),
             AbilityType::Frenzy => Some(Clip::Frenzy),
-            AbilityType::Feint => Some(Clip::Rattle),
-            AbilityType::Parry => Some(Clip::Parry),
             AbilityType::Counter => Some(Clip::Counter),
             AbilityType::Leap => Some(Clip::Disengage),
             AbilityType::PerfectStride | AbilityType::Bloodlust | AbilityType::Brace | AbilityType::Surge | AbilityType::Vigil | AbilityType::Lurk => None,
@@ -128,12 +129,19 @@ impl Clip {
         }
     }
 
+    /// The one-shot a skill plays over the slide that carries its user
+    /// clear as its blow lands, after the swing ([`Clip::of`]): a Graze
+    /// the disengage, as a Leap clear plays.
+    pub fn clear(ability: AbilityType) -> Option<Clip> {
+        (ability == AbilityType::Graze).then_some(Clip::Disengage)
+    }
+
     /// What an actor whose asset lacks this one-shot plays instead: a
-    /// Frenzy and a Feint fall back to the attack, a Parry to the counter.
+    /// Frenzy falls back to the attack, a Clash's sweep to the counter.
     /// A Leap has none, drawn by its displacement alone.
     fn stand_in(self) -> Option<Clip> {
         match self {
-            Clip::Frenzy | Clip::Rattle => Some(Clip::Attack),
+            Clip::Frenzy => Some(Clip::Attack),
             Clip::Parry => Some(Clip::Counter),
             _ => None,
         }
@@ -459,6 +467,9 @@ pub struct Held(Clip);
 
 /// How long a one-shot blends in and the gaits and idle blend between.
 const BLEND: Duration = Duration::from_millis(120);
+/// How long a blow that springs its user clear waits to see the slide
+/// begin: the two are told together and taken by different systems.
+const SPRING_WAIT: Duration = Duration::from_millis(250);
 const SETTLE: Duration = Duration::from_millis(300);
 
 /// A skill's swing under way: the clip winding up to the moment its
@@ -513,9 +524,12 @@ fn play_landed(player: &mut AnimationPlayer, transitions: &mut AnimationTransiti
 /// up so the strike falls as the activation ends (`Swing`), and blends
 /// back to the idle at once where the activation is interrupted or
 /// cancelled; an auto-attack's starts at its strike, the blow having
-/// landed. A clip declaring none plays from its start as authored. A swing
+/// landed, and the tick of a wound it left swings nothing. A clip declaring none plays from its start as authored. A swing
 /// behind a leap's slide waits for it to end (`Held`). An activation told
-/// again starts nothing (`Heard`).
+/// again starts nothing (`Heard`). A blow that springs its user clear
+/// ([`Clip::clear`]) plays that clip as the slide begins, and none where
+/// the ground gave it no slide.
+#[allow(clippy::too_many_arguments)]
 pub fn play_abilities(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
@@ -523,13 +537,15 @@ pub fn play_abilities(
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
     mut heard: Local<crate::systems::combat::Heard>,
     mut winding: Local<WindUps>,
+    mut springing: Local<HashMap<Entity, (Clip, Moment)>>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
 ) {
+    let seen = Moment::ZERO + time.elapsed();
     for message in reader.read() {
         let (ent, ability, activation) = match message.event {
             Event::Activate { ent, activation } if heard.fresh(ent, &activation) => (ent, activation.ability, Some(activation)),
-            Event::Resolved { ent, ability: AbilityType::AutoAttack, .. } => (ent, AbilityType::AutoAttack, None),
+            Event::Resolved { ent, ability: AbilityType::AutoAttack, dot: false, .. } => (ent, AbilityType::AutoAttack, None),
             Event::Resolved { ent, ability, outcome: Outcome::Interrupted | Outcome::Cancelled, .. } => {
                 if winding.0.get(&ent).is_some_and(|wound| wound.ability == ability) {
                     let wound = winding.0.remove(&ent).expect("found above");
@@ -538,6 +554,12 @@ pub fn play_abilities(
                     if let Some(idle) = clips.node(Clip::Idle).filter(|_| wound.started && transitions.get_main_animation() == Some(wound.node)) {
                         transitions.play(&mut player, idle, BLEND).set_speed(1.).repeat();
                     }
+                }
+                continue;
+            }
+            Event::Resolved { ent, ability, outcome: Outcome::Landed | Outcome::Blocked | Outcome::Missed, dot: false, .. } => {
+                if let Some(clip) = Clip::clear(ability) {
+                    springing.insert(ent, (clip, seen + SPRING_WAIT));
                 }
                 continue;
             }
@@ -568,6 +590,18 @@ pub fn play_abilities(
         let Ok((animates, _)) = actors.get(ent) else { return false };
         let Ok((mut player, mut transitions, _)) = q_anim.get_mut(animates.0) else { return false };
         !wound.advance(now.until(wound.ends).as_secs_f32(), &mut player, &mut transitions)
+    });
+    springing.retain(|&ent, &mut (clip, until)| {
+        let Ok((animates, sliding)) = actors.get(ent) else { return false };
+        if !sliding {
+            return seen < until;
+        }
+        if let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(animates.0) {
+            if let Some(node) = clips.node(clip) {
+                transitions.play(&mut player, node, BLEND).set_speed(1.0);
+            }
+        }
+        false
     });
 }
 
@@ -802,6 +836,38 @@ mod tests {
             assert_eq!(swing.at(0.0), Some(strike));
         }
         assert_eq!(last, strike, "an activation with no length shows the strike");
+    }
+
+    #[test]
+    fn every_blow_and_every_rune_swings_and_a_stance_plays_nothing() {
+        use common_bevy::message::SkillKind;
+        for ability in AbilityType::ALL {
+            let clip = Clip::of(ability);
+            match ability.kind() {
+                SkillKind::Strike | SkillKind::Wound | SkillKind::Rune => {
+                    let swung = clip.is_some_and(|clip| clip == Clip::Attack || clip.stand_in() == Some(Clip::Attack));
+                    assert!(swung, "{ability:?} plays the attack, or a clip that falls back to it");
+                }
+                SkillKind::Stance => assert_eq!(clip, None, "{ability:?}"),
+                SkillKind::Defence => assert!(clip.is_some_and(|clip| Clip::ONE_SHOTS.contains(&clip)), "{ability:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_shot_is_what_some_skill_plays() {
+        for clip in Clip::ONE_SHOTS {
+            let played = AbilityType::ALL.into_iter().any(|ability| Clip::of(ability) == Some(clip) || Clip::clear(ability) == Some(clip));
+            assert!(played, "{clip:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_graze_springs_clear_behind_its_swing() {
+        for ability in AbilityType::ALL {
+            assert_eq!(Clip::clear(ability), (ability == AbilityType::Graze).then_some(Clip::Disengage), "{ability:?}");
+        }
+        assert_eq!(Clip::of(AbilityType::Graze), Some(Clip::Attack), "its blow first");
     }
 
     #[test]

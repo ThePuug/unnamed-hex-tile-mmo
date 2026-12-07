@@ -21,16 +21,25 @@ pub fn drop(distance: f32) -> f32 {
     distance * distance / (2.0 * RADIUS)
 }
 
-/// Bounds in `frame`, an upright frame of unit scale, lowered to hold
-/// what they hold once it is drawn from `eye`.
+/// Bounds in `frame`, lowered to hold what they hold once it is drawn from
+/// `eye`: stretched down the world's vertical, wherever the frame turns it
+/// and whatever the frame's scale, by the least and the most its corners
+/// drop.
 pub fn lowered(bounds: &Aabb, frame: &Affine3A, eye: Vec3) -> Aabb {
     let centre = frame.transform_point3a(bounds.center);
     let away = Vec2::new(centre.x - eye.x, centre.z - eye.z).length();
-    let wide = Vec2::new(bounds.half_extents.x, bounds.half_extents.z).length();
+    // No corner lies further over the ground from the middle than its
+    // three half-extents laid end to end.
+    let flat = |axis: Vec3A| Vec2::new(axis.x, axis.z).length();
+    let wide = flat(frame.matrix3.x_axis) * bounds.half_extents.x
+        + flat(frame.matrix3.y_axis) * bounds.half_extents.y
+        + flat(frame.matrix3.z_axis) * bounds.half_extents.z;
     let (near, far) = (drop((away - wide).max(0.0)), drop(away + wide));
+    // The world's up, a unit of it, in the frame's own measure.
+    let up = frame.matrix3.inverse() * Vec3A::Y;
     Aabb {
-        center: bounds.center - Vec3A::Y * (0.5 * (near + far)),
-        half_extents: bounds.half_extents + Vec3A::Y * (0.5 * (far - near)),
+        center: bounds.center - up * (0.5 * (near + far)),
+        half_extents: bounds.half_extents + up.abs() * (0.5 * (far - near)),
     }
 }
 
@@ -65,5 +74,53 @@ pub fn bound(
                 commands.entity(entity).try_insert(Curved { flat, lowered });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every corner of bounds, dropped as the shader drops it, lies in the
+    /// lowered bounds: in an upright frame and in one turned and scaled,
+    /// as a disc in the sky is.
+    #[test]
+    fn lowered_bounds_hold_what_is_drawn() {
+        let bounds = Aabb { center: Vec3A::new(1.0, 2.0, -3.0), half_extents: Vec3A::new(40.0, 5.0, 12.0) };
+        let eye = Vec3::new(10.0, 300.0, -20.0);
+        let frames = [
+            Affine3A::from_translation(Vec3::new(30_000.0, 100.0, -9_000.0)),
+            Affine3A::from_scale_rotation_translation(
+                Vec3::splat(0.3),
+                Quat::from_rotation_arc(Vec3::Z, Vec3::new(0.2, -0.6, 0.77).normalize()),
+                Vec3::new(-8_000.0, 26_000.0, 34_000.0),
+            ),
+        ];
+        for frame in frames {
+            let lowered = lowered(&bounds, &frame, eye);
+            let inverse = frame.inverse();
+            for corner in 0..8 {
+                let sign = Vec3A::new(
+                    if corner & 1 == 0 { -1.0 } else { 1.0 },
+                    if corner & 2 == 0 { -1.0 } else { 1.0 },
+                    if corner & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                let flat = frame.transform_point3a(bounds.center + bounds.half_extents * sign);
+                let away = Vec2::new(flat.x - eye.x, flat.z - eye.z).length();
+                let drawn = inverse.transform_point3a(flat - Vec3A::Y * drop(away));
+                let off = (drawn - lowered.center).abs();
+                let slack = lowered.half_extents * 1e-3 + Vec3A::splat(1e-2);
+                assert!(off.cmple(lowered.half_extents + slack).all(), "corner {corner} at {drawn} outside {lowered:?}");
+            }
+        }
+    }
+
+    /// An upright frame of unit scale lowers its bounds straight down.
+    #[test]
+    fn an_upright_frame_lowers_straight_down() {
+        let bounds = Aabb { center: Vec3A::ZERO, half_extents: Vec3A::new(10.0, 4.0, 10.0) };
+        let lowered = lowered(&bounds, &Affine3A::from_translation(Vec3::new(20_000.0, 0.0, 0.0)), Vec3::ZERO);
+        assert!(lowered.center.y < 0.0 && lowered.center.x == 0.0 && lowered.center.z == 0.0);
+        assert!(lowered.half_extents.y > 4.0 && lowered.half_extents.x == 10.0 && lowered.half_extents.z == 10.0);
     }
 }

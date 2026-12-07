@@ -32,7 +32,8 @@ impl Heard {
 /// Takes each skill begun, ended and recharging as the server tells it. A
 /// skill that takes hold at once has no activation to hold. An activation
 /// ends on the word of how it resolved, or as its time runs out here,
-/// whichever comes first.
+/// whichever comes first. A wound's tick is its skill's from an earlier
+/// use and ends nothing.
 pub fn track(
     mut reader: MessageReader<Do>,
     mut activating: Query<&mut Activating>,
@@ -48,7 +49,7 @@ pub fn track(
                     activating.0 = Some(activation);
                 }
             }
-            GameEvent::Resolved { ent, ability, .. } => {
+            GameEvent::Resolved { ent, ability, dot: false, .. } => {
                 if let Ok(mut activating) = activating.get_mut(ent) {
                     if activating.0.is_some_and(|activation| activation.ability == ability) {
                         activating.0 = None;
@@ -123,9 +124,19 @@ mod tests {
     }
 
     #[test]
+    fn the_tick_of_a_wound_a_skill_left_ends_no_later_use_of_it() {
+        let (mut app, actor) = app();
+        let activation = begun(&app, AbilityType::Rend, Duration::from_secs(2));
+        app.world_mut().write_message(Do { event: GameEvent::Activate { ent: actor, activation } });
+        app.world_mut().write_message(Do { event: GameEvent::Resolved { ent: actor, ability: AbilityType::Rend, target: None, damage: 4.0, outcome: Outcome::Landed, dot: true } });
+        app.update();
+        assert_eq!(activating(&app, actor), Some(AbilityType::Rend));
+    }
+
+    #[test]
     fn a_skill_with_no_length_or_whose_time_has_run_stands_no_longer() {
         let (mut app, actor) = app();
-        let instant = begun(&app, AbilityType::Parry, Duration::ZERO);
+        let instant = begun(&app, AbilityType::Clash, Duration::ZERO);
         app.world_mut().write_message(Do { event: GameEvent::Activate { ent: actor, activation: instant } });
         app.update();
         assert_eq!(activating(&app, actor), None, "one that takes hold at once");

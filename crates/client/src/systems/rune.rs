@@ -54,12 +54,14 @@ mod tests {
     }
 
     #[test]
-    fn every_glyph_a_skill_cuts_is_shipped() {
+    fn every_runes_glyph_is_shipped_and_no_two_share_one() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/");
         assert!(std::path::Path::new(&format!("{root}{STONE}")).exists(), "{STONE}");
-        for rune in Rune::ALL.into_iter().filter(|rune| rune.ability().is_some()) {
+        let mut glyphs = std::collections::HashSet::new();
+        for rune in Rune::ALL {
             let path = glyph_asset(rune);
             assert!(std::path::Path::new(&format!("{root}{path}")).exists(), "{path}");
+            assert!(glyphs.insert(path), "{rune:?}");
         }
     }
 }

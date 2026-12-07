@@ -133,7 +133,7 @@ impl Origin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub enum Approach {
     Direct, // simple, straightforward, honest
-    Oblique, // comes from an angle, where its foe is not looking
+    Subversive, // comes from an angle, where its foe is not looking
     Opportunistic, // seizes the opening a foe gives away
     Vigilant, // watchful, gives no opening
     Binding, // controlling, dominant, restrictive
@@ -146,7 +146,7 @@ impl Approach {
     pub fn display_name(&self) -> &'static str {
         match self {
             Approach::Direct => "Direct",
-            Approach::Oblique => "Oblique",
+            Approach::Subversive => "Subversive",
             Approach::Opportunistic => "Opportunistic",
             Approach::Vigilant => "Vigilant",
             Approach::Binding => "Binding",

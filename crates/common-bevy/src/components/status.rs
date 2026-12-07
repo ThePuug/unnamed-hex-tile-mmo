@@ -31,6 +31,9 @@ pub struct Status {
     pub held: Option<Timed>,
     /// Carrying past the bag's burden limit
     pub burden: bool,
+    /// The stacks of bleed on it, whoever laid them: the server's count,
+    /// sent as it changes
+    pub bleeds: u8,
     /// On its horse, which carries it at [`MOUNTED_PACE`] of its speed and
     /// turns at [`MOUNTED_TURN`] of its turn, until it fights, uses a skill
     /// or gathers
@@ -60,6 +63,9 @@ pub struct Status {
     /// seconds or until it attacks (`targeting::unseen`), and a skill
     /// struck out of it lands `pace` harder
     pub lurk: Option<Timed>,
+    /// Flow's capstone: it moves at `pace` of its speed, above whole, for
+    /// the `remaining` seconds of the skill it is activating
+    pub flow: Option<Timed>,
 }
 
 /// An effect that lasts `remaining` seconds at `pace` of the actor's speed.
@@ -84,9 +90,8 @@ pub struct Block {
     pub ability: AbilityType,
     pub attacks: u8,
     pub remaining: f32,
-    /// How much of what its skill does to a blocked attack's striker its
-    /// user's line gives: seconds of a Clash's stun, the share of the blow
-    /// a Counter strikes back for
+    /// What its skill does to a blocked attack's striker: seconds of a
+    /// Clash's stun, the share of the blow a Counter strikes back for
     pub power: f32,
 }
 
@@ -155,7 +160,7 @@ impl Status {
     /// Every effect that scales the walk and the turn alike
     fn effects(&self) -> f32 {
         let burden = if self.burden { BURDENED_PACE } else { 1.0 };
-        Timed::pace(self.slow) * Timed::pace(self.root) * Timed::pace(self.perfect_stride) * Timed::pace(self.held) * burden
+        Timed::pace(self.slow) * Timed::pace(self.root) * Timed::pace(self.perfect_stride) * Timed::pace(self.flow) * Timed::pace(self.held) * burden
     }
 
     /// The place `stance` is kept in
@@ -281,15 +286,15 @@ impl Status {
         self.root = Some(Timed { pace: 0.0, remaining: seconds.max(left) });
     }
 
-    /// Slows the actor to `pace` for `seconds`, keeping what a slow already
-    /// on it holds deeper or longer: a light slow never eases a deep one. A
-    /// braced actor takes none.
-    pub fn slow(&mut self, pace: f32, seconds: f32) {
+    /// Slows the actor to `pace` for `seconds`. Slows stack: one laid over
+    /// another holds it to both together, no deeper than `floor`, for the
+    /// longer of the two. A braced actor takes none.
+    pub fn slow(&mut self, pace: f32, seconds: f32, floor: f32) {
         if self.is_braced() {
             return;
         }
-        let (held, left) = self.slow.map_or((1.0, 0.0), |slow| (slow.pace, slow.remaining));
-        self.slow = Some(Timed { pace: pace.min(held), remaining: seconds.max(left) });
+        let (held, left) = self.slow.filter(|slow| slow.remaining > 0.0).map_or((1.0, 0.0), |slow| (slow.pace, slow.remaining));
+        self.slow = Some(Timed { pace: (pace * held).max(floor.min(pace)), remaining: seconds.max(left) });
     }
 
     /// Whether it is pinned now: no skill that is only a move
@@ -311,7 +316,7 @@ impl Status {
     /// Returns whether any was counting.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut counted = false;
-        for slot in [&mut self.slow, &mut self.root, &mut self.held, &mut self.pinned, &mut self.perfect_stride, &mut self.bloodlust, &mut self.braced, &mut self.surge, &mut self.vigil, &mut self.lurk] {
+        for slot in [&mut self.slow, &mut self.root, &mut self.held, &mut self.pinned, &mut self.perfect_stride, &mut self.bloodlust, &mut self.braced, &mut self.surge, &mut self.vigil, &mut self.lurk, &mut self.flow] {
             if let Some(timed) = slot {
                 timed.remaining -= dt;
                 if timed.remaining <= 0.0 {
@@ -356,7 +361,7 @@ mod tests {
         let mut alone = Status::default();
         alone.root(1.0);
         let rooted = app.world_mut().spawn(alone).id();
-        let blocking = app.world_mut().spawn(Status { block: Some(Block { ability: AbilityType::Parry, attacks: 1, remaining: 1.0, power: 0.0 }), ..default() }).id();
+        let blocking = app.world_mut().spawn(Status { block: Some(Block { ability: AbilityType::Clash, attacks: 1, remaining: 1.0, power: 0.0 }), ..default() }).id();
         for _ in 0..3 {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
             app.update();
@@ -366,11 +371,17 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_holds_the_deeper_and_the_longer_of_two() {
+    fn slows_stack_down_to_a_floor_and_last_the_longer() {
         let mut status = Status::default();
-        status.slow(0.7, 1.0);
-        status.slow(0.9, 3.0);
-        assert_eq!(status.slow, Some(Timed { pace: 0.7, remaining: 3.0 }), "a light slow never eases a deep one, and lengthens it");
+        status.slow(0.8, 1.0, 0.25);
+        let one = status.pace();
+        status.slow(0.8, 3.0, 0.25);
+        assert!(status.pace() < one, "a second slow deepens the first");
+        assert_eq!(status.slow.unwrap().remaining, 3.0, "and the two last the longer");
+        for _ in 0..20 {
+            status.slow(0.8, 1.0, 0.25);
+        }
+        assert_eq!(status.pace(), 0.25, "no deeper than the floor");
         status.tick(3.0);
         assert_eq!(status.pace(), 1.0, "it runs out");
     }
@@ -431,10 +442,10 @@ mod tests {
 
     #[test]
     fn a_block_stops_as_many_attacks_as_it_says_and_no_more() {
-        let mut status = Status { block: Some(Block { ability: AbilityType::Parry, attacks: 1, remaining: 2.0, power: 0.0 }), ..default() };
+        let mut status = Status { block: Some(Block { ability: AbilityType::Clash, attacks: 1, remaining: 2.0, power: 0.0 }), ..default() };
         assert!(status.stop().is_some(), "the next attack is stopped");
         assert!(status.stop().is_none(), "and the one after lands");
-        let mut late = Status { block: Some(Block { ability: AbilityType::Parry, attacks: 1, remaining: 2.0, power: 0.0 }), ..default() };
+        let mut late = Status { block: Some(Block { ability: AbilityType::Clash, attacks: 1, remaining: 2.0, power: 0.0 }), ..default() };
         late.tick(2.0);
         assert!(late.stop().is_none(), "run out, it stops nothing");
     }

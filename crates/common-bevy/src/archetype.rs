@@ -1,14 +1,16 @@
-//! The enemy archetypes: what each is drawn as, its signature ability,
-//! and how an NPC of one spends the points its level gives it.
+//! The enemy archetypes: what each is drawn as, the one skill it holds,
+//! and how an NPC of one spends the steps its level gives it.
 
 use common::den::Habitat;
 
 use crate::{
-    components::{entity_type::actor::{Approach, Resilience}, ActorAttributes},
+    commitment::MARKS,
+    components::{entity_type::actor::{Approach, Resilience}, ActorAttributes, Attribute},
     message::AbilityType,
 };
 
-/// The enemy archetypes, each built on one attribute.
+/// The enemy archetypes, each an Approach: one skill, and a build whose
+/// one commitment that skill is played under.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum EnemyArchetype {
     #[default]
@@ -24,14 +26,15 @@ pub enum EnemyArchetype {
 pub struct Profile {
     /// What an NPC of it is called
     pub name: &'static str,
-    /// Its own skill, one of its attribute's line
+    /// The skill it is known by, and the rest of its bar: any skills, of
+    /// any Approach, as many as its build's Repertoire carries
     pub ability: AbilityType,
+    pub rest: &'static [AbilityType],
     pub approach: Approach,
     pub resilience: Resilience,
-    /// The attribute it is built on, as the sign each pair's axis takes
-    /// (Might-Agility, Physique-Discipline, Instinct-Resolve): negative the
-    /// pair's left attribute, positive its right
-    pub build: [i8; 3],
+    /// The attribute its build goes into, up to a bare facet of its
+    /// commitment ([`calculate_enemy_attributes`])
+    pub build: Attribute,
     /// The ground it dens on: a den site of this habitat is one of its
     pub habitat: Habitat,
 }
@@ -64,12 +67,12 @@ impl EnemyArchetype {
         use Approach::*;
         use Resilience::*;
         match self {
-            Self::Berserker  => Profile { name: "Wild Dog",      ability: Frenzy,        approach: Direct,    resilience: Primal,   build: [-1, 0, 0], habitat: Habitat::Open },
-            Self::Juggernaut => Profile { name: "Juggernaut",    ability: Overpower,     approach: Binding,   resilience: Vital,    build: [0, -1, 0], habitat: Habitat::Rock },
-            Self::Flanker      => Profile { name: "Forest Sprite", ability: PerfectStride, approach: Oblique,   resilience: Mental,   build: [1, 0, 0], habitat: Habitat::Woods },
-            Self::Defender   => Profile { name: "Defender",      ability: Counter,       approach: Vigilant,  resilience: Hardened, build: [0, 0, 1], habitat: Habitat::Range },
-            Self::Skirmisher => Profile { name: "Skirmisher",    ability: Leap,          approach: Fluid,     resilience: Shielded, build: [0, 1, 0], habitat: Habitat::Scrub },
-            Self::Ambusher   => Profile { name: "Ambusher",      ability: Punish,        approach: Opportunistic, resilience: Blessed,  build: [0, 0, -1], habitat: Habitat::River },
+            Self::Berserker  => Profile { name: "Wild Dog",      ability: Frenzy, rest: &[Rend],     approach: Direct,    resilience: Primal,   build: Attribute::Technique, habitat: Habitat::Open },
+            Self::Juggernaut => Profile { name: "Juggernaut",    ability: Yank, rest: &[Maul],          approach: Binding,   resilience: Vital,    build: Attribute::Vitality, habitat: Habitat::Rock },
+            Self::Flanker      => Profile { name: "Forest Sprite", ability: Backstab, rest: &[Sidestep], approach: Subversive,  resilience: Mental,   build: Attribute::Talent, habitat: Habitat::Woods },
+            Self::Defender   => Profile { name: "Defender",      ability: Clash, rest: &[Reprisal],     approach: Vigilant,  resilience: Hardened, build: Attribute::Resolve, habitat: Habitat::Range },
+            Self::Skirmisher => Profile { name: "Skirmisher",    ability: Graze, rest: &[Lunge],      approach: Fluid,     resilience: Shielded, build: Attribute::Knowledge, habitat: Habitat::Scrub },
+            Self::Ambusher   => Profile { name: "Ambusher",      ability: Lurk, rest: &[Punish],   approach: Opportunistic, resilience: Blessed,  build: Attribute::Power, habitat: Habitat::River },
         }
     }
 
@@ -93,26 +96,23 @@ impl EnemyArchetype {
 }
 
 impl EnemyArchetype {
-    /// The skills an NPC of it holds: its own first, then the rest of its
-    /// attribute's line
+    /// The skills an NPC of it holds
     pub fn bar(self) -> Vec<AbilityType> {
-        let own = self.profile().ability;
-        let line = ActorAttributes::line(own);
-        let rest = AbilityType::ALL.into_iter().filter(|&ability| ability != own && ActorAttributes::line(ability) == line && line.is_some());
-        std::iter::once(own).chain(rest).collect()
+        let profile = self.profile();
+        std::iter::once(profile.ability).chain(profile.rest.iter().copied()).collect()
     }
 }
 
-/// The attributes of an NPC of `archetype` at `level`: every step it holds
-/// in the one attribute the archetype is built on, none in a spectrum and
-/// none shifted.
+/// The attributes of an NPC of `archetype` at `level`: the steps it holds
+/// in the one attribute the archetype builds, up to the bare facet of that
+/// attribute's commitment, none in a spectrum and none shifted. Past that
+/// a level adds no step, and counts where it meets a foe.
 pub fn calculate_enemy_attributes(
     level: u8,
     archetype: EnemyArchetype,
 ) -> ActorAttributes {
-    let steps = ActorAttributes::held(level as u32) as i8;
-    let [physique, conditioning, temperament] = archetype.profile().build.map(|sign| sign * steps);
-    ActorAttributes::new(physique, 0, 0, conditioning, 0, 0, temperament, 0, 0).at_level(level as u32)
+    let steps = ActorAttributes::held(level as u32).min(MARKS[3]) as i8;
+    ActorAttributes::in_one(archetype.profile().build, steps).at_level(level as u32)
 }
 
 #[cfg(test)]
@@ -129,50 +129,33 @@ mod tests {
     }
 
     #[test]
-    fn no_two_archetypes_share_a_name_a_skill_or_a_build() {
+    fn no_two_archetypes_share_a_name_or_a_skill() {
         for (i, a) in EnemyArchetype::ALL.into_iter().enumerate() {
             for b in &EnemyArchetype::ALL[i + 1..] {
                 let (a, b) = (a.profile(), b.profile());
                 assert_ne!(a.name, b.name);
                 assert_ne!(a.ability, b.ability);
-                assert_ne!(a.build, b.build);
             }
         }
     }
 
-    // ===== ATTRIBUTE CALCULATION TESTS =====
-
     #[test]
-    fn test_each_archetype_leads_with_its_attribute() {
-        for (archetype, lead) in [
-            (EnemyArchetype::Berserker, 0),
-            (EnemyArchetype::Juggernaut, 2),
-            (EnemyArchetype::Flanker, 1),
-            (EnemyArchetype::Defender, 5),
-            (EnemyArchetype::Skirmisher, 3),
-            (EnemyArchetype::Ambusher, 4),
-        ] {
-            let attrs = calculate_enemy_attributes(10, archetype);
-            let values = [attrs.might(), attrs.agility(), attrs.physique(), attrs.discipline(), attrs.instinct(), attrs.resolve()];
-            let top = (0..6).max_by_key(|&i| values[i]).unwrap();
-            assert_eq!(top, lead, "{archetype:?} should lead with attribute {lead}, got {values:?}");
-        }
-    }
-
-    #[test]
-    fn test_all_points_allocated() {
-        // Total absolute axis + spectrum values should equal level for every build
-        for (level, archetype) in [1, 5, 10, 15, 20].into_iter().flat_map(|l| [
-            EnemyArchetype::Berserker, EnemyArchetype::Juggernaut, EnemyArchetype::Flanker, EnemyArchetype::Defender, EnemyArchetype::Skirmisher, EnemyArchetype::Ambusher,
-        ].map(|a| (l, a))) {
-            let attrs = calculate_enemy_attributes(level, archetype);
-            let total = attrs.might_agility_axis().unsigned_abs()
-                + attrs.physique_discipline_axis().unsigned_abs()
-                + attrs.instinct_resolve_axis().unsigned_abs()
-                + attrs.might_agility_spectrum().unsigned_abs()
-                + attrs.physique_discipline_spectrum().unsigned_abs()
-                + attrs.instinct_resolve_spectrum().unsigned_abs();
-            assert_eq!(total, level, "{archetype:?} at level {level}: all points should be allocated");
+    fn an_archetype_builds_its_one_attribute_up_to_a_bare_facet() {
+        for archetype in EnemyArchetype::ALL {
+            let own = archetype.profile().build;
+            let low = calculate_enemy_attributes(3, archetype);
+            let high = calculate_enemy_attributes(30, archetype);
+            for attribute in Attribute::ALL {
+                assert_eq!(high.value(attribute) > 0, attribute == own, "{archetype:?} builds {own:?} alone");
+            }
+            assert!(high.value(own) > low.value(own), "a higher level holds more of it");
+            assert_eq!(high.tier(own), 4, "{archetype:?} reaches the facet bare and stops");
+            assert_eq!(calculate_enemy_attributes(20, archetype).value(own), high.value(own), "past the facet a level adds no step");
+            assert_eq!((low.total_level(), high.total_level()), (3, 30));
+            let profile = archetype.profile();
+            assert_eq!(archetype.bar()[0], profile.ability);
+            let bar = crate::components::loadout::Loadout(std::array::from_fn(|key| archetype.bar().get(key).copied()));
+            assert!(bar.fits(&crate::tuning::Tuning::DEFAULT, &high), "{archetype:?} carries its bar");
         }
     }
 }

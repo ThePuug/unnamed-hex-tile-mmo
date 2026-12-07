@@ -32,7 +32,7 @@ impl Plugin for UiPlugin {
         app.add_systems(Update, (compass::sync_dens, compass::sync_wagons, compass::update));
         app.add_systems(Update, ui::scale_to_window);
         app.add_systems(Update, resource_bars::update);
-        app.add_systems(Update, (action_bar::sync_loadout, action_bar::update).chain());
+        app.add_systems(Update, (action_bar::do_queued, action_bar::sync_loadout, action_bar::update).chain());
         app.add_systems(Update, target_frame::update);
         app.add_systems(Update, (status_marks::mark, status_marks::update_rows).chain());
         app.insert_gizmo_config(target_indicator::TargetGizmos, target_indicator::config());

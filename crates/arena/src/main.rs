@@ -23,7 +23,7 @@
 //! fights the same fights. Any `Tuning` knob may be set by name too
 //! (`frenzy_damage=2`), so a value is tried without a rebuild; `bar` a comma
 //! list of the skills every fighter weighs in place of its archetype's own
-//! (`bar=parry,feint`); `build` and `b_build` nine comma steps, axis,
+//! (`bar=clash,rend`); `build` and `b_build` nine comma steps, axis,
 //! spectrum and shift of each pair in turn, that each side's fighters hold in
 //! place of their archetype's build, at their level (`build=-6,4,4,-3,4,4,-3,4,4`); and any mind
 //! setting as `mind.<all|archetype>.<setting>` (`combat::behaviour::mind`), so a
@@ -33,7 +33,9 @@
 //! above, and ends each report with a line `end`. `arena tune ...` searches
 //! the game's numbers and the NPCs' minds in-process ([`tune`]). `arena
 //! curves` prints every archetype's decisions and mind as JSON, the data
-//! of the skills reference page ([`curves`]).
+//! of the spec site's figure of the minds ([`curves`]). `arena skills`
+//! prints every skill as the game says it, the data of its figure of the
+//! kit ([`kit`]).
 //!
 //! Every pairing fights `runs` times, the two swapping ends each run, each
 //! team starting on its end's tile or a neighbour and each fighter facing
@@ -69,6 +71,7 @@
 //! or interrupted falls outside 10 to 40.
 
 mod curves;
+mod kit;
 mod tune;
 
 use std::{collections::HashMap, time::Duration};
@@ -556,6 +559,7 @@ fn main() {
         Some("serve") => serve(),
         Some("tune") => tune::run(&args[1..]),
         Some("curves") => curves::print(),
+        Some("skills") => kit::print(),
         _ => report(&Settings::parse(&args)),
     }
 }
@@ -895,8 +899,8 @@ mod tests {
             ("length", |row| row.median = 12.0),
             ("capped", |row| row.capped = 25.0),
             ("skills", |row| { row.a_ledger.landed.insert(AbilityType::AutoAttack, 5000.0); }),
-            ("dead", |row| { row.a_ledger.used.insert(AbilityType::Clash, 3); }),
-            ("dead", |row| { row.a_ledger.ended.insert((AbilityType::Frenzy, Ended::Landed), 10); }),
+            ("dead", |row| { row.a_ledger.used.insert(AbilityType::Frenzy, 3); }),
+            ("dead", |row| { row.a_ledger.ended.extend([((AbilityType::Frenzy, Ended::Landed), 20), ((AbilityType::Frenzy, Ended::Blocked), 5)]); }),
             ("answers", |row| { row.b_ledger.ended.insert((AbilityType::Defy, Ended::Missed), 400); }),
         ];
         for (name, worsen) in worse {

@@ -101,6 +101,58 @@ impl Recharges {
     }
 }
 
+impl Recharges {
+    /// Every skill whose recharge runs at `now`, or ran out no longer
+    /// than `linger` before it
+    pub fn counting(&self, now: Moment, linger: Duration) -> impl Iterator<Item = AbilityType> + '_ {
+        self.0.iter().filter(move |(_, recharge)| now < recharge.began + recharge.length + linger).map(|(&ability, _)| ability)
+    }
+}
+
+/// What the skill an actor has under way has had put into it, and the
+/// skill queued behind it: the server's alone. Everything but `run` is of
+/// the one activation and starts over with the next.
+#[derive(Clone, Component, Copy, Debug, Default, PartialEq)]
+pub struct Effort {
+    /// The share of its cost its user paid in health, 0 to 1 (Exertion)
+    pub paid: f32,
+    /// How many queued skills ran unbroken before it, itself counted where
+    /// it was queued (Cadence)
+    pub chain: u8,
+    /// Whether its user has stepped since it began (Flow)
+    pub moved: bool,
+    /// Whether its user still holds its key: at its natural end it runs
+    /// on to the hold's limit (Momentum)
+    pub held: bool,
+    /// Whether it has run on past its natural end, held
+    pub stretched: bool,
+    /// The length it began with, before any hold or setback
+    pub natural: Duration,
+    /// What setbacks have taken from it: added to its length before its
+    /// natural end, taken from the hold after
+    pub setback: Duration,
+    /// The skill queued behind it, and whom on (Cadence)
+    pub queued: Option<(AbilityType, Option<Entity>)>,
+    /// Queued skills begun in a row with no step or interruption between
+    pub run: u8,
+    /// When its user last stepped of its own, on the game clock
+    pub stepped: Option<Moment>,
+}
+
+impl Effort {
+    /// As a new activation of `natural` length finds it: nothing put in
+    /// yet, the queue empty, the run and the last step as they stood
+    pub fn begun(&self, natural: Duration) -> Self {
+        Self { natural, run: self.run, stepped: self.stepped, ..Self::default() }
+    }
+
+    /// How long `activation` has been held past its natural end at `now`,
+    /// less what setbacks took: nothing before that end
+    pub fn hold(&self, activation: &Activation, now: Moment) -> Duration {
+        now.since(activation.began).saturating_sub(self.natural + self.setback)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

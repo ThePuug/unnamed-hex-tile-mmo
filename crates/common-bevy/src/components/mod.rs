@@ -105,21 +105,79 @@ impl Default for Turn {
 #[derive(Clone, Component, Copy, Default)]
 pub struct Actor;
 
-/// The six attributes, two to a pair. Each is read two ways, by one rule
-/// apiece: its value, which its line's skills are raised by
-/// ([`ActorAttributes::line_power`]); and its pair's share, which the
-/// pair's absolute reads ([`ActorAttributes::pair_share`]).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The six attributes, two to an axis: the innate one on the left, the
+/// trained one on the right. Each is read three ways
+/// ([`ActorAttributes`]): an absolute from its reach, a contest from its
+/// share, and a commitment from its share in tiers
+/// (`crate::commitment`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Attribute {
-    Might,
-    Agility,
-    Physique,
-    Discipline,
-    Instinct,
+    Vitality,
+    Knowledge,
+    Power,
+    Technique,
+    Talent,
     Resolve,
 }
 
-/// One pair of opposed attributes, as the steps of the build put into it.
+impl Attribute {
+    /// Each, in the order the axes pair them
+    pub const ALL: [Attribute; 6] = [
+        Attribute::Vitality, Attribute::Knowledge, Attribute::Power,
+        Attribute::Technique, Attribute::Talent, Attribute::Resolve,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Attribute::Vitality => "Vitality",
+            Attribute::Knowledge => "Knowledge",
+            Attribute::Power => "Power",
+            Attribute::Technique => "Technique",
+            Attribute::Talent => "Talent",
+            Attribute::Resolve => "Resolve",
+        }
+    }
+
+    /// The name of its absolute, the stat that reads its reach
+    pub fn absolute(self) -> &'static str {
+        match self {
+            Attribute::Vitality => "Constitution",
+            Attribute::Knowledge => "Repertoire",
+            Attribute::Power => "Force",
+            Attribute::Technique => "Grasp",
+            Attribute::Talent => "Reserve",
+            Attribute::Resolve => "Composure",
+        }
+    }
+
+    /// The name of its contest, the stat that weighs its share against a
+    /// foe's [`Attribute::contests`]
+    pub fn contest(self) -> &'static str {
+        match self {
+            Attribute::Vitality => "Toughness",
+            Attribute::Knowledge => "Study",
+            Attribute::Power => "Impact",
+            Attribute::Technique => "Practice",
+            Attribute::Talent => "Intuition",
+            Attribute::Resolve => "Focus",
+        }
+    }
+
+    /// The attribute its contest is weighed against: Practice against
+    /// Toughness, Impact against Focus, Intuition against Study
+    pub fn contests(self) -> Attribute {
+        match self {
+            Attribute::Vitality => Attribute::Technique,
+            Attribute::Technique => Attribute::Vitality,
+            Attribute::Power => Attribute::Resolve,
+            Attribute::Resolve => Attribute::Power,
+            Attribute::Talent => Attribute::Knowledge,
+            Attribute::Knowledge => Attribute::Talent,
+        }
+    }
+}
+
+/// One axis of opposed attributes, as the steps of the build put into it.
 /// `axis` commits to one of the two: negative the left, positive the right.
 /// `spectrum` reaches both. `shift` leans the spectrum from the side the
 /// axis committed to toward the other, as far as the spectrum goes; a pair
@@ -142,7 +200,7 @@ enum End {
 impl Pair {
     /// What a step of axis gives the attribute it commits to, in halves of
     /// a percent of the whole build: 4%
-    const AXIS: i16 = 8;
+    pub const AXIS: i16 = 8;
     /// What a step of spectrum gives the committed attribute, and what a
     /// step of shift moves from it to the other: 3%
     const SPECTRUM: i16 = 6;
@@ -202,17 +260,24 @@ impl Pair {
     }
 }
 
-/// What an actor has put its build's steps into: three pairs of opposed
-/// attributes, Might and Agility, Physique and Discipline, Instinct and
+/// What an actor has put its build's steps into: three axes of opposed
+/// attributes, Vitality and Knowledge, Power and Technique, Talent and
 /// Resolve. Every value an actor fights with is read from these through
-/// the methods here, each a share of the whole build ([`Self::ceiling`]),
-/// never of the level.
+/// the methods here, each out of the whole build ([`Self::ceiling`]),
+/// never of the level:
+///
+/// - an **absolute** reads the attribute's reach, its share with the shift
+///   turned fully its way, so a shift never moves it and both ends of a
+///   spectrum hold theirs at once;
+/// - a **contest** reads the attribute's share as it is shifted now
+///   (`damage::contest`);
+/// - a **commitment** reads that share in tiers (`crate::commitment`).
 #[derive(Clone, Component, Copy, Debug, Default, Deserialize, Serialize)]
-#[require(Swing, activation::Activating, activation::Recharges)]
+#[require(Swing, activation::Activating, activation::Recharges, activation::Effort)]
 pub struct ActorAttributes {
-    might_agility: Pair,
-    physique_discipline: Pair,
-    instinct_resolve: Pair,
+    vitality_knowledge: Pair,
+    power_technique: Pair,
+    talent_resolve: Pair,
     /// The actor's level, which a respec never changes: it holds a step of
     /// the build for each, up to [`Self::STEPS`]
     level: u32,
@@ -223,28 +288,44 @@ impl ActorAttributes {
     /// it, and from then on a level leaves every share as it was
     pub const STEPS: u32 = 25;
 
-    /// An actor's attributes from the steps in each pair: axis, spectrum
-    /// and shift of Might ↔ Agility, of Physique ↔ Discipline, then of
-    /// Instinct ↔ Resolve. A shift is taken as given, unclamped. Its level
+    /// An actor's attributes from the steps in each axis: axis, spectrum
+    /// and shift of Vitality ↔ Knowledge, of Power ↔ Technique, then of
+    /// Talent ↔ Resolve. A shift is taken as given, unclamped. Its level
     /// is the steps these put in ([`Self::at_level`] for a higher one).
     pub fn new(
-        might_agility_axis: i8,
-        might_agility_spectrum: i8,
-        might_agility_shift: i8,
-        physique_discipline_axis: i8,
-        physique_discipline_spectrum: i8,
-        physique_discipline_shift: i8,
-        instinct_resolve_axis: i8,
-        instinct_resolve_spectrum: i8,
-        instinct_resolve_shift: i8,
+        vitality_knowledge_axis: i8,
+        vitality_knowledge_spectrum: i8,
+        vitality_knowledge_shift: i8,
+        power_technique_axis: i8,
+        power_technique_spectrum: i8,
+        power_technique_shift: i8,
+        talent_resolve_axis: i8,
+        talent_resolve_spectrum: i8,
+        talent_resolve_shift: i8,
     ) -> Self {
         let pairs = [
-            Pair::new(might_agility_axis, might_agility_spectrum, might_agility_shift),
-            Pair::new(physique_discipline_axis, physique_discipline_spectrum, physique_discipline_shift),
-            Pair::new(instinct_resolve_axis, instinct_resolve_spectrum, instinct_resolve_shift),
+            Pair::new(vitality_knowledge_axis, vitality_knowledge_spectrum, vitality_knowledge_shift),
+            Pair::new(power_technique_axis, power_technique_spectrum, power_technique_shift),
+            Pair::new(talent_resolve_axis, talent_resolve_spectrum, talent_resolve_shift),
         ];
-        let [might_agility, physique_discipline, instinct_resolve] = pairs;
-        Self { might_agility, physique_discipline, instinct_resolve, level: Self::invested(&pairs) }
+        let [vitality_knowledge, power_technique, talent_resolve] = pairs;
+        Self { vitality_knowledge, power_technique, talent_resolve, level: Self::invested(&pairs) }
+    }
+
+    /// A build of `steps` axis steps in `attribute` and nothing else, at
+    /// the level those steps make
+    pub fn in_one(attribute: Attribute, steps: i8) -> Self {
+        let (index, sign) = match attribute {
+            Attribute::Vitality => (0, -1),
+            Attribute::Knowledge => (0, 1),
+            Attribute::Power => (1, -1),
+            Attribute::Technique => (1, 1),
+            Attribute::Talent => (2, -1),
+            Attribute::Resolve => (2, 1),
+        };
+        let mut axes = [0i8; 3];
+        axes[index] = sign * steps.max(0);
+        Self::new(axes[0], 0, 0, axes[1], 0, 0, axes[2], 0, 0)
     }
 
     /// The same build at `level`, never below the steps it places
@@ -257,25 +338,25 @@ impl ActorAttributes {
         level.min(Self::STEPS)
     }
 
-    pub fn might_agility_axis(&self) -> i8 { self.might_agility.axis }
-    pub fn might_agility_spectrum(&self) -> i8 { self.might_agility.spectrum }
-    pub fn might_agility_shift(&self) -> i8 { self.might_agility.shift }
+    pub fn vitality_knowledge_axis(&self) -> i8 { self.vitality_knowledge.axis }
+    pub fn vitality_knowledge_spectrum(&self) -> i8 { self.vitality_knowledge.spectrum }
+    pub fn vitality_knowledge_shift(&self) -> i8 { self.vitality_knowledge.shift }
 
-    pub fn physique_discipline_axis(&self) -> i8 { self.physique_discipline.axis }
-    pub fn physique_discipline_spectrum(&self) -> i8 { self.physique_discipline.spectrum }
-    pub fn physique_discipline_shift(&self) -> i8 { self.physique_discipline.shift }
+    pub fn power_technique_axis(&self) -> i8 { self.power_technique.axis }
+    pub fn power_technique_spectrum(&self) -> i8 { self.power_technique.spectrum }
+    pub fn power_technique_shift(&self) -> i8 { self.power_technique.shift }
 
-    pub fn instinct_resolve_axis(&self) -> i8 { self.instinct_resolve.axis }
-    pub fn instinct_resolve_spectrum(&self) -> i8 { self.instinct_resolve.spectrum }
-    pub fn instinct_resolve_shift(&self) -> i8 { self.instinct_resolve.shift }
+    pub fn talent_resolve_axis(&self) -> i8 { self.talent_resolve.axis }
+    pub fn talent_resolve_spectrum(&self) -> i8 { self.talent_resolve.spectrum }
+    pub fn talent_resolve_shift(&self) -> i8 { self.talent_resolve.shift }
 
-    pub fn set_might_agility_shift(&mut self, shift: i8) { self.might_agility.set_shift(shift) }
-    pub fn set_physique_discipline_shift(&mut self, shift: i8) { self.physique_discipline.set_shift(shift) }
-    pub fn set_instinct_resolve_shift(&mut self, shift: i8) { self.instinct_resolve.set_shift(shift) }
+    pub fn set_vitality_knowledge_shift(&mut self, shift: i8) { self.vitality_knowledge.set_shift(shift) }
+    pub fn set_power_technique_shift(&mut self, shift: i8) { self.power_technique.set_shift(shift) }
+    pub fn set_talent_resolve_shift(&mut self, shift: i8) { self.talent_resolve.set_shift(shift) }
 
-    /// The three pairs: Might ↔ Agility, Physique ↔ Discipline, Instinct ↔ Resolve
+    /// The three axes: Vitality ↔ Knowledge, Power ↔ Technique, Talent ↔ Resolve
     pub fn pairs(&self) -> [Pair; 3] {
-        [self.might_agility, self.physique_discipline, self.instinct_resolve]
+        [self.vitality_knowledge, self.power_technique, self.talent_resolve]
     }
 
     /// The steps `pairs` put in
@@ -300,7 +381,7 @@ impl ActorAttributes {
     /// pair's axis and spectrum as given, its shift as far as the pair
     /// allows, and the level as it was.
     pub fn apply_respec(&mut self, pairs: [Pair; 3]) {
-        for (own, respec) in [&mut self.might_agility, &mut self.physique_discipline, &mut self.instinct_resolve].into_iter().zip(pairs) {
+        for (own, respec) in [&mut self.vitality_knowledge, &mut self.power_technique, &mut self.talent_resolve].into_iter().zip(pairs) {
             *own = Pair::new(respec.axis, respec.spectrum, 0);
             own.set_shift(respec.shift);
         }
@@ -308,17 +389,17 @@ impl ActorAttributes {
 
     fn pair(&self, attribute: Attribute) -> (Pair, End) {
         match attribute {
-            Attribute::Might => (self.might_agility, End::Left),
-            Attribute::Agility => (self.might_agility, End::Right),
-            Attribute::Physique => (self.physique_discipline, End::Left),
-            Attribute::Discipline => (self.physique_discipline, End::Right),
-            Attribute::Instinct => (self.instinct_resolve, End::Left),
-            Attribute::Resolve => (self.instinct_resolve, End::Right),
+            Attribute::Vitality => (self.vitality_knowledge, End::Left),
+            Attribute::Knowledge => (self.vitality_knowledge, End::Right),
+            Attribute::Power => (self.power_technique, End::Left),
+            Attribute::Technique => (self.power_technique, End::Right),
+            Attribute::Talent => (self.talent_resolve, End::Left),
+            Attribute::Resolve => (self.talent_resolve, End::Right),
         }
     }
 
-    /// What `attribute` is worth now: what its line's skills are raised by
-    /// (`line_power`)
+    /// What `attribute` is worth as it is shifted now, in halves of a
+    /// percent of the whole build
     pub fn value(&self, attribute: Attribute) -> u16 {
         let (pair, end) = self.pair(attribute);
         pair.value(end)
@@ -330,56 +411,88 @@ impl ActorAttributes {
         pair.reach(end)
     }
 
-    /// The points `attribute`'s pair holds, its own and its partner's
-    /// together: what the pair's absolute reads, wherever the build leans
-    /// within it
-    pub fn pair_points(&self, attribute: Attribute) -> u16 {
-        let (pair, _) = self.pair(attribute);
-        pair.value(End::Left) + pair.value(End::Right)
-    }
-
     /// The whole build, every step in one axis: what every share is out of,
     /// the same at every level
     pub fn ceiling(&self) -> u32 {
         Self::STEPS * Pair::AXIS as u32
     }
 
-    // Each attribute by name, and the most any shift could make it
-
-    pub fn might(&self) -> u16 { self.value(Attribute::Might) }
-    pub fn agility(&self) -> u16 { self.value(Attribute::Agility) }
-    pub fn physique(&self) -> u16 { self.value(Attribute::Physique) }
-    pub fn discipline(&self) -> u16 { self.value(Attribute::Discipline) }
-    pub fn instinct(&self) -> u16 { self.value(Attribute::Instinct) }
-    pub fn resolve(&self) -> u16 { self.value(Attribute::Resolve) }
-
-    pub fn might_reach(&self) -> u16 { self.reach(Attribute::Might) }
-    pub fn agility_reach(&self) -> u16 { self.reach(Attribute::Agility) }
-    pub fn physique_reach(&self) -> u16 { self.reach(Attribute::Physique) }
-    pub fn discipline_reach(&self) -> u16 { self.reach(Attribute::Discipline) }
-    pub fn instinct_reach(&self) -> u16 { self.reach(Attribute::Instinct) }
-    pub fn resolve_reach(&self) -> u16 { self.reach(Attribute::Resolve) }
-
-    // Absolute, by the name its stat goes by; Force is Might and Agility's
-    // share (`auto_damage`)
-
-    /// Endurance, Instinct and Resolve's: how many times deeper than an
-    /// uninvested one its pool runs (`max_endurance`), up to
-    /// `Tuning::endurance_depth` more for a pair holding the whole build
-    /// (`ceiling`)
-    pub fn endurance(&self, tuning: &Tuning) -> f32 {
-        1.0 + tuning.endurance_depth * self.pair_share(Attribute::Instinct)
+    /// `attribute`'s share of the whole build as it is shifted now, 0 to
+    /// 1: what its contest and its commitment read
+    pub fn share(&self, attribute: Attribute) -> f32 {
+        (self.value(attribute) as f32 / self.ceiling() as f32).min(1.0)
     }
 
-    /// Constitution, Physique and Discipline's, which is max health:
-    /// `Tuning::base_health`, up to `Tuning::health_depth` more for a pair
-    /// holding the whole build, the same at every level
+    /// `attribute`'s reach as a share of the whole build, 0 to 1: what its
+    /// absolute reads, the same wherever the shift sits
+    pub fn reach_share(&self, attribute: Attribute) -> f32 {
+        (self.reach(attribute) as f32 / self.ceiling() as f32).min(1.0)
+    }
+
+    // Each attribute by name, and the most any shift could make it
+
+    pub fn vitality(&self) -> u16 { self.value(Attribute::Vitality) }
+    pub fn knowledge(&self) -> u16 { self.value(Attribute::Knowledge) }
+    pub fn power(&self) -> u16 { self.value(Attribute::Power) }
+    pub fn technique(&self) -> u16 { self.value(Attribute::Technique) }
+    pub fn talent(&self) -> u16 { self.value(Attribute::Talent) }
+    pub fn resolve(&self) -> u16 { self.value(Attribute::Resolve) }
+
+    pub fn vitality_reach(&self) -> u16 { self.reach(Attribute::Vitality) }
+    pub fn knowledge_reach(&self) -> u16 { self.reach(Attribute::Knowledge) }
+    pub fn power_reach(&self) -> u16 { self.reach(Attribute::Power) }
+    pub fn technique_reach(&self) -> u16 { self.reach(Attribute::Technique) }
+    pub fn talent_reach(&self) -> u16 { self.reach(Attribute::Talent) }
+    pub fn resolve_reach(&self) -> u16 { self.reach(Attribute::Resolve) }
+
+    // The six absolutes, each a base every build has and what its
+    // attribute's reach adds, the same at every level
+
+    /// Constitution, Vitality's, which is max health: `Tuning::base_health`,
+    /// up to `Tuning::health_depth` more for a build whose whole reach is
+    /// Vitality
     pub fn constitution(&self, tuning: &Tuning) -> f32 {
-        tuning.base_health * (1.0 + tuning.health_depth * self.pair_share(Attribute::Physique))
+        tuning.base_health * (1.0 + tuning.health_depth * self.reach_share(Attribute::Vitality))
     }
 
     pub fn max_health(&self, tuning: &Tuning) -> f32 {
         self.constitution(tuning)
+    }
+
+    /// Repertoire, Knowledge's: the load of skills a bar may hold
+    /// (`Tuning::load`), `Tuning::repertoire_base` and up to
+    /// `Tuning::repertoire_depth` more
+    pub fn repertoire(&self, tuning: &Tuning) -> f32 {
+        tuning.repertoire_base + tuning.repertoire_depth * self.reach_share(Attribute::Knowledge)
+    }
+
+    /// Force, Power's: what every hit's damage is multiplied by, a strike's
+    /// and an auto-attack's alike, up to `Tuning::force` more
+    pub fn force(&self, tuning: &Tuning) -> f32 {
+        1.0 + tuning.force * self.reach_share(Attribute::Power)
+    }
+
+    /// Grasp, Technique's: what the length of every effect its hits lay on
+    /// a foe is multiplied by, up to `Tuning::grasp` longer
+    pub fn grasp(&self, tuning: &Tuning) -> f32 {
+        1.0 + tuning.grasp * self.reach_share(Attribute::Technique)
+    }
+
+    /// Reserve, Talent's, which is the endurance pool:
+    /// `Tuning::endurance_pool`, up to `Tuning::endurance_depth` deeper
+    pub fn reserve(&self, tuning: &Tuning) -> f32 {
+        tuning.endurance_pool * (1.0 + tuning.endurance_depth * self.reach_share(Attribute::Talent))
+    }
+
+    pub fn max_endurance(&self, tuning: &Tuning) -> f32 {
+        self.reserve(tuning)
+    }
+
+    /// Composure, Resolve's: the share of every blow's and every wound
+    /// tick's damage it is spared with its pool `fullness` full, 0 to 1,
+    /// evenly less as the pool empties: up to `Tuning::composure` of it
+    pub fn composure(&self, tuning: &Tuning, fullness: f32) -> f32 {
+        tuning.composure * self.reach_share(Attribute::Resolve) * fullness.clamp(0.0, 1.0)
     }
 
     /// The actor's level, whether or not a draft laid over it has placed
@@ -400,64 +513,16 @@ impl ActorAttributes {
         tuning.potency_base
     }
 
-    /// `attribute`'s pair's share of the whole build (`ceiling`), both its
-    /// attributes together: what each absolute reads, evenly, so every step
-    /// into a pair adds as much as the one before
-    pub fn pair_share(&self, attribute: Attribute) -> f32 {
-        self.pair_points(attribute) as f32 / self.ceiling() as f32
-    }
-
-    /// The endurance pool: `Tuning::endurance_pool`, deeper by Endurance
-    pub fn max_endurance(&self, tuning: &Tuning) -> f32 {
-        tuning.endurance_pool * self.endurance(tuning)
-    }
-
-    /// The attribute line `ability` belongs to, whose points raise it: none
-    /// for the auto-attack and the skills no line holds, Feint and Parry.
-    pub fn line(ability: crate::message::AbilityType) -> Option<Attribute> {
-        use crate::message::AbilityType::*;
-        match ability {
-            Frenzy | Clash | Bloodlust => Some(Attribute::Might),
-            Overpower | Yank | Brace | Drag => Some(Attribute::Physique),
-            PerfectStride | Sidestep | Backstab => Some(Attribute::Agility),
-            Punish | Pounce | Lurk => Some(Attribute::Instinct),
-            Leap | Kick | Surge => Some(Attribute::Discipline),
-            Counter | Defy | Vigil => Some(Attribute::Resolve),
-            AutoAttack | Feint | Parry => None,
-        }
-    }
-
-    /// The share of its own numbers `ability` has for this actor: whole for
-    /// a skill of no line; for one of a line, `Tuning::line` with no share
-    /// in its attribute, rising evenly to whole as the attribute's share of
-    /// the whole build (`ceiling`) nears whole, so a skill is weak in a
-    /// build that has not invested in it. What it scales is the
-    /// skill's own: a strike's damage, Counter's reflection, Perfect
-    /// Stride's speed and a Leap's distance.
-    pub fn line_power(&self, tuning: &Tuning, ability: crate::message::AbilityType) -> f32 {
-        let Some(attribute) = Self::line(ability) else { return 1.0 };
-        let invested = if self.ceiling() == 0 { 0.0 } else { (self.value(attribute) as f32 / self.ceiling() as f32).min(1.0) };
-        let floor = tuning.line(ability);
-        floor + (1.0 - floor) * invested
-    }
-
-    /// Tiles this actor's Leap carries it: `Tuning::leap_distance` as its
-    /// Discipline line has it, never less than one
-    pub fn leap_tiles(&self, tuning: &Tuning) -> usize {
-        self.line_tiles(tuning, crate::message::AbilityType::Leap, tuning.leap_distance as f32)
-    }
-
-    /// Tiles `whole` tiles of `ability`'s come to as this actor's line has
-    /// it, never less than one
-    pub fn line_tiles(&self, tuning: &Tuning, ability: crate::message::AbilityType, whole: f32) -> usize {
-        (whole * self.line_power(tuning, ability)).round().max(1.0) as usize
-    }
-
-    /// An auto-attack's damage: `Tuning::auto_damage` of base potency, more by
-    /// `Tuning::force_auto` of Force, Might and Agility's share
+    /// An auto-attack's damage: `Tuning::auto_damage` of base potency, as
+    /// Force has it
     pub fn auto_damage(&self, tuning: &Tuning) -> f32 {
-        self.base_potency(tuning) * tuning.auto_damage * (1.0 + tuning.force_auto * self.pair_share(Attribute::Might))
+        self.base_potency(tuning) * tuning.auto_damage * self.force(tuning)
     }
+}
+
+/// `whole` tiles as a count a move or a drag covers, never less than one
+pub fn tiles(whole: f32) -> usize {
+    whole.round().max(1.0) as usize
 }
 
 /// When an actor's next auto-attack comes due, as the server counts it:
@@ -497,118 +562,107 @@ impl Default for AttackRange {
 mod tests {
     use super::*;
 
+    fn all_in(attribute: Attribute, steps: i8) -> ActorAttributes {
+        ActorAttributes::in_one(attribute, steps)
+    }
+
     #[test]
-    fn a_pair_share_rises_evenly_to_whole() {
-        let share = |steps: i8| ActorAttributes::new(-steps, 0, 0, 0, 0, 0, 0, 0, 0).pair_share(Attribute::Might);
+    fn a_share_rises_evenly_to_whole() {
+        let share = |steps: i8| all_in(Attribute::Power, steps).share(Attribute::Power);
         assert_eq!(share(0), 0.0, "none invested, none of the build");
         assert_eq!(share(10) - share(5), share(5) - share(0), "each step adds as much as the last");
-        assert_eq!(share(ActorAttributes::STEPS as i8), 1.0, "the whole build in the pair is whole");
+        assert_eq!(share(ActorAttributes::STEPS as i8), 1.0, "the whole build in the attribute is whole");
     }
 
     #[test]
-    fn endurance_deepens_its_own_pool_and_no_other_build_does() {
+    fn each_absolute_grows_with_its_own_attribute_and_no_other() {
         let tuning = Tuning::DEFAULT;
-        let resolute = ActorAttributes::new(0, 0, 0, 0, 0, 0, 10, 0, 0);
-        let mighty = ActorAttributes::new(-10, 0, 0, 0, 0, 0, 0, 0, 0);
         let plain = ActorAttributes::default();
-        assert!(resolute.max_endurance(&tuning) > mighty.max_endurance(&tuning), "Instinct and Resolve deepen it");
-        assert_eq!(resolute.max_endurance(&tuning), ActorAttributes::new(0, 0, 0, 0, 0, 0, -10, 0, 0).max_endurance(&tuning), "either of the pair, alike");
-        assert_eq!(mighty.max_endurance(&tuning), plain.max_endurance(&tuning), "and level does not");
-        assert_eq!(plain.max_endurance(&tuning), tuning.endurance_pool);
-    }
-
-    #[test]
-    fn a_skill_is_raised_by_its_line_and_the_shared_ones_by_none() {
-        let tuning = Tuning::DEFAULT;
-        use crate::message::AbilityType::*;
-        let mighty = ActorAttributes::new(-25, 0, 0, 0, 0, 0, 0, 0, 0);
-        let instinctive = ActorAttributes::new(0, 0, 0, 0, 0, 0, -10, 0, 0);
-        let plain = ActorAttributes::default();
-        assert_eq!(mighty.line_power(&tuning, Frenzy), 1.0, "a whole build in Might bites whole");
-        assert_eq!(instinctive.line_power(&tuning, Frenzy), tuning.line(Frenzy), "with none, its floor");
-        assert!(instinctive.line_power(&tuning, Frenzy) < 1.0, "a skill out of its line is weak");
-        assert!(ActorAttributes::new(0, 0, 0, 10, 0, 0, 0, 0, 0).leap_tiles(&tuning) > mighty.leap_tiles(&tuning), "Discipline leaps further");
-        for shared in [Feint, Parry, AutoAttack] {
-            assert_eq!(mighty.line_power(&tuning, shared), 1.0, "{shared:?} belongs to no line");
-            assert_eq!(instinctive.line_power(&tuning, shared), 1.0, "{shared:?} belongs to no line");
+        let reads: [(Attribute, fn(&ActorAttributes, &Tuning) -> f32); 6] = [
+            (Attribute::Vitality, |attrs, tuning| attrs.max_health(tuning)),
+            (Attribute::Knowledge, |attrs, tuning| attrs.repertoire(tuning)),
+            (Attribute::Power, |attrs, tuning| attrs.force(tuning)),
+            (Attribute::Technique, |attrs, tuning| attrs.grasp(tuning)),
+            (Attribute::Talent, |attrs, tuning| attrs.max_endurance(tuning)),
+            (Attribute::Resolve, |attrs, tuning| attrs.composure(tuning, 1.0)),
+        ];
+        for (own, read) in reads {
+            for other in Attribute::ALL {
+                let built = all_in(other, 10);
+                if other == own {
+                    assert!(read(&built, &tuning) > read(&plain, &tuning), "{own:?} raises its absolute");
+                } else {
+                    assert_eq!(read(&built, &tuning), read(&plain, &tuning), "{other:?} leaves {own:?}'s alone");
+                }
+            }
         }
-        let half = ActorAttributes::new(-5, 0, 0, -5, 0, 0, 0, 0, 0);
-        assert!(half.line_power(&tuning, Frenzy) > instinctive.line_power(&tuning, Frenzy) && half.line_power(&tuning, Frenzy) < 1.0, "between, by how much it has invested");
-        assert_eq!(plain.line_power(&tuning, Frenzy), tuning.line(Frenzy), "a build of no level has invested nothing");
+        assert_eq!(plain.max_health(&tuning), tuning.base_health, "nothing invested, the base");
+        assert_eq!(plain.max_endurance(&tuning), tuning.endurance_pool);
+        assert_eq!(plain.repertoire(&tuning), tuning.repertoire_base);
+    }
+
+    #[test]
+    fn an_absolute_reads_the_reach_and_a_shift_never_moves_it() {
+        let tuning = Tuning::DEFAULT;
+        let mut swung = ActorAttributes::new(-1, 6, 0, 0, 0, 0, 0, 0, 0);
+        let (health, load) = (swung.max_health(&tuning), swung.repertoire(&tuning));
+        assert!(load > ActorAttributes::default().repertoire(&tuning), "the far end holds its absolute unshifted");
+        let near = swung.share(Attribute::Vitality);
+        swung.set_vitality_knowledge_shift(6);
+        assert!(swung.share(Attribute::Vitality) < near && swung.share(Attribute::Knowledge) > 0.0, "the shift moves the share");
+        assert_eq!((swung.max_health(&tuning), swung.repertoire(&tuning)), (health, load), "and neither absolute");
+    }
+
+    #[test]
+    fn composure_spares_less_as_the_pool_empties() {
+        let tuning = Tuning::DEFAULT;
+        let resolute = all_in(Attribute::Resolve, 10);
+        assert!(resolute.composure(&tuning, 1.0) > resolute.composure(&tuning, 0.5));
+        assert_eq!(resolute.composure(&tuning, 0.0), 0.0, "an empty pool guards nothing");
     }
 
     #[test]
     fn force_strengthens_auto_attacks() {
         let tuning = Tuning::DEFAULT;
-        let might = ActorAttributes::new(-10, 0, 0, 0, 0, 0, 0, 0, 0);
-        let vital = ActorAttributes::new(0, 0, 0, -10, 0, 0, 0, 0, 0);
-        assert!(might.auto_damage(&tuning) > vital.auto_damage(&tuning));
+        let powerful = all_in(Attribute::Power, 10);
+        let vital = all_in(Attribute::Vitality, 10);
+        assert!(powerful.auto_damage(&tuning) > vital.auto_damage(&tuning));
         assert_eq!(vital.auto_damage(&tuning), vital.base_potency(&tuning) * tuning.auto_damage);
-        assert_eq!(ActorAttributes::new(10, 0, 0, 0, 0, 0, 0, 0, 0).auto_damage(&tuning), might.auto_damage(&tuning), "Agility's points count as Might's");
-    }
-
-    #[test]
-    fn health_grows_with_physique_and_discipline_never_with_level() {
-        let tuning = Tuning::DEFAULT;
-        let plain = ActorAttributes::default();
-        assert_eq!(plain.max_health(&tuning), tuning.base_health, "nothing invested, the base");
-        let mighty = ActorAttributes::new(-10, 0, 0, 0, 0, 0, 0, 0, 0);
-        assert_eq!(mighty.max_health(&tuning), plain.max_health(&tuning), "level alone adds none");
-        let vital = ActorAttributes::new(0, 0, 0, -10, 0, 0, 0, 0, 0);
-        assert!(vital.max_health(&tuning) > plain.max_health(&tuning));
-        assert_eq!(vital.max_health(&tuning), ActorAttributes::new(0, 0, 0, 10, 0, 0, 0, 0, 0).max_health(&tuning), "either of the pair, alike");
     }
 
     #[test]
     fn a_character_holds_a_step_a_level_up_to_a_whole_build() {
         assert_eq!(ActorAttributes::held(10), 10);
         assert_eq!(ActorAttributes::held(30), ActorAttributes::STEPS);
-        let pure = |level: u32| crate::archetype::calculate_enemy_attributes(level as u8, crate::archetype::EnemyArchetype::Berserker);
-        assert_eq!(pure(30).might(), pure(25).might(), "past 25 a level leaves every share as it was");
-        assert!(pure(25).might() > pure(10).might(), "and up to it each level adds a step");
+        let pure = |level: u32| all_in(Attribute::Power, ActorAttributes::held(level) as i8).at_level(level);
+        assert_eq!(pure(30).power(), pure(25).power(), "past 25 a level leaves every share as it was");
+        assert!(pure(25).power() > pure(10).power(), "and up to it each level adds a step");
         assert_eq!(pure(30).total_level(), 30);
         assert!(ActorAttributes::is_complete(&pure(30).pairs(), 30), "a whole build is all a level-30 places");
     }
 
-    // ===== SHIFT CONSTRAINT TESTS =====
-    // Shift is constrained by axis direction: can only shift toward the side WITHOUT axis
+    // Shift is constrained by axis direction: only toward the side without the axis
 
     #[test]
-    fn test_shift_constrained_when_axis_on_right_might_agility() {
-        // axis=5 (agility/right side), spectrum=5
-        // shift can only go negative (toward might/left): [-5, 0]
-        let mut attrs = ActorAttributes::new(5, 5, 0, 0, 0, 0, 0, 0, 0);
-
-        // Try to set positive shift (should clamp to 0)
-        attrs.set_might_agility_shift(3);
-        assert_eq!(attrs.might_agility_shift(), 0, "Positive shift should clamp to 0 when axis on right");
-
-        // Set negative shift (should work)
-        attrs.set_might_agility_shift(-3);
-        assert_eq!(attrs.might_agility_shift(), -3, "Negative shift should work when axis on right");
-
-        // Try to exceed max negative shift (should clamp to -spectrum)
-        attrs.set_might_agility_shift(-10);
-        assert_eq!(attrs.might_agility_shift(), -5, "Shift should clamp to -spectrum");
+    fn test_shift_constrained_when_axis_on_right() {
+        let mut attrs = ActorAttributes::new(0, 0, 0, 5, 5, 0, 0, 0, 0);
+        attrs.set_power_technique_shift(3);
+        assert_eq!(attrs.power_technique_shift(), 0, "Positive shift should clamp to 0 when axis on right");
+        attrs.set_power_technique_shift(-3);
+        assert_eq!(attrs.power_technique_shift(), -3, "Negative shift should work when axis on right");
+        attrs.set_power_technique_shift(-10);
+        assert_eq!(attrs.power_technique_shift(), -5, "Shift should clamp to -spectrum");
     }
 
     #[test]
-    fn test_shift_constrained_when_axis_on_left_might_agility() {
-        // axis=-5 (might/left side), spectrum=5
-        // shift can only go positive (toward agility/right): [0, +5]
-        let mut attrs = ActorAttributes::new(-5, 5, 0, 0, 0, 0, 0, 0, 0);
-
-        // Try to set negative shift (should clamp to 0)
-        attrs.set_might_agility_shift(-3);
-        assert_eq!(attrs.might_agility_shift(), 0, "Negative shift should clamp to 0 when axis on left");
-
-        // Set positive shift (should work)
-        attrs.set_might_agility_shift(3);
-        assert_eq!(attrs.might_agility_shift(), 3, "Positive shift should work when axis on left");
-
-        // Try to exceed max positive shift (should clamp to +spectrum)
-        attrs.set_might_agility_shift(10);
-        assert_eq!(attrs.might_agility_shift(), 5, "Shift should clamp to +spectrum");
+    fn test_shift_constrained_when_axis_on_left() {
+        let mut attrs = ActorAttributes::new(0, 0, 0, -5, 5, 0, 0, 0, 0);
+        attrs.set_power_technique_shift(-3);
+        assert_eq!(attrs.power_technique_shift(), 0, "Negative shift should clamp to 0 when axis on left");
+        attrs.set_power_technique_shift(3);
+        assert_eq!(attrs.power_technique_shift(), 3, "Positive shift should work when axis on left");
+        attrs.set_power_technique_shift(10);
+        assert_eq!(attrs.power_technique_shift(), 5, "Shift should clamp to +spectrum");
     }
 
     #[test]
@@ -634,6 +688,6 @@ mod tests {
         let mut draft = attrs;
         draft.apply_respec([Pair::new(-3, 0, 0), Pair::new(2, 0, 0), Pair::default()]);
         assert_eq!(draft.total_level(), attrs.total_level(), "levels taken out of one pair are still the actor's");
-        assert_eq!(draft.might(), attrs.might(), "Might untouched, its value holds");
+        assert_eq!(draft.vitality(), attrs.vitality(), "Vitality untouched, its value holds");
     }
 }

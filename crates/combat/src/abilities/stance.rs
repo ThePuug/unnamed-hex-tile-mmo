@@ -1,7 +1,6 @@
 use bevy::prelude::*;
 use common_bevy::{
-    components::{status::{Stance, Status, Timed}, ActorAttributes, Loc},
-    message::AbilityType,
+    components::{status::{Stance, Status, Timed}, Loc},
     tuning::Tuning,
 };
 use qrz::Qrz;
@@ -22,7 +21,7 @@ pub struct Surged {
 pub fn take(abilities: &mut Abilities, cast: &Cast) {
     let tuning = *abilities.tuning;
     let Some(stance) = Stance::of(cast.ability) else { return };
-    let timed = timed(&tuning, &cast.attrs, stance);
+    let timed = timed(&tuning, stance, cast.strength);
     landing::update(cast.ent, &mut abilities.statuses, &mut abilities.commands, &mut abilities.writer, |status| {
         status.take(stance, timed);
     });
@@ -31,31 +30,31 @@ pub fn take(abilities: &mut Abilities, cast: &Cast) {
     }
 }
 
-/// `stance` as an actor with `attrs` takes it, what it gives and how long
-/// it lasts, each as its line has it (`ActorAttributes::line_power`):
+/// `stance` as it is taken at `strength` (`Cast::strength`), what it
+/// gives and how long it lasts: what it gives is that much of its own
+/// number, and how long is the same for every build.
 ///
-/// - Perfect Stride, Agility's: runs `Tuning::stride_speed` faster.
-/// - Bloodlust, Might's: `Tuning::bloodlust_share` of the damage its
-///   attacks land comes back as health (`Abilities::land`).
-/// - Brace, Physique's: no hold, slow, root or pin takes and no drag moves
-///   it (`Status::is_braced`); it lifts none already on it.
-/// - Surge, Discipline's: each tile it moves, walking or carried by a
-///   skill, adds `Tuning::surge_per_tile` to its next skill strike, which
-///   spends it (`Abilities::attack`).
-/// - Vigil, Resolve's: every attack from outside its arc is blocked
+/// - Perfect Stride: runs `Tuning::stride_speed` faster.
+/// - Bloodlust: `Tuning::bloodlust_share` of the damage its attacks land
+///   comes back as health (`Abilities::land`).
+/// - Brace: no hold, slow, root or pin takes and no drag moves it
+///   (`Status::is_braced`); it lifts none already on it.
+/// - Surge: each tile it moves, walking or carried by a skill, adds
+///   `Tuning::surge_per_tile` to its next skill strike, which spends it
 ///   (`Abilities::attack`).
-/// - Lurk, Instinct's: no foe beyond its reach sees it
-///   (`targeting::unseen`); its first attack ends it, a skill landing
-///   `Tuning::lurk_ambush` harder (`Abilities::attack`).
-pub fn timed(tuning: &Tuning, attrs: &ActorAttributes, stance: Stance) -> Timed {
-    let line = |ability| attrs.line_power(tuning, ability);
+/// - Vigil: every attack from outside its arc is blocked
+///   (`Abilities::attack`).
+/// - Lurk: no foe beyond its reach sees it (`targeting::unseen`); its
+///   first attack ends it, a skill landing `Tuning::lurk_ambush` harder
+///   (`Abilities::attack`).
+pub fn timed(tuning: &Tuning, stance: Stance, strength: f32) -> Timed {
     match stance {
-        Stance::PerfectStride => Timed { pace: 1.0 + tuning.stride_speed * line(AbilityType::PerfectStride), remaining: tuning.stride_secs },
-        Stance::Bloodlust => Timed { pace: tuning.bloodlust_share * line(AbilityType::Bloodlust), remaining: tuning.bloodlust_secs },
-        Stance::Brace => Timed { pace: 1.0, remaining: tuning.brace_secs * line(AbilityType::Brace) },
-        Stance::Surge => Timed { pace: tuning.surge_per_tile * line(AbilityType::Surge), remaining: tuning.surge_secs },
-        Stance::Vigil => Timed { pace: 1.0, remaining: tuning.vigil_secs * line(AbilityType::Vigil) },
-        Stance::Lurk => Timed { pace: tuning.lurk_ambush * line(AbilityType::Lurk), remaining: tuning.lurk_secs * line(AbilityType::Lurk) },
+        Stance::PerfectStride => Timed { pace: 1.0 + tuning.stride_speed * strength, remaining: tuning.stride_secs },
+        Stance::Bloodlust => Timed { pace: tuning.bloodlust_share * strength, remaining: tuning.bloodlust_secs },
+        Stance::Brace => Timed { pace: 1.0, remaining: tuning.brace_secs },
+        Stance::Surge => Timed { pace: tuning.surge_per_tile * strength, remaining: tuning.surge_secs },
+        Stance::Vigil => Timed { pace: 1.0, remaining: tuning.vigil_secs },
+        Stance::Lurk => Timed { pace: tuning.lurk_ambush * strength, remaining: tuning.lurk_secs },
     }
 }
 

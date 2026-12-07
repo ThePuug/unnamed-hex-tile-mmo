@@ -3,15 +3,17 @@
 //! skill a bar may hold in a slot of the same look under its name, in a
 //! row of its kind, `.` stepping through the rows and a digit picking from
 //! the row shown; then a bar key puts the skill picked on it, any skill on
-//! any key, sent to the server at once (`Event::SetLoadout`), which takes
-//! it out of combat. Beside the bar, the skill picked as a card: its name
-//! and its endurance, activation and recharge in pills over its icon, its kind and
-//! line, and what it does for this character.
+//! any key, or takes it off the key it is on, sent to the server at once
+//! (`Event::SetLoadout`), which takes it out of combat. A bar heavier than
+//! the character's Repertoire carries is never sent. Under the bar, its
+//! load against that Repertoire; beside it, the skill picked as a card: its
+//! name and its load, endurance, activation and recharge in pills over its
+//! icon, its kind, and what it does.
 
 use bevy::prelude::*;
 
 use common_bevy::{
-    components::{loadout::Loadout, resources::CombatState, ActorAttributes},
+    components::{entity_type::actor::Approach, loadout::Loadout, resources::CombatState, ActorAttributes},
     message::{AbilityType, Do, Event as GameEvent, SkillKind, Try},
     tuning::Tuning,
 };
@@ -25,14 +27,14 @@ use crate::{
         focus::{NumpadFocus, Panel},
         gathering::ENTRY_KEYS,
         keycap::{hint_row, Hint},
-        skill_text::{does, name, seconds},
+        skill_text::{does, name, seconds, sentence},
     },
 };
 
 const KEYCODE_NEXT_ROW: KeyCode = KeyCode::NumpadDecimal;
 
 /// The rows of skills, a kind each
-const ROWS: [SkillKind; 4] = [SkillKind::Strike, SkillKind::Defence, SkillKind::Stance, SkillKind::Rune];
+const ROWS: [SkillKind; 5] = [SkillKind::Strike, SkillKind::Defence, SkillKind::Stance, SkillKind::Wound, SkillKind::Rune];
 
 const PICKED: Color = Color::srgb(0.85, 0.65, 0.13);
 const PLAIN: Color = Color::srgb(0.85, 0.85, 0.85);
@@ -51,16 +53,13 @@ const CARD_EDGE: Color = Color::srgb(0.62, 0.50, 0.30);
 const TITLE_FILL: Color = Color::srgb(0.24, 0.21, 0.17);
 const TEXT_FILL: Color = Color::srgb(0.19, 0.18, 0.15);
 const TITLE: Color = Color::srgb(0.96, 0.92, 0.82);
-/// The pills a skill's costs stand in: endurance green, activation
-/// yellow as its bar is, recharge blue,
-/// each number dark on it
+/// The pills a skill's costs stand in: load violet, endurance green,
+/// activation yellow as its bar is, recharge blue, each number dark on it
+const LOAD: Color = Color::srgb(0.72, 0.56, 0.86);
 const ENDURANCE: Color = Color::srgb(0.30, 0.66, 0.30);
 const ACTIVATION: Color = Color::srgb(0.90, 0.76, 0.20);
 const RECHARGE: Color = Color::srgb(0.45, 0.62, 0.85);
 const ON_COST: Color = Color::srgb(0.08, 0.08, 0.06);
-/// A number on a card its attribute line scales, so a player sees what
-/// committing to the line changes
-const SCALED: Color = Color::srgb(0.45, 0.80, 1.0);
 const RULES_FONT: f32 = 15.0;
 /// A row's slot, and the width of its tile: the slot over its name
 const POOL_PX: f32 = 64.0;
@@ -95,25 +94,41 @@ pub struct SkillCard;
 #[derive(Clone, Copy, Component)]
 pub enum Said {
     Name,
+    Load,
     Endurance,
     Activation,
     Recharge,
     Kind,
+    Does,
     Refusal,
 }
 
-/// The card's text of what the skill does: a span for each piece of it,
-/// those its line scales coloured apart, laid anew as the pieces change.
-#[derive(Component, Default)]
-pub struct CardRules(Vec<(String, bool)>);
+/// The bar's load against the Repertoire that carries it, under the tab's
+/// bar: "12/15", and the load of a skill picked that the bar does not
+/// hold beside it, "+3".
+#[derive(Component)]
+pub struct BarLoad;
+
+/// What a skill's load shows as: whole where it is whole, else to a tenth
+fn load(load: f32) -> String {
+    let tenths = (load * 10.0).round() / 10.0;
+    if tenths.fract() == 0.0 { format!("{tenths:.0}") } else { format!("{tenths:.1}") }
+}
 
 /// The card's art: the skill picked's icon, loaded as the skill changes.
 #[derive(Component, Default)]
 pub struct CardArt(Option<AbilityType>);
 
-/// The skills of row `row`: those of its kind a bar may hold.
+/// The Approaches in the order every row stands in
+const COLUMNS: [Approach; 6] = [Approach::Direct, Approach::Subversive, Approach::Opportunistic, Approach::Vigilant, Approach::Binding, Approach::Fluid];
+
+/// The skills of row `row`: those of its kind a bar may hold, Approach by
+/// Approach ([`COLUMNS`]) and a skill of none after them.
 fn row(row: usize) -> Vec<AbilityType> {
-    Loadout::pool().filter(|ability| ability.kind() == ROWS[row]).collect()
+    let column = |ability: &AbilityType| ability.approach().and_then(|approach| COLUMNS.iter().position(|&held| held == approach)).unwrap_or(COLUMNS.len());
+    let mut skills: Vec<AbilityType> = Loadout::pool().filter(|ability| ability.kind() == ROWS[row]).collect();
+    skills.sort_by_key(column);
+    skills
 }
 
 fn kind_name(kind: SkillKind) -> &'static str {
@@ -121,6 +136,7 @@ fn kind_name(kind: SkillKind) -> &'static str {
         SkillKind::Strike => "Strikes",
         SkillKind::Defence => "Defences",
         SkillKind::Stance => "Stances",
+        SkillKind::Wound => "Wounds",
         SkillKind::Rune => "Runes",
     }
 }
@@ -172,7 +188,7 @@ fn cost_pill(parent: &mut ChildSpawnerCommands, said: Said, fill: Color) {
 
 /// The card under `parent`, hidden until a skill is picked: a title bar
 /// with its name and its cost pills, then its icon framed as the art
-/// beside a box with its kind and line over what it does.
+/// beside a box with its kind over what it does.
 fn spawn_card(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
@@ -207,6 +223,7 @@ fn spawn_card(parent: &mut ChildSpawnerCommands) {
             .with_children(|bar| {
                 bar.spawn((Said::Name, text(TITLE, 18.0)));
                 bar.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.), ..default() }).with_children(|costs| {
+                    cost_pill(costs, Said::Load, LOAD);
                     cost_pill(costs, Said::Endurance, ENDURANCE);
                     cost_pill(costs, Said::Activation, ACTIVATION);
                     cost_pill(costs, Said::Recharge, RECHARGE);
@@ -239,7 +256,7 @@ fn spawn_card(parent: &mut ChildSpawnerCommands) {
                 ))
                 .with_children(|rules| {
                     rules.spawn((Said::Kind, text(DIM, 13.0)));
-                    rules.spawn((CardRules::default(), Text::new(""), TextFont { font_size: FontSize::Px(RULES_FONT), ..default() }));
+                    rules.spawn((Said::Does, text(PLAIN, RULES_FONT)));
                 });
             });
         });
@@ -257,11 +274,14 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
             hint_row(tab, None, &[
                 Hint::key(crate::cap!(KEYCODE_NEXT_ROW), "next row"),
                 Hint::range(&crate::caps!(ENTRY_KEYS), "pick"),
-                Hint::range(&crate::caps!(KEYS), "put it on that key, out of combat"),
+                Hint::range(&crate::caps!(KEYS), "put it on that key, or take it off its own, out of combat"),
             ]);
             // The bar, and beside it what the skill picked is
             tab.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), ..default() }).with_children(|top| {
-                top.spawn((bar_grid(), PanelBar));
+                top.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.), ..default() }).with_children(|bar| {
+                    bar.spawn((bar_grid(), PanelBar));
+                    bar.spawn((BarLoad, text(PLAIN, 16.0)));
+                });
                 top.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), ..default() }).with_children(|side| {
                     spawn_card(side);
                     side.spawn((Said::Refusal, text(REFUSED, 14.0)));
@@ -311,24 +331,44 @@ pub fn handle_numpad(
     }
 }
 
-/// A bar key pressed while a skill is picked puts it there, out of combat:
-/// the bar with it is sent, and the skill let go. In combat the key does
-/// nothing and the skill stays picked.
+/// The bar `held` becomes as `skill` is picked and key `at` pressed: the
+/// key emptied where it holds that skill, else the skill on it.
+fn pressed(held: &Loadout, skill: AbilityType, at: usize) -> Loadout {
+    if held.0[at] == Some(skill) { held.cleared(at) } else { held.placed(skill, at) }
+}
+
+/// A bar key pressed while a skill is picked puts it there, or takes it
+/// off the key it is on, out of combat: the bar is sent, and the skill let
+/// go. A bar the character cannot carry (`Loadout::fits`) is not sent, and
+/// the skill stays picked for another key. In combat the key does nothing
+/// and the skill stays picked.
 pub fn place(
+    mut commands: Commands,
     mut keys: crate::systems::help::Keys,
     mut state: ResMut<CharacterPanelState>,
-    player: Query<(Entity, &Loadout, Option<&CombatState>), With<Viewed>>,
+    tuning: Res<Tuning>,
+    player: Query<(Entity, &Loadout, Option<&ActorAttributes>, Option<&CombatState>), With<Viewed>>,
     mut writer: MessageWriter<Try>,
 ) {
     let Some(skill) = state.placing() else { return };
-    let Ok((ent, held, combat)) = player.single() else { return };
+    let Ok((ent, held, attrs, combat)) = player.single() else { return };
+    let attrs = attrs.copied().unwrap_or_default();
     let fighting = combat.is_some_and(|combat| combat.in_combat);
     for (at, key) in KEYS.into_iter().enumerate() {
-        let does = if fighting { format!("Put {} on this key, once out of combat", name(skill)) } else { format!("Put {} on this key", name(skill)) };
+        let bar = pressed(held, skill, at);
+        let does = match (held.0[at] == Some(skill), bar.fits(&tuning, &attrs)) {
+            (true, _) => format!("Take {} off this key", name(skill)),
+            (false, true) => format!("Put {} on this key", name(skill)),
+            (false, false) => format!("{} on this key is more than your Repertoire carries", name(skill)),
+        };
+        let does = if fighting { format!("{does}, once out of combat") } else { does };
         if !keys.take(key, does) || fighting {
             continue;
         }
-        let bar = held.placed(skill, at);
+        if !bar.fits(&tuning, &attrs) {
+            commands.write_message(crate::plugins::sfx::Play::refused());
+            return;
+        }
         if bar != *held {
             writer.write(Try { event: GameEvent::SetLoadout { ent, loadout: bar } });
         }
@@ -337,7 +377,8 @@ pub fn place(
     }
 }
 
-/// Puts the bar the server took on the player.
+/// Puts the bar the server says an actor holds now on that actor, asked
+/// for or not.
 pub fn handle_loadout_taken(mut reader: MessageReader<Do>, mut player: Query<&mut Loadout>) {
     for message in reader.read() {
         let GameEvent::SetLoadout { ent, loadout } = &message.event else { continue };
@@ -364,13 +405,14 @@ pub fn sync_bar(
     commands.entity(bar).despawn_related::<Children>();
     commands.entity(bar).with_children(|bar| {
         for (at, (key, skill)) in crate::caps!(KEYS).into_iter().zip(held.0).enumerate() {
-            slot_frame(bar, key, Some(asset_server.load(icon_path(skill))), SLOT_PX, false).insert(BarSlot(at));
+            slot_frame(bar, key, skill.map(|skill| asset_server.load(icon_path(skill))), SLOT_PX, false).insert(BarSlot(at));
         }
     });
 }
 
 /// Marks the skill picked, on the bar and in its row; shows the digits on
-/// the row shown and dims the rest; and marks each skill on the bar.
+/// the row shown and dims the rest; marks each skill on the bar, and each
+/// empty key apart from a held one.
 #[allow(clippy::type_complexity)]
 pub fn update(
     state: Res<CharacterPanelState>,
@@ -386,7 +428,11 @@ pub fn update(
     }
     let Ok(held) = player.single() else { return };
     for (slot, mut border) in &mut slots {
-        let edge = if state.picked == Some(held.0[slot.0]) { PICKED } else { READY };
+        let edge = match held.0[slot.0] {
+            Some(skill) if state.picked == Some(skill) => PICKED,
+            Some(_) => READY,
+            None => OFF_BAR,
+        };
         border.set_if_neq(BorderColor::all(edge));
     }
     for (entry, children, mut border) in &mut entries {
@@ -413,25 +459,26 @@ pub fn update(
     }
 }
 
-/// Shows the card of the skill picked, written for this character, each
-/// number its line scales coloured, and under it why the skill stays off
-/// the bar while the player fights; with none picked, no card.
+/// Shows the card of the skill picked, and under it why the skill stays
+/// off the bar while the player fights; with none picked, no card. Under
+/// the bar, its load against the Repertoire, red where the skill picked
+/// would be more than it carries even on an empty key.
 #[allow(clippy::too_many_arguments)]
 pub fn update_card(
-    mut commands: Commands,
     state: Res<CharacterPanelState>,
     tuning: Res<Tuning>,
     asset_server: Res<AssetServer>,
-    player: Query<(Option<&ActorAttributes>, Option<&CombatState>), With<Viewed>>,
+    player: Query<(Option<&Loadout>, Option<&ActorAttributes>, Option<&CombatState>), With<Viewed>>,
     mut card: Query<&mut Visibility, With<SkillCard>>,
-    mut texts: Query<(&Said, &mut Text)>,
+    mut texts: Query<(&Said, &mut Text), Without<BarLoad>>,
+    mut carried: Query<(&mut Text, &mut TextColor), With<BarLoad>>,
     mut art: Query<(&mut CardArt, &mut ImageNode)>,
-    mut rules: Query<(Entity, &mut CardRules)>,
 ) {
     if !state.visible || state.tab != PanelTab::Skills {
         return;
     }
-    let Ok((attrs, combat)) = player.single() else { return };
+    let Ok((held, attrs, combat)) = player.single() else { return };
+    let attrs = attrs.copied().unwrap_or_default();
     if let Ok(mut visibility) = card.single_mut() {
         visibility.set_if_neq(if state.picked.is_some() { Visibility::Inherited } else { Visibility::Hidden });
     }
@@ -441,29 +488,23 @@ pub fn update_card(
             (Said::Refusal, Some(_)) if fighting => "In combat: the bar changes once out of it".to_string(),
             (Said::Refusal, _) | (_, None) => String::new(),
             (Said::Name, Some(skill)) => name(skill),
+            (Said::Load, Some(skill)) => load(tuning.load(skill)),
             (Said::Endurance, Some(skill)) => format!("{:.0}", tuning.cost(skill)),
             (Said::Activation, Some(skill)) => seconds(tuning.activation(skill)),
             (Said::Recharge, Some(skill)) => seconds(tuning.recharge(skill)),
-            (Said::Kind, Some(skill)) => kind_line(skill),
+            (Said::Kind, Some(skill)) => kind_line(skill).to_string(),
+            (Said::Does, Some(skill)) => sentence(&does(skill, &attrs, &tuning)),
         };
         if text.0 != now {
             text.0 = now;
         }
     }
-    if let Ok((ent, mut shown)) = rules.single_mut() {
-        let pieces = state.picked.map(|skill| does(skill, &attrs.copied().unwrap_or_default(), &tuning).sentence()).unwrap_or_default();
-        if shown.0 != pieces {
-            commands.entity(ent).despawn_related::<Children>().with_children(|text| {
-                for (piece, scaled) in &pieces {
-                    text.spawn((
-                        TextSpan::new(piece.clone()),
-                        TextFont { font_size: FontSize::Px(RULES_FONT), ..default() },
-                        TextColor(if *scaled { SCALED } else { PLAIN }),
-                    ));
-                }
-            });
-            shown.0 = pieces;
+    if let (Ok((mut text, mut color)), Some(held)) = (carried.single_mut(), held) {
+        let (now, fits) = bar_load(held, state.picked, &attrs, &tuning);
+        if text.0 != now {
+            text.0 = now;
         }
+        color.set_if_neq(TextColor(if fits { PLAIN } else { REFUSED }));
     }
     if let (Ok((mut shown, mut image)), Some(skill)) = (art.single_mut(), state.picked) {
         if shown.0 != Some(skill) {
@@ -473,17 +514,26 @@ pub fn update_card(
     }
 }
 
-/// A card's kind line: its kind, and the attribute line it is of
-fn kind_line(skill: AbilityType) -> String {
-    let kind = match skill.kind() {
+/// What stands under the bar `held` for an actor with `attrs`: its load
+/// against the Repertoire, and beside it the load of the skill `picked`
+/// where the bar does not hold it; and whether the bar with that skill on
+/// an empty key would still be carried.
+fn bar_load(held: &Loadout, picked: Option<AbilityType>, attrs: &ActorAttributes, tuning: &Tuning) -> (String, bool) {
+    let (carried, most) = (held.load(tuning), attrs.repertoire(tuning));
+    match picked.filter(|&skill| !held.holds(skill)).map(|skill| tuning.load(skill)) {
+        Some(more) => (format!("{}/{} +{}", load(carried), load(most), load(more)), carried + more <= most + f32::EPSILON),
+        None => (format!("{}/{}", load(carried), load(most)), true),
+    }
+}
+
+/// A card's kind line
+fn kind_line(skill: AbilityType) -> &'static str {
+    match skill.kind() {
         SkillKind::Strike => "Strike",
         SkillKind::Defence => "Defence",
         SkillKind::Stance => "Stance",
+        SkillKind::Wound => "Wound",
         SkillKind::Rune => "Rune",
-    };
-    match ActorAttributes::line(skill) {
-        Some(line) => format!("{kind} - {line:?}"),
-        None => kind.to_string(),
     }
 }
 
@@ -496,6 +546,57 @@ mod tests {
         let rows: Vec<AbilityType> = (0..ROWS.len()).flat_map(row).collect();
         assert_eq!(rows.len(), Loadout::pool().count());
         assert!(Loadout::pool().all(|skill| rows.contains(&skill)));
-        assert!((0..ROWS.len()).all(|at| row(at).len() <= ENTRY_KEYS.len()));
+        assert!((0..ROWS.len()).all(|at| !row(at).is_empty() && row(at).len() <= ENTRY_KEYS.len()));
+        for (at, kind) in ROWS.into_iter().enumerate() {
+            assert!(!ROWS[..at].contains(&kind), "{kind:?} has one row");
+            assert!(row(at).iter().all(|skill| skill.kind() == kind));
+        }
+    }
+
+    #[test]
+    fn every_row_stands_in_the_one_order_of_approaches() {
+        let place = |skill: &AbilityType| skill.approach().and_then(|approach| COLUMNS.iter().position(|&held| held == approach)).unwrap_or(COLUMNS.len());
+        for at in 0..ROWS.len() {
+            let skills = row(at);
+            assert!(skills.windows(2).all(|pair| place(&pair[0]) <= place(&pair[1])), "{:?}", ROWS[at]);
+        }
+    }
+
+    #[test]
+    fn a_bar_key_takes_the_skill_picked_or_lets_go_the_one_it_holds() {
+        let held = Loadout::DEFAULT;
+        let on = held.0.iter().position(|key| key.is_some()).unwrap();
+        let skill = held.0[on].unwrap();
+        let emptied = pressed(&held, skill, on);
+        assert_eq!(emptied.0[on], None, "its own key lets it go");
+        assert!(!emptied.holds(skill) && emptied.sound());
+        let empty = held.0.iter().position(|key| key.is_none()).unwrap();
+        let fresh = Loadout::pool().find(|&skill| !held.holds(skill)).unwrap();
+        assert_eq!(pressed(&held, fresh, empty).0[empty], Some(fresh));
+        assert_eq!(pressed(&held, skill, empty).0[empty], Some(skill), "another key takes it from where it was");
+    }
+
+    #[test]
+    fn the_bar_says_its_load_against_the_repertoire_and_what_a_skill_picked_adds() {
+        let tuning = Tuning::DEFAULT;
+        let attrs = ActorAttributes::default();
+        let held = Loadout::DEFAULT;
+        let (plain, fits) = bar_load(&held, None, &attrs, &tuning);
+        assert!(fits && plain == format!("{}/{}", load(held.load(&tuning)), load(attrs.repertoire(&tuning))), "{plain}");
+        let on_bar = held.skills().next().unwrap();
+        assert_eq!(bar_load(&held, Some(on_bar), &attrs, &tuning), (plain.clone(), true), "a skill held adds nothing");
+        let fresh = Loadout::pool().find(|&skill| !held.holds(skill)).unwrap();
+        let (adding, _) = bar_load(&held, Some(fresh), &attrs, &tuning);
+        assert!(adding.starts_with(&plain) && adding.contains('+'), "{adding}");
+        let mut full = held;
+        for at in 0..full.0.len() {
+            if full.0[at].is_none() {
+                full.0[at] = Loadout::pool().find(|&skill| !full.holds(skill));
+            }
+        }
+        let spare = Loadout::pool().find(|&skill| !full.holds(skill)).unwrap();
+        assert!(!full.fits(&tuning, &attrs));
+        assert!(!bar_load(&full, Some(spare), &attrs, &tuning).1, "more than the Repertoire carries");
+        assert_eq!((load(3.0), load(2.5)), ("3".to_string(), "2.5".to_string()));
     }
 }

@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use common_bevy::{
+    commitment::Commitment,
     components::{Actor, ActorAttributes, Attribute, Pair},
 };
 
@@ -55,37 +56,46 @@ pub struct TabLabel(pub PanelTab);
 #[derive(Component)]
 pub struct CharacterPanel;
 
+/// One of the three axes, as the tab draws it: its left attribute, the
+/// one a negative axis commits to, and its right
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Axis {
+    VitalityKnowledge,
+    PowerTechnique,
+    TalentResolve,
+}
+
+impl Axis {
+    /// Its attributes, left then right
+    pub fn ends(self) -> (Attribute, Attribute) {
+        match self {
+            Axis::VitalityKnowledge => (Attribute::Vitality, Attribute::Knowledge),
+            Axis::PowerTechnique => (Attribute::Power, Attribute::Technique),
+            Axis::TalentResolve => (Attribute::Talent, Attribute::Resolve),
+        }
+    }
+
+    /// Its place among a respec's pairs
+    pub fn place(self) -> usize {
+        self as usize
+    }
+}
+
 /// Marker component for attribute title row (contains reach values)
 #[derive(Component)]
-pub enum AttributeTitle {
-    MightAgility,
-    PhysiqueDiscipline,
-    InstinctResolve,
-}
+pub struct AttributeTitle(pub Axis);
 
 /// Marker for left current value text
 #[derive(Component)]
-pub enum LeftCurrentValue {
-    MightAgility,
-    PhysiqueDiscipline,
-    InstinctResolve,
-}
+pub struct LeftCurrentValue(pub Axis);
 
 /// Marker for right current value text
 #[derive(Component)]
-pub enum RightCurrentValue {
-    MightAgility,
-    PhysiqueDiscipline,
-    InstinctResolve,
-}
+pub struct RightCurrentValue(pub Axis);
 
 /// Marker component for the visual attribute bar
 #[derive(Component, Debug)]
-pub enum AttributeBar {
-    MightAgility,
-    PhysiqueDiscipline,
-    InstinctResolve,
-}
+pub struct AttributeBar(pub Axis);
 
 /// Marker for the spectrum range indicator within the bar
 #[derive(Component)]
@@ -93,26 +103,36 @@ pub struct SpectrumRange;
 
 /// Marker for the axis position indicator (yellow bar)
 #[derive(Component)]
-pub enum AxisMarker {
-    MightAgility,
-    PhysiqueDiscipline,
-    InstinctResolve,
+pub struct AxisMarker;
+
+/// One of the three ways an attribute is read
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reading {
+    /// From its reach, the same wherever the shift sits
+    Absolute,
+    /// From its share as it is shifted now, against a foe's
+    Contest,
+    /// From that share in tiers
+    Commitment,
 }
 
-/// A stat a pair's attributes give together: its absolute
-#[derive(Clone, Copy)]
-pub enum Stat {
-    Force,
-    Constitution,
-    Endurance,
+impl Reading {
+    pub const ALL: [Reading; 3] = [Reading::Absolute, Reading::Contest, Reading::Commitment];
+}
+
+/// A stat: one reading of one attribute
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stat {
+    pub attribute: Attribute,
+    pub reading: Reading,
 }
 
 impl Stat {
     pub fn name(self) -> &'static str {
-        match self {
-            Stat::Force => "Force",
-            Stat::Constitution => "Constitution",
-            Stat::Endurance => "Endurance",
+        match self.reading {
+            Reading::Absolute => self.attribute.absolute(),
+            Reading::Contest => self.attribute.contest(),
+            Reading::Commitment => Commitment::of(self.attribute).name(),
         }
     }
 }
@@ -170,14 +190,15 @@ impl CharacterPanelState {
 
 pub const KEYCODE_CHARACTER_PANEL: KeyCode = KeyCode::KeyC;
 
-/// A pair's absolute beside its sliders: its name and value, and what it
-/// gives while the pointer rests on it
+/// A pair's stats beside its sliders: a column to each attribute, its
+/// three readings down it
 macro_rules! create_stat_section {
-    ($parent:expr, $stat:expr, $color:expr) => {
+    ($parent:expr, $left:expr, $left_color:expr, $right:expr, $right_color:expr) => {
         $parent.spawn((
             Node {
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(12.),
                 width: Val::Px(375.),
                 padding: UiRect::all(Val::Px(10.)),
                 border_radius: BorderRadius::all(Val::Px(4.)),
@@ -186,7 +207,15 @@ macro_rules! create_stat_section {
             BackgroundColor(Color::srgba(0.15, 0.15, 0.15, 0.8)),
         ))
         .with_children(|section| {
-            create_stat_cell!(section, $stat, $color);
+            for (attribute, color) in [($left, $left_color), ($right, $right_color)] {
+                section
+                    .spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_basis: Val::Px(0.), ..default() })
+                    .with_children(|column| {
+                        for reading in Reading::ALL {
+                            create_stat_cell!(column, Stat { attribute, reading }, color);
+                        }
+                    });
+            }
         });
     };
 }
@@ -199,8 +228,6 @@ macro_rules! create_stat_cell {
             Node {
                 flex_direction: FlexDirection::Row,
                 justify_content: JustifyContent::SpaceBetween,
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.),
                 padding: UiRect::axes(Val::Px(4.), Val::Px(2.)),
                 ..default()
             },
@@ -225,10 +252,10 @@ macro_rules! create_stat_cell {
 }
 
 macro_rules! create_attribute_section {
-    ($parent:expr, $pair:expr, $left_name:expr, $right_name:expr, $left_color:expr, $right_color:expr, $title_marker:expr, $bar_marker:expr, $axis_marker:expr, $left_current_marker:expr, $right_current_marker:expr) => {
+    ($parent:expr, $axis:expr, $left_color:expr, $right_color:expr) => {
         $parent
         .spawn((
-            PairSection($pair),
+            PairSection($axis.place()),
             Node {
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
@@ -243,7 +270,7 @@ macro_rules! create_attribute_section {
         .with_children(|section| {
             // Title row: reach LABEL ↔ LABEL reach
             section.spawn((
-                $title_marker,
+                AttributeTitle($axis),
                 Node {
                     flex_direction: FlexDirection::Row,
                     justify_content: JustifyContent::SpaceBetween,
@@ -260,13 +287,13 @@ macro_rules! create_attribute_section {
                 ));
                 // Left attribute name
                 title_row.spawn((
-                    Text::new($left_name),
+                    Text::new($axis.ends().0.name().to_uppercase()),
                     TextFont { font_size: FontSize::Px(14.0), ..default() },
                     TextColor($left_color),
                 ));
                 // Right attribute name
                 title_row.spawn((
-                    Text::new($right_name),
+                    Text::new($axis.ends().1.name().to_uppercase()),
                     TextFont { font_size: FontSize::Px(14.0), ..default() },
                     TextColor($right_color),
                 ));
@@ -300,7 +327,7 @@ macro_rules! create_attribute_section {
                 ))
                 .with_children(|left_container| {
                     left_container.spawn((
-                        $left_current_marker,
+                        LeftCurrentValue($axis),
                         Text::new("0"),
                         Node {
                             flex_grow: 1.,
@@ -324,7 +351,7 @@ macro_rules! create_attribute_section {
                 .with_children(|bar_wrapper| {
                     // The actual bar
                     bar_wrapper.spawn((
-                        $bar_marker,
+                        AttributeBar($axis),
                         Node {
                             width: Val::Px(235.),
                             height: Val::Px(20.),
@@ -372,7 +399,7 @@ macro_rules! create_attribute_section {
 
                         // Axis bar - shows current available range
                         bar_container.spawn((
-                            $axis_marker,
+                            AxisMarker,
                             Node {
                                 width: Val::Px(0.),  // Will be set dynamically
                                 height: Val::Percent(100.),
@@ -399,7 +426,7 @@ macro_rules! create_attribute_section {
                 ))
                 .with_children(|right_container| {
                     right_container.spawn((
-                        $right_current_marker,
+                        RightCurrentValue($axis),
                         Text::new("0"),
                         Node {
                             flex_grow: 1.,
@@ -473,9 +500,9 @@ pub fn setup(
     commands
         .entity(attributes)
         .with_children(|parent| {
-            // One row to a pair: its sliders, and the absolute its two
-            // attributes give together, saying what it gives while the
-            // pointer rests on it.
+            // One row to a pair: its sliders, and each of its two
+            // attributes read three ways, a cell saying what its stat
+            // gives while the pointer rests on it.
             parent.spawn((
                 Node {
                     flex_direction: FlexDirection::Column,
@@ -484,34 +511,18 @@ pub fn setup(
                 },
             ))
             .with_children(|main| {
-                let pair_row = || Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), ..default() };
-
-                // MIGHT ↔ AGILITY
-                main.spawn(pair_row()).with_children(|pair| {
-                    create_attribute_section!(pair, 0, "MIGHT", "AGILITY",
-                        Color::srgb(0.9, 0.5, 0.5), Color::srgb(0.9, 0.9, 0.5),
-                        AttributeTitle::MightAgility, AttributeBar::MightAgility, AxisMarker::MightAgility,
-                        LeftCurrentValue::MightAgility, RightCurrentValue::MightAgility);
-                    create_stat_section!(pair, Stat::Force, Color::srgb(0.9, 0.7, 0.5));
-                });
-
-                // PHYSIQUE ↔ DISCIPLINE
-                main.spawn(pair_row()).with_children(|pair| {
-                    create_attribute_section!(pair, 1, "PHYSIQUE", "DISCIPLINE",
-                        Color::srgb(0.5, 0.8, 0.5), Color::srgb(0.5, 0.7, 0.9),
-                        AttributeTitle::PhysiqueDiscipline, AttributeBar::PhysiqueDiscipline, AxisMarker::PhysiqueDiscipline,
-                        LeftCurrentValue::PhysiqueDiscipline, RightCurrentValue::PhysiqueDiscipline);
-                    create_stat_section!(pair, Stat::Constitution, Color::srgb(0.5, 0.75, 0.7));
-                });
-
-                // INSTINCT ↔ RESOLVE
-                main.spawn(pair_row()).with_children(|pair| {
-                    create_attribute_section!(pair, 2, "INSTINCT", "RESOLVE",
-                        Color::srgb(0.7, 0.5, 0.9), Color::srgb(0.9, 0.6, 0.3),
-                        AttributeTitle::InstinctResolve, AttributeBar::InstinctResolve, AxisMarker::InstinctResolve,
-                        LeftCurrentValue::InstinctResolve, RightCurrentValue::InstinctResolve);
-                    create_stat_section!(pair, Stat::Endurance, Color::srgb(0.8, 0.55, 0.6));
-                });
+                let colors = [
+                    (Axis::VitalityKnowledge, Color::srgb(0.9, 0.5, 0.5), Color::srgb(0.9, 0.9, 0.5)),
+                    (Axis::PowerTechnique, Color::srgb(0.5, 0.8, 0.5), Color::srgb(0.5, 0.7, 0.9)),
+                    (Axis::TalentResolve, Color::srgb(0.7, 0.5, 0.9), Color::srgb(0.9, 0.6, 0.3)),
+                ];
+                for (axis, left_color, right_color) in colors {
+                    let (left, right) = axis.ends();
+                    main.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), ..default() }).with_children(|pair| {
+                        create_attribute_section!(pair, axis, left_color, right_color);
+                        create_stat_section!(pair, left, left_color, right, right_color);
+                    });
+                }
             });
 
             use crate::systems::keycap::{hint_row, keycap, Hint};
@@ -671,7 +682,7 @@ pub fn update_attributes(
     mut cells: Query<(&StatCell, &mut crate::systems::help::Describes)>,
     values: Query<(Entity, &StatValue)>,
     mut spectrum_query: Query<&mut Node, (With<SpectrumRange>, Without<AxisMarker>)>,
-    mut axis_query: Query<(&AxisMarker, &mut Node), Without<SpectrumRange>>,
+    mut axis_query: Query<&mut Node, (With<AxisMarker>, Without<SpectrumRange>)>,
     mut text_query: Query<&mut Text>,
     children: Query<&Children>,
 ) {
@@ -699,12 +710,9 @@ pub fn update_attributes(
     let max_attr_scaled = attrs.ceiling() as i16;
 
     // Update title rows (reach values)
-    for (title_entity, attr_type) in &title_query {
-        let (left_reach, right_reach) = match attr_type {
-            AttributeTitle::MightAgility => (display_attrs.might_reach(), display_attrs.agility_reach()),
-            AttributeTitle::PhysiqueDiscipline => (display_attrs.physique_reach(), display_attrs.discipline_reach()),
-            AttributeTitle::InstinctResolve => (display_attrs.instinct_reach(), display_attrs.resolve_reach()),
-        };
+    for (title_entity, title) in &title_query {
+        let (left, right) = title.0.ends();
+        let (left_reach, right_reach) = (display_attrs.reach(left), display_attrs.reach(right));
 
         // Update the reach text values (first and last child)
         if let Ok(title_children) = children.get(title_entity) {
@@ -722,53 +730,24 @@ pub fn update_attributes(
     }
 
     // Update left current values
-    for (left_entity, attr_type) in &left_value_query {
-        let left_current = match attr_type {
-            LeftCurrentValue::MightAgility => display_attrs.might(),
-            LeftCurrentValue::PhysiqueDiscipline => display_attrs.physique(),
-            LeftCurrentValue::InstinctResolve => display_attrs.instinct(),
-        };
-
+    for (left_entity, value) in &left_value_query {
         if let Ok(mut text) = text_query.get_mut(left_entity) {
-            **text = format!("{}", left_current);
+            **text = format!("{}", display_attrs.value(value.0.ends().0));
         }
     }
 
     // Update right current values
-    for (right_entity, attr_type) in &right_value_query {
-        let right_current = match attr_type {
-            RightCurrentValue::MightAgility => display_attrs.agility(),
-            RightCurrentValue::PhysiqueDiscipline => display_attrs.discipline(),
-            RightCurrentValue::InstinctResolve => display_attrs.resolve(),
-        };
-
+    for (right_entity, value) in &right_value_query {
         if let Ok(mut text) = text_query.get_mut(right_entity) {
-            **text = format!("{}", right_current);
+            **text = format!("{}", display_attrs.value(value.0.ends().1));
         }
     }
 
     // Update bar visuals
-    for (bar_entity, bar_type) in &bar_query {
-        let (left_reach, right_reach, left_current, right_current) = match bar_type {
-            AttributeBar::MightAgility => (
-                display_attrs.might_reach(),
-                display_attrs.agility_reach(),
-                display_attrs.might(),
-                display_attrs.agility(),
-            ),
-            AttributeBar::PhysiqueDiscipline => (
-                display_attrs.physique_reach(),
-                display_attrs.discipline_reach(),
-                display_attrs.physique(),
-                display_attrs.discipline(),
-            ),
-            AttributeBar::InstinctResolve => (
-                display_attrs.instinct_reach(),
-                display_attrs.resolve_reach(),
-                display_attrs.instinct(),
-                display_attrs.resolve(),
-            ),
-        };
+    for (bar_entity, bar) in &bar_query {
+        let (left, right) = bar.0.ends();
+        let (left_reach, right_reach) = (display_attrs.reach(left), display_attrs.reach(right));
+        let (left_current, right_current) = (display_attrs.value(left), display_attrs.value(right));
 
         // Find child markers for this bar
         if let Ok(bar_children) = children.get(bar_entity) {
@@ -778,7 +757,7 @@ pub fn update_attributes(
                     place_span(&mut node, left_reach, right_reach, max_attr_scaled);
                 }
                 // Update axis bar (yellow bar - shows current available values)
-                if let Ok((_, mut node)) = axis_query.get_mut(child) {
+                if let Ok(mut node) = axis_query.get_mut(child) {
                     place_span(&mut node, left_current, right_current, max_attr_scaled);
                 }
             }
@@ -786,14 +765,14 @@ pub fn update_attributes(
     }
 
     for (cell, mut describes) in &mut cells {
-        let now = describe(display_attrs, cell.0, &tuning);
+        let now = describe(cell.0);
         if describes.0 != now {
-            describes.0 = now;
+            describes.0 = now.to_string();
         }
     }
     for (entity, value) in &values {
         if let Ok(mut text) = text_query.get_mut(entity) {
-            let now = shown(display_attrs, value.0);
+            let now = shown(display_attrs, value.0, &tuning);
             if text.0 != now {
                 text.0 = now;
             }
@@ -801,22 +780,50 @@ pub fn update_attributes(
     }
 }
 
-/// What `stat` shows in its cell: its pair's points
-fn shown(attrs: &ActorAttributes, stat: Stat) -> String {
-    match stat {
-        Stat::Force => attrs.pair_points(Attribute::Might).to_string(),
-        Stat::Constitution => attrs.pair_points(Attribute::Physique).to_string(),
-        Stat::Endurance => attrs.pair_points(Attribute::Instinct).to_string(),
+/// What `stat` shows in its cell for an actor with `attrs`. An absolute
+/// is what the fight reads: health, the load a bar holds, how much harder
+/// hits land, how much longer their effects last, the pool, the share of
+/// damage spared at a full pool. A contest is the attribute's share of the
+/// whole build. A commitment is its tier of the ladder's eight, then how
+/// much of the core, the facet and the capstone is held.
+fn shown(attrs: &ActorAttributes, stat: Stat, tuning: &Tuning) -> String {
+    let percent = |share: f32| format!("{:.0}%", share * 100.0);
+    match (stat.reading, stat.attribute) {
+        (Reading::Absolute, Attribute::Vitality) => format!("{:.0}", attrs.constitution(tuning)),
+        (Reading::Absolute, Attribute::Knowledge) => format!("{:.0}", attrs.repertoire(tuning)),
+        (Reading::Absolute, Attribute::Power) => format!("+{}", percent(attrs.force(tuning) - 1.0)),
+        (Reading::Absolute, Attribute::Technique) => format!("+{}", percent(attrs.grasp(tuning) - 1.0)),
+        (Reading::Absolute, Attribute::Talent) => format!("{:.0}", attrs.reserve(tuning)),
+        (Reading::Absolute, Attribute::Resolve) => percent(attrs.composure(tuning, 1.0)),
+        (Reading::Contest, attribute) => percent(attrs.share(attribute)),
+        (Reading::Commitment, attribute) => {
+            let rungs = attrs.rungs(Commitment::of(attribute));
+            format!("{} {} {}  {}/{}", rungs.core, rungs.facet, rungs.capstone, attrs.tier(attribute), common_bevy::commitment::MARKS.len())
+        }
     }
 }
 
-/// What `stat` gives an actor with `attrs`, by the numbers the fight reads
-fn describe(attrs: &ActorAttributes, stat: Stat, tuning: &Tuning) -> String {
-    let percent = |share: f32| format!("{:.0}%", share * 100.0);
-    match stat {
-        Stat::Force => format!("Force, the absolute of Might and Agility together: its auto-attacks strike {} harder.", percent(attrs.auto_damage(tuning) / (attrs.base_potency(tuning) * tuning.auto_damage) - 1.0)),
-        Stat::Constitution => format!("Constitution, the absolute of Physique and Discipline together: {} more health.", percent(attrs.constitution(tuning) / tuning.base_health - 1.0)),
-        Stat::Endurance => format!("Endurance, the absolute of Instinct and Resolve together: an endurance pool {} deeper.", percent(attrs.endurance(tuning) - 1.0)),
+/// What `stat` gives, said to the one who holds it
+fn describe(stat: Stat) -> &'static str {
+    match (stat.reading, stat.attribute) {
+        (Reading::Absolute, Attribute::Vitality) => "How much damage you can take before you fall.",
+        (Reading::Contest, Attribute::Vitality) => "Hits on you roll toward the low end of their damage, against your attacker's Practice.",
+        (Reading::Commitment, Attribute::Vitality) => "When your pool is empty, your health pays for your skills.",
+        (Reading::Absolute, Attribute::Knowledge) => "How much skill you can hold in mind at once.",
+        (Reading::Contest, Attribute::Knowledge) => "Skills used on you take longer to be ready again, against your attacker's Intuition.",
+        (Reading::Commitment, Attribute::Knowledge) => "Your skills are stronger the more skill load you have recharging.",
+        (Reading::Absolute, Attribute::Power) => "How hard your hits land.",
+        (Reading::Contest, Attribute::Power) => "Your hits set back a skill your target is activating, against your target's Focus.",
+        (Reading::Commitment, Attribute::Power) => "The longer a skill takes to activate, the stronger it is.",
+        (Reading::Absolute, Attribute::Technique) => "How long the effects of your hits last.",
+        (Reading::Contest, Attribute::Technique) => "Your hits roll toward the high end of their damage, against your target's Toughness.",
+        (Reading::Commitment, Attribute::Technique) => "You can queue a skill sooner, and a queued skill activates faster.",
+        (Reading::Absolute, Attribute::Talent) => "How much your pool holds.",
+        (Reading::Contest, Attribute::Talent) => "Your skills are ready again sooner, against your target's Study.",
+        (Reading::Commitment, Attribute::Talent) => "You can move while activating skills, and your arc is wider.",
+        (Reading::Absolute, Attribute::Resolve) => "The fuller your pool, the less damage you take.",
+        (Reading::Contest, Attribute::Resolve) => "A skill you are activating is set back less when you are hit, against your attacker's Impact.",
+        (Reading::Commitment, Attribute::Resolve) => "Part of every blow is held back and taken over the next few seconds. Each hit you land forgives the last of it still to come.",
     }
 }
 
@@ -827,8 +834,8 @@ fn attr_to_percent(value: i16, ceiling: i16) -> f32 {
     ((value as f32 + ceiling as f32) / range * 100.0).clamp(0.0, 100.0)
 }
 
-/// Lays `node` over the bar from `left` on the negative side (might,
-/// physique, instinct) to `right` on the positive (agility, discipline,
+/// Lays `node` over the bar from `left` on the negative side (vitality,
+/// power, talent) to `right` on the positive (knowledge, technique,
 /// resolve), on a bar reaching `ceiling` each way.
 fn place_span(node: &mut Node, left: u16, right: u16, ceiling: i16) {
     let left_percent = attr_to_percent(-(left as i16), ceiling);
@@ -889,3 +896,47 @@ pub fn update_pair_cursor(state: Res<CharacterPanelState>, mut sections: Query<(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats() -> impl Iterator<Item = Stat> {
+        Attribute::ALL.into_iter().flat_map(|attribute| Reading::ALL.map(|reading| Stat { attribute, reading }))
+    }
+
+    #[test]
+    fn every_attribute_is_read_three_ways_each_named_and_said_apart() {
+        let names: std::collections::HashSet<_> = stats().map(Stat::name).collect();
+        let said: std::collections::HashSet<_> = stats().map(describe).collect();
+        assert_eq!((names.len(), said.len()), (18, 18));
+        assert!(stats().all(|stat| describe(stat).ends_with('.') && describe(stat).is_ascii()));
+        let axes = [Axis::VitalityKnowledge, Axis::PowerTechnique, Axis::TalentResolve];
+        let ends: Vec<Attribute> = axes.iter().flat_map(|axis| [axis.ends().0, axis.ends().1]).collect();
+        assert_eq!(ends, Attribute::ALL, "the axes pair the attributes in their own order");
+        assert_eq!(axes.map(Axis::place), [0, 1, 2]);
+    }
+
+    #[test]
+    fn an_absolute_holds_under_a_shift_that_moves_the_contest_and_the_commitment() {
+        let tuning = Tuning::DEFAULT;
+        let mut attrs = ActorAttributes::new(0, 0, 0, 0, 0, 0, -6, 12, 0);
+        let read = |attrs: &ActorAttributes, attribute, reading| shown(attrs, Stat { attribute, reading }, &tuning);
+        let before = Reading::ALL.map(|reading| read(&attrs, Attribute::Talent, reading));
+        attrs.set_talent_resolve_shift(12);
+        let after = Reading::ALL.map(|reading| read(&attrs, Attribute::Talent, reading));
+        assert_eq!(before[0], after[0], "the absolute reads the reach");
+        assert_ne!(before[1], after[1], "the contest reads the share as shifted");
+        assert_ne!(before[2], after[2], "and the commitment its tiers");
+    }
+
+    #[test]
+    fn a_build_with_no_step_placed_shows_every_stat() {
+        let tuning = Tuning::DEFAULT;
+        let fresh = ActorAttributes::default().at_level(ActorAttributes::STEPS);
+        for stat in stats() {
+            let said = shown(&fresh, stat, &tuning);
+            assert!(!said.is_empty() && said.is_ascii(), "{stat:?}: {said}");
+        }
+        assert_eq!(shown(&fresh, Stat { attribute: Attribute::Power, reading: Reading::Commitment }, &tuning), "0 0 0  0/8");
+    }
+}

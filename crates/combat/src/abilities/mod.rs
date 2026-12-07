@@ -14,16 +14,20 @@
 //! if that one lives and stands within reach and arc then, else it misses.
 //! A skill with no activation lands as it is used. However an activation
 //! ends, landed, missed, interrupted ([`Abilities::interrupt`]) or
-//! cancelled (`crate::Cancel`), the skill's recharge starts there.
+//! cancelled (`crate::Stepped`), the skill's recharge starts there.
 //!
 //! Every attack, a strike's or a swing's, lands through
 //! [`Abilities::attack`]: the one place a block stops it, damage is dealt
-//! and what it carries takes hold.
+//! and what it carries takes hold. A hit lands on its target's whole hex:
+//! whatever names one hostile strikes every hostile standing on its tile
+//! ([`Abilities::on_hex`]), each an attack of its own.
 //!
 //! What each ability costs, how long it activates and recharges and how
 //! far it reaches are the ability's own to say (`Tuning::cost`,
-//! `Tuning::activation`, `Tuning::recharge`, `AbilityType::reach`). Its module
-//! here holds only what it does.
+//! `Tuning::activation`, `Tuning::recharge`, `AbilityType::reach`), the
+//! same in every build. Its module here holds only what it does. What a
+//! build adds is here: its contests where two actors meet
+//! (`damage::contest`), and its commitments ([`commitment`]).
 //!
 //! One system, [`use_abilities`], runs all of it in a stated order: the
 //! activations that have ended land, soonest first; the auto-attacks come
@@ -31,28 +35,30 @@
 //! chooses.
 
 pub mod block;
+pub mod commitment;
 pub mod leap;
 pub mod npc;
 pub mod pounce;
 pub mod sidestep;
 pub mod stance;
 pub mod strike;
+pub mod wound;
 pub mod yank;
 
 use std::time::Duration;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use common_bevy::{
+    commitment::{rung, Commitment},
     components::{
-        activation::{Activating, Activation, Recharge, Recharges},
+        activation::{Activating, Activation, Effort, Recharge, Recharges},
         behaviour::Side,
         entity_type::EntityType,
         heading::Heading,
         resources::{CombatState, Endurance, Health, RespawnTimer},
-        rune::Rune,
         status::{Stance, Status},
         target::Target,
-        ActorAttributes, AttackRange, Loc, Swing,
+        ActorAttributes, AttackRange, Attribute, Loc, Swing,
     },
     message::{AbilityType, Component as MessageComponent, Do, Event as GameEvent, Outcome, SkillKind, Try},
     moment::Moment,
@@ -70,14 +76,18 @@ use crate::{
 pub use common_bevy::systems::combat::gate::{admits, AbilityFailReason, Standing};
 
 /// What an attack carries to its target: its damage, and what lands with
-/// it, seconds of stun, tiles of drag (toward its striker where positive)
-/// and whether it interrupts.
+/// it, a wound's damage in all, seconds of stun and tiles of drag (toward
+/// its striker where positive).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Blow {
     pub damage: f32,
     pub stun: f32,
     pub drag: i8,
-    pub interrupts: bool,
+    /// Stacks of bleed it leaves, what each deals a tick, and the
+    /// seconds they run before its striker's Grasp lengthens them
+    pub bleeds: u32,
+    pub bleed_tick: f32,
+    pub bleed_secs: f32,
 }
 
 /// One use of an ability: who uses it, from where, facing which way, at
@@ -97,6 +107,11 @@ pub struct Cast {
     /// Where that one stands, for an ability with a reach whose target is
     /// a living hostile
     pub target_loc: Option<Loc>,
+    /// What its user's commitments make of it as it lands
+    /// ([`Abilities::strength`]): everything it does is this much of its
+    /// own numbers, its damage and the size of its effects, never how
+    /// long they last
+    pub strength: f32,
 }
 
 impl Cast {
@@ -122,6 +137,11 @@ pub struct Abilities<'w, 's> {
     pub health: Query<'w, 's, &'static mut Health>,
     pub endurance: Query<'w, 's, &'static mut Endurance>,
     pub skills: Query<'w, 's, (Entity, &'static mut Activating, &'static mut Recharges)>,
+    pub efforts: Query<'w, 's, &'static mut Effort>,
+    pub wounds: Query<'w, 's, &'static mut landing::Wounds>,
+    pub deferred: Query<'w, 's, &'static mut landing::Deferred>,
+    pub hurts: Query<'w, 's, &'static mut landing::Hurt>,
+    pub turns: Query<'w, 's, &'static mut common_bevy::components::Turn>,
     pub statuses: Query<'w, 's, &'static mut Status>,
     pub swings: Query<'w, 's, &'static mut Swing>,
     pub combat: Query<'w, 's, &'static mut CombatState>,
@@ -161,17 +181,21 @@ pub fn use_abilities(mut reader: MessageReader<Try>, mut abilities: Abilities) {
     // swing after it would strike from where it lands
     abilities.swing();
     for message in reader.read() {
-        let Try { event: GameEvent::UseAbility { ent, ability, target } } = message else { continue };
-        abilities.cast(*ent, *ability, *target).ok();
+        match message {
+            Try { event: GameEvent::UseAbility { ent, ability, target } } => {
+                abilities.cast(*ent, *ability, *target).ok();
+            }
+            Try { event: GameEvent::Release { ent } } => abilities.let_go(*ent),
+            _ => {}
+        }
     }
     abilities.skills();
 }
 
-/// Ends the activation of the actor a `crate::Cancel` names, by its own
-/// step: nothing lands, its endurance stays spent and its recharge
-/// starts.
-pub fn cancel(trigger: On<crate::Cancel>, mut abilities: Abilities) {
-    abilities.end(trigger.event().ent, Outcome::Cancelled);
+/// What a step of the actor a `crate::Stepped` names does to its skills
+/// ([`Abilities::step`]).
+pub fn stepped(trigger: On<crate::Stepped>, mut abilities: Abilities) {
+    abilities.step(trigger.event().ent);
 }
 
 impl Abilities<'_, '_> {
@@ -194,7 +218,10 @@ impl Abilities<'_, '_> {
 
     /// Lands every activation whose time has run, the soonest ended first,
     /// and starts its skill's recharge. One a skill landing before it this
-    /// frame interrupted lands nothing.
+    /// frame interrupted lands nothing. An activation its user still holds
+    /// at its end runs on to the hold's limit instead
+    /// ([`commitment`]), and the skill queued behind one that landed
+    /// starts as it does.
     fn finish(&mut self) {
         let now = self.game_now();
         let mut due: Vec<(Moment, Entity)> = self.skills.iter()
@@ -203,10 +230,28 @@ impl Abilities<'_, '_> {
         due.sort();
         for (_, ent) in due {
             let Some(activation) = self.activation_of(ent) else { continue };
-            self.clear_activation(ent);
-            self.recharge(ent, activation.ability);
-            if let Some(cast) = self.caster(ent, activation.ability, activation.target) {
-                self.resolve(&cast);
+            if self.stretch(ent, &activation) {
+                continue;
+            }
+            self.land_activation(ent, false);
+        }
+    }
+
+    /// Ends the activation `ent` has under way by landing it: its recharge
+    /// starts, it resolves from where its user and target stand, as strong
+    /// as its user's commitments make it, and the skill queued behind it
+    /// starts. `forced` where an interruption released a held one.
+    fn land_activation(&mut self, ent: Entity, forced: bool) {
+        let Some((activation, effort)) = self.conclude(ent) else { return };
+        self.recharge(ent, activation.ability, activation.target);
+        if let Some(mut cast) = self.caster(ent, activation.ability, activation.target) {
+            cast.strength = self.strength(&cast, Some(&activation), &effort, forced);
+            self.resolve(&cast, &effort);
+        }
+        if let Some((ability, target)) = effort.queued.filter(|_| !forced) {
+            self.tell_queued(ent, None);
+            if self.cast_as(ent, ability, target, true).is_err() {
+                self.break_run(ent);
             }
         }
     }
@@ -215,6 +260,12 @@ impl Abilities<'_, '_> {
     /// the reason it was refused, or with none where there is nothing to
     /// tell: a dead caster, a swing not yet due.
     pub fn cast(&mut self, ent: Entity, ability: AbilityType, asked: Option<Entity>) -> Result<(), Option<AbilityFailReason>> {
+        self.cast_as(ent, ability, asked, false)
+    }
+
+    /// [`Abilities::cast`], `queued` where the skill comes off its user's
+    /// queue as the one before it lands
+    fn cast_as(&mut self, ent: Entity, ability: AbilityType, asked: Option<Entity>, queued: bool) -> Result<(), Option<AbilityFailReason>> {
         let tuning = *self.tuning;
         let now = self.game_now();
         let Some(mut cast) = self.caster(ent, ability, asked) else { return Err(None) };
@@ -233,16 +284,32 @@ impl Abilities<'_, '_> {
             }
         }
 
+        // The skill under way asked for again is abandoned; another asked
+        // for near enough its end waits its turn behind it
+        let under_way = self.activation_of(ent);
+        let busy = under_way.is_some();
+        if let Some(activation) = under_way.filter(|_| ability != AbilityType::AutoAttack && ability.kind() != SkillKind::Stance) {
+            if activation.ability == ability {
+                self.abandon(ent);
+                return Ok(());
+            }
+            if now.until(activation.ends()).as_secs_f32() <= cast.attrs.queue_window(&tuning) {
+                self.queue(ent, ability, asked);
+                return Ok(());
+            }
+        }
+
         // An NPC's strike lands on what stands nearest in front of it
-        if ability.kind() == SkillKind::Strike && self.npcs.contains(ent) {
+        if ability.strikes() && self.npcs.contains(ent) {
             cast.target = self.in_front(&cast);
         }
         // Reach is measured as a swing measures it, the first level of
         // height between free
-        if ability.reach(&tuning, &cast.attrs, cast.reach).is_some() {
+        if ability.reach(&tuning, cast.reach).is_some() {
             cast.target_loc = self.foe(&cast).ok().map(|(_, target_loc)| target_loc);
         }
-        let foe = cast.target_loc.map(|target_loc| (cast.loc.distance(&target_loc), targeting::faces(cast.heading.as_ref(), &cast.loc, &target_loc)));
+        let arc = cast.attrs.strike_arc(&tuning);
+        let foe = cast.target_loc.map(|target_loc| (cast.loc.distance(&target_loc), targeting::faces_within(cast.heading.as_ref(), &cast.loc, &target_loc, arc)));
         let standing = self.standing(ent, ability, &status, now);
         admits(&tuning, ability, &standing, &cast.attrs, cast.reach, foe).map_err(Some)?;
         self.room(&cast).map_err(Some)?;
@@ -252,19 +319,39 @@ impl Abilities<'_, '_> {
             if let Ok(mut swing) = self.swings.get_mut(ent) {
                 swing.due = Some(Moment::ZERO + self.time.elapsed() + Duration::from_secs_f32(tuning.base_interval));
             }
-            self.attack(ent, target, ability, Blow { damage: cast.attrs.auto_damage(&tuning), ..Blow::default() });
+            let damage = cast.attrs.auto_damage(&tuning) * self.swing_strength(&cast, busy);
+            for struck in self.on_hex(&cast, target) {
+                self.attack(ent, struck, ability, Blow { damage, ..Blow::default() });
+            }
             return Ok(());
         }
 
-        // Endurance is paid as the skill starts, however it ends
-        self.spend(ent, tuning.cost(ability));
-        let activation = Activation { ability, target: cast.target, began: now, length: Duration::from_secs_f32(tuning.activation(ability)) };
+        // Its price is paid as the skill starts, however it ends
+        let paid = self.pay(ent, &cast.attrs, tuning.cost(ability));
+        let haste = if queued { rung(tuning.cadence_haste, tuning.cadence_haste_step, cast.attrs.rungs(Commitment::Cadence).core).clamp(0.0, 0.9) } else { 0.0 };
+        let length = Duration::from_secs_f32(tuning.activation(ability) * (1.0 - haste));
+        let run = match (queued, self.efforts.get(ent).map_or(0, |effort| effort.run)) {
+            (true, run) => run.saturating_add(1),
+            (false, _) => 0,
+        };
+        // A queued skill's key is not down, so it is never held; an NPC
+        // holds as its mind has it (`Abilities::hold`)
+        let held = !queued && !length.is_zero() && cast.attrs.hold_limit(&tuning) > 1.0 && self.loadouts.contains(ent);
+        let effort = Effort { paid, chain: if queued { run } else { 0 }, held, run, ..self.efforts.get(ent).map_or_else(|_| Effort::default(), |effort| effort.begun(length)) };
+        if let Ok(mut own) = self.efforts.get_mut(ent) {
+            *own = effort;
+        }
+        let activation = Activation { ability, target: cast.target, began: now, length };
         self.writer.write(Do { event: GameEvent::Activate { ent, activation } });
         if activation.length.is_zero() {
-            self.recharge(ent, ability);
-            self.resolve(&cast);
-        } else if let Ok((_, mut activating, _)) = self.skills.get_mut(ent) {
-            activating.0 = Some(activation);
+            self.recharge(ent, ability, cast.target);
+            cast.strength = self.strength(&cast, None, &effort, false);
+            self.resolve(&cast, &effort);
+        } else {
+            if let Ok((_, mut activating, _)) = self.skills.get_mut(ent) {
+                activating.0 = Some(activation);
+            }
+            self.quicken(ent, &cast.attrs, length);
         }
         Ok(())
     }
@@ -283,6 +370,7 @@ impl Abilities<'_, '_> {
             reach: range.copied().unwrap_or_default().0,
             target,
             target_loc: None,
+            strength: 1.0,
         })
     }
 
@@ -297,13 +385,15 @@ impl Abilities<'_, '_> {
     pub fn standing(&self, ent: Entity, ability: AbilityType, status: &Status, now: Moment) -> Standing {
         let (activating, recharged) = self.skills.get(ent)
             .map_or((false, true), |(_, activating, recharges)| (activating.0.is_some(), recharges.is_ready(ability, now)));
+        let endurance = self.endurance.get(ent).map_or(0.0, |endurance| endurance.state);
+        let health = self.health.get(ent).map_or(0.0, |health| health.state);
         Standing {
             held: status.is_held(),
             swimming: self.swims(ent, status),
             pinned: status.is_pinned(),
             activating,
             recharged,
-            endurance: self.endurance.get(ent).map_or(0.0, |endurance| endurance.state),
+            endurance: self.actors.get(ent).map_or(endurance, |(_, attrs, ..)| attrs.funds(&self.tuning, endurance, health)),
         }
     }
 
@@ -313,24 +403,30 @@ impl Abilities<'_, '_> {
         match cast.ability {
             AbilityType::Leap => leap::landing(self, cast).map(|_| ()),
             AbilityType::Sidestep | AbilityType::Pounce => self.foe(cast).map(|_| ()),
-            AbilityType::Drag => crate::runes::room(self, cast, Rune::Drag).map(|_| ()),
-            _ => Ok(()),
+            ability => match ability.rune() {
+                Some(rune) => crate::runes::room(self, cast, rune).map(|_| ()),
+                None => Ok(()),
+            },
         }
     }
 
     /// What `cast` does as its activation ends, from where its user and
     /// its target then stand. One with a reach lands on the target it
-    /// named, living, within its reach and its user's arc, and for one
-    /// that lands only from a flank (`AbilityType::flanks`) with its user
-    /// past the target's forward faces; else it misses.
-    fn resolve(&mut self, cast: &Cast) {
+    /// named, living, within its reach and its user's arc
+    /// (`ActorAttributes::strike_arc`), and for one that lands only from a
+    /// flank (`AbilityType::flanks`) with its user past the target's
+    /// forward faces; else it misses. A strike its user paid for in
+    /// health then pulls the foes round its target's hex onto it, by
+    /// Exertion's capstone.
+    fn resolve(&mut self, cast: &Cast, effort: &Effort) {
         let tuning = *self.tuning;
         let mut cast = *cast;
-        if let Some(within) = cast.ability.reach(&tuning, &cast.attrs, cast.reach) {
+        if let Some(within) = cast.ability.reach(&tuning, cast.reach) {
+            let arc = cast.attrs.strike_arc(&tuning);
             let lands = self.foe(&cast).ok().filter(|(target, target_loc)| {
                 let facing = self.actors.get(*target).ok().and_then(|(_, _, heading, ..)| heading);
                 within.contains(&cast.loc.distance(target_loc))
-                    && targeting::faces(cast.heading.as_ref(), &cast.loc, target_loc)
+                    && targeting::faces_within(cast.heading.as_ref(), &cast.loc, target_loc, arc)
                     && (!cast.ability.flanks() || targeting::flanked(facing, target_loc, &cast.loc))
             });
             let Some((_, target_loc)) = lands else {
@@ -341,18 +437,31 @@ impl Abilities<'_, '_> {
         }
         match cast.ability {
             AbilityType::AutoAttack => {}
-            AbilityType::Frenzy | AbilityType::Feint | AbilityType::Overpower | AbilityType::Punish
-            | AbilityType::Backstab | AbilityType::Kick | AbilityType::Defy => strike::strike(self, &cast),
-            AbilityType::Parry | AbilityType::Counter | AbilityType::Clash => block::take(self, &cast),
+            AbilityType::Frenzy | AbilityType::Overpower | AbilityType::Punish
+            | AbilityType::Backstab | AbilityType::Kick | AbilityType::Defy | AbilityType::Lunge => {
+                strike::strike(self, &cast);
+                if let Some(hex) = cast.target_loc.filter(|_| effort.paid > 0.0) {
+                    self.gather(&cast, hex);
+                }
+            }
+            AbilityType::Counter | AbilityType::Clash => block::take(self, &cast),
             AbilityType::Leap => leap::leap(self, &cast),
             AbilityType::Sidestep => sidestep::step(self, &cast),
             AbilityType::Pounce => pounce::lunge(self, &cast),
             AbilityType::Yank => yank::pull(self, &cast),
             AbilityType::PerfectStride | AbilityType::Bloodlust | AbilityType::Brace | AbilityType::Surge
             | AbilityType::Vigil | AbilityType::Lurk => stance::take(self, &cast),
-            AbilityType::Drag => {
-                let outcome = if crate::runes::cut(self, &cast, Rune::Drag).is_ok() { Outcome::Landed } else { Outcome::Missed };
-                self.told(cast.ent, cast.ability, None, 0.0, outcome);
+            AbilityType::Rend | AbilityType::Shiv | AbilityType::Skewer | AbilityType::Reprisal
+            | AbilityType::Maul | AbilityType::Graze => {
+                wound::strike(self, &cast);
+                if let Some(hex) = cast.target_loc.filter(|_| effort.paid > 0.0) {
+                    self.gather(&cast, hex);
+                }
+            }
+            AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
+            | AbilityType::SharpenedBlades | AbilityType::Ward => {
+                let cut = cast.ability.rune().is_some_and(|rune| crate::runes::cut(self, &cast, rune).is_ok());
+                self.told(cast.ent, cast.ability, None, 0.0, if cut { Outcome::Landed } else { Outcome::Missed });
             }
         }
     }
@@ -382,6 +491,20 @@ impl Abilities<'_, '_> {
         Ok((target, loc))
     }
 
+    /// Everyone a hit of `cast`'s on `target` lands on: `target`, and every
+    /// other living actor hostile to its user standing on `target`'s tile.
+    /// A rune is struck alone.
+    pub fn on_hex(&self, cast: &Cast, target: Entity) -> Vec<Entity> {
+        let Ok((&at, ..)) = self.actors.get(target) else { return vec![target] };
+        let others = self.nntree.within_tiles(at, 0)
+            .map(|nn| nn.ent)
+            .filter(|&other| other != target && other != cast.ent && self.lives(other))
+            .filter(|&other| self.actors.get(other).is_ok_and(|(&loc, _, _, side, ..)| {
+                (loc.q, loc.r) == (at.q, at.r) && cast.side.zip(side.copied()).is_some_and(|(own, theirs)| own.is_hostile_to(theirs))
+            }));
+        std::iter::once(target).chain(others).collect()
+    }
+
     /// What an NPC's swing or strike lands on: the hostile nearest in front
     /// of it by the one rule a player targets by
     /// (`targeting::select_target`), a rune among them, the target it
@@ -403,30 +526,44 @@ impl Abilities<'_, '_> {
         crate::leap::Leash::of(ent, &self.leashed, &self.dens)
     }
 
-    /// Takes `spent` of `ent`'s endurance and tells its clients
-    fn spend(&mut self, ent: Entity, spent: f32) {
-        if spent <= 0.0 {
-            return;
-        }
-        let Ok(mut endurance) = self.endurance.get_mut(ent) else { return };
-        endurance.state = (endurance.state - spent).max(0.0);
-        self.writer.write(Do { event: GameEvent::Incremental { ent, component: MessageComponent::Endurance(*endurance) } });
-    }
-
     /// The skill `ent` is activating, if any
     pub fn activation_of(&self, ent: Entity) -> Option<Activation> {
         self.skills.get(ent).ok().and_then(|(_, activating, _)| activating.0)
     }
 
-    fn clear_activation(&mut self, ent: Entity) {
+    /// Takes the activation `ent` has under way off it, with what was put
+    /// into it, leaving it activating nothing; None with none under way
+    fn conclude(&mut self, ent: Entity) -> Option<(Activation, Effort)> {
+        let activation = self.activation_of(ent)?;
         if let Ok((_, mut activating, _)) = self.skills.get_mut(ent) {
             activating.0 = None;
         }
+        let effort = self.efforts.get(ent).map_or_else(|_| Effort::default(), |effort| *effort);
+        if let Ok(mut own) = self.efforts.get_mut(ent) {
+            *own = Effort { run: own.run, stepped: own.stepped, ..Effort::default() };
+        }
+        if self.statuses.get(ent).is_ok_and(|status| status.flow.is_some()) {
+            landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| status.flow = None);
+        }
+        Some((activation, effort))
     }
 
-    /// Starts `ability`'s recharge for `ent` and tells its clients
-    fn recharge(&mut self, ent: Entity, ability: AbilityType) {
-        let recharge = Recharge { began: self.game_now(), length: Duration::from_secs_f32(self.tuning.recharge(ability)) };
+    /// Starts `ability`'s recharge for `ent` and tells its clients: its
+    /// own length, as Intuition against Study has it. Used on a foe, the
+    /// contest is its user's Talent against that foe's Knowledge and the
+    /// level between them; on no foe, its user's Talent alone.
+    fn recharge(&mut self, ent: Entity, ability: AbilityType, target: Option<Entity>) {
+        let tuning = *self.tuning;
+        let edge = self.actors.get(ent).map_or(0.0, |(_, attrs, _, side, ..)| {
+            let foe = target.and_then(|target| self.actors.get(target).ok())
+                .filter(|(.., theirs, _, _)| side.zip(*theirs).is_some_and(|(own, theirs)| own.is_hostile_to(*theirs)));
+            match foe {
+                Some((_, theirs, ..)) => damage::contest(&tuning, attrs.share(Attribute::Talent), theirs.share(Attribute::Knowledge), attrs.total_level() as i32 - theirs.total_level() as i32),
+                None => attrs.share(Attribute::Talent),
+            }
+        });
+        let length = tuning.recharge(ability) * (1.0 - tuning.recharge_band.clamp(0.0, 0.9) * edge);
+        let recharge = Recharge { began: self.game_now(), length: Duration::from_secs_f32(length.max(0.0)) };
         if let Ok((_, _, mut recharges)) = self.skills.get_mut(ent) {
             recharges.start(ability, recharge);
         }
@@ -434,17 +571,30 @@ impl Abilities<'_, '_> {
     }
 
     /// Ends the skill `ent` is activating with `outcome` and nothing done:
-    /// its endurance stays spent and its recharge starts
+    /// its price stays paid, its recharge starts, and the skill queued
+    /// behind it is let go with its chain
     pub fn end(&mut self, ent: Entity, outcome: Outcome) {
-        let Some(activation) = self.activation_of(ent) else { return };
-        self.clear_activation(ent);
-        self.recharge(ent, activation.ability);
+        let Some((activation, effort)) = self.conclude(ent) else { return };
+        self.recharge(ent, activation.ability, activation.target);
         self.told(ent, activation.ability, activation.target, 0.0, outcome);
+        if effort.queued.is_some() {
+            self.tell_queued(ent, None);
+        }
+        self.break_run(ent);
     }
 
-    /// Interrupts the skill `ent` is activating, if any
+    /// Interrupts the skill `ent` is activating, if any. One held past
+    /// its length is released by it instead, where its user has
+    /// Momentum's capstone.
     pub fn interrupt(&mut self, ent: Entity) {
-        self.end(ent, Outcome::Interrupted);
+        let released = self.efforts.get(ent).is_ok_and(|effort| effort.stretched)
+            && self.actors.get(ent).is_ok_and(|(_, attrs, ..)| attrs.rungs(Commitment::Momentum).capstone > 0);
+        if released {
+            self.land_activation(ent, true);
+            self.break_run(ent);
+        } else {
+            self.end(ent, Outcome::Interrupted);
+        }
     }
 
     /// Tells every client how `ent`'s use of `ability` on `target` ended
@@ -457,11 +607,15 @@ impl Abilities<'_, '_> {
     /// down. A skill struck out of a Lurk ends it and lands harder by it; a
     /// Surge is spent on a skill strike; the level gap weighs the blow
     /// (`damage::level_factor`) and its damage is rolled within its range
-    /// (`Tuning::damage_spread`). A block on the target stops it whole
+    /// (`Tuning::damage_spread`), leaned by Practice against Toughness. A
+    /// block on the target stops it whole
     /// (`Status::stop`), as a Vigil does one from outside its arc, and the
     /// skill that blocked answers its striker: a Clash stuns it, a Counter
-    /// strikes it for its share of the blow. Else its damage lands, then
-    /// what it carries: an interrupt, a stun, a drag.
+    /// strikes it for its share of the blow. A rune standing over either
+    /// changes it (`crate::runes::over`). Else its damage lands
+    /// ([`Abilities::land`]), then what it carries: a wound as long as its
+    /// striker's Grasp makes it, a setback to the skill its target is
+    /// activating, by Impact against Focus, a stun, a drag.
     pub fn attack(&mut self, source: Entity, target: Entity, ability: AbilityType, blow: Blow) -> Outcome {
         let tuning = *self.tuning;
         if self.runes.contains(target) {
@@ -476,6 +630,7 @@ impl Abilities<'_, '_> {
             return Outcome::Missed;
         };
         let skill = ability != AbilityType::AutoAttack;
+        let gap = attrs.total_level() as i32 - target_attrs.total_level() as i32;
         let mut dealt = blow.damage;
 
         // An attack gives a lurker away
@@ -487,14 +642,26 @@ impl Abilities<'_, '_> {
         }
         // A Surge spends what its user's moves built on its next skill strike
         let surge = self.statuses.get(source).map_or(0.0, |status| status.surging());
-        if surge > 0.0 && skill && ability.kind() == SkillKind::Strike {
+        if surge > 0.0 && skill && ability.strikes() {
             let tiles = self.surges.get(source).map_or(0, |surged| surged.tiles);
             landing::update(source, &mut self.statuses, &mut self.commands, &mut self.writer, |status| status.surge = None);
             dealt *= 1.0 + surge * tiles as f32;
         }
-        dealt *= damage::level_factor(&tuning, attrs.total_level(), target_attrs.total_level());
+        let level = damage::level_factor(&tuning, attrs.total_level(), target_attrs.total_level());
+        dealt *= level;
+        // What the runes standing over the two change of it
+        let (empowered, sharpened, warded) = crate::runes::over(self, source, target, skill);
+        if empowered {
+            dealt *= 1.0 + tuning.empower_share;
+        }
+        if let Some(ward) = warded {
+            dealt *= 1.0 - tuning.ward_share.clamp(0.0, 1.0);
+            self.writer.write(Do { event: GameEvent::Despawn { ent: ward, died: false } });
+        }
         if let Ok(mut rolls) = self.rolls.get_mut(source) {
-            dealt = damage::spread(dealt, tuning.damage_spread, self.dice.draw(&mut rolls, ("spread", source)).signed());
+            let practice = damage::contest(&tuning, attrs.share(Attribute::Technique), target_attrs.share(Attribute::Vitality), gap);
+            let draw = damage::leaned(self.dice.draw(&mut rolls, ("spread", source)).signed(), practice);
+            dealt = damage::spread(dealt, tuning.damage_spread, draw);
         }
 
         let vigil = self.statuses.get(target).is_ok_and(|status| status.is_vigilant()) && targeting::flanked(facing.as_ref(), &at, &from);
@@ -505,7 +672,7 @@ impl Abilities<'_, '_> {
         if vigil || block.is_some() {
             self.told(source, ability, Some(target), 0.0, Outcome::Blocked);
             match block.map(|block| (block.ability, block.power)) {
-                Some((AbilityType::Clash, seconds)) => self.stun(source, seconds),
+                Some((AbilityType::Clash, seconds)) => self.stun(source, seconds * target_attrs.grasp(&tuning)),
                 Some((AbilityType::Counter, share)) => self.land(target, source, AbilityType::Counter, dealt * share),
                 _ => {}
             }
@@ -513,11 +680,18 @@ impl Abilities<'_, '_> {
         }
 
         self.land(source, target, ability, dealt);
-        if blow.interrupts {
-            self.interrupt(target);
+        if self.lives(target) {
+            let longer = attrs.grasp(&tuning);
+            self.bleed(source, target, ability, blow.bleeds, blow.bleed_tick * level, blow.bleed_secs * longer);
+            if sharpened {
+                let tick = attrs.base_potency(&tuning) * tuning.bleed_tick * level;
+                self.bleed(source, target, ability, tuning.blades_bleeds.round() as u32, tick, tuning.wound_secs * longer);
+            }
         }
+        let impact = damage::contest(&tuning, attrs.share(Attribute::Power), target_attrs.share(Attribute::Resolve), gap);
+        self.set_back(target, tuning.impact_setback * impact);
         if blow.stun > 0.0 {
-            self.stun(target, blow.stun);
+            self.stun(target, blow.stun * attrs.grasp(&tuning));
         }
         if blow.drag != 0 {
             self.drag(target, from, blow.drag);
@@ -525,12 +699,28 @@ impl Abilities<'_, '_> {
         Outcome::Landed
     }
 
-    /// Takes `damage` from `target`'s health as `source`'s `ability` and
-    /// tells every client; a share of it comes back to a source in a
-    /// Bloodlust (`Status::lifesteal`), and both are in combat.
+    /// `damage` from `source`'s `ability` lands on `target`: less by the
+    /// target's Composure as its pool stands, part of it held back
+    /// by its Grit ([`commitment`]), the rest from its health, told
+    /// to every client, and its target remembers who hurt it. A share of it
+    /// comes back to a source in a Bloodlust (`Status::lifesteal`), a source
+    /// with Grit is forgiven a tick of what it holds back and by its capstone
+    /// lands harder by it, and both are in combat.
     pub fn land(&mut self, source: Entity, target: Entity, ability: AbilityType, damage: f32) {
+        let tuning = *self.tuning;
+        let fullness = self.endurance.get(target).map_or(0.0, |pool| pool.state / pool.max.max(f32::EPSILON));
+        let spared = self.actors.get(target).map_or(0.0, |(_, attrs, ..)| attrs.composure(&tuning, fullness));
+        let fought = if damage > 0.0 { self.wear(source, target) } else { 0.0 };
+        let damage = (damage + fought) * (1.0 - spared);
+        let deferred = self.defer(source, target, ability, damage);
         let Ok(mut health) = self.health.get_mut(target) else { return };
-        landing::damage(source, target, ability, damage, false, &mut health, &mut self.writer);
+        landing::damage(source, target, ability, damage - deferred, false, &mut health, &mut self.writer);
+        if damage > 0.0 {
+            let now = self.runtime.now(&self.time);
+            if let Ok(mut hurt) = self.hurts.get_mut(target) {
+                hurt.0 = Some((source, now));
+            }
+        }
         let lifesteal = self.statuses.get(source).map_or(0.0, |status| status.lifesteal());
         if lifesteal > 0.0 && damage > 0.0 {
             if let Ok(mut own) = self.health.get_mut(source) {
@@ -559,6 +749,18 @@ impl Abilities<'_, '_> {
         self.interrupt(ent);
     }
 
+    /// Slows `ent` to `pace` of its own for `seconds`, over any slow it
+    /// has (`Status::slow`). A braced actor takes none.
+    pub fn slow(&mut self, ent: Entity, pace: f32, seconds: f32) {
+        if seconds <= 0.0 || !self.lives(ent) {
+            return;
+        }
+        let floor = self.tuning.slow_floor;
+        landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| {
+            status.slow(pace, seconds, floor);
+        });
+    }
+
     /// Drags `ent` up to `tiles` over the ground, toward `from` where
     /// positive, stopping beside it, or away along the line from it,
     /// inside its leash. It slides there at `Tuning::drag_pace`, so a
@@ -567,14 +769,30 @@ impl Abilities<'_, '_> {
     /// nowhere to go is not moved, and neither is one with no heading: a
     /// nest, which stands where its den does.
     pub fn drag(&mut self, ent: Entity, from: Loc, tiles: i8) {
-        if tiles == 0 || !self.lives(ent) || self.statuses.get(ent).is_ok_and(|status| status.is_braced()) {
+        if tiles == 0 {
             return;
         }
-        let Ok((&at, _, Some(_), ..)) = self.actors.get(ent) else { return };
-        let leash = self.leash(ent);
+        let Some((at, leash)) = self.dragged(ent) else { return };
         let steps = tiles.unsigned_abs() as usize;
         let landing = if tiles > 0 { crate::leap::toward(&self.map, *at, *from, steps, leash) } else { crate::leap::away(&self.map, *at, *from, steps, leash) };
-        let Some(landing) = landing else { return };
+        if let Some(landing) = landing {
+            self.slide(ent, at, landing);
+        }
+    }
+
+    /// Where `ent` stands and its leash, where a drag may move it: alive,
+    /// unbraced, and with a heading
+    fn dragged(&self, ent: Entity) -> Option<(Loc, Option<crate::leap::Leash>)> {
+        if !self.lives(ent) || self.statuses.get(ent).is_ok_and(|status| status.is_braced()) {
+            return None;
+        }
+        let Ok((&at, _, Some(_), ..)) = self.actors.get(ent) else { return None };
+        Some((at, self.leash(ent)))
+    }
+
+    /// Slides `ent` from `at` to `landing` at the drag's pace, held until
+    /// it arrives, ending the skill it was activating
+    fn slide(&mut self, ent: Entity, at: Loc, landing: qrz::Qrz) {
         let seconds = at.flat_distance(&landing) as f32 / self.tuning.drag_pace;
         landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| {
             status.hold(seconds);
@@ -593,6 +811,7 @@ impl Abilities<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common_bevy::components::rune::Rune;
     use bevy::ecs::system::RunSystemOnce;
     use common_bevy::plugins::nntree::{NNTreePlugin, NearestNeighbor};
     use qrz::Qrz;
@@ -874,16 +1093,18 @@ mod tests {
 
         ask(&mut app, heavy, AbilityType::Overpower, Some(quick));
         let paid = endurance(&app, heavy);
-        ask(&mut app, quick, AbilityType::Feint, Some(heavy));
+        ask(&mut app, quick, AbilityType::Kick, Some(heavy));
         let said = finish(&mut app, quick);
-        assert_eq!(outcome(&said, quick, AbilityType::Feint), Some(Outcome::Landed));
+        assert_eq!(outcome(&said, quick, AbilityType::Kick), Some(Outcome::Landed));
         assert_eq!(ended(&said, heavy, AbilityType::Overpower), Some((Outcome::Interrupted, 0.0)), "the skill it was activating ends with nothing done");
         assert_eq!(activating(&app, heavy), None);
         assert_eq!(health(&app, quick), 1000.0, "and never lands");
         assert_eq!(endurance(&app, heavy), paid, "its endurance stays spent");
-        assert_eq!(refused(&mut app, heavy, AbilityType::Overpower, Some(quick)), Some(AbilityFailReason::Recharging), "and its recharge starts");
+        assert!(!app.world().get::<Recharges>(heavy).unwrap().is_ready(AbilityType::Overpower, game_now(&app)), "and its recharge starts");
 
         // A plain blow never interrupts
+        let mut app = arena();
+        let (heavy, quick) = duel(&mut app);
         ask(&mut app, heavy, AbilityType::Defy, Some(quick));
         ask(&mut app, quick, AbilityType::Frenzy, Some(heavy));
         let said = finish(&mut app, quick);
@@ -896,7 +1117,12 @@ mod tests {
         let mut app = arena();
         let (caster, near) = duel(&mut app);
         ask(&mut app, caster, AbilityType::Overpower, Some(near));
-        app.world_mut().trigger(crate::Cancel { ent: caster });
+        app.world_mut().trigger(crate::Stepped { ent: caster });
+        frame(&mut app);
+        assert!(activating(&app, caster).is_some(), "a step still arriving as the skill begins cancels nothing");
+        let settled = game_now(&app) + common_bevy::components::activation::SETTLE;
+        clock_to(&mut app, settled);
+        app.world_mut().trigger(crate::Stepped { ent: caster });
         let said = frame(&mut app);
         assert_eq!(ended(&said, caster, AbilityType::Overpower), Some((Outcome::Cancelled, 0.0)));
         assert_eq!(activating(&app, caster), None);
@@ -915,7 +1141,7 @@ mod tests {
         }
         app.update();
 
-        ask(&mut app, defender, AbilityType::Parry, None);
+        ask(&mut app, defender, AbilityType::Counter, None);
         assert!(status(&app, defender).blocking().is_some(), "a block takes hold at once");
         let said = used(&mut app, first, AbilityType::Frenzy, Some(defender));
         assert_eq!(ended(&said, first, AbilityType::Frenzy), Some((Outcome::Blocked, 0.0)), "the next attack is stopped whole");
@@ -930,12 +1156,12 @@ mod tests {
         let mut app = arena();
         let (defender, attacker) = duel(&mut app);
 
-        ask(&mut app, defender, AbilityType::Parry, None);
+        ask(&mut app, defender, AbilityType::Counter, None);
         let said = ask(&mut app, attacker, AbilityType::AutoAttack, Some(defender));
         assert_eq!(ended(&said, attacker, AbilityType::AutoAttack), Some((Outcome::Blocked, 0.0)), "an auto-attack is blocked as a strike is");
 
-        recharged(&mut app, AbilityType::Parry);
-        ask(&mut app, defender, AbilityType::Parry, None);
+        recharged(&mut app, AbilityType::Counter);
+        ask(&mut app, defender, AbilityType::Counter, None);
         let said = used(&mut app, attacker, AbilityType::Kick, Some(defender));
         assert_eq!(ended(&said, attacker, AbilityType::Kick), Some((Outcome::Blocked, 0.0)));
         app.update();
@@ -1104,9 +1330,9 @@ mod tests {
             if lurking {
                 ask(&mut app, caster, AbilityType::Lurk, None);
             }
-            let said = used(&mut app, caster, AbilityType::Feint, Some(target));
+            let said = used(&mut app, caster, AbilityType::Frenzy, Some(target));
             assert!(!status(&app, caster).is_lurking(), "an attack gives it away");
-            ended(&said, caster, AbilityType::Feint).expect("it lands").1
+            ended(&said, caster, AbilityType::Frenzy).expect("it lands").1
         };
         let spread = 1.0 + 2.0 * Tuning::DEFAULT.damage_spread;
         assert!(landed(true) > landed(false) * spread);
@@ -1130,7 +1356,7 @@ mod tests {
         app.update();
         used(&mut app, hunter, AbilityType::Frenzy, Some(quarry));
         assert!(health(&app, quarry) < 1000.0, "of two on one tile, the one it chases");
-        assert_eq!(health(&app, beside), 1000.0);
+        assert!(health(&app, beside) < 1000.0, "and the other with it, on its hex");
     }
 
     #[test]
@@ -1157,7 +1383,7 @@ mod tests {
         let tuning = Tuning::DEFAULT;
         let caster = actor(&mut app, Side::PLAYERS, 0);
         let ahead = tuning.drag_distance.round() as i32;
-        let reach = crate::runes::reach_of(&tuning, &ActorAttributes::default(), Rune::Drag);
+        let reach = crate::runes::reach_of(&tuning, Rune::Drag);
         let caught = actor(&mut app, Side::WILD, ahead + reach);
         let leaver = actor(&mut app, Side::WILD, ahead - reach);
         let beyond = actor(&mut app, Side::WILD, ahead + reach + 1);
@@ -1220,5 +1446,542 @@ mod tests {
         let rune = rune_at(&mut app, ahead).expect("the rune");
         let said = ask(&mut app, foe, AbilityType::AutoAttack, Some(rune));
         assert!(said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, died: true } if *ent == rune)), "struck down at once");
+    }
+
+    // ===== What a build adds: absolutes, contests, commitments =====
+
+    use common_bevy::components::loadout::Loadout;
+
+    /// The level every actor here stands at, so no gap weighs a meeting
+    const LEVEL: u32 = 25;
+
+    /// `ent` as an actor with `attrs`, at [`LEVEL`]
+    fn built(app: &mut App, ent: Entity, attrs: ActorAttributes) {
+        app.world_mut().entity_mut(ent).insert(attrs.at_level(LEVEL));
+    }
+
+    /// A [`duel`] between two of one level, neither with anything built
+    fn peers(app: &mut App) -> (Entity, Entity) {
+        let (caster, foe) = duel(app);
+        for ent in [caster, foe] {
+            built(app, ent, ActorAttributes::default());
+        }
+        (caster, foe)
+    }
+
+    /// The arena with no spread on a blow, so two blows compare
+    fn level_ground() -> App {
+        let mut app = arena();
+        app.world_mut().resource_mut::<Tuning>().damage_spread = 0.0;
+        app
+    }
+
+    /// The damage `caster`'s `ability` lands on a fresh foe, built as `attrs`
+    fn dealt(attrs: ActorAttributes, ability: AbilityType, tune: impl Fn(&mut Tuning)) -> f32 {
+        let mut app = level_ground();
+        tune(&mut app.world_mut().resource_mut::<Tuning>());
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, caster, attrs);
+        let said = used(&mut app, caster, ability, Some(foe));
+        ended(&said, caster, ability).expect("it landed").1
+    }
+
+    fn all_in(attribute: Attribute, steps: i8) -> ActorAttributes {
+        ActorAttributes::in_one(attribute, steps)
+    }
+
+    fn player(app: &mut App, ent: Entity, bar: &[AbilityType]) {
+        let mut loadout = Loadout([None; 8]);
+        for (key, ability) in bar.iter().enumerate() {
+            loadout.0[key] = Some(*ability);
+        }
+        app.world_mut().entity_mut(ent).insert(loadout);
+    }
+
+    #[test]
+    fn a_hit_lands_on_every_hostile_on_its_targets_hex_and_no_one_else() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        let stacked = actor(&mut app, Side::WILD, 1);
+        let friend = actor(&mut app, Side::PLAYERS, 1);
+        let apart = actor(&mut app, Side::WILD, 2);
+        for ent in [stacked, friend, apart] {
+            built(&mut app, ent, ActorAttributes::default());
+        }
+        app.update();
+        used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        assert!(health(&app, foe) < 1000.0);
+        assert_eq!(health(&app, stacked), health(&app, foe), "the one beside it on the hex takes the whole hit");
+        assert_eq!(health(&app, friend), 1000.0, "its user's own side stands untouched there");
+        assert_eq!(health(&app, apart), 1000.0, "and a hex further is another hex");
+    }
+
+    #[test]
+    fn force_hardens_a_strike_and_no_other_attribute_does() {
+        let plain = dealt(ActorAttributes::default(), AbilityType::Frenzy, |_| {});
+        assert!(dealt(all_in(Attribute::Power, 3), AbilityType::Frenzy, |_| {}) > plain);
+        assert_eq!(dealt(all_in(Attribute::Vitality, 3), AbilityType::Frenzy, |_| {}), plain, "a skill is the same in every other build");
+    }
+
+    #[test]
+    fn composure_spares_a_full_pool_more_than_an_empty_one() {
+        let taken = |pool: f32| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, foe, all_in(Attribute::Resolve, 3));
+            app.world_mut().entity_mut(foe).insert(Endurance { state: pool, max: 100.0 });
+            used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            1000.0 - health(&app, foe)
+        };
+        assert!(taken(100.0) < taken(50.0) && taken(50.0) < taken(0.0), "the fuller the pool, the less lands");
+    }
+
+    #[test]
+    fn practice_leans_the_roll_up_and_toughness_leans_it_down() {
+        let spread = Tuning::DEFAULT.damage_spread;
+        let rolled = |caster_attrs: ActorAttributes, foe_attrs: ActorAttributes| {
+            let mut app = arena();
+            app.world_mut().resource_mut::<Tuning>().force = 0.0;
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, caster_attrs);
+            built(&mut app, foe, foe_attrs);
+            let said = used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            ended(&said, caster, AbilityType::Frenzy).unwrap().1
+        };
+        let middle = Tuning::DEFAULT.potency_base * Tuning::DEFAULT.frenzy_damage;
+        let whole = ActorAttributes::STEPS as i8;
+        let top = rolled(all_in(Attribute::Technique, whole), ActorAttributes::default());
+        let bottom = rolled(ActorAttributes::default(), all_in(Attribute::Vitality, whole));
+        assert!((top - middle * (1.0 + spread)).abs() < 1e-2, "the whole contest rolls the top of the range");
+        assert!((bottom - middle * (1.0 - spread)).abs() < 1e-2, "and against it the bottom");
+    }
+
+    #[test]
+    fn impact_sets_back_the_skill_its_target_is_activating_and_focus_holds_it() {
+        let lands = |striker: ActorAttributes, target: ActorAttributes| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, striker);
+            built(&mut app, foe, target);
+            ask(&mut app, foe, AbilityType::Overpower, Some(caster));
+            let before = activating(&app, foe).unwrap().ends();
+            used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            activating(&app, foe).expect("a plain blow never interrupts").ends().since(before)
+        };
+        let powerful = all_in(Attribute::Power, 10);
+        assert!(lands(ActorAttributes::default(), ActorAttributes::default()).is_zero(), "with nothing of Impact, no setback");
+        assert!(!lands(powerful, ActorAttributes::default()).is_zero(), "Impact sets it back");
+        assert!(lands(powerful, all_in(Attribute::Resolve, 10)).is_zero(), "and as much Focus holds it");
+    }
+
+    #[test]
+    fn intuition_shortens_a_recharge_and_study_lengthens_it() {
+        let recharge = |user: ActorAttributes, target: ActorAttributes| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, user);
+            built(&mut app, foe, target);
+            used(&mut app, caster, AbilityType::Frenzy, Some(foe)).into_iter().find_map(|event| match event {
+                GameEvent::Recharge { ent, ability: AbilityType::Frenzy, length, .. } if ent == caster => Some(length),
+                _ => None,
+            }).expect("it recharges")
+        };
+        let plain = recharge(ActorAttributes::default(), ActorAttributes::default());
+        assert_eq!(plain, Duration::from_secs_f32(Tuning::DEFAULT.frenzy_recharge), "between equals, as authored");
+        assert!(recharge(all_in(Attribute::Talent, 10), ActorAttributes::default()) < plain);
+        assert!(recharge(ActorAttributes::default(), all_in(Attribute::Knowledge, 10)) > plain);
+    }
+
+    #[test]
+    fn exertion_pays_past_an_empty_pool_in_health_and_never_its_last() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        app.world_mut().entity_mut(caster).insert(Endurance { state: 0.0, max: 100.0 });
+        assert_eq!(refused(&mut app, caster, AbilityType::Frenzy, Some(foe)), Some(AbilityFailReason::NoEndurance), "without it, an empty pool refuses");
+        built(&mut app, caster, all_in(Attribute::Vitality, 4));
+        assert_eq!(refused(&mut app, caster, AbilityType::Frenzy, Some(foe)), None, "with it, health stands in");
+        ask(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        assert!(health(&app, caster) < 1000.0 && health(&app, caster) > 0.0, "the skill is paid for in health");
+        app.world_mut().entity_mut(caster).insert((Health { state: 1.0, max: 1000.0 }, Activating::default()));
+        assert_eq!(refused(&mut app, caster, AbilityType::Overpower, Some(foe)), Some(AbilityFailReason::NoEndurance), "its last health pays for nothing");
+    }
+
+    #[test]
+    fn a_skill_paid_for_in_health_is_stronger_by_exertions_facet() {
+        let frenzy = |pool: f32| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, all_in(Attribute::Vitality, 11));
+            app.world_mut().entity_mut(caster).insert(Endurance { state: pool, max: 100.0 });
+            let said = used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            ended(&said, caster, AbilityType::Frenzy).unwrap().1
+        };
+        assert!(frenzy(0.0) > frenzy(100.0));
+    }
+
+    #[test]
+    fn grit_holds_part_of_every_blow_back_in_equal_shares_on_its_coming_ticks() {
+        let hit = |ability: AbilityType, gritty: bool| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            if gritty {
+                built(&mut app, foe, all_in(Attribute::Resolve, 4));
+                app.world_mut().entity_mut(foe).insert(Endurance { state: 0.0, max: 100.0 });
+            }
+            used(&mut app, caster, ability, Some(foe));
+            let held = *app.world().get::<landing::Deferred>(foe).unwrap();
+            (1000.0 - health(&app, foe), held)
+        };
+        for ability in [AbilityType::Overpower, AbilityType::Frenzy] {
+            let (plain, none) = hit(ability, false);
+            let (softened, held) = hit(ability, true);
+            assert_eq!(none.held(), 0.0);
+            assert!(softened < plain, "{ability:?}: part of the blow waits");
+            assert!((softened + held.held() - plain).abs() < 0.01, "{ability:?}: none of it is forgiven");
+            assert!(held.ticks.iter().all(|&tick| tick == held.ticks[0]) && held.next.is_some(), "a share on each tick");
+        }
+    }
+
+    #[test]
+    fn a_grit_holders_hit_forgives_the_furthest_tick_that_holds_anything() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, foe, all_in(Attribute::Resolve, 4));
+        used(&mut app, caster, AbilityType::Overpower, Some(foe));
+        let held = |app: &App| *app.world().get::<landing::Deferred>(foe).unwrap();
+        let before = held(&app);
+        app.world_mut().run_system_once(move |mut abilities: Abilities| abilities.land(foe, caster, AbilityType::Frenzy, 1.0)).unwrap();
+        let after = held(&app);
+        assert_eq!(after.ticks[2], 0.0, "the furthest is forgiven");
+        assert_eq!(after.ticks[..2], before.ticks[..2], "the nearer two still come");
+        app.world_mut().run_system_once(move |mut abilities: Abilities| abilities.land(foe, caster, AbilityType::Frenzy, 1.0)).unwrap();
+        assert_eq!(held(&app).ticks, [before.ticks[0], 0.0, 0.0], "a second hit forgives the next furthest");
+    }
+
+    #[test]
+    fn at_grits_capstone_a_hit_lands_harder_by_what_it_forgives() {
+        let landed = |steps: i8| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, foe, all_in(Attribute::Resolve, steps));
+            used(&mut app, caster, AbilityType::Overpower, Some(foe));
+            let before = health(&app, caster);
+            app.world_mut().run_system_once(move |mut abilities: Abilities| abilities.land(foe, caster, AbilityType::Frenzy, 1.0)).unwrap();
+            before - health(&app, caster)
+        };
+        assert!(landed(21) > landed(17), "the capstone adds what the hit forgave");
+    }
+
+    #[test]
+    fn momentum_strengthens_a_slow_skill_more_than_a_quick_one() {
+        let no_force = |tuning: &mut Tuning| tuning.force = 0.0;
+        let gain = |ability| dealt(all_in(Attribute::Power, 4), ability, no_force) / dealt(ActorAttributes::default(), ability, no_force);
+        assert!(gain(AbilityType::Frenzy) > 1.0, "any wind-up adds something");
+        assert!(gain(AbilityType::Overpower) > gain(AbilityType::Frenzy), "a longer one more");
+    }
+
+    #[test]
+    fn a_held_activation_runs_past_its_length_until_its_key_is_let_go() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, caster, all_in(Attribute::Power, 11));
+        player(&mut app, caster, &[AbilityType::Overpower]);
+        ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        let natural = activating(&app, caster).unwrap();
+        let said = finish(&mut app, caster);
+        let held = activating(&app, caster).expect("held, it has not landed");
+        assert!(held.ends() > natural.ends(), "it runs on toward the hold's limit");
+        assert!(said.iter().any(|event| matches!(event, GameEvent::Activate { ent, activation } if *ent == caster && *activation == held)), "told as the same skill, longer");
+        clock_to(&mut app, natural.ends() + Duration::from_millis(400));
+        app.world_mut().write_message(Try { event: GameEvent::Release { ent: caster } });
+        frame(&mut app);
+        let said = frame(&mut app);
+        let (outcome, damage) = ended(&said, caster, AbilityType::Overpower).expect("let go, it lands");
+        assert_eq!(outcome, Outcome::Landed);
+        let unheld = dealt(all_in(Attribute::Power, 11), AbilityType::Overpower, |_| {});
+        assert!(damage > unheld, "the stronger for the time held");
+    }
+
+    #[test]
+    fn orchestration_strengthens_a_skill_by_the_load_recharging_behind_it() {
+        let frenzy = |spent: bool| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, all_in(Attribute::Knowledge, 4));
+            player(&mut app, caster, &[AbilityType::Frenzy, AbilityType::Punish]);
+            if spent {
+                used(&mut app, caster, AbilityType::Punish, Some(foe));
+            }
+            let said = used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            ended(&said, caster, AbilityType::Frenzy).unwrap().1
+        };
+        assert!(frenzy(true) > frenzy(false));
+    }
+
+    #[test]
+    fn flow_moves_through_an_activation_that_a_step_would_cancel() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, caster, all_in(Attribute::Talent, 4));
+        ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        let settled = game_now(&app) + common_bevy::components::activation::SETTLE;
+        clock_to(&mut app, settled);
+        app.world_mut().trigger(crate::Stepped { ent: caster });
+        frame(&mut app);
+        assert!(activating(&app, caster).is_some(), "the step leaves it standing");
+        let said = finish(&mut app, caster);
+        assert_eq!(outcome(&said, caster, AbilityType::Overpower), Some(Outcome::Landed));
+    }
+
+    /// Runs the clock to `left` seconds before `ent`'s activation ends
+    fn near_end(app: &mut App, ent: Entity, left: f32) {
+        let at = activating(app, ent).expect("activating").ends() - Duration::from_secs_f32(left);
+        clock_to(app, at);
+        app.update();
+    }
+
+    fn queued(said: &[GameEvent], caster: Entity) -> Option<Option<AbilityType>> {
+        said.iter().find_map(|event| match event {
+            GameEvent::Queued { ent, ability } if *ent == caster => Some(*ability),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn any_actor_queues_a_skill_near_the_end_of_the_one_under_way_and_cadence_sooner() {
+        let tuning = Tuning::DEFAULT;
+        let between = (tuning.queue_window + tuning.cadence_window) * 0.5;
+        let asked = |attrs: ActorAttributes, left: f32| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, attrs);
+            player(&mut app, caster, &[AbilityType::Overpower, AbilityType::Frenzy]);
+            ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+            near_end(&mut app, caster, left);
+            let said = ask(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            let waits = queued(&said, caster) == Some(Some(AbilityType::Frenzy));
+            finish(&mut app, caster);
+            (waits, activating(&app, caster).map(|next| next.length))
+        };
+        let plain = ActorAttributes::default();
+        let cadence = all_in(Attribute::Technique, 4);
+        assert_eq!(asked(plain, tuning.queue_window + 1.0), (false, None), "too soon, it is refused");
+        let whole = Duration::from_secs_f32(tuning.frenzy_activation);
+        assert_eq!(asked(plain, tuning.queue_window * 0.5), (true, Some(whole)), "near the end it waits, and starts as the one before it lands");
+        assert!(!asked(plain, between).0 && asked(cadence, between).0, "Cadence queues sooner");
+        assert!(asked(cadence, between).1.unwrap() < whole, "and its queued skill activates faster");
+    }
+
+    #[test]
+    fn the_skill_under_way_asked_for_again_is_abandoned_and_one_held_past_its_length_lands() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        player(&mut app, caster, &[AbilityType::Overpower]);
+        ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        near_end(&mut app, caster, 0.5);
+        let said = ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        assert_eq!(outcome(&said, caster, AbilityType::Overpower), Some(Outcome::Cancelled));
+        assert_eq!(activating(&app, caster), None);
+        assert_eq!(health(&app, foe), 1000.0, "nothing lands");
+
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, caster, all_in(Attribute::Power, 11));
+        player(&mut app, caster, &[AbilityType::Overpower]);
+        ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        finish(&mut app, caster);
+        assert!(activating(&app, caster).is_some(), "held, it runs on");
+        let said = ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        assert_eq!(outcome(&said, caster, AbilityType::Overpower), Some(Outcome::Landed), "past its length it is no longer its user's to take back");
+    }
+
+    #[test]
+    fn a_queued_skill_asked_for_again_is_taken_back() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, caster, all_in(Attribute::Technique, 4));
+        player(&mut app, caster, &[AbilityType::Overpower, AbilityType::Frenzy]);
+        ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        near_end(&mut app, caster, 0.2);
+        let queued = |said: &[GameEvent]| queued(said, caster);
+        assert_eq!(queued(&ask(&mut app, caster, AbilityType::Frenzy, Some(foe))), Some(Some(AbilityType::Frenzy)), "asked for near the end, it waits");
+        assert_eq!(queued(&ask(&mut app, caster, AbilityType::Frenzy, Some(foe))), Some(None), "asked for again, it is taken back");
+        ask(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        let said = finish(&mut app, caster);
+        assert_eq!(outcome(&said, caster, AbilityType::Overpower), Some(Outcome::Landed));
+        let next = activating(&app, caster).expect("the queued skill starts as the one before it lands");
+        assert_eq!(next.ability, AbilityType::Frenzy);
+        assert!(next.length < Duration::from_secs_f32(Tuning::DEFAULT.frenzy_activation), "and activates faster");
+    }
+
+    #[test]
+    fn a_step_empties_the_queue() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        built(&mut app, caster, ActorAttributes::new(0, 0, 0, 4, 0, 0, -4, 0, 0));
+        player(&mut app, caster, &[AbilityType::Overpower, AbilityType::Frenzy]);
+        ask(&mut app, caster, AbilityType::Overpower, Some(foe));
+        near_end(&mut app, caster, 0.2);
+        ask(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        app.world_mut().trigger(crate::Stepped { ent: caster });
+        frame(&mut app);
+        finish(&mut app, caster);
+        assert_eq!(activating(&app, caster), None, "nothing waits behind the skill that landed");
+    }
+
+    // ===== Wounds and the runes that work on blows =====
+
+    /// What the wounds on `ent` still have to deal, and their ticks
+    fn wounded(app: &App, ent: Entity) -> (f32, u32) {
+        let wounds = &app.world().get::<landing::Wounds>(ent).unwrap().0;
+        (wounds.iter().map(|wound| wound.damage * (wound.stacks * wound.ticks as u32) as f32).sum(), wounds.iter().map(|wound| wound.ticks as u32).sum())
+    }
+
+    #[test]
+    fn a_wounding_skill_leaves_damage_running_and_grasp_makes_it_run_longer() {
+        let left = |attrs: ActorAttributes| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            built(&mut app, caster, attrs);
+            let said = used(&mut app, caster, AbilityType::Rend, Some(foe));
+            assert_eq!(outcome(&said, caster, AbilityType::Rend), Some(Outcome::Landed));
+            assert!(health(&app, foe) < 1000.0, "its blow lands at once");
+            wounded(&app, foe)
+        };
+        let (plain, ticks) = left(ActorAttributes::default());
+        assert!(plain > 0.0 && ticks > 0, "and a wound is left running");
+        let (longer, more) = left(all_in(Attribute::Technique, 10));
+        assert!(more > ticks && longer > plain, "Grasp runs it longer, for more in all");
+        assert_eq!(left(all_in(Attribute::Power, 10)).1, ticks, "and Force leaves its length alone");
+    }
+
+    #[test]
+    fn a_blocked_wounding_skill_leaves_no_wound() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        ask(&mut app, foe, AbilityType::Counter, None);
+        used(&mut app, caster, AbilityType::Rend, Some(foe));
+        assert_eq!(wounded(&app, foe), (0.0, 0), "what a strike carries misses with it");
+    }
+
+    #[test]
+    fn each_approachs_wound_is_deeper_on_the_foe_it_catches() {
+        // The wound `ability` leaves on a foe prepared by `catch`
+        let wound = |ability: AbilityType, catch: fn(&mut App, Entity, Entity)| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            catch(&mut app, caster, foe);
+            used(&mut app, caster, ability, Some(foe));
+            wounded(&app, foe).0
+        };
+        let plain = |_: &mut App, _: Entity, _: Entity| {};
+        let turned = |app: &mut App, _: Entity, foe: Entity| turned_to(app, foe, 1);
+        assert!(wound(AbilityType::Shiv, turned) > wound(AbilityType::Shiv, plain), "a Shiv from behind");
+        let winding = |app: &mut App, caster: Entity, foe: Entity| { ask(app, foe, AbilityType::Overpower, Some(caster)); };
+        assert!(wound(AbilityType::Skewer, winding) > wound(AbilityType::Skewer, plain), "a Skewer into a wind-up");
+        let hurt = |app: &mut App, caster: Entity, foe: Entity| { ask(app, foe, AbilityType::AutoAttack, Some(caster)); };
+        assert!(wound(AbilityType::Reprisal, hurt) > wound(AbilityType::Reprisal, plain), "a Reprisal on the foe that hurt it");
+        let held = |app: &mut App, _: Entity, foe: Entity| {
+            let mut status = Status::default();
+            status.root(30.0);
+            app.world_mut().entity_mut(foe).insert(status);
+        };
+        assert!(wound(AbilityType::Maul, held) > wound(AbilityType::Maul, plain), "a Maul on a rooted foe");
+    }
+
+    #[test]
+    fn a_graze_carries_its_user_clear_as_it_lands() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        used(&mut app, caster, AbilityType::Graze, Some(foe));
+        app.update();
+        assert!(wounded(&app, foe).0 > 0.0, "the wound is left");
+        assert!(q_of(&app, caster) < 0, "and its user is gone from where it struck");
+    }
+
+    /// A rune of `ability` cut by `ent` and standing
+    fn cut(app: &mut App, ent: Entity, ability: AbilityType) -> Entity {
+        used(app, ent, ability, None);
+        app.update();
+        let mut runes = app.world_mut().query::<(Entity, &crate::runes::RuneStone)>();
+        runes.iter(app.world()).find(|(_, stone)| stone.caster == ent && Some(stone.rune) == ability.rune()).map(|(rune, _)| rune).expect("the rune stands")
+    }
+
+    #[test]
+    fn a_blow_struck_from_an_empower_runes_reach_lands_harder() {
+        let frenzy = |empowered: bool| {
+            let mut app = level_ground();
+            let (caster, foe) = peers(&mut app);
+            if empowered {
+                cut(&mut app, caster, AbilityType::Empower);
+            }
+            let said = used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+            ended(&said, caster, AbilityType::Frenzy).unwrap().1
+        };
+        assert!(frenzy(true) > frenzy(false));
+    }
+
+    #[test]
+    fn a_hit_struck_from_a_sharpened_blades_runes_reach_leaves_a_wound() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        assert_eq!(wounded(&app, foe), (0.0, 0), "a plain strike leaves none");
+        cut(&mut app, caster, AbilityType::SharpenedBlades);
+        recharged(&mut app, AbilityType::Frenzy);
+        used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        assert!(wounded(&app, foe).0 > 0.0);
+    }
+
+    #[test]
+    fn a_ward_lightens_the_next_skill_landed_in_its_reach_and_is_spent() {
+        let mut app = level_ground();
+        let (caster, foe) = peers(&mut app);
+        let ward = cut(&mut app, foe, AbilityType::Ward);
+        let said = used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        let warded = ended(&said, caster, AbilityType::Frenzy).unwrap().1;
+        assert!(said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, died: false } if *ent == ward)), "the rune is spent on it");
+        app.world_mut().despawn(ward);
+        recharged(&mut app, AbilityType::Frenzy);
+        let said = used(&mut app, caster, AbilityType::Frenzy, Some(foe));
+        assert!(warded < ended(&said, caster, AbilityType::Frenzy).unwrap().1, "and the one after lands whole");
+    }
+
+    #[test]
+    fn a_push_rune_sends_the_foes_in_its_reach_away_and_a_distract_turns_them_to_it() {
+        let tuning = Tuning::DEFAULT;
+        let after_a_pulse = |ability: AbilityType| {
+            let mut app = level_ground();
+            let caster = actor(&mut app, Side::PLAYERS, 0);
+            let rune = ability.rune().unwrap();
+            let at = crate::runes::distance(&tuning, rune) as i32;
+            let foe = actor(&mut app, Side::WILD, at + 1);
+            turned_to(&mut app, foe, 1);
+            app.update();
+            cut(&mut app, caster, ability);
+            let landed = game_now(&app) + Duration::from_secs_f32(tuning.rune_windup);
+            clock_to(&mut app, landed);
+            app.update();
+            app.update();
+            (q_of(&app, foe) - at, *app.world().get::<Heading>(foe).unwrap())
+        };
+        let (pushed, _) = after_a_pulse(AbilityType::Push);
+        assert!(pushed > 1, "pushed further from the rune than it stood");
+        let (stood, facing) = after_a_pulse(AbilityType::Distract);
+        assert_eq!(stood, 1, "a Distract moves no one");
+        assert_eq!(facing, Heading::from_hex(Qrz { q: -1, r: 0, z: 0 }), "it turns to face the rune");
+    }
+
+    #[test]
+    fn cutting_a_rune_lifts_the_one_of_its_kind_and_leaves_the_others() {
+        let mut app = level_ground();
+        let (caster, _) = peers(&mut app);
+        let empower = cut(&mut app, caster, AbilityType::Empower);
+        moved_to(&mut app, caster, -3);
+        let ward = cut(&mut app, caster, AbilityType::Ward);
+        moved_to(&mut app, caster, -6);
+        let said = used(&mut app, caster, AbilityType::SharpenedBlades, None);
+        assert!(said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, died: false } if *ent == empower)), "the damage rune before is lifted");
+        assert!(!said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, .. } if *ent == ward)), "a support rune stands beside it");
     }
 }

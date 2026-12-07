@@ -1,16 +1,19 @@
-//! Ropes: a pull drawn from what pulls to whom it pulls. One rope stands
-//! for each foe a rune's pulse winds up on (the rune's `Event::Activate`,
-//! naming the foe), from the rune's glyph, in its glyph's light. Unbuilt:
-//! a rope from an actor.
+//! Ropes: a hold drawn from what holds to whom it holds. One rope stands
+//! for each foe a control rune's pulse winds up on (the rune's
+//! `Event::Activate`, naming the foe), from the rune's glyph, in its
+//! glyph's light, whatever the pulse then does: a Drag's reels its foe
+//! in, a Push's stays taut as its foe is driven off, a Distract's snaps
+//! taut as its foe is turned. A rune that pulses on no foe throws none.
+//! Unbuilt: a rope from an actor.
 //!
 //! A rope is a child of its source, so it goes when its source does. Its
 //! shader lays it from one shared mesh (`shaders/rope.wesl`): a cord from
 //! the source to a loop round its target's `socket.tether`, the loop the
 //! size the rig declares there ([`Girth`]). It hangs slack while the
 //! pulse winds up, tightens as the pulse lands (`Event::Resolved`), stays
-//! taut while its target slides in (`Displacing`) and lets go as the
-//! slide ends. A pulse that lets its foe go drops it, and so does one
-//! that lands and moves nothing.
+//! taut while its target slides (`Displacing`), to the rune or from it,
+//! and lets go as the slide ends, or after a moment taut where the pulse
+//! moved nothing. A pulse that lets its foe go drops it.
 
 use std::{collections::HashSet, time::Duration};
 
@@ -187,10 +190,9 @@ pub enum Stage {
     Slack,
     /// Its pulse landed: tightening, then waiting on its target's slide
     Taut { since: Moment },
-    /// Its target slides toward its source
+    /// Its target slides, toward its source or away from it
     Reeling,
-    /// Its pulse let the target go, or landed and moved nothing: falling
-    /// away
+    /// Its pulse let the target go, or ended unheard: falling away
     Dropping { since: Moment },
 }
 

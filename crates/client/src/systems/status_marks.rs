@@ -23,6 +23,8 @@ pub enum Kind {
     Slowed,
     Rooted,
     Pinned,
+    /// Bleeding, by its stacks
+    Bleeding(u8),
 }
 
 /// One mark and the seconds it has left.
@@ -33,7 +35,8 @@ pub struct Mark {
 }
 
 /// The marks `status` shows, in the order a row draws them: the stance
-/// held, the block up, then each hold.
+/// held, the block up, each hold, then its bleeds, which run no one
+/// length and so never drain.
 pub fn marks(status: &Status) -> Vec<Mark> {
     let stance = status.held_stance()
         .and_then(|stance| Some(Mark { kind: Kind::Stance(stance), left: status.stance(stance)?.remaining }));
@@ -45,6 +48,7 @@ pub fn marks(status: &Status) -> Vec<Mark> {
         .chain(hold(Kind::Slowed, status.slow))
         .chain(hold(Kind::Rooted, status.root))
         .chain(hold(Kind::Pinned, status.pinned))
+        .chain((status.bleeds > 0).then_some(Mark { kind: Kind::Bleeding(status.bleeds), left: 1.0 }))
         .collect()
 }
 
@@ -60,10 +64,11 @@ fn skill(stance: Stance) -> AbilityType {
     }
 }
 
-/// How a mark is drawn: a skill's icon, or a hold's word.
+/// How a mark is drawn: a skill's icon, a hold's word, or a count.
 enum Face {
     Icon(AbilityType),
     Word(&'static str),
+    Count(u8),
 }
 
 impl Kind {
@@ -75,6 +80,7 @@ impl Kind {
             Kind::Slowed => Face::Word("Slowed"),
             Kind::Rooted => Face::Word("Rooted"),
             Kind::Pinned => Face::Word("Pinned"),
+            Kind::Bleeding(stacks) => Face::Count(stacks),
         }
     }
 
@@ -82,7 +88,7 @@ impl Kind {
     /// colour. Each kind differs from the rest in shape as well as colour:
     /// a stance rounded, a block square, a stun boxed heavy, a slow boxed
     /// thin and rounded, a root barred underneath, a pin barred at both
-    /// sides. The rounding stays small: the shade is clipped to the chip's
+    /// sides, a bleed barred on top. The rounding stays small: the shade is clipped to the chip's
     /// rectangle and would show past a rounder corner.
     fn border(self) -> (UiRect, f32, Color) {
         match self {
@@ -92,6 +98,7 @@ impl Kind {
             Kind::Slowed => (UiRect::all(Val::Px(1.)), ROUND_PX, Color::srgb(0.55, 0.80, 0.95)),
             Kind::Rooted => (UiRect::bottom(Val::Px(3.)), 0., Color::srgb(0.45, 0.75, 0.35)),
             Kind::Pinned => (UiRect::horizontal(Val::Px(3.)), 0., Color::srgb(0.75, 0.50, 0.90)),
+            Kind::Bleeding(_) => (UiRect::top(Val::Px(3.)), 0., BLOOD),
         }
     }
 }
@@ -173,6 +180,8 @@ pub struct MarkShade {
 pub const CHIP_PX: f32 = 20.;
 const GAP_PX: f32 = 2.;
 const ROUND_PX: f32 = 6.;
+/// A bleed's bar and its count
+const BLOOD: Color = Color::srgb(0.85, 0.18, 0.16);
 
 /// A row of `of`'s marks under `parent`, laid out from `at`: empty, and
 /// one chip high, until that actor has a mark.
@@ -199,7 +208,7 @@ fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind
     let face = kind.face();
     let node = match face {
         Face::Icon(_) => Node { width: Val::Px(CHIP_PX), ..default() },
-        Face::Word(_) => Node { padding: UiRect::horizontal(Val::Px(4.)), ..default() },
+        Face::Word(_) | Face::Count(_) => Node { padding: UiRect::horizontal(Val::Px(4.)), ..default() },
     };
     parent.spawn((
         Node {
@@ -230,6 +239,13 @@ fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind
                     Text::new(word),
                     TextFont { font_size: FontSize::Px(10.0), ..default() },
                     TextColor(Color::WHITE),
+                ));
+            }
+            Face::Count(count) => {
+                parent.spawn((
+                    Text::new(count.to_string()),
+                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                    TextColor(BLOOD),
                 ));
             }
         }
@@ -293,6 +309,16 @@ mod tests {
     use super::*;
     use common_bevy::components::status::Block;
 
+    #[test]
+    fn a_bleeding_actor_is_marked_by_its_stacks_and_the_mark_never_drains() {
+        assert!(marks(&Status::default()).is_empty());
+        let mut standing = Marks::default();
+        standing.take(&Status { bleeds: 3, ..default() });
+        assert_eq!(standing.shares().collect::<Vec<_>>(), vec![(Kind::Bleeding(3), 1.0)]);
+        standing.take(&Status { bleeds: 5, ..default() });
+        assert_eq!(standing.shares().collect::<Vec<_>>(), vec![(Kind::Bleeding(5), 1.0)], "more stacks, a new count");
+    }
+
     fn timed(remaining: f32) -> Option<Timed> {
         Some(Timed { pace: 1.0, remaining })
     }
@@ -300,7 +326,7 @@ mod tests {
     fn fighting() -> Status {
         Status {
             vigil: timed(8.0),
-            block: Some(Block { ability: AbilityType::Parry, attacks: 1, remaining: 2.0, power: 0.0 }),
+            block: Some(Block { ability: AbilityType::Clash, attacks: 1, remaining: 2.0, power: 0.0 }),
             held: timed(1.0),
             pinned: timed(3.0),
             ..default()
@@ -310,14 +336,14 @@ mod tests {
     #[test]
     fn a_status_is_marked_stance_then_block_then_holds() {
         let kinds: Vec<Kind> = marks(&fighting()).into_iter().map(|mark| mark.kind).collect();
-        assert_eq!(kinds, vec![Kind::Stance(Stance::Vigil), Kind::Block(AbilityType::Parry), Kind::Stunned, Kind::Pinned]);
+        assert_eq!(kinds, vec![Kind::Stance(Stance::Vigil), Kind::Block(AbilityType::Clash), Kind::Stunned, Kind::Pinned]);
     }
 
     #[test]
     fn an_idle_status_has_no_mark() {
         assert!(marks(&Status::default()).is_empty());
         assert!(marks(&Status { burden: true, mounted: true, ..default() }).is_empty(), "what has no time to run is no mark");
-        let spent = Status { block: Some(Block { ability: AbilityType::Parry, attacks: 0, remaining: 2.0, power: 0.0 }), ..default() };
+        let spent = Status { block: Some(Block { ability: AbilityType::Clash, attacks: 0, remaining: 2.0, power: 0.0 }), ..default() };
         assert!(marks(&spent).is_empty(), "nor a block that stops nothing more");
     }
 
