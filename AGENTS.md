@@ -459,8 +459,11 @@ quiet ground (`Hubs::quiet`); a path that puts a den on a site because a
 player is near refills what was cleared. A nest's creatures are at
 `Hubs::level` where it stands, read as they are made and kept nowhere,
 so a hub's push reaches the nests already there. A den's pack is groups,
-each its own engagement that notices from nearer than the groups stand
-apart (`dens::NOTICE`), and nothing calls one group to another's fight.
+each its own engagement at a post. A creature with nothing to fight
+strolls round its post (`chase::STROLL`), its spot a draw on the clock
+(`chase::spot`) and nothing kept, and takes a target from
+`dens::NOTICE` of where it is, alone: nothing calls another creature to
+its fight, of its group or the next.
 
 **Hubs.** A hub is the ground it claims, its zones and what stands in
 it: `common_bevy::plan` is the one rule for all three, and for the wall,

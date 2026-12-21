@@ -29,7 +29,8 @@ pub struct Status {
     /// Held in place, by a stun or for as long as a drag slides it
     /// ([`Status::hold`])
     pub held: Option<Timed>,
-    /// Carrying past the bag's burden limit
+    /// Held to a walk ([`BURDENED_PACE`]): a player carrying past the
+    /// bag's burden limit, an NPC strolling with nothing to fight
     pub burden: bool,
     /// The stacks of bleed on it, whoever laid them: the server's count,
     /// sent as it changes
@@ -124,8 +125,9 @@ impl Stance {
     }
 }
 
-/// The share of its speed an overburdened actor keeps: slow enough that its
-/// gait plays the walk, which the actors' walk stride sets.
+/// The share of its speed an actor held to a walk keeps, overburdened or
+/// strolling: slow enough that its gait plays the walk, which the actors'
+/// walk stride sets.
 pub const BURDENED_PACE: f32 = 0.2;
 
 /// The share of its speed a mounted actor moves at, its horse's run against

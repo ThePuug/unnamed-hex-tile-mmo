@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use bevy::prelude::*;
 
@@ -11,9 +11,10 @@ use common_bevy::{
         returning::Returning,
     },
     message::{Event, Do, Component as MessageComponent},
+    moment::Moment,
     plugins::nntree::*,
     resources::map::Map,
-    systems::targeting::unseen,
+    systems::{physics::Walk, targeting::unseen},
 };
 use common_bevy::message::AbilityType;
 use qrz::{Convert, Qrz};
@@ -46,10 +47,69 @@ const HOME: i32 = 2;
 /// Further than `leash_distance` from its engagement's place it lets its
 /// target go and walks home (`Returning`), taking no target until it is
 /// back.
+///
+/// With nothing to fight it strolls: every [`LINGER`] it has a new spot
+/// within [`STROLL`] tiles of its engagement's place ([`spot`]), walks
+/// there over dry ground at a walk (`Status::burden`) and stands. It
+/// takes a target from wherever it then is, alone: none calls another.
 #[derive(Clone, Component, Copy, Debug)]
 pub struct Chase {
     pub acquisition_range: u32,
     pub leash_distance: i32,
+}
+
+/// How far from its engagement's place an NPC with nothing to fight
+/// strolls, in tiles.
+pub const STROLL: u32 = 4;
+
+/// How long an NPC keeps to one spot of its stroll, the walk there
+/// included.
+pub const LINGER: Duration = Duration::from_secs(20);
+
+/// The column `npc` strolls to at `now` round `home`: one of the tiles
+/// within [`STROLL`] of it, drawn anew each [`LINGER`], each NPC's spells
+/// turning over at a moment of its own. It is the same each time it is
+/// asked, so a stroll keeps nothing.
+fn spot(dice: &crate::dice::Dice, npc: Entity, home: Qrz, now: Moment) -> Qrz {
+    let offset = LINGER.mul_f32(dice.roll(("stroll", npc)).share());
+    let spell = (now.since(Moment::ZERO) + offset).as_millis() / LINGER.as_millis();
+    let mut nth = dice.roll(("stroll", npc, spell)).pick((3 * STROLL * (STROLL + 1) + 1) as usize);
+    let mut ring = 0;
+    loop {
+        let tiles = (6 * ring).max(1) as usize;
+        if nth < tiles {
+            return home.ring(ring)[nth];
+        }
+        nth -= tiles;
+        ring += 1;
+    }
+}
+
+/// The neighbour of the floor tile `from` a strolling NPC steps to on its
+/// way to the column `spot`: one nearer it, dry and not crowded. None
+/// where it has arrived or no such tile leads on, and it stands.
+fn stroll(map: &Map, nntree: &NNTree, from: Qrz, spot: Qrz) -> Option<Qrz> {
+    let left = from.flat_distance(&spot);
+    map.neighbors(from)
+        .into_iter()
+        .map(|(neighbor, _)| neighbor)
+        .find(|neighbor| neighbor.flat_distance(&spot) < left && map.water_at(neighbor.q, neighbor.r).is_none() && uncrowded(nntree, *neighbor))
+}
+
+/// Holds `npc` to a walk, or lets it run, where `status` has it otherwise.
+fn amble(commands: &mut Commands, npc: Entity, status: Option<&Status>, walks: bool) {
+    if status.is_some_and(|status| status.burden) == walks {
+        return;
+    }
+    commands.queue(move |world: &mut World| {
+        let Ok(mut actor) = world.get_entity_mut(npc) else { return };
+        match actor.get_mut::<Status>() {
+            Some(mut status) => status.burden = walks,
+            None => {
+                actor.insert(Status { burden: walks, ..default() });
+            }
+        }
+    });
 }
 
 /// Whether the floor tile `tile` has room to stand on
@@ -102,7 +162,7 @@ pub fn chase(
     mut decisions: Option<ResMut<super::Decisions>>,
     runtime: Option<Res<crate::RunTime>>,
 ) {
-    let now = runtime.map_or(common_bevy::moment::Moment::ZERO + dt.elapsed(), |runtime| runtime.now(&dt));
+    let now = runtime.map_or(Moment::ZERO + dt.elapsed(), |runtime| runtime.now(&dt));
     // Which way each actor faces, read apart from the bodies this turns
     let headings: HashMap<Entity, Heading> = actors.p1().iter().map(|(ent, &heading)| (ent, heading)).collect();
     for (npc, &chase, loc, mut body, attrs, mut target, returning, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges), activating) in actors.p0().iter_mut() {
@@ -124,6 +184,7 @@ pub fn chase(
         let floor = map.stood(**loc);
 
         if returning {
+            amble(&mut commands, npc, status, false);
             if from_home <= HOME {
                 commands.entity(npc).remove::<Returning>();
             } else if let Some((floor, next)) = floor.and_then(|floor| Some((floor, step(&map, &nntree, floor, *home)?))) {
@@ -159,7 +220,19 @@ pub fn chase(
             target.entity = held;
             target.last_target = held.or(target.last_target);
         }
-        let Some(held) = held else { continue };
+        amble(&mut commands, npc, status, held.is_none());
+        let Some(held) = held else {
+            match floor.and_then(|floor| Some((floor, stroll(&map, &nntree, floor, spot(&dice, npc, *home, now))?))) {
+                Some((floor, next)) => body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree),
+                // Standing, it still comes down from a step it was on
+                None if body.airtime.state.is_some() => {
+                    let facing = *body.heading;
+                    body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &nntree);
+                }
+                None => {}
+            }
+            continue;
+        };
         let (target_loc, target_heading) = match sight {
             Some(sight) => match sight.seen(held) {
                 Some(foe) => (foe.at, foe.heading),
@@ -365,6 +438,44 @@ mod tests {
         app.world_mut().entity_mut(hunter).insert(Loc::new(Qrz { q: 1, r: 0, z: 1 }));
         run(&mut app);
         assert!(app.world().get::<Returning>(hunter).is_none(), "home, it is returning no more");
+    }
+
+    #[test]
+    fn a_stroll_keeps_near_home_and_to_one_spot_a_spell() {
+        let dice = crate::dice::Dice::seeded(7);
+        let (npc, other) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
+        let home = Qrz { q: 3, r: -2, z: 1 };
+        let at = |npc: Entity, ms: u64| spot(&dice, npc, home, Moment::from_millis(ms));
+        let spells: Vec<Qrz> = (0..200).map(|spell| at(npc, spell * LINGER.as_millis() as u64)).collect();
+        assert!(spells.iter().all(|spot| spot.flat_distance(&home) <= STROLL as i32), "never past its stroll");
+        assert!(spells.windows(2).any(|pair| pair[0] != pair[1]), "a new spell, a new spot");
+        assert!((0..200).any(|ms| at(npc, ms * 100) == at(npc, (ms + 1) * 100)), "and within one it keeps to its spot");
+        assert!((0..200).any(|spell| at(npc, spell * 20_000) != at(other, spell * 20_000)), "each strolls its own way");
+    }
+
+    #[test]
+    fn a_stroller_steps_nearer_its_spot_over_dry_ground_and_stands_once_there() {
+        let (app, _) = ground();
+        let (map, tree) = (app.world().resource::<Map>(), app.world().resource::<NNTree>());
+        let (from, to) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 3, r: 0, z: 1 });
+        let next = stroll(map, tree, from, to).unwrap();
+        assert_eq!((next.flat_distance(&from), next.flat_distance(&to)), (1, 2), "one tile closer");
+        assert_eq!(stroll(map, tree, Qrz { z: 0, ..to }, to), None, "there, it stands");
+        for (q, r) in [(1, 0), (1, -1), (0, 1)] {
+            map.set_water(q, r, Some(1));
+        }
+        assert!(stroll(map, tree, from, to).is_none_or(|next| map.water_at(next.q, next.r).is_none()), "it keeps its feet dry");
+    }
+
+    #[test]
+    fn with_nothing_to_fight_it_walks_and_with_a_target_it_runs() {
+        let (mut app, home) = ground();
+        let hunter = npc(&mut app, home, 1);
+        run(&mut app);
+        assert!(app.world().get::<Status>(hunter).is_some_and(|status| status.burden), "strolling, it is held to a walk");
+        actor(&mut app, Side::PLAYERS, 6);
+        run(&mut app);
+        assert!(app.world().get::<Status>(hunter).is_some_and(|status| !status.burden), "a target in sight, it runs");
     }
 
     #[test]

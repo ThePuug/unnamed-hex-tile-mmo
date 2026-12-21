@@ -8,11 +8,14 @@
 //! country is full where no one has been, and only what players changed is
 //! kept. A den is a nest and the pack that lives in it. The nest is an
 //! actor of its own, standing where the den is drawn, that a player
-//! targets and strikes; its pack stands round it in groups, each an
-//! engagement at a post of its own that notices a player from [`NOTICE`]
-//! tiles, nearer than the posts stand apart, so a pack is pulled a group
-//! at a time and never comes whole. While the nest stands it brings back
-//! one of its pack's dead every [`RESPAWN`].
+//! targets and strikes; its pack lives round it in groups, each an
+//! engagement at a post of its own. A creature with nothing to fight
+//! strolls round its post (`combat::behaviour::chase::STROLL`) and takes
+//! a target from [`NOTICE`] tiles of where it then is, alone: none calls
+//! another, of its group or the next. So the gaps in a pack open and
+//! close, and when a player steps in says how much of it comes. While
+//! the nest stands it brings back one of its pack's dead every
+//! [`RESPAWN`].
 //!
 //! Breaking the nest leaves the den broken, drawn as its wreck, whatever
 //! of its pack still lives the last of it. A broken nest is raised again
@@ -113,7 +116,8 @@ pub const GROUP: u8 = 2;
 pub const GROUP_REACH: i32 = 9;
 
 /// How far a den's creature takes a target from, in tiles: nearer than
-/// its groups stand apart, so each is pulled alone
+/// its groups' posts stand apart, so two creatures strolled apart are
+/// pulled one at a time
 pub const NOTICE: u32 = 7;
 
 /// How many levels below its nest's a den's pack stands
@@ -137,7 +141,7 @@ pub const THIN: u32 = 3;
 // A hub's quiet ground is as wide as a den's creature follows a target
 // from its post, or a nest just past it still sends its pack to the wall.
 const _: () = assert!(common_bevy::hubs::QUIET as i32 == combat::behaviour::LEASH_DISTANCE);
-const _: () = assert!((NOTICE as i32) < GROUP_REACH, "a group is noticed alone only from nearer than the next stands");
+const _: () = assert!((NOTICE as i32) < GROUP_REACH, "a creature is noticed alone only from nearer than the next post stands");
 
 /// A den site the server has generated, and the den on it, if one has
 /// come out there.
