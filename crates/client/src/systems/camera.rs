@@ -522,11 +522,39 @@ fn lens_to_hold(pose: &Pose, tilt: Tilt, up: f32) -> f32 {
 /// hillside behind a player facing down a slope steeper than the plane
 /// follows — its lens and reach untouched. `pose` itself where the boom is
 /// already clear, or where not even the lift's highest clears it, since
-/// only shortening the boom then can.
+/// only shortening the boom then can. A wall is never lifted over: the
+/// boom is cleared as far as the first one on it, and shortened to that.
 fn lifted(pose: Pose, eye: Vec3, tilt: Tilt, map: &Map, origin: &RenderOrigin) -> Pose {
     let top = pose.elevation.max(LIFT_ELEVATION);
     let at = |t: f32| Pose { elevation: pose.elevation.lerp(top, t), ..pose };
-    first_passing(at, |p| boom_is_clear(p, eye, tilt, map, origin)).unwrap_or(pose)
+    let shift = slid(pose.shift(pose.boom()), eye, map, origin);
+    let open = walled(eye + shift, pose.transform(eye, tilt).translation + shift, map, origin);
+    first_passing(at, |p| sightline_is_clear(p, eye, tilt, open, map, origin)).unwrap_or(pose)
+}
+
+/// The share of the boom from `head`, at the player's eye, back to `foot`
+/// that lies short of the first wall its line over the ground meets: a
+/// face standing taller than the camera stands over the ground, which no
+/// lift is for. One where it meets none. The line is the same at every
+/// elevation, so a wall on it is a wall to every lift.
+fn walled(head: Vec3, foot: Vec3, map: &Map, origin: &RenderOrigin) -> f32 {
+    let mut ground = head.y - EYE_HEIGHT;
+    for i in 1..=BOOM_SAMPLES {
+        let at = head.lerp(foot, i as f32 / BOOM_SAMPLES as f32);
+        let Some((next, ..)) = heights_under(Vec3::new(at.x, ground + EYE_HEIGHT, at.z), map, origin) else { return 1.0 };
+        if next - ground > STAND_HEIGHT {
+            return (i - 1) as f32 / BOOM_SAMPLES as f32;
+        }
+        ground = next;
+    }
+    1.0
+}
+
+/// The rig's slide `shift` over the shoulder of a player whose eye is at
+/// `eye`, as far as it goes clear: beside a wall the rig stays behind
+/// the player.
+fn slid(shift: Vec3, eye: Vec3, map: &Map, origin: &RenderOrigin) -> Vec3 {
+    shift * boom_clearance(eye, eye + shift, |at| beside(at, |at| grounded(at, BOOM_CLEARANCE, map, origin)))
 }
 
 /// Steps of the ladder a lift tries, and the halvings that then bring the
@@ -574,6 +602,30 @@ const BOOM_HALVINGS: u32 = 6;
 /// units: no less than the near plane, or the ground at the frame's
 /// bottom edge is clipped when the boom is shortened onto a slope.
 const BOOM_CLEARANCE: f32 = 0.3;
+/// How far to each side the camera keeps clear of what it would enter, in
+/// world units: past the corners of its near plane at its widest lens, so
+/// a face beside it is never cut open.
+const CAMERA_WIDTH: f32 = 0.5;
+
+/// The sides a camera is held off the ground to.
+const SIDES: [Vec3; 4] = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+
+/// Whether `blocked` holds at `at` or the camera's width to any side.
+fn beside(at: Vec3, blocked: impl Fn(Vec3) -> bool) -> bool {
+    blocked(at) || SIDES.into_iter().any(|side| blocked(at + side * CAMERA_WIDTH))
+}
+
+/// `at`, where a camera would stand clear of the ground under it, moved
+/// off whatever ground stands within its width to a side, by as much as
+/// that ground stands inside it: so it moves off a face as smoothly as
+/// it nears one.
+fn held_off(at: Vec3, map: &Map, origin: &RenderOrigin) -> Vec3 {
+    SIDES.into_iter().fold(at, |at, side| {
+        let clear = boom_clearance(at, at + side * CAMERA_WIDTH, |at| grounded(at, BOOM_CLEARANCE, map, origin));
+        at - side * (CAMERA_WIDTH * (1.0 - clear))
+    })
+}
+
 /// The height above the ground the camera stands at, at least, at the
 /// boom's full length: the sightline to the player keeps a clearance over
 /// the ground growing from `BOOM_CLEARANCE` at the eye to this, so a bump
@@ -621,19 +673,19 @@ fn obstructed(at: Vec3, map: &Map, origin: &RenderOrigin) -> bool {
 }
 
 /// Whether `pose`'s sightline from the player's eye at `eye` on ground of
-/// `tilt` keeps its clearance over the ground all the way to the camera,
-/// and the camera its clearance over the water: the rig slid over the
-/// shoulder as far as the pose's own reach slides it. Water is flat and
-/// hides nothing on the way, so only the camera is held over it. Props are
-/// not read: the camera is never lifted over a wood, the boom is shortened
-/// short of it.
-fn boom_is_clear(pose: &Pose, eye: Vec3, tilt: Tilt, map: &Map, origin: &RenderOrigin) -> bool {
-    let shift = pose.shift(pose.boom());
+/// `tilt` keeps its clearance over the ground along the share `open` of
+/// the boom nearest the player, what a lift is asked to clear where a
+/// wall stands on the rest, and the camera its clearance over the water:
+/// the rig slid over the shoulder as far as the pose's own reach slides
+/// it. Water is flat and hides nothing on the way, so only the camera is
+/// held over it. Props are not read: the camera is never lifted over a
+/// wood, the boom is shortened short of it.
+fn sightline_is_clear(pose: &Pose, eye: Vec3, tilt: Tilt, open: f32, map: &Map, origin: &RenderOrigin) -> bool {
+    let shift = slid(pose.shift(pose.boom()), eye, map, origin);
     let (head, foot) = (eye + shift, pose.transform(eye, tilt).translation + shift);
     let rise = (STAND_HEIGHT - BOOM_CLEARANCE) * pose.boom() / CAMERA_DISTANCE;
-    !submerged(foot, map, origin)
-        && (1..=BOOM_SAMPLES).all(|i| {
-            let t = i as f32 / BOOM_SAMPLES as f32;
+    (open < 1.0 || !submerged(foot, map, origin))
+        && (1..=BOOM_SAMPLES).map(|i| i as f32 / BOOM_SAMPLES as f32).take_while(|&t| t <= open).all(|t| {
             !grounded(head + (foot - head) * t, BOOM_CLEARANCE + rise * t, map, origin)
         })
 }
@@ -655,10 +707,38 @@ fn boom_clearance(eye: Vec3, camera: Vec3, blocked: impl Fn(Vec3) -> bool) -> f3
     clear
 }
 
+/// How many tiles off a wall hems a tile in.
+const HEMMED_TILES: i32 = 3;
+
+/// How far the ground hems in a player on the tile `floor`, nought in the
+/// open and one between walls: a wall is a face taller than a jump met
+/// within a few tiles' walk, and ground is hemmed in along a line with a
+/// wall at both ends. Two such lines of the three close it whole, so the
+/// floor of a ravine is, and the foot of a single cliff is not.
+fn hemmed(floor: qrz::Qrz, map: &Map) -> f32 {
+    let wall = |toward: qrz::Qrz| {
+        let mut here = floor;
+        for _ in 0..HEMMED_TILES {
+            let Some(next) = map.stood(qrz::Qrz { z: here.z + 1, ..here + toward }) else { return false };
+            if next.z - here.z > common::grid::JUMP as i32 {
+                return true;
+            }
+            if !common::grid::walked(here.z, next.z, 1) {
+                return false;
+            }
+            here = next;
+        }
+        false
+    };
+    let lines = (0..3).filter(|&k| wall(qrz::DIRECTIONS[k]) && wall(qrz::DIRECTIONS[k + 3])).count();
+    (lines as f32 / 2.0).min(1.0)
+}
+
 /// What the ground makes of the camera for a player standing at a tile's
 /// centre, whichever way they face: the plane it sweeps on, and how far
-/// it closes in among trees, the share of the tile and the six about it
-/// that stand among them.
+/// it closes in, among trees by the share of the tile and the six about
+/// it that stand among them, and between walls by how far those tiles
+/// are hemmed in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stand {
     tilt: Tilt,
@@ -717,7 +797,7 @@ impl Ideals {
     }
 
     /// What the ground makes of the camera on the tile `tile`. Under rock
-    /// it closes in whole, as it does deep among trees.
+    /// it closes in whole, as it does deep among trees and between walls.
     fn stand(&mut self, tile: qrz::Qrz, map: &Map, origin: &RenderOrigin) -> Option<Stand> {
         if let Some(stand) = self.stands.get(&tile) {
             return Some(*stand);
@@ -725,7 +805,10 @@ impl Ideals {
         let feet = Self::feet(tile, map, origin);
         let among = |q: i32, r: i32| crate::plugins::cover::among_trees(map, q, r) as u32;
         let wooded = || among(tile.q, tile.r) + qrz::DIRECTIONS.iter().map(|d| among(tile.q + d.q, tile.r + d.r)).sum::<u32>();
-        let closed = if map.open(tile) { wooded() as f32 / 7.0 } else { 1.0 };
+        // Of the tile and those a walk from it: a wall's top is not about it.
+        let about = || qrz::DIRECTIONS.iter().filter_map(|d| map.stood(qrz::Qrz { z: tile.z + 1, ..tile + *d })).filter(|beside| common::grid::walked(tile.z, beside.z, 1));
+        let walls = || (hemmed(tile, map) + about().map(|beside| hemmed(beside, map)).sum::<f32>()) / (1 + about().count()) as f32;
+        let closed = if map.open(tile) { (wooded() as f32 / 7.0).max(walls()) } else { 1.0 };
         let rings = [0, 1].map(|i| TILT_RINGS_WU[i].lerp(CLOSE_TILT_RINGS_WU[i], closed));
         let stand = Stand { tilt: ground_tilt(feet, rings, map, origin)?, closed };
         self.stands.insert(tile, stand);
@@ -750,7 +833,7 @@ impl Ideals {
         let pose = lifted(pose.toward(Pose::close(yaw), stand.closed), eye, stand.tilt, map, origin);
         // A prop or water on the boom draws the camera in short of it, no
         // nearer than over the shoulder.
-        let shift = pose.shift(pose.boom());
+        let shift = slid(pose.shift(pose.boom()), eye, map, origin);
         let (head, foot) = (eye + shift, pose.transform(eye, stand.tilt).translation + shift);
         let shoulder = (CLOSE_REACH / pose.reach).min(1.0);
         let clearance = boom_clearance(head, foot, |at| obstructed(at, map, origin)).max(shoulder);
@@ -825,11 +908,11 @@ fn stood(blend: &Blend, eye: Vec3, level: f32, raise: f32, held: Option<Pose>, m
     let pose = blend.pose.toward(level_pose(blend.pose.yaw, blend.closed), level).looked(raise);
     let pose = held.unwrap_or_else(|| lifted(pose, eye, tilt, map, origin));
     let stand = pose.transform(eye, tilt);
-    let shift = pose.shift(pose.boom() * blend.clearance);
+    let shift = slid(pose.shift(pose.boom() * blend.clearance), eye, map, origin);
     let (head, foot) = (eye + shift, stand.translation + shift);
     let ground = boom_clearance(head, foot, |at| grounded(at, BOOM_CLEARANCE, map, origin));
     let clearance = blend.clearance.min(ground);
-    (pose, tilt, clearance, Transform { translation: head + (foot - head) * clearance, ..stand })
+    (pose, tilt, clearance, Transform { translation: held_off(head + (foot - head) * clearance, map, origin), ..stand })
 }
 
 pub fn update(
@@ -1016,7 +1099,7 @@ mod tests {
         let feet = map.convert(Qrz { q: 0, r: 0, z: 0 });
         let eye = feet + Vec3::Y * EYE_HEIGHT;
         let level = Pose { elevation: 0.0, ..Pose::ceiling(0.0) };
-        assert!(!boom_is_clear(&level, eye, Vec2::ZERO, &map, &origin), "level with the eye, the camera stands in the water");
+        assert!(!sightline_is_clear(&level, eye, Vec2::ZERO, 1.0, &map, &origin), "level with the eye, the camera stands in the water");
         let up = lifted(level, eye, Vec2::ZERO, &map, &origin);
         let camera = up.transform(eye, Vec2::ZERO).translation + up.shift(up.boom());
         assert!(up.elevation > 0.0 && up.boom() == level.boom(), "{up:?}");
@@ -1041,7 +1124,7 @@ mod tests {
         let feet = map.convert(Qrz { q: 0, r: 0, z: 1 });
         let eye = feet + Vec3::Y * EYE_HEIGHT;
         let tilt = ground_tilt(feet, TILT_RINGS_WU, &map, &RenderOrigin::default()).expect("loaded");
-        let clear = |p: &Pose| boom_is_clear(p, eye, tilt, &map, &RenderOrigin::default());
+        let clear = |p: &Pose| sightline_is_clear(p, eye, tilt, 1.0, &map, &RenderOrigin::default());
         let open = Pose::ceiling(0.0);
         assert!(!clear(&open), "the hillside stands on the open pose's boom");
         let up = lifted(open, eye, tilt, &map, &RenderOrigin::default());
@@ -1265,5 +1348,79 @@ mod tests {
         let drawn_in = eye_in_frame(&near, Vec2::ZERO);
         assert!(drawn_in.x < -0.1, "left of centre: {drawn_in:?}");
         assert!((drawn_in.y - at_full.y).abs() < 0.02, "same height: {drawn_in:?} vs {at_full:?}");
+    }
+
+    /// A wall behind the player is never lifted over: walking away from
+    /// its foot the boom is let out as the player goes, and no step
+    /// carries the camera far more than the walk's mean step does.
+    #[test]
+    fn a_wall_behind_lets_the_boom_out_as_the_player_leaves_it() {
+        use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        for q in -200..=200 {
+            for r in -200..=200 {
+                map.insert(Qrz { q, r, z: if r + q / 2 <= -30 { 30 } else { 0 } }, ground);
+            }
+        }
+        let origin = RenderOrigin::default();
+        let mut ideals = Ideals::default();
+        ideals.follow(&map, WIDE);
+        let foot = map.convert(Qrz { q: 0, r: 0, z: 1 }) + Vec3::new(0.3, 0.0, -49.0);
+        let steps = 600;
+        let stands: Vec<(Pose, Vec3)> = (0..=steps).map(|i| {
+            let feet = foot + Vec3::Z * (49.0 * i as f32 / steps as f32);
+            let blend = ideals.at(feet, PI, &map, &origin).expect("loaded");
+            let (pose, _, _, stand) = stood(&blend, feet + Vec3::Y * EYE_HEIGHT, 0.0, 0.0, None, &map, &origin);
+            (pose, stand.translation - feet)
+        }).collect();
+        assert!(stands.iter().all(|(pose, _)| pose.elevation <= CEILING_ELEVATION + 1e-2), "lifted over the wall");
+        let moved: Vec<f32> = stands.windows(2).map(|w| w[1].1.distance(w[0].1)).collect();
+        let (total, most) = (moved.iter().sum::<f32>(), moved.iter().cloned().fold(0.0, f32::max));
+        assert!(total > 30.0 && most < 0.05 * total, "one step of {steps} carries {most} of {total}");
+    }
+
+    /// Between two walls the camera closes in, and whichever way it is
+    /// turned it stands its width clear of both: no corner of its near
+    /// plane is in the rock.
+    #[test]
+    fn between_walls_the_camera_closes_in_and_stands_clear() {
+        use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        for q in -260..=260 {
+            for r in -260..=260 {
+                map.insert(Qrz { q, r, z: if q.abs() <= 1 { 0 } else { 20 } }, ground);
+            }
+        }
+        let origin = RenderOrigin::default();
+        let mut ideals = Ideals::default();
+        ideals.follow(&map, WIDE);
+        let centre = map.convert(Qrz { q: 0, r: 0, z: 1 });
+        let in_rock = |at: Vec3| heights_under(at, &map, &origin).is_some_and(|(ground, ..)| at.y < ground);
+        let mut read = 0;
+        for side in [0.0, 0.9, -0.9] {
+            let feet = centre + Vec3::X * side;
+            for stop in 0..ORBIT_STOPS {
+                let Some(blend) = ideals.at(feet, stop as f32 * ORBIT_STEP, &map, &origin) else { continue };
+                read += 1;
+                assert!(blend.closed > 0.9, "open between walls: {blend:?}");
+                let (pose, _, _, stand) = stood(&blend, feet + Vec3::Y * EYE_HEIGHT, 0.0, 0.0, None, &map, &origin);
+                let (near, half) = (0.25, 0.25 * (pose.fov / 2.0).tan());
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let corner = stand.translation + stand.forward() * near + stand.right() * (x * half * WIDE) + stand.up() * (y * half);
+                    assert!(!in_rock(corner), "stop {stop}, {side} off the middle: a corner of the frame is in the rock");
+                }
+            }
+        }
+        assert!(read > ORBIT_STOPS, "too little read");
+        // The foot of one cliff is open ground.
+        let open = Map::new(qrz::Map::new(1.0, 0.8));
+        for q in -20..=20 {
+            for r in -20..=20 {
+                open.insert(Qrz { q, r, z: if q >= 2 { 20 } else { 0 } }, ground);
+            }
+        }
+        assert_eq!(hemmed(Qrz { q: 0, r: 0, z: 0 }, &open), 0.0);
     }
 }
