@@ -73,10 +73,9 @@ fn main() {
         LogPlugin {
             level: bevy::log::Level::TRACE,
             // world=warn keeps the terrain pipeline's per-tile tracing spans
-            // disabled — at debug they cost real time on the hot path. The
-            // rivers say when a continent's are routed, once, at info.
+            // disabled — at debug they cost real time on the hot path.
             filter:  "wgpu=error,bevy=warn,renetcode=warn,renet=warn,sqlx=warn,polling=warn,async_io=warn,".to_owned()
-                    +"server=trace,world=warn,world::events::water=info,"
+                    +"server=trace,world=warn,"
                     ,
             custom_layer: |_| None,
             ..default()
@@ -196,7 +195,7 @@ fn main() {
     app.init_resource::<crate::systems::settlers::Settling>();
     app.add_systems(FixedUpdate, crate::systems::settlers::settle);
     app.add_systems(Update, crate::systems::settlers::tell_stopped.run_if(on_timer(Duration::from_secs(1))));
-    let registry = crate::resources::event_registry::EventRegistry::new(::world::WORLD_SEED);
+    let registry = crate::resources::islands::Islands::new(::world::WORLD_SEED);
     app.insert_resource(common_bevy::hubs::Hubs::new((haven.q, haven.r)));
     // `CLEARING=<radius>[@<q>,<r>][~]` fells and mines every tile that far
     // round the tile named, or the haven, before anything is served: a

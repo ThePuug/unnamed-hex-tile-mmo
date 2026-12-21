@@ -1,7 +1,7 @@
 //! The server's metrics, published every two seconds
 //! (`server::plugins::metrics`).
 
-use super::{Family, Metric};
+use super::Metric;
 
 const TOPIC: &str = "server";
 
@@ -36,10 +36,9 @@ crate::metrics! {
     NET_UNORDERED_BUFFER = Metric::gauge(TOPIC, "net_unord_buf_pct");
     NET_UNORDERED_QUEUE = Metric::gauge(TOPIC, "net_unord_queue");
 
-    /// The composite: tiles cached, and how often a tile asked for was.
-    TILES_CACHED = Metric::gauge(TOPIC, "evt.visible");
-    TILE_HITS = Metric::gauge(TOPIC, "evt.tile_hits");
-    TILE_MISSES = Metric::gauge(TOPIC, "evt.tile_misses");
+    /// The world: the islands held solved, and the tiles held read.
+    ISLANDS_HELD = Metric::gauge(TOPIC, "world.islands");
+    TILES_HELD = Metric::gauge(TOPIC, "world.tiles");
 
     /// The async pipelines: what a task costs, how much of the task
     /// budget is spent, and what is behind it. The budget travels with
@@ -90,10 +89,3 @@ crate::metrics! {
     /// gathered for a publication.
     GATHERING = Metric::timer("gathering").overhead();
 }
-
-/// Each layer of the world's stack, by its name, in the order the stack
-/// evaluates them: what it has indexed, and how often a cell asked for
-/// was cached.
-pub static LAYER_INDEXED: Family = Metric::gauge(TOPIC, "evt.index").family();
-pub static LAYER_CELL_HITS: Family = Metric::gauge(TOPIC, "evt.cell_hits").family();
-pub static LAYER_CELL_MISSES: Family = Metric::gauge(TOPIC, "evt.cell_misses").family();

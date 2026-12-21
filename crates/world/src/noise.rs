@@ -13,12 +13,6 @@ pub(crate) fn hash_u64(a: i64, b: i64, seed: u64) -> u64 {
     h
 }
 
-/// Hash to f64 in [0, 1).
-pub(crate) fn hash_f64(a: i64, b: i64, seed: u64) -> f64 {
-    let h = hash_u64(a, b, seed);
-    (h >> 11) as f64 / (1u64 << 53) as f64
-}
-
 /// Hash with a channel parameter for generating multiple independent
 /// values from the same coordinates.
 pub(crate) fn hash_channel(a: i64, b: i64, seed: u64, channel: u64) -> u64 {
@@ -62,13 +56,7 @@ fn grad_index(ix: i64, iy: i64, seed: u64) -> usize {
     (h as usize) % 12
 }
 
-/// The most [`simplex_2d`] returns either way: each of its three corners
-/// adds at most `(0.5 - d²)⁴ · d` for a unit gradient at distance `d`, which
-/// peaks at `d² = 1/18`, and the sum is scaled by 70.
-pub(crate) const SIMPLEX_BOUND: f64 = 1.932;
-
-/// 2D simplex noise. Returns a value in approximately [-1, 1], never past
-/// [`SIMPLEX_BOUND`].
+/// 2D simplex noise. Returns a value in approximately [-1, 1].
 pub(crate) fn simplex_2d(x: f64, y: f64, seed: u64) -> f64 {
     let s = (x + y) * F2;
     let i = (x + s).floor() as i64;
@@ -125,11 +113,11 @@ mod tests {
     }
 
     #[test]
-    fn hash_f64_in_unit_range() {
+    fn hash_channel_f64_in_unit_range() {
         for a in -500..500 {
             for b in -500..500 {
-                let v = hash_f64(a, b, 42);
-                assert!(v >= 0.0 && v < 1.0, "hash_f64({a}, {b}) = {v} out of [0, 1)");
+                let v = hash_channel_f64(a, b, 42, 3);
+                assert!(v >= 0.0 && v < 1.0, "the hash of ({a}, {b}) is {v}, out of [0, 1)");
             }
         }
     }

@@ -1,6 +1,6 @@
 //! The server page's panels: its frame and fixed tick, memory and network;
 //! the input guard; the terrain it generates and serves, the async
-//! pipelines and the event stack's caches; its timers; the world; and
+//! pipelines and what the world holds; its timers; the world; and
 //! what measuring all of it costs. The server
 //! publishes every two seconds (`server::plugins::metrics`).
 
@@ -133,12 +133,11 @@ const PIPELINES: [(&str, &Metric, &Metric, &Metric, &Metric, &Metric); 2] = [
 const ALARM_WAIT: Alarm = Alarm { bands: &[(1000.0, COLOR_DIM), (4000.0, COLOR_WARN), (f64::INFINITY, COLOR_CRITICAL)] };
 
 /// How long each pipeline's oldest request has waited, which is terrain
-/// late to a client, and how often a tile asked of the stack was cached.
+/// late to a client.
 fn terrain_summary(ui: &mut egui::Ui, v: &View) {
     for (label, .., oldest) in PIPELINES {
         v.gauge(ui, label, oldest, &TIME5, "ms", SparkScale::Fixed(4000.0), &ALARM_WAIT);
     }
-    composite(ui, v);
 }
 
 /// The terrain the server generates and serves. Each pipeline: what one
@@ -146,9 +145,8 @@ fn terrain_summary(ui: &mut egui::Ui, v: &View) {
 /// is behind them, and how long its oldest request has waited; a full
 /// queue is not a fault, a full queue with a growing wait is. Of the
 /// chunks asked for, how many the cache held and how many were set to
-/// generate. The stack: the composite, then each layer in the
-/// order the stack evaluates them, which is the order the server first
-/// records them in. And the streaming: the tiles the `Map` holds and
+/// generate. The world: the islands it holds solved and the tiles it
+/// holds read. And the streaming: the tiles the `Map` holds and
 /// what they weigh, the terrain's bytes sent a second, what clients were
 /// told to drop, the tiles players changed that are laid over all of it,
 /// and the systems that do it.
@@ -177,17 +175,13 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
                 s.half(&format!("{:>5}  ", COUNT5.fmt(generated)), COLOR_DIM);
             });
         });
-        draw_section(&mut cols[1], "STACK", |ui| {
-            composite(ui, v);
-            for layer in v.labels(&m::LAYER_INDEXED) {
-                let cells = percent(v.latest_in(&m::LAYER_CELL_HITS, layer), v.latest_in(&m::LAYER_CELL_MISSES, layer));
-                v.row(ui, |s| {
-                    s.half(&fit_half(layer), COLOR_DIM);
-                    s.half("indexed", COLOR_DIM);
-                    s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest_in(&m::LAYER_INDEXED, layer))), COLOR_DIM);
-                    s.half(&format!("{:<2}{:>2}%  ", GLYPH_CACHE, cells), COLOR_DIM);
-                });
-            }
+        draw_section(&mut cols[1], "WORLD", |ui| {
+            v.row(ui, |s| {
+                s.half("islands", COLOR_DIM);
+                s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::ISLANDS_HELD))), COLOR_DIM);
+                s.half("  tiles", COLOR_DIM);
+                s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::TILES_HELD))), COLOR_DIM);
+            });
         });
         draw_section(&mut cols[2], "STREAMING", |ui| {
             v.row(ui, |s| {
@@ -244,14 +238,4 @@ fn world_detail(ui: &mut egui::Ui, v: &View) {
 
 fn percent(hits: f64, misses: f64) -> u32 {
     if hits + misses > 0.0 { ((hits / (hits + misses) * 100.0) as u32).min(99) } else { 0 }
-}
-
-/// The composite: tiles cached, and how often a tile was.
-fn composite(ui: &mut egui::Ui, v: &View) {
-    v.row(ui, |s| {
-        s.half("       ", COLOR_DIM);
-        s.half(" cached", COLOR_DIM);
-        s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::TILES_CACHED))), COLOR_DIM);
-        s.half(&format!("{:<2}{:>2}%  ", GLYPH_CACHE, percent(v.latest(&m::TILE_HITS), v.latest(&m::TILE_MISSES))), COLOR_DIM);
-    });
 }

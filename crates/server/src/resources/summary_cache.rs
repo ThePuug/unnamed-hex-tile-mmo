@@ -8,7 +8,7 @@ use common_bevy::summary::SummaryCell;
 /// Global shared cache of computed summaries, and the stats of each
 /// summary players have changed.
 ///
-/// A summary is computed from EventRegistry's procedural terrain, its
+/// A summary is computed from Islands's procedural terrain, its
 /// canopy from the world as generated and the rest with the players'
 /// changes laid over its samples. A change to a tile moves the stats of
 /// the part holding it at every level, which set that part's canopy here,

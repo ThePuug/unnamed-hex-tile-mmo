@@ -1,0 +1,88 @@
+use bevy::prelude::*;
+use world::{Cover, World};
+
+/// The world the server reads its ground from, Arc-wrapped so async
+/// chunk and summary tasks share it.
+#[derive(Resource, Clone)]
+pub struct Islands {
+    world: std::sync::Arc<World>,
+}
+
+impl Islands {
+    pub fn new(seed: u64) -> Self {
+        Self { world: std::sync::Arc::new(World::new(seed)) }
+    }
+
+    /// The level a tile's ground stands at.
+    pub fn elevation_at(&self, q: i32, r: i32) -> i32 {
+        self.world.tile(q, r).ground.z
+    }
+
+    /// The ground at a tile: its level and the height it runs through.
+    pub fn ground_at(&self, q: i32, r: i32) -> common::grid::Ground {
+        self.world.tile(q, r).ground
+    }
+
+    /// The water over a tile; None where the tile is dry.
+    pub fn water_through_at(&self, q: i32, r: i32) -> Option<common::grid::Water> {
+        self.world.tile(q, r).water
+    }
+
+    /// The tiles under a column's ground, highest first.
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Ground, i32)> {
+        self.world.tile(q, r).under
+    }
+
+    /// What stands in a tile's slots.
+    pub fn cover_at(&self, q: i32, r: i32) -> Cover {
+        self.world.tile(q, r).cover
+    }
+
+    /// The den site this tile is, where it is one.
+    pub fn den_at(&self, q: i32, r: i32) -> Option<common::den::Site> {
+        self.world.tile(q, r).den
+    }
+
+    /// How many islands the world holds solved, and how many tiles read.
+    pub fn held(&self) -> (usize, usize) {
+        self.world.held()
+    }
+}
+
+impl common::summary::SummarySource for Islands {
+    fn sample(&self, q: i32, r: i32) -> Option<common::summary::TileSample> {
+        self.world.sample(q, r)
+    }
+
+    fn cover(&self, w: i64, q: i32, r: i32) -> Option<Cover> {
+        self.world.cover(w, q, r)
+    }
+
+    fn cell(&self, r: u32, sq: i32, sr: i32) -> Option<(common::grid::Ground, u16)> {
+        self.world.cell(r, sq, sr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The haven stands where its doc says: on land clear of the sea,
+    /// level to within a step for some tiles about, with nothing hollow
+    /// under it.
+    #[test]
+    fn the_haven_stands_on_broad_level_land() {
+        let world = World::new(::world::WORLD_SEED);
+        let haven = common_bevy::haven::HAVEN_LOCATION;
+        let level = world.tile(haven.q, haven.r).ground.z;
+        assert!(level >= 1, "the haven stands at {level}, in the sea");
+        for q in -4i32..=4 {
+            for r in (-4).max(-q - 4)..=4.min(-q + 4) {
+                let tile = world.tile(haven.q + q, haven.r + r);
+                assert!(tile.water.is_none(), "water at ({q}, {r}) from the haven");
+                assert!(common::grid::walked(tile.ground.z, level, 1), "the ground at ({q}, {r}) from the haven is no walk from its level");
+                assert!(tile.under.is_empty(), "the ground at ({q}, {r}) from the haven is hollow");
+            }
+        }
+    }
+}

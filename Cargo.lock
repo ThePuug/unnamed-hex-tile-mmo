@@ -9634,9 +9634,6 @@ version = "0.1.0"
 dependencies = [
  "common",
  "dashmap",
- "parking_lot",
- "tracing",
- "world",
 ]
 
 [[package]]

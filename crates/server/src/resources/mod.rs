@@ -1,4 +1,4 @@
-pub mod event_registry;
+pub mod islands;
 pub mod summary_cache;
 
 use bevy::prelude::*;

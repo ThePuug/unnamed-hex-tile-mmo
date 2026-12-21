@@ -19,8 +19,7 @@ const LIVE_SECS: f64 = 5.0;
 pub struct Feed {
     fields: HashMap<String, VecDeque<f64>>,
     /// Every field in the order first heard. A publisher sends its fields
-    /// in a fixed order, which a page can read back: the server's world
-    /// layers come in the order the stack evaluates them.
+    /// in a fixed order, which a page can read back.
     order: Vec<String>,
     heard: Option<Instant>,
     /// Each topic's last two publications, by the publisher's clock.

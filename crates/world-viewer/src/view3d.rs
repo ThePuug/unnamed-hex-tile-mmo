@@ -1,13 +1,11 @@
-//! The 3D view: the world's ground over an area, each water layer level drawn as
-//! its own hex cells by the game's own mesh builders
-//! (`common_bevy::summary_mesh`), so a cell's corners follow the corner rule
-//! and a face between cells out of reach stands as a wall, as the game draws
-//! it. The water layer is read through `Composite::waters`, the viewer's
-//! inspection of the stack (INV-009); the ground is the composite's.
+//! The 3D view: the world's ground over an area, each level of detail
+//! drawn as its own hex cells by the game's own mesh builders
+//! (`common_bevy::summary_mesh`), so a cell's corners follow the corner
+//! rule and a face between cells out of reach stands as a wall, as the
+//! game draws it. The world is read as the game reads it, a tile at a
+//! time; the ways are the islands' own.
 //!
-//! An area is built when it is first shown and kept per level and surface;
-//! the water layer's parameters are read from a file, and reloading it builds
-//! the world again, its top with it.
+//! An area is built when it is first shown and kept per level.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,15 +25,13 @@ use common_bevy::geometry::flat_top_tile_center;
 use common_bevy::summary::{mesh_region_lattice, summary_lattice};
 use common_bevy::summary_mesh::{build_summary_mesh_region, build_water_mesh_region, MeshRegionKey};
 use common_bevy::surface::height_y;
-use world::events::Composite;
-use world::water::geom::cube_round;
-use world::water::Params;
+use world::World;
 
 /// The levels a view shows, finest first, as their width in tiles.
 const LEVELS: [i64; 5] = [1, 3, 9, 27, 81];
 
 #[derive(Parser)]
-#[command(name = "world-viewer 3d", about = "The world's ground in 3D, a water layer level at a time")]
+#[command(name = "world-viewer 3d", about = "The world's ground in 3D, a level of detail at a time")]
 struct Cli {
     /// The tile the view is centred on, as q,r: the haven by default, which
     /// `HAVEN=<q>,<r>` moves as it moves the server's.
@@ -44,15 +40,9 @@ struct Cli {
     /// How far the view reaches either way of its centre, in tiles.
     #[arg(long, default_value_t = 384)]
     radius: i32,
-    /// The water layer's parameters, reloaded with R.
-    #[arg(long, default_value = "crates/world-viewer/water.params")]
-    params: PathBuf,
     /// The level shown first, as its width: 1, 3, 9, 27 or 81.
     #[arg(long, default_value_t = 1)]
     level: i64,
-    /// The surface shown first: water layer, dry or stack.
-    #[arg(long, default_value = "water layer")]
-    surface: String,
     /// Water drawn, faces highlighted and lines overlaid from the start.
     #[arg(long)]
     no_water: bool,
@@ -74,11 +64,6 @@ struct Cli {
     /// Take the first view to this PNG and exit.
     #[arg(long)]
     shot: Option<PathBuf>,
-    /// Once the first view is up, reload the parameters from this file, as
-    /// R does from `--params`, and take the shot after that view instead:
-    /// for timing a reload.
-    #[arg(long)]
-    then_reload: Option<PathBuf>,
     /// A tile read into the panel once the first view is up, as a click
     /// on it reads it, as q,r.
     #[arg(long, allow_hyphen_values = true)]
@@ -92,77 +77,10 @@ fn pair(s: &str) -> (i32, i32) {
     (a.trim().parse().expect("q"), b.trim().parse().expect("r"))
 }
 
-/// The water layer's parameters from a file of `name = value` lines, `#` a
-/// comment; a name the file leaves out keeps its default.
-fn read_params(path: &PathBuf) -> Params {
-    let mut p = Params::default();
-    let Ok(text) = std::fs::read_to_string(path) else {
-        warn!("no parameters at {}: the defaults", path.display());
-        return p;
-    };
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        let Some((name, value)) = line.split_once('=') else { continue };
-        let (name, value) = (name.trim(), value.trim());
-        let num = || value.parse::<f64>().unwrap_or_else(|_| panic!("{name} = {value}: a number"));
-        match name {
-            "catchment_full" => p.catchment_full = num(),
-            "cut_from" => p.cut_from = num(),
-            "wall" => p.wall = num(),
-            "ring" => p.ring = num(),
-            "water" => p.water = value == "true",
-            _ => warn!("{}: no parameter {name}", path.display()),
-        }
-    }
-    p
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Surface {
-    Landmass,
-    Dry,
-    Stack,
-}
-
-impl Surface {
-    fn parse(s: &str) -> Surface {
-        match s {
-            "dry" => Surface::Dry,
-            "stack" => Surface::Stack,
-            _ => Surface::Landmass,
-        }
-    }
-
-    fn next(self) -> Surface {
-        match self {
-            Surface::Landmass => Surface::Dry,
-            Surface::Dry => Surface::Stack,
-            Surface::Stack => Surface::Landmass,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Surface::Landmass => "water layer",
-            Surface::Dry => "water layer dry",
-            Surface::Stack => "stack",
-        }
-    }
-}
-
-/// What a view reads: the geology with its water layer, the geology
-/// alone, and the world the game serves.
-struct Worlds {
-    world: Composite,
-    stack: Composite,
-    served: Composite,
-    params: Params,
-}
-
 /// How much of its light ground loses where rock shuts the sky out whole.
 const ROCK_SHADE: f32 = 0.75;
 
-/// The sea's plane under the served world: its colour, and how wide it is
+/// The sea's plane: its colour, and how wide it is
 /// drawn, in world units, past any radius shown.
 const SEA: Color = Color::srgb(0.2, 0.42, 0.62);
 const SEA_WIDE: f32 = 20_000.0;
@@ -176,12 +94,10 @@ struct Region {
     water: Option<(Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>)>,
 }
 
-/// A level's area built over one surface: its regions, every cell's height,
-/// its lines as segments in the view's frame, and how long it took.
+/// A level's area as built: its regions, every cell's height, the ways
+/// through it as segments in the view's frame, and how long it took.
 struct Built {
     level: i64,
-    surface: Surface,
-    generation: u32,
     regions: Vec<Region>,
     heights: HashMap<(i32, i32), i32>,
     lines: Vec<[Vec3; 2]>,
@@ -192,26 +108,20 @@ struct Built {
 struct View {
     centre: (i32, i32),
     radius: i32,
-    params_path: PathBuf,
-    worlds: Arc<Worlds>,
-    /// Raised by each reload: what was built before it is stale.
-    generation: u32,
+    world: Arc<World>,
     level: i64,
-    surface: Surface,
     water: bool,
     faces: bool,
     lines: bool,
-    built: HashMap<(i64, Surface), Built>,
-    pending: Option<(i64, Surface)>,
-    /// When the asked-for build was asked for, and why: the launch or a
-    /// reload, for the timings.
+    built: HashMap<i64, Built>,
+    pending: Option<i64>,
+    /// When the asked-for build was asked for, and why, for the timings.
     asked: Option<(Instant, &'static str)>,
-    shown: Option<(i64, Surface, u32, bool, bool, bool)>,
+    shown: Option<(i64, bool, bool, bool)>,
     inspect: String,
     status: String,
     shot: Option<PathBuf>,
     shot_wait: u32,
-    then_reload: Option<PathBuf>,
     read: Option<(i32, i32)>,
 }
 
@@ -246,19 +156,14 @@ pub fn run(args: Vec<String>) {
     let cli = Cli::parse_from(args);
     let haven = common_bevy::haven::launch();
     let centre = cli.centre.as_deref().map_or((haven.q, haven.r), pair);
-    let params = read_params(&cli.params);
-    let worlds = Arc::new(Worlds { world: Composite::geology(cli.seed, params), stack: Composite::stack_alone(cli.seed), served: Composite::standard(cli.seed), params });
     let (tx, rx) = channel();
     let look = cli.look.as_deref().map(pair).unwrap_or(centre);
     let (fx, fz) = flat_top_tile_center(look.0 - centre.0, look.1 - centre.1, 1.0);
     let view = View {
         centre,
         radius: cli.radius,
-        params_path: cli.params.clone(),
-        worlds,
-        generation: 0,
+        world: Arc::new(World::new(cli.seed)),
         level: if LEVELS.contains(&cli.level) { cli.level } else { 1 },
-        surface: Surface::parse(&cli.surface),
         water: !cli.no_water,
         faces: cli.faces,
         lines: cli.lines,
@@ -270,7 +175,6 @@ pub fn run(args: Vec<String>) {
         status: String::new(),
         shot: cli.shot.clone(),
         shot_wait: 0,
-        then_reload: cli.then_reload.clone(),
         read: cli.read.as_deref().map(pair),
     };
     App::new()
@@ -313,16 +217,13 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-/// The switches: 1–5 the level, Z the surface, X water, C faces, L lines,
-/// R the parameters reloaded and the world built again, P a screenshot.
+/// The switches: 1–5 the level, X the sea, C faces, L the ways, P a
+/// screenshot.
 fn keys(input: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
     for (key, level) in [(KeyCode::Digit1, 1), (KeyCode::Digit2, 3), (KeyCode::Digit3, 9), (KeyCode::Digit4, 27), (KeyCode::Digit5, 81)] {
         if input.just_pressed(key) {
             view.level = level;
         }
-    }
-    if input.just_pressed(KeyCode::KeyZ) {
-        view.surface = view.surface.next();
     }
     if input.just_pressed(KeyCode::KeyX) {
         view.water = !view.water;
@@ -333,10 +234,6 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mut commands: 
     if input.just_pressed(KeyCode::KeyL) {
         view.lines = !view.lines;
     }
-    if input.just_pressed(KeyCode::KeyR) {
-        let path = view.params_path.clone();
-        reload(&mut view, &path);
-    }
     if input.just_pressed(KeyCode::KeyP) {
         let path = PathBuf::from(format!("proofs/world-viewer/view3d-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())));
         info!("screenshot to {}", path.display());
@@ -345,21 +242,6 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mut commands: 
     if input.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
     }
-}
-
-/// The world built again under the parameters at `path`, everything built
-/// before it dropped.
-fn reload(view: &mut View, path: &PathBuf) {
-    let asked = Instant::now();
-    let params = read_params(path);
-    let seed = world::WORLD_SEED;
-    view.worlds = Arc::new(Worlds { world: Composite::geology(seed, params), stack: Composite::stack_alone(seed), served: Composite::standard(seed), params });
-    view.generation += 1;
-    view.built.clear();
-    view.pending = None;
-    view.shown = None;
-    view.asked = Some((asked, "reload"));
-    info!("reloaded {}: {:?}", path.display(), params);
 }
 
 /// Right drag orbits, middle drag pans, the wheel zooms; WASD pans, Q and E
@@ -403,7 +285,7 @@ fn orbit(
         orbit.distance = (orbit.distance * (1.0 - scroll.delta.y * 0.1)).clamp(5.0, 20_000.0);
     }
     // The focus rides the ground shown under it.
-    if let Some(b) = view.built.get(&(view.level, view.surface)) {
+    if let Some(b) = view.built.get(&view.level) {
         if let Some(z) = height_under(b, view.centre, orbit.focus.xz()) {
             orbit.focus.y = height_y(z as f32);
         }
@@ -423,9 +305,9 @@ fn height_under(b: &Built, centre: (i32, i32), xz: Vec2) -> Option<i32> {
     b.heights.get(&cell).copied()
 }
 
-/// A build asked for where the shown level and surface have none.
+/// A build asked for where the shown level has none.
 fn ask(mut view: ResMut<View>, jobs: Res<Jobs>) {
-    let want = (view.level, view.surface);
+    let want = view.level;
     if view.built.contains_key(&want) || view.pending.is_some() {
         return;
     }
@@ -433,9 +315,9 @@ fn ask(mut view: ResMut<View>, jobs: Res<Jobs>) {
     if view.asked.is_none() {
         view.asked = Some((Instant::now(), "switch"));
     }
-    let (worlds, centre, radius, generation, tx) = (view.worlds.clone(), view.centre, view.radius, view.generation, jobs.tx.clone());
+    let (world, centre, radius, tx) = (view.world.clone(), view.centre, view.radius, jobs.tx.clone());
     std::thread::spawn(move || {
-        let built = build(&worlds, centre, radius, want.0, want.1, generation);
+        let built = build(&world, centre, radius, want);
         let _ = tx.send(built);
     });
 }
@@ -443,24 +325,20 @@ fn ask(mut view: ResMut<View>, jobs: Res<Jobs>) {
 fn receive(mut view: ResMut<View>, jobs: Res<Jobs>, launched: Res<Launched>) {
     let Ok(rx) = jobs.rx.lock() else { return };
     while let Ok(built) = rx.try_recv() {
-        if built.generation != view.generation {
-            continue;
-        }
-        let key = (built.level, built.surface);
+        let key = built.level;
         if view.pending == Some(key) {
             view.pending = None;
         }
         let line = match view.asked.take() {
             Some((at, why)) => format!(
-                "level {} {}: built in {:.1} s; {} {:.1} s ago (from launch {:.1} s)",
+                "level {}: built in {:.1} s; {} {:.1} s ago (from launch {:.1} s)",
                 built.level,
-                built.surface.name(),
                 built.seconds,
                 why,
                 at.elapsed().as_secs_f64(),
                 launched.0.elapsed().as_secs_f64()
             ),
-            None => format!("level {} {}: built in {:.1} s", built.level, built.surface.name(), built.seconds),
+            None => format!("level {}: built in {:.1} s", built.level, built.seconds),
         };
         info!("{line}");
         view.status = line;
@@ -468,8 +346,8 @@ fn receive(mut view: ResMut<View>, jobs: Res<Jobs>, launched: Res<Launched>) {
     }
 }
 
-/// Everything shown replaced when the level, the surface or a switch
-/// changes, or a build lands.
+/// Everything shown replaced when the level or a switch changes, or a
+/// build lands.
 fn show(
     mut view: ResMut<View>,
     mut commands: Commands,
@@ -477,8 +355,8 @@ fn show(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let key = (view.level, view.surface, view.generation, view.water, view.faces, view.lines);
-    let Some(b) = view.built.get(&(view.level, view.surface)) else { return };
+    let key = (view.level, view.water, view.faces, view.lines);
+    let Some(b) = view.built.get(&view.level) else { return };
     if view.shown == Some(key) {
         return;
     }
@@ -487,7 +365,7 @@ fn show(
     }
     let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
     // The sea is one plane, as the game draws it.
-    if view.surface == Surface::Stack && view.water {
+    if view.water {
         let sea = materials.add(StandardMaterial { base_color: SEA, perceptual_roughness: 0.6, ..default() });
         commands.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(SEA_WIDE, SEA_WIDE))), MeshMaterial3d(sea), Transform::from_xyz(0.0, height_y(-0.5), 0.0), Shown));
     }
@@ -509,14 +387,12 @@ fn show(
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         mesh.insert_indices(Indices::U32(idx.clone()));
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(ground.clone()), Transform::from_translation(region.offset), Shown));
-        if view.water {
-            if let Some((pos, nor, idx)) = &region.water {
-                let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.clone());
-                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor.clone());
-                mesh.insert_indices(Indices::U32(idx.clone()));
-                commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(water.clone()), Transform::from_translation(region.offset), Shown));
-            }
+        if let Some((pos, nor, idx)) = region.water.as_ref().filter(|_| view.water) {
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor.clone());
+            mesh.insert_indices(Indices::U32(idx.clone()));
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(water.clone()), Transform::from_translation(region.offset), Shown));
         }
     }
     if view.lines && !b.lines.is_empty() {
@@ -541,10 +417,10 @@ fn shade(y: f32, n: [f32; 3], faces: bool, span: (f32, f32)) -> [f32; 4] {
     [low[0] + (high[0] - low[0]) * t, low[1] + (high[1] - low[1]) * t, low[2] + (high[2] - low[2]) * t, 1.0]
 }
 
-/// The area round `centre` at level `w` over a surface: every region whose
-/// cells lie within `radius`, its cells read in one request, its ground and
-/// water meshed by the game's builders, and the level's lines.
-fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surface, generation: u32) -> Built {
+/// The area round `centre` at level `w`: every region whose cells lie
+/// within `radius`, its ground meshed by the game's builders, and the
+/// ways of the islands in it.
+fn build(world: &World, centre: (i32, i32), radius: i32, w: i64) -> Built {
     let started = Instant::now();
     let r = ((w - 1) / 2) as u32;
     let lat = summary_lattice(r);
@@ -563,52 +439,27 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
     cells.sort_unstable();
     cells.dedup();
     let mut heights: HashMap<(i32, i32), i32> = HashMap::new();
-    let mut water: HashMap<(i32, i32), i32> = HashMap::new();
     // The tiles' ground as the game draws it, and what is hollow under it.
     let mut grounds: HashMap<(i32, i32), common::grid::Ground> = HashMap::new();
     let mut hollows: HashMap<(i32, i32), Vec<(common::grid::Ground, i32)>> = HashMap::new();
-    match surface {
-        Surface::Stack => {
-            for &(sq, sr) in &cells {
-                let z = if w == 1 {
-                    let ground = worlds.served.ground_at(sq, sr);
-                    grounds.insert((sq, sr), ground);
-                    let under = worlds.served.under_at(sq, sr);
-                    if !under.is_empty() {
-                        hollows.insert((sq, sr), under);
-                    }
-                    if let Some(level) = worlds.served.water_at(sq, sr) {
-                        water.insert((sq, sr), level);
-                    }
-                    Some(ground.z)
-                } else {
-                    summarize(r, sq, sr, &worlds.served).map(|s| s.z)
-                };
-                if let Some(z) = z {
-                    heights.insert((sq, sr), z);
-                }
+    // The rivers and lakes over the tiles: the sea is the one plane.
+    let mut waters: HashMap<(i32, i32), common::grid::Water> = HashMap::new();
+    for &(sq, sr) in &cells {
+        let z = if w == 1 {
+            let tile = world.tile(sq, sr);
+            grounds.insert((sq, sr), tile.ground);
+            if !tile.under.is_empty() {
+                hollows.insert((sq, sr), tile.under);
             }
-        }
-        _ => {
-            let waters = worlds.world.waters().expect("the standard stack's water layers");
-            for &c in &cells {
-                let (q, r) = ((c.0 as i64 * w) as i32, (c.1 as i64 * w) as i32);
-                let view = worlds.world.tile_on(w, q, r);
-                // A cell no site's water holds is the sea's.
-                if view.wet.is_none() {
-                    continue;
-                }
-                let dry = (worlds.stack.tile_at(q, r).elevation + 0.5).floor();
-                heights.insert(c, if surface == Surface::Dry { dry } else { view.elevation } as i32);
-                if surface == Surface::Landmass {
-                    if let Some(s) = view.water {
-                        water.insert(c, s.round() as i32);
-                    }
-                }
+            if let Some(water) = tile.water.filter(|_| tile.ground.z > 0) {
+                waters.insert((sq, sr), water);
             }
-            if let Some(site) = waters.site_of(centre.0, centre.1) {
-                info!("{}", waters.with(site, |l| routed(l.rivers().baking)));
-            }
+            Some(tile.ground.z)
+        } else {
+            summarize(r, sq, sr, world).map(|s| s.z)
+        };
+        if let Some(z) = z {
+            heights.insert((sq, sr), z);
         }
     }
     let mut built = Vec::new();
@@ -619,8 +470,8 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
         let Some(ground) = build_summary_mesh_region(r, key, &height, None, None, None, Some(&hollow)) else { continue };
         let origin = key.origin();
         let (x, z) = flat_top_tile_center(origin.q - centre.0, origin.r - centre.1, 1.0);
-        let wet = |a: i32, b: i32| water.get(&(a, b)).copied().map(common::grid::Water::from);
-        let water = (!water.is_empty()).then(|| build_water_mesh_region(r, key, &wet, &height)).filter(|m| !m.indices.is_empty());
+        let wet = |a: i32, b: i32| waters.get(&(a, b)).copied();
+        let water = (!waters.is_empty()).then(|| build_water_mesh_region(r, key, &wet, &height)).filter(|m| !m.indices.is_empty());
         built.push(Region {
             offset: Vec3::new(x, 0.0, z),
             ground: (ground.positions, ground.normals, ground.indices),
@@ -628,31 +479,37 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
             water: water.map(|m| (m.positions, m.normals, [m.indices, m.fall_indices].concat())),
         });
     }
-    let lines = if surface == Surface::Stack { Vec::new() } else { lines(worlds, centre, radius, w) };
-    Built { level: w, surface, generation, regions: built, heights, lines, seconds: started.elapsed().as_secs_f64() }
+    Built { level: w, regions: built, heights, lines: ways(world, centre, radius), seconds: started.elapsed().as_secs_f64() }
 }
 
-/// What routing the site's rivers took.
-fn routed(b: world::water::bake::Baking) -> String {
-    format!("rivers routed over {} cells: the ground read in {:.1} s, routed in {:.1} s, drawn in {:.1} s; {} river edges, {} flooded vertices", b.cells, b.read, b.routed, b.drawn, b.rivers, b.flooded)
+/// The ways of the islands within the view, each leg a segment a little
+/// over the way's own height, in the view's frame.
+fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
+    let mut cells: Vec<(i32, i32)> = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]
+        .into_iter()
+        .filter_map(|(dq, dr)| world.cell_of(centre.0 + dq * radius, centre.1 + dr * radius))
+        .collect();
+    cells.sort_unstable();
+    cells.dedup();
+    let mut lines = Vec::new();
+    for island in cells.into_iter().filter_map(|cell| world.island(cell)) {
+        // A way's places are in tiles from the island's seat, as the
+        // world lays tiles out; the view's frame is the renderer's.
+        let (ox, oy) = common::hex_to_world(island.centre.0 - centre.0, island.centre.1 - centre.1);
+        let place = |(x, y, z): (f64, f64, f64)| {
+            let r = (oy + y) * 2.0 / 3f64.sqrt();
+            let q = ox + x - r / 2.0;
+            Vec3::new(1.5 * q as f32, height_y(z as f32) + 0.3, 3f32.sqrt() * (r as f32 + q as f32 / 2.0))
+        };
+        for way in &island.ways {
+            lines.extend(way.windows(2).map(|leg| [place(leg[0]), place(leg[1])]));
+        }
+    }
+    lines
 }
 
-/// The rivers within the view, each edge a segment from a vertex to its
-/// receiver at the river's floor, in the view's frame: the same at every
-/// level, which all read the one network.
-fn lines(worlds: &Worlds, centre: (i32, i32), radius: i32, _w: i64) -> Vec<[Vec3; 2]> {
-    let waters = worlds.world.waters().expect("the standard stack's water layers");
-    let Some(site) = waters.site_of(centre.0, centre.1) else { return Vec::new() };
-    let place = |(q, r, floor): (f64, f64, f64)| -> Vec3 {
-        let (q, r) = (q as f32 - centre.0 as f32, r as f32 - centre.1 as f32);
-        Vec3::new(1.5 * q, height_y(floor as f32) + 0.3, 3f32.sqrt() * (r + q / 2.0))
-    };
-    waters.with(site, |l| l.rivers().lines((centre.0 as i64, centre.1 as i64), radius as i64).into_iter().map(|[from, to]| [place(from), place(to)]).collect())
-}
-
-/// A left click reads the tile under the cursor: its cell at every level,
-/// the height, dry height and cut each made, the governing line and its
-/// floor, and the water's surface, into the panel and the log.
+/// A left click reads the tile under the cursor into the panel and the
+/// log.
 fn inspect(
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
@@ -665,7 +522,7 @@ fn inspect(
     let (Ok(window), Ok((camera, at))) = (windows.single(), camera.single()) else { return };
     let Some(cursor) = window.cursor_position() else { return };
     let Ok(ray) = camera.viewport_to_world(at, cursor) else { return };
-    let Some(b) = view.built.get(&(view.level, view.surface)) else { return };
+    let Some(b) = view.built.get(&view.level) else { return };
     let mut hit = None;
     let mut t = 0.0;
     while t < 30_000.0 {
@@ -680,56 +537,32 @@ fn inspect(
     }
     let Some(p) = hit else { return };
     let tile = summary_lattice(0).cell_from(view.centre, p.xz());
-    view.inspect = read_tile(&view.worlds, tile);
+    view.inspect = read_tile(&view.world, tile);
     info!("{}", view.inspect);
 }
 
-fn read_tile(worlds: &Worlds, (q, r): (i32, i32)) -> String {
-    let stack = worlds.stack.tile_at(q, r).elevation;
-    let mut out = format!("tile ({q}, {r}); the stack alone {stack:.0}
-  w      cell        z    dry    cut  water   fall
-");
-    let Some(waters) = worlds.world.waters() else { return out };
-    if waters.site_of(q, r).is_none() {
-        return out + "  open sea: no site's water holds it
-";
+/// What the world holds at a tile: its ground, what is under it and what
+/// stands on it, and the island it is the ground of.
+fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
+    let tile = world.tile(q, r);
+    let island = world.cell_of(q, r).map_or("open sea".to_string(), |cell| format!("the island of cell ({}, {})", cell.0, cell.1));
+    let mut out = format!("tile ({q}, {r}) on {island}\n  ground {} ({:+.2}){}{}\n", tile.ground.z, tile.ground.fine as f64 / common::grid::Ground::FINE, if tile.road { ", a way" } else { "" }, tile.rock.map_or(String::new(), |rock| format!(", {rock:?}")));
+    for (floor, roof) in &tile.under {
+        out.push_str(&format!("  under it a floor at {}, rock from {roof}\n", floor.z));
     }
-    for w in [729i64, 243, 81, 27, 9, 3, 1] {
-        let (i, j) = cube_round(q as f64 / w as f64, r as f64 / w as f64);
-        let view = worlds.world.tile_on(w, (i * w) as i32, (j * w) as i32);
-        if view.wet.is_none() {
-            out.push_str(&format!("{w:>4} ({i}, {j}) not held\n"));
-            continue;
-        }
-        let dry = (worlds.stack.tile_at((i * w) as i32, (j * w) as i32).elevation + 0.5).floor();
-        let water = view.water.map_or("-".to_string(), |s| format!("{s:.0}"));
-        out.push_str(&format!("{w:>4} {:>11} {:>6.0} {:>6.0} {:>6.1} {:>6} {:>6.2}\n", format!("({i}, {j})"), view.elevation, dry, view.fine.unwrap_or(view.elevation) - dry, water, view.fall));
+    if !tile.cover.is_empty() {
+        out.push_str(&format!("  cover {:?}\n", tile.cover));
+    }
+    if let Some(den) = tile.den {
+        out.push_str(&format!("  den {} of its island, {:?}\n", den.nth, den.habitat));
     }
     out
 }
 
 fn text(view: Res<View>, mut status: Query<&mut Text, (With<StatusText>, Without<InspectText>)>, mut panel: Query<&mut Text, (With<InspectText>, Without<StatusText>)>) {
     let on = |b: bool| if b { "on" } else { "off" };
-    let building = match view.pending {
-        Some((w, s)) => format!("  building level {w} {} ...", s.name()),
-        None => String::new(),
-    };
-    let p = view.worlds.params;
-    let line = format!(
-        "level {} (1-5)  surface {} (Z)  water {} (X)  faces {} (C)  lines {} (L)  reload R  shot P\nparams: cut {}, wall {}, ring {:.2}, water {}  [{}]\n{}{}",
-        view.level,
-        view.surface.name(),
-        on(view.water),
-        on(view.faces),
-        on(view.lines),
-        p.cut_from,
-        p.wall,
-        p.ring,
-        p.water,
-        view.params_path.display(),
-        view.status,
-        building
-    );
+    let building = view.pending.map_or(String::new(), |w| format!("  building level {w} ..."));
+    let line = format!("level {} (1-5)  sea {} (X)  faces {} (C)  ways {} (L)  shot P\n{}{}", view.level, on(view.water), on(view.faces), on(view.lines), view.status, building);
     if let Ok(mut t) = status.single_mut() {
         **t = line;
     }
@@ -747,16 +580,12 @@ const SHOT_AFTER: u32 = 240;
 fn shoot(mut view: ResMut<View>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
     if view.shown.is_some() {
         if let Some(tile) = view.read.take() {
-            view.inspect = read_tile(&view.worlds, tile);
+            view.inspect = read_tile(&view.world, tile);
             info!("{}", view.inspect);
         }
     }
     let Some(path) = view.shot.clone() else { return };
     if view.shown.is_none() {
-        return;
-    }
-    if let Some(next) = view.then_reload.take() {
-        reload(&mut view, &next);
         return;
     }
     view.shot_wait += 1;

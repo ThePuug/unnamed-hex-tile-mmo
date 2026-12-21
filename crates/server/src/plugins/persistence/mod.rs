@@ -73,7 +73,7 @@ use common_bevy::{
 use qrz::Qrz;
 
 use crate::{
-    resources::event_registry::EventRegistry,
+    resources::islands::Islands,
     systems::{
         building::Constructs,
         characters::{Character, Characters},
@@ -672,7 +672,7 @@ fn receive(
     mut camps: ResMut<Camps>,
     mut constructs: ResMut<Constructs>,
     mut known: ResMut<Characters>,
-    registry: Res<EventRegistry>,
+    registry: Res<Islands>,
     mut keeper: ResMut<Keeper>,
 ) {
     // A tile as the world made it: the open ground with its cover, a

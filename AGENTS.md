@@ -122,8 +122,8 @@ flat-top hex grid. All crates under `crates/`:
 | `combat` | The fight with no networking — activation and recharge, attacks, blocks and interrupts, runes, NPC behaviour and minds, engagements; the server and the arena both install its plugins |
 | `server` | Authority, terrain serving, connections; combat's network round it |
 | `arena` | Headless balance arena and tuning search over `combat` |
-| `world` | World event system + terrain generation, no Bevy |
-| `world-viewer` | CLI rendering the event stack, or one event's field or index, to an image; its README says what a view may read |
+| `world` | The world: islands solved from point clouds and read as tiles, no Bevy |
+| `world-viewer` | CLI rendering the world and its islands' clouds to an image, and its ground in 3D |
 | `qrz` | Hex grid library — see `crates/qrz/AGENTS.md` |
 | `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — and the Control page, which changes the server's settings in the store and starts, stops and restarts the server |
 | `metrics-cli` | `metrics`: records what the game's processes publish to their multicast groups (`common::metrics`) and reads it back — snapshots, stats over a window, pages |
@@ -226,18 +226,14 @@ changes are kept, a chunk is built only once `WorldChanges::holds` it,
 its kept changes recalled. A path that skips either serves the tree a
 player felled.
 
-**INV-009 — The world's stack is opaque.** Outside
-`crates/world/src/events`, the world is read through `Composite::tile_at` and
-its siblings (`tile_on`, a read standing on a coarser level of the water layer, `tiles_at`,
-`elevation_at`, `ground_at`, `under_at`, `water_at`, `water_through_at`, `cover_at`, `cover_on`, `den_at`): a
-tile, composed. No caller learns which layers exist, reads a
-layer's index, or skips a layer it thinks it does not need. A layer's work
-changes behind that contract, and a bypass becomes load-bearing. A layer too
-slow for the tile path is made cheaper inside itself, never at the
-composite's boundary; what a layer offers a caller rides on the tile, as a
-den site's habitat does. `Composite::with_indexes` and
-`Composite::outputs_at`, each layer's own output at a tile, are for the
-world viewer and the probes, behind the world crate's `inspect` feature.
+**INV-009 — The world is read as tiles.** Outside `crates/world`, the
+game reads the world through `World::tile` (the server's `Islands`): a
+tile, whole, its ground, what is under it, its water, its cover and its
+den. No caller works the ground out by a rule of its own or reads the
+solver's parts for what a tile already says. An island as solved
+(`World::island`), its cloud and its ways, is for drawing the world from
+afar and for the world viewer; whatever stands, moves or is kept reads
+tiles.
 
 ## Patterns
 
@@ -358,24 +354,16 @@ sent by `(q, r, z)`: a pile laid under a roof lies on the floor there.
 What the world grows and what is built, a hub, a den, a construct,
 stand on open ground alone and are named by their column.
 
-**World event system.** Events implement `WorldEvent` — required `name`,
-`scale`, `deform`, `query`; optional `max_influence`, `register_indexes`,
-`prepare`. A cell reads itself and one ring, never more: an event needing
-wider reach needs a larger `scale`, which `max_influence` asserts at setup.
-Deform places its own features from the indexes below — there is no predicate
-or survey framework. Two independent cascades: deform (index→index,
-structural) and query (tile→tile, vertical). Deform makes no tiles of its
-own layer or above; a layer whose structure stands on heights, water above
-all, reads the ground beneath it a point at a time (`CellScope::below`),
-never a copy of the layers under it. Query never triggers deform. Events
-evaluate in dependency order — event N reads the composite of 0..N-1, and
-what a layer offers the layers above rides on the tile: the plate under
-it, the sky's moisture, the wet parts of a level's cell. A layer calls no
-other layer's code and keeps nothing the stack must reach through it for.
-Each event owns a cell grid at its own scale, matched to feature size: the
-water's is wide enough that a cell and its ring hold a site's land whole
-(`events::water::SITE_CELL`). Indexes are TypeId-keyed in a shared
-`IndexRegistry`, cell-partitioned for spatial scoping.
+**The world.** The world is islands, one to a cell of a hex lattice,
+each solved from a cloud of points drawn from the world's seed and its
+cell's hash (`world::island`): a point is a place, a height, a width and
+a kind. The solver resolves a cloud into ground, ways, what stands on it
+and its dens, knowing only the cloud and where the seats beside it
+stand, and the same cloud solves to the same island. A feature of the
+world is a kind of point, never a layer over the solved ground: a den, a
+crag. A drawn point is never moved or changed; how many are drawn and
+how their heights spread are the composer's. `design/islands.md` in the
+internal repo is the spec.
 
 **NNTree.** `common-bevy/plugins/nntree.rs` wraps `RTree<NearestNeighbor>` keyed
 on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert on
@@ -639,13 +627,13 @@ from the world or to it where it enters or leaves play, and the store
 appends each to its ledger in the write that carries the holders. A path
 that gives, takes or moves an item without one unbalances the ledger.
 
-**Water.** A tile's water is one surface: the height it runs through,
-published by a layer, a river's falling as its floor does, and the level
-that rounds to, once, in `Composite::water_at`. Surface and ground round to
+**Water.** A tile's water is one surface: the height it runs through, a
+river's falling as its floor does, and the level that rounds to, which
+its tile carries (`world::Tile::water`). Surface and ground round to
 the same steps, a surface's step covers the tiles below it and leaves the
 tiles at it dry, so a dry tile has none; what is wet and what water covers
 are the level's. The wire and the `Map` carry the height beside the level
-(`Composite::water_through_at`, `Map::water_through_at`), apart from the
+(`Map::water_through_at`), apart from the
 ground so either may arrive first, and the surface is drawn and floated on
 through it: its corners met between tiles by the corner rule as the
 ground's are, so a river slopes from one level to the next and stands a
@@ -659,10 +647,11 @@ tread declare and `common::body` bakes (`ActorIdentity::draft`), its horse's
 while it rides. Shallower it wades the bed, slowed; deeper it swims, at
 `SWIM_PACE`, uses no skill and gathers nothing. A body declaring none walks
 the bed at any depth. Water at zero is never built: the sea is the client's one plane, and a
-channel or lake surface at zero is under it. The sea is the ocean plates'
-ground below zero (`water::Level::sea`), and routing floods a continent's
-ground below zero from there; a rule that takes the sea from height alone
-makes an outlet of every pit inland.
+channel or lake surface at zero is under it. The sea lies over the ground
+below zero round every island. Inland, water rises at an island's
+springs, points of its cloud, and the solver runs it down the plateaus
+to the sea, standing as a lake where no lower ground lies beside it
+(`world::island`).
 
 **Shade.** The ground casts into no shadow map: its meshes are
 `NotShadowCaster`, and its shadows are drawn from its heights. The
@@ -772,12 +761,6 @@ points `VisualPosition` at it, `actor::update` renders it.
     decay, when a character was last in the world. Nothing done is undone
     by it; a kept time still ahead waits. The store translates no clock,
     and keeps the calendar's own shift beside the times read on it.
-
-## Writing a world event
-
-The rules for `query`, `prepare`, and `deform` — what may read what, and what
-each phase must publish — are the module doc on `crates/world/src/events/mod.rs`,
-next to the trait they constrain. Read it before adding a layer.
 
 ## Renet event checklist
 

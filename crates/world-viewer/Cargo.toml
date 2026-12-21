@@ -9,7 +9,7 @@ default = ["dynamic"]
 dynamic = ["bevy/dynamic_linking", "common-bevy/dynamic"]
 
 [dependencies]
-world = { path = "../world", features = ["inspect"] }
+world = { path = "../world" }
 common = { path = "../common" }
 common-bevy = { path = "../common-bevy" }
 bevy = "0.20"

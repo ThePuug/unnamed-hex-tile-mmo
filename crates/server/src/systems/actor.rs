@@ -15,7 +15,7 @@ use common_bevy::{
     message::{Component, Event, *},
     resources::map::*,
 };
-use crate::resources::event_registry::EventRegistry;
+use crate::resources::islands::Islands;
 use crate::plugins::metrics::Metrics;
 use common::metrics::server as m;
 use crate::systems::{dens::Dens, gathering::WorldChanges};
@@ -217,13 +217,11 @@ pub fn do_incremental(
 
 /// Generate a chunk of terrain tiles, and the den sites among them (pure
 /// computation, no ECS access).
-pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &EventRegistry) -> (TerrainChunk, Vec<(Qrz, Site)>) {
+pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainChunk, Vec<(Qrz, Site)>) {
     let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]> = tinyvec::ArrayVec::new();
     let mut dens = Vec::new();
     let mut under = Vec::new();
     let coords: Vec<(i32, i32)> = chunk::chunk_tiles(chunk_id).collect();
-    registry.warm(&coords);
-
     for &(q, r) in &coords {
         let ground = registry.ground_at(q, r);
         let z = ground.z;
@@ -275,7 +273,7 @@ pub fn try_discover_chunk(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
     mut world_cache: ResMut<WorldDiscoveryCache>,
-    registry: Res<EventRegistry>,
+    registry: Res<Islands>,
     map: ResMut<Map>,
     mut task_queue: ResMut<ChunkTaskQueue>,
     locs: Query<&Loc>,
@@ -439,7 +437,7 @@ pub fn try_teleport(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
     mut query: Query<(&mut Loc, &mut Position, &mut AirTime), With<PlayerControlled>>,
-    registry: Res<EventRegistry>,
+    registry: Res<Islands>,
     mut waiting: Local<std::collections::HashMap<Entity, ((i32, i32), std::thread::JoinHandle<Qrz>)>>,
 ) {
     for message in reader.read() {

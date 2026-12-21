@@ -3,7 +3,7 @@
 //!
 //! The world says where a den may stand and on what ground: a tile carries
 //! a den site's habitat and its place in its colony
-//! (`EventRegistry::den_at`), and a chunk's sites are found as it is
+//! (`Islands::den_at`), and a chunk's sites are found as it is
 //! generated. A nest stands on every site unless it was broken: the
 //! country is full where no one has been, and only what players changed is
 //! kept. A den is a nest and the pack that lives in it. The nest is an

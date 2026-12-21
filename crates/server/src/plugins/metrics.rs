@@ -80,7 +80,7 @@ fn track_frame_time(time: Res<Time>, metrics: Res<Metrics>) {
 }
 
 /// The gauges read only as a publication is due: the world, the process,
-/// the network and the event stack's caches.
+/// the network and what the world holds.
 #[allow(clippy::too_many_arguments)]
 fn gather(
     metrics: Res<Metrics>,
@@ -89,7 +89,7 @@ fn gather(
     conn: Res<crate::network::ServerNet>,
     npc_query: Query<(), (With<common_bevy::components::entity_type::EntityType>, Without<common_bevy::components::behaviour::PlayerControlled>)>,
     chunk_tasks: Res<crate::systems::actor::ChunkTaskQueue>,
-    registry: Res<crate::resources::event_registry::EventRegistry>,
+    registry: Res<crate::resources::islands::Islands>,
     engagements: Query<(), With<combat::engagement::Engagement>>,
     changes: Res<crate::systems::gathering::WorldChanges>,
 ) {
@@ -127,15 +127,7 @@ fn gather(
     metrics.record(&m::NET_UNORDERED_BUFFER, conn.peak_buffer_occupancy(common::network::CH_RELIABLE_UNORDERED) * 100.0);
     metrics.record(&m::NET_UNORDERED_QUEUE, conn.p95_queue_depth(|s| &s.unordered.queue) as f32);
 
-    // The stack names its own layers, in the order it evaluates them, and
-    // a family keeps the order its labels were first recorded in.
-    let events = registry.drain_metrics();
-    metrics.record(&m::TILES_CACHED, events.visible as f32);
-    metrics.record(&m::TILE_HITS, events.tile_hits as f32);
-    metrics.record(&m::TILE_MISSES, events.tile_misses as f32);
-    for layer in &events.layers {
-        metrics.record_in(&m::LAYER_INDEXED, &layer.name, layer.indexed as f32);
-        metrics.record_in(&m::LAYER_CELL_HITS, &layer.name, layer.cell_hits as f32);
-        metrics.record_in(&m::LAYER_CELL_MISSES, &layer.name, layer.cell_misses as f32);
-    }
+    let (islands, tiles) = registry.held();
+    metrics.record(&m::ISLANDS_HELD, islands as f32);
+    metrics.record(&m::TILES_HELD, tiles as f32);
 }

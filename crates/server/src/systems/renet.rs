@@ -66,7 +66,7 @@ pub struct Admission {
 
 impl Admission {
     /// Starts reading the ground at `haven` from `registry`.
-    pub fn reading(haven: Qrz, registry: crate::resources::event_registry::EventRegistry) -> Self {
+    pub fn reading(haven: Qrz, registry: crate::resources::islands::Islands) -> Self {
         let ground = std::thread::spawn(move || Qrz { z: registry.elevation_at(haven.q, haven.r) + 1, ..haven });
         Self { ground: Some(ground), waiting: Vec::new() }
     }

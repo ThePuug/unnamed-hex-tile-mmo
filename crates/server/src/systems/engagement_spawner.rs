@@ -48,7 +48,7 @@ pub fn try_spawn_party(
     mut commands: Commands,
     query: Query<(&Loc, &Heading)>,
     time: Res<Time>,
-    registry: Res<crate::resources::event_registry::EventRegistry>,
+    registry: Res<crate::resources::islands::Islands>,
     mut parties: ResMut<Parties>,
 ) {
     for message in reader.read() {
