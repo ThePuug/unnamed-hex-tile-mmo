@@ -16,7 +16,7 @@ const HAVEN: (i32, i32) = (107289, -7677);
 #[test]
 #[ignore]
 fn habitats_around_the_haven() {
-    let composite = Composite::standard(WORLD_SEED);
+    let composite = Composite::geology(WORLD_SEED, world::water::Params::default());
     let lattice = den_lattice();
     let home = lattice.cell_id(HAVEN.0, HAVEN.1);
     let started = Instant::now();

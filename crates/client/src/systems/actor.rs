@@ -191,7 +191,7 @@ pub fn do_spawn(
             // anyone on a side is
             EntityType::Rune(rune) => {
                 let loc = Loc::new(qrz);
-                let Some((floor, _)) = map.get_by_qr(qrz.q, qrz.r) else { continue };
+                let Some(floor) = map.stood(qrz) else { continue };
                 let ground = common_bevy::systems::movement::surface_y_from(floor, Vec2::ZERO, floor, &map);
                 let at = origin.render_tile(&map, floor) + Vec3::Y * ground;
                 let mut entity_cmd = if let Ok(e) = commands.get_entity(ent) { e } else { commands.spawn_empty() };

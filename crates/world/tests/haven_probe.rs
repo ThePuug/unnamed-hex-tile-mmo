@@ -168,7 +168,7 @@ fn score(c: &Composite, q: i32, r: i32, home: &[world::tectonic::PlateId]) -> Op
 #[test]
 #[ignore]
 fn where_the_haven_could_stand() {
-    let c = Composite::standard(WORLD_SEED);
+    let c = Composite::geology(WORLD_SEED, world::water::Params::default());
     let (hx, hy) = hex_to_world(HAVEN.0, HAVEN.1);
     let site = nearest_site(hx, hy, WORLD_SEED);
     let home = claim(site, WORLD_SEED).continent.clone();

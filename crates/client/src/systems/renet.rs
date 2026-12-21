@@ -98,6 +98,7 @@ pub fn write_do(
     summary_cache: Res<crate::resources::SummaryCache>,
     mut summary_meshes: ResMut<crate::resources::SummaryMeshes>,
     map: Res<common_bevy::resources::map::Map>,
+    changes: Res<crate::systems::gathering::CoverChanges>,
     mut network_metrics: ResMut<NetworkMetrics>,
     time: Res<Time>,
     client_timers: Res<crate::resources::Metrics>,
@@ -210,8 +211,8 @@ pub fn write_do(
                 }
             }
             // A tile's cover, or a den, is about no entity here
-            Do { event: Event::CoverChanged { ent: _, q, r, cover } } => {
-                do_writer.write(Do { event: Event::CoverChanged { ent: Entity::PLACEHOLDER, q, r, cover } });
+            Do { event: Event::CoverChanged { ent: _, tile, cover } } => {
+                do_writer.write(Do { event: Event::CoverChanged { ent: Entity::PLACEHOLDER, tile, cover } });
             }
             Do { event: Event::Den { ent: _, at, den } } => {
                 do_writer.write(Do { event: Event::Den { ent: Entity::PLACEHOLDER, at, den } });
@@ -285,15 +286,24 @@ pub fn write_do(
         }
 
         match message {
-            Do { event: Event::ChunkData { ent: _, chunk_id, tiles } } => {
+            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under } } => {
                 // Reconstruct (q,r) from chunk_tiles iteration order. The
                 // ground arrives as a spawn; the water goes straight to the
                 // map, which holds it apart from the ground.
-                for ((q, r), (ground, typ, water)) in common_bevy::chunk::chunk_tiles(chunk_id).zip(tiles) {
+                let columns: Vec<(i32, i32)> = common_bevy::chunk::chunk_tiles(chunk_id).collect();
+                for (&(q, r), (ground, typ, water)) in columns.iter().zip(tiles) {
                     let qrz = Qrz { q, r, z: ground.z };
                     map.set_water(q, r, water);
-                    map.set_fine(q, r, ground.fine);
+                    map.set_fine(qrz, ground.fine);
                     do_writer.write(Do { event: Event::Spawn { ent: Entity::PLACEHOLDER, typ, qrz, attrs: None }});
+                }
+                // What lies under the ground goes straight to the map,
+                // with what the server changed since laid over it.
+                for (column, ground, typ, roof) in under {
+                    let Some(&(q, r)) = columns.get(column as usize) else { continue };
+                    let qrz = Qrz { q, r, z: ground.z };
+                    map.insert_under(qrz, changes.laid_over(qrz, typ), roof);
+                    map.set_fine(qrz, ground.fine);
                 }
                 loaded_chunks.insert(chunk_id);
             }

@@ -71,14 +71,14 @@ impl SummaryCell {
 
 /// Nested LoD levels: summary scales triple per level.
 ///
-/// scale = 2r+1 ∈ {1, 3, 9, 27, 81, 243}. Tripling makes the levels nest:
+/// scale = 2r+1 ∈ {1, 3, 9, 27}. Tripling makes the levels nest:
 /// every coarse summary center is also a fine summary center, and
 /// [`sample_offsets`]' 7 sample points at d = scale/3 land exactly on the
 /// child level's summary centers (INV-006). Arbitrary integer radii do not
 /// nest — adjacent-band lattices would share no structure at all. The
-/// ladder ends where its outer edge reaches about three plates, half a
-/// continent: its last band is the skyline.
-pub const LOD_LEVELS: [u32; 6] = [0, 1, 4, 13, 40, 121];
+/// ladder ends at the level 27 tiles wide: an island's own length is in
+/// sight and little past it. Each wider level is three times the last.
+pub const LOD_LEVELS: [u32; 4] = [0, 1, 4, 13];
 
 /// Camera distance, in world units, to a tile of summary width: the
 /// bands' quality. A level's band ends at `(2r+1)·2·K − CAMERA_DISTANCE`

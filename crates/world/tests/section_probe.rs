@@ -16,7 +16,7 @@ fn section() {
     let spec = std::env::var("SECTION").unwrap();
     let v: Vec<f64> = spec.split(',').map(|s| s.trim().parse().unwrap()).collect();
     let (x0, y0, x1, y1, step) = (v[0], v[1], v[2], v[3], v[4]);
-    let c = Composite::standard(SEED);
+    let c = Composite::geology(SEED, world::water::Params::default());
     let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
     let outlines = Outlines::in_box((x0 + x1) / 2.0, (y0 + y1) / 2.0, len / 2.0 + 10.0, SEED);
     let coasts = Coasts::in_box((x0 + x1) / 2.0, (y0 + y1) / 2.0, len / 2.0 + 10.0, SEED);

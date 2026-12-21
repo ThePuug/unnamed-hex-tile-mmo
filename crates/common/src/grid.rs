@@ -71,6 +71,56 @@ impl Ground {
     }
 }
 
+/// How many levels apart two neighbouring tiles stand where the edge
+/// between them is jumped: one more than is walked, the height a jump
+/// clears.
+pub const JUMP: u32 = 2;
+
+/// The fewest levels that stand open over a tile with another above it
+/// in its column, before the rock that tile is the top of begins. More
+/// than a jump and a body together, so what stands on a tile meets
+/// nothing over it.
+pub const HEADROOM: i32 = 6;
+
+/// The level of the tile a body has to do with in a column, its feet on
+/// the level `feet`: of the column's `tiles`, highest first, each its
+/// level and the level the rock over it begins at, none for the one open
+/// to the sky, the highest it stands on, steps up or jumps to, or drops
+/// to; and where the rock over that reaches down to its feet, or the
+/// column holds nothing so low, the tile over it, which is a wall to it.
+/// The one rule for which of a column's tiles a thing at a height meets:
+/// what moves reads it, and what is drawn.
+pub fn stood(tiles: impl IntoIterator<Item = (i32, Option<i32>)>, feet: i32) -> Option<i32> {
+    let mut over = None;
+    for (level, roof) in tiles {
+        if level <= feet + JUMP as i32 {
+            let walled = over.filter(|_| roof.is_some_and(|roof| feet >= roof));
+            return Some(walled.unwrap_or(level));
+        }
+        over = Some(level);
+    }
+    over
+}
+
+/// Whether two cells of a level `w` tiles wide, standing at `a` and `b`,
+/// are a walk apart: a level at the tiles, and at a wider level as far as
+/// ground climbs across a cell at [`CLIMB`], so a slope is one surface at
+/// every level and a plateau's edge stands a face at every level. The one
+/// rule for the edge between two
+/// neighbours, by the levels they stand at and nothing else: a walk is
+/// crossed either way and drawn as one surface ([`crate::corner::meet`]);
+/// any other edge is dropped off going down, stands a face, and going up
+/// is topped only by what has left the ground and risen to the level it
+/// stands at.
+pub const fn walked(a: i32, b: i32, w: u32) -> bool {
+    a.abs_diff(b) <= (w * CLIMB.0).div_ceil(CLIMB.1)
+}
+
+/// The steepest ground that is one surface at a level wider than the
+/// tiles, in levels to tiles: the steepest a face is left to slope. At
+/// the tiles it comes to the one level a walker takes.
+pub const CLIMB: (u32, u32) = (6, 10);
+
 /// The water over a tile: its surface, the level it stands at and the
 /// height it runs through, and the way it runs, a river's along its
 /// course, or still.
@@ -130,6 +180,35 @@ impl From<i32> for Ground {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A walk is the same from either side, at any levels, and holds to
+    /// a level apart on the tiles and no further.
+    #[test]
+    fn a_walk_is_the_same_from_either_side() {
+        let levels = [i32::MIN, i32::MIN + 1, -2_000, -7, -6, -5, -2, -1, 0, 1, 2, 3, 5, 6, 7, 2_000, i32::MAX - 1, i32::MAX];
+        for a in levels.into_iter().chain(-40..=40) {
+            for b in levels.into_iter().chain(-40..=40) {
+                assert_eq!(walked(a, b, 1), walked(b, a, 1), "{a} and {b}");
+            }
+        }
+        let apart = |apart: i32| walked(100, 100 + apart, 1);
+        assert_eq!((apart(0), apart(1), apart(2), apart(i32::MAX - 100)), (true, true, false, false));
+    }
+
+    /// A body meets the highest tile it stands on, steps or jumps to, or
+    /// drops to, and the tile over that where its rock reaches down to
+    /// the body's feet or the column holds nothing so low.
+    #[test]
+    fn a_body_meets_the_tile_at_its_height() {
+        // Open ground at 20 over a floor at 5 whose rock begins at 12.
+        let column = [(20, None), (5, Some(12))];
+        let met = |feet: i32| stood(column, feet);
+        assert_eq!((met(30), met(20), met(18)), (Some(20), Some(20), Some(20)), "on it, and within a jump under it");
+        assert_eq!((met(17), met(12)), (Some(20), Some(20)), "in the rock over the floor, which is a wall");
+        assert_eq!((met(11), met(5), met(3)), (Some(5), Some(5), Some(5)), "under the rock, on the floor or a jump under it");
+        assert_eq!(met(2), Some(5), "under every tile, the lowest is a wall");
+        assert_eq!(stood(std::iter::empty(), 0), None);
+    }
 
     /// A height's ground stands at its nearest level and runs through the
     /// height to within a step of `fine`, at any height.

@@ -380,7 +380,19 @@ fn water_y(q: i32, r: i32, map: &Map) -> f32 {
 /// view is posed by, since a sea is looked at across its surface and
 /// never down at its bed.
 fn seen_y(floor: qrz::Qrz, map: &Map) -> f32 {
-    standing_y(floor, map).max(water_y(floor.q, floor.r, map))
+    standing_y(floor, map).max(water_over_y(floor, map))
+}
+
+/// The height of the water over the tile at `floor`, none under rock:
+/// water lies on open ground only.
+fn water_over_y(floor: qrz::Qrz, map: &Map) -> f32 {
+    if map.open(floor) { water_y(floor.q, floor.r, map) } else { f32::MIN }
+}
+
+/// The height the rock over the tile at `floor` begins at, as it is
+/// drawn: none over open ground.
+fn roof_y(floor: qrz::Qrz, map: &Map) -> f32 {
+    map.roof_over(floor).map_or(f32::INFINITY, |roof| standing_y(qrz::Qrz { z: roof, ..floor }, map))
 }
 
 /// How far a ray is marched against the loaded tiles, in world units, and
@@ -388,7 +400,8 @@ fn seen_y(floor: qrz::Qrz, map: &Map) -> f32 {
 const MARCH_STEPS: u32 = 12;
 
 /// Where a ray from `from` along the unit `dir` first meets the terrain
-/// within `reach`: `Ok(Some(t))` at that distance along the ray,
+/// within `reach`, the ground under it or the rock over it:
+/// `Ok(Some(t))` at that distance along the ray,
 /// `Ok(None)` when it flies free, `Err(())` when it crosses ground that
 /// is not loaded before meeting any. Read against the tiles' standing
 /// heights, or the water over them, so a slope reads at the resolution of
@@ -400,8 +413,8 @@ fn march(from: Vec3, dir: Vec3, reach: f32, map: &Map, origin: &RenderOrigin) ->
         let t = reach * f * f;
         let at = from + dir * t;
         let here = origin.tile_at(map, at);
-        let Some((floor, _)) = map.get_by_qr(here.q, here.r) else { return Err(()) };
-        if at.y <= seen_y(floor, map) {
+        let Some(floor) = map.stood(here) else { return Err(()) };
+        if at.y <= seen_y(floor, map) || at.y >= roof_y(floor, map) {
             return Ok(Some(t));
         }
     }
@@ -447,7 +460,7 @@ fn ground_tilt(player: Vec3, rings: [f32; 2], map: &Map, origin: &RenderOrigin) 
             let p = Vec2::from_angle(angle) * radius;
             let at = player + Vec3::new(p.x, 0.0, p.y);
             let here = origin.tile_at(map, at);
-            let (floor, _) = map.get_by_qr(here.q, here.r)?;
+            let floor = map.stood(here)?;
             let h = seen_y(floor, map) - player.y;
             xh += p.x * h;
             zh += p.y * h;
@@ -571,36 +584,40 @@ const STAND_HEIGHT: f32 = 4.0;
 /// props on its tile — the tallest solid object in its slots as it is
 /// drawn, a tree, a stump or a boulder, standing on the ground there —
 /// which is the ground's where none stands; and the water's surface over
-/// it, as it is drawn, the sea's where no river or lake stands higher.
-/// None where it is not loaded.
-fn heights_under(at: Vec3, map: &Map, origin: &RenderOrigin) -> Option<(f32, f32, f32)> {
+/// it, as it is drawn, the sea's where no river or lake stands higher;
+/// and where the rock over it begins. The ground is the tile's a thing at
+/// the point's height meets (`Map::stood`), so a point in the rock has
+/// the ground that rock is the top of over it. None where it is not
+/// loaded.
+fn heights_under(at: Vec3, map: &Map, origin: &RenderOrigin) -> Option<(f32, f32, f32, f32)> {
     let here = origin.tile_at(map, at);
-    let (floor, _) = map.get_by_qr(here.q, here.r)?;
+    let floor = map.stood(here)?;
     let ground = surface_y_from(origin.tile(), at.xz(), floor, map);
-    let cover = map.cover_at(here.q, here.r);
+    let cover = map.cover_on(floor);
     let tallest = (0..common::TILE_SLOTS as usize)
         .filter_map(|k| solid_extent(cover, here.q, here.r, k))
         .fold(0.0_f32, |top, (_, height)| top.max(height));
-    let water = water_y(here.q, here.r, map);
-    Some((ground, ground + tallest, water))
+    Some((ground, ground + tallest, water_over_y(floor, map), roof_y(floor, map)))
 }
 
-/// Whether `at`, a rendered point, stands within `clearance` of the ground.
+/// Whether `at`, a rendered point, stands within `clearance` of the
+/// ground under it or the rock over it.
 fn grounded(at: Vec3, clearance: f32, map: &Map, origin: &RenderOrigin) -> bool {
-    heights_under(at, map, origin).is_some_and(|(ground, _, _)| ground + clearance > at.y)
+    heights_under(at, map, origin).is_some_and(|(ground, _, _, roof)| ground + clearance > at.y || at.y + clearance > roof)
 }
 
 /// Whether `at`, a rendered point, stands within the boom's clearance of
 /// the water's surface.
 fn submerged(at: Vec3, map: &Map, origin: &RenderOrigin) -> bool {
-    heights_under(at, map, origin).is_some_and(|(_, _, water)| water + BOOM_CLEARANCE > at.y)
+    heights_under(at, map, origin).is_some_and(|(_, _, water, _)| water + BOOM_CLEARANCE > at.y)
 }
 
 /// Whether `at`, a rendered point, stands within the boom's clearance of
-/// the ground or the water, or among the props on its tile.
+/// the ground, the water or the rock over it, or among the props on its
+/// tile.
 fn obstructed(at: Vec3, map: &Map, origin: &RenderOrigin) -> bool {
     heights_under(at, map, origin)
-        .is_some_and(|(ground, props, water)| ground.max(water) + BOOM_CLEARANCE > at.y || props > at.y)
+        .is_some_and(|(ground, props, water, roof)| ground.max(water) + BOOM_CLEARANCE > at.y || props > at.y || at.y + BOOM_CLEARANCE > roof)
 }
 
 /// Whether `pose`'s sightline from the player's eye at `eye` on ground of
@@ -678,8 +695,8 @@ struct Blend {
 pub struct Ideals {
     revision: u64,
     aspect: f32,
-    stands: bevy::platform::collections::HashMap<(i32, i32), Stand>,
-    ideals: bevy::platform::collections::HashMap<(i32, i32, usize), Ideal>,
+    stands: bevy::platform::collections::HashMap<qrz::Qrz, Stand>,
+    ideals: bevy::platform::collections::HashMap<(qrz::Qrz, usize), Ideal>,
 }
 
 impl Ideals {
@@ -693,21 +710,22 @@ impl Ideals {
         }
     }
 
-    /// Where a player stands at the centre of `tile`, as rendered. None
-    /// where it is not loaded.
-    fn feet(tile: (i32, i32), map: &Map, origin: &RenderOrigin) -> Option<Vec3> {
-        let (floor, _) = map.get_by_qr(tile.0, tile.1)?;
-        Some(origin.render_tile(map, qrz::Qrz { z: floor.z + 1, ..floor }))
+    /// Where a player stands at the centre of the tile `floor`, as
+    /// rendered.
+    fn feet(floor: qrz::Qrz, map: &Map, origin: &RenderOrigin) -> Vec3 {
+        origin.render_tile(map, qrz::Qrz { z: floor.z + 1, ..floor })
     }
 
-    fn stand(&mut self, tile: (i32, i32), map: &Map, origin: &RenderOrigin) -> Option<Stand> {
+    /// What the ground makes of the camera on the tile `tile`. Under rock
+    /// it closes in whole, as it does deep among trees.
+    fn stand(&mut self, tile: qrz::Qrz, map: &Map, origin: &RenderOrigin) -> Option<Stand> {
         if let Some(stand) = self.stands.get(&tile) {
             return Some(*stand);
         }
-        let feet = Self::feet(tile, map, origin)?;
+        let feet = Self::feet(tile, map, origin);
         let among = |q: i32, r: i32| crate::plugins::cover::among_trees(map, q, r) as u32;
-        let wooded = among(tile.0, tile.1) + qrz::DIRECTIONS.iter().map(|d| among(tile.0 + d.q, tile.1 + d.r)).sum::<u32>();
-        let closed = wooded as f32 / 7.0;
+        let wooded = || among(tile.q, tile.r) + qrz::DIRECTIONS.iter().map(|d| among(tile.q + d.q, tile.r + d.r)).sum::<u32>();
+        let closed = if map.open(tile) { wooded() as f32 / 7.0 } else { 1.0 };
         let rings = [0, 1].map(|i| TILT_RINGS_WU[i].lerp(CLOSE_TILT_RINGS_WU[i], closed));
         let stand = Stand { tilt: ground_tilt(feet, rings, map, origin)?, closed };
         self.stands.insert(tile, stand);
@@ -716,12 +734,12 @@ impl Ideals {
 
     /// The ideal of `tile` behind heading stop `stop`, counted as the yaw
     /// is. None where the ground it reads is not all loaded.
-    fn ideal(&mut self, tile: (i32, i32), stop: usize, map: &Map, origin: &RenderOrigin) -> Option<(Stand, Ideal)> {
+    fn ideal(&mut self, tile: qrz::Qrz, stop: usize, map: &Map, origin: &RenderOrigin) -> Option<(Stand, Ideal)> {
         let stand = self.stand(tile, map, origin)?;
-        if let Some(ideal) = self.ideals.get(&(tile.0, tile.1, stop)) {
+        if let Some(ideal) = self.ideals.get(&(tile, stop)) {
             return Some((stand, *ideal));
         }
-        let feet = Self::feet(tile, map, origin)?;
+        let feet = Self::feet(tile, map, origin);
         let eye = feet + Vec3::Y * EYE_HEIGHT;
         let yaw = stop as f32 * ORBIT_STEP;
         let open = Pose::ceiling(yaw);
@@ -737,7 +755,7 @@ impl Ideals {
         let shoulder = (CLOSE_REACH / pose.reach).min(1.0);
         let clearance = boom_clearance(head, foot, |at| obstructed(at, map, origin)).max(shoulder);
         let ideal = Ideal { pose, climb, clearance };
-        self.ideals.insert((tile.0, tile.1, stop), ideal);
+        self.ideals.insert((tile, stop), ideal);
         Some((stand, ideal))
     }
 
@@ -751,14 +769,16 @@ impl Ideals {
         let stops = [(turn.floor() as usize % ORBIT_STOPS, 1.0 - turn.fract()), ((turn.floor() as usize + 1) % ORBIT_STOPS, turn.fract())];
         let mut blend = Blend { pose: Pose { yaw, elevation: 0.0, fov: 0.0, reach: 0.0, drop: 0.0 }, tilt: Vec2::ZERO, closed: 0.0, climb: 0.0, clearance: 0.0 };
         let mut read = 0.0;
+        let level = origin.tile_at(map, feet).z;
         for (tile, near) in map.around(feet) {
-            let tile = origin.tile() + tile;
+            // The tile the player has to do with in each column round it.
+            let Some(tile) = map.stood(qrz::Qrz { z: level, ..origin.tile() + tile }) else { continue };
             for (stop, toward) in stops {
                 let share = near * toward;
                 if share <= 0.0 {
                     continue;
                 }
-                let Some((stand, ideal)) = self.ideal((tile.q, tile.r), stop, map, origin) else { continue };
+                let Some((stand, ideal)) = self.ideal(tile, stop, map, origin) else { continue };
                 blend.pose.elevation += share * ideal.pose.elevation;
                 blend.pose.fov += share * ideal.pose.fov;
                 blend.pose.reach += share * ideal.pose.reach;
@@ -1057,8 +1077,9 @@ mod tests {
         let origin = RenderOrigin::default();
         let mut ideals = Ideals::default();
         ideals.follow(&map, WIDE);
-        let centre = Ideals::feet((0, 0), &map, &origin).expect("loaded");
-        let (stand, ideal) = ideals.ideal((0, 0), 0, &map, &origin).expect("loaded");
+        let floor = map.get_by_qr(0, 0).expect("loaded").0;
+        let centre = Ideals::feet(floor, &map, &origin);
+        let (stand, ideal) = ideals.ideal(floor, 0, &map, &origin).expect("loaded");
         let here = ideals.at(centre, 0.0, &map, &origin).expect("loaded");
         assert!((here.pose.elevation - ideal.pose.elevation).abs() < 1e-5 && (here.tilt - stand.tilt).length() < 1e-5, "{here:?} is not {ideal:?}");
 

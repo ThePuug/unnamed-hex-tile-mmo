@@ -15,7 +15,7 @@ use world::{hex_to_world, world_to_hex};
 const SEED: u64 = 0x9E3779B97F4A7C15;
 
 fn composite() -> Composite {
-    Composite::standard(SEED)
+    Composite::geology(SEED, world::water::Params::default())
 }
 
 /// Sweep the spawn belt's window on a coarse grid: the largest jumps in

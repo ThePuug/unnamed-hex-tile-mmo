@@ -211,7 +211,7 @@ fn reed_census() {
     const HAVEN: (i32, i32) = (107289, -7677);
     let half: i32 = std::env::var("HALF").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
     let step: i32 = std::env::var("STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let c = Composite::standard(world::WORLD_SEED);
+    let c = Composite::geology(world::WORLD_SEED, world::water::Params::default());
     let t = Instant::now();
     let wet = |q: i32, r: i32| c.water_at(q, r).filter(|&s| s >= 1);
     let (mut tiles, mut fresh, mut reedy, mut sites) = (0u32, 0u32, 0u32, 0u32);

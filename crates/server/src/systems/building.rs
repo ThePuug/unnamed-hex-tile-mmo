@@ -297,15 +297,15 @@ pub fn try_build(
             Job::Raise(_) => common::gathering::Work::Build,
             Job::TakeDown => building::standing(cover).map_or(common::gathering::Work::Chop, Construct::work),
         };
-        // A fixture raised from further off: the player steps to the open
-        // tile beside it nearest where it stands, and turns to it, as one
-        // steps to what it gathers
+        // A fixture raised from further off: the player steps to the tile
+        // beside it where its walk there ends, and turns to it, as one
+        // steps to what it gathers; with no walk there it raises it from
+        // where it stands
         if let (Job::Raise(_), true) = (job, qrz::hex_distance((loc.q, loc.r), (q, r)) > 1) {
             let map = site.ground.map();
             let centre = |q: i32, r: i32| Vec2::from(common_bevy::geometry::flat_top_tile_center(q - position.tile.q, r - position.tile.r, 1.0));
-            let open = |tile: &Qrz| !common_bevy::systems::movement::is_full_cover(map, tile.q, tile.r);
-            let beside = map.get_by_qr(q, r).and_then(|(floor, _)| map.neighbors(floor).into_iter().map(|(tile, _)| tile).filter(open).min_by_key(|tile| (qrz::hex_distance((loc.q, loc.r), (tile.q, tile.r)), tile.q, tile.r)));
-            if let Some(tile) = beside {
+            let way = map.stood(**loc).zip(site.ground.open(q, r)).and_then(|(from, fixture)| common_bevy::path::find(map, from, fixture, 1));
+            if let Some(&tile) = way.as_deref().and_then(<[Qrz]>::last) {
                 let stand = centre(tile.q, tile.r);
                 let facing = Heading::facing(stand, centre(q, r)).unwrap_or(*heading);
                 *position = common_bevy::systems::movement::stepped(*position, stand, map);
@@ -402,7 +402,8 @@ pub fn finish_building(
                 report(&site.hubs);
             }
             Job::TakeDown => {
-                let Some((_, stack)) = site.ground.cover(tile.0, tile.1).and_then(building::razed) else { continue };
+                let Some(ground) = site.ground.open(tile.0, tile.1) else { continue };
+                let Some((_, stack)) = site.ground.on(ground).and_then(building::razed) else { continue };
                 // A hub goes with the hearth its founder takes down, and
                 // its camp: what the settler held is the world's again,
                 // and what it raised stands, no one's
@@ -418,9 +419,9 @@ pub fn finish_building(
                         commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
                     }
                 }
-                site.piles.lay((tile.0, tile.1, building::SLOT), stack);
-                site.moved.write(Moved::stack(stack, Holder::World, Holder::Pile(tile.0, tile.1, building::SLOT), Cause::TakeDown));
-                site.ground.set(&mut site.writer, tile.0, tile.1, cover);
+                site.piles.lay((ground, building::SLOT), stack);
+                site.moved.write(Moved::stack(stack, Holder::World, Holder::Pile(ground, building::SLOT), Cause::TakeDown));
+                site.ground.set_on(&mut site.writer, ground, cover);
                 rehouse(&site, &homes, &mut commands);
                 info!("build: {ent} took down what stood on {tile:?}");
                 report(&site.hubs);

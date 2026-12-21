@@ -52,7 +52,7 @@ impl Leash {
 /// leads on from, the first step is any the ground allows and the line
 /// runs on from it.
 pub fn away(map: &Map, at: Qrz, from: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
-    let (mut ground, _) = map.get_by_qr(at.q, at.r)?;
+    let mut ground = map.stood(at)?;
     let line = match at.flat_distance(&from) {
         0 => map.neighbors(ground).first().map_or(Vec::new(), |(off, _)| {
             std::iter::once(*off).chain(off.beyond(at, tiles.saturating_sub(1))).collect()
@@ -76,7 +76,7 @@ pub fn away(map: &Map, at: Qrz, from: Qrz, tiles: usize, leash: Option<Leash>) -
 /// from `at`, each step the neighbour nearest `to`, stopping beside it;
 /// `None` when not even the first step closes on it.
 pub fn toward(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
-    let (mut ground, _) = map.get_by_qr(at.q, at.r)?;
+    let mut ground = map.stood(at)?;
     for _ in 0..tiles {
         let Some((next, _)) = map.neighbors(ground).into_iter()
             .filter(|(neighbor, _)| neighbor.flat_distance(&to) >= 1)
@@ -96,7 +96,7 @@ pub fn toward(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -
 /// from `at`, each step the neighbour nearest `to`, onto it where it gets
 /// that far; `None` when not even the first step closes on it.
 pub fn onto(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
-    let (mut ground, _) = map.get_by_qr(at.q, at.r)?;
+    let mut ground = map.stood(at)?;
     for _ in 0..tiles {
         let Some((next, _)) = map.neighbors(ground).into_iter()
             .min_by_key(|(neighbor, _)| neighbor.flat_distance(&to))
@@ -116,7 +116,7 @@ pub fn onto(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> 
 /// (`Qrz::circling`), stopping there or where the ground or its `leash`
 /// does; `None` when not even the first step can be taken.
 pub fn round(map: &Map, at: Qrz, center: Qrz, to: Qrz, steps: usize, leash: Option<Leash>) -> Option<Qrz> {
-    let (mut ground, _) = map.get_by_qr(at.q, at.r)?;
+    let mut ground = map.stood(at)?;
     for next in center.circling(at, to).into_iter().take(steps) {
         let Some((floor, _)) = map.neighbors(ground).into_iter()
             .find(|(neighbor, _)| (neighbor.q, neighbor.r) == (next.q, next.r))
@@ -173,6 +173,24 @@ mod tests {
             assert_eq!(landing - from, (from - side) * 4, "straight on from {side:?}");
         }
         assert!(away(&map, from, Qrz { z: 5, ..from }, 4, None).is_some(), "off its target's own tile, some way");
+    }
+
+    /// A leap from under a roof walks the floor under it and lands
+    /// there, never on the ground over the rock.
+    #[test]
+    fn a_leap_under_a_roof_lands_on_the_floor() {
+        let map = flat();
+        for q in -12..=12 {
+            for r in -12..=12 {
+                map.insert_under(Qrz { q, r, z: -15 }, EntityType::Decorator(default()), -8);
+            }
+        }
+        let from = Qrz { q: 0, r: 0, z: -14 };
+        let at = Qrz { q: 1, r: 0, z: -14 };
+        for landing in [away(&map, at, from, 4, None), toward(&map, at, Qrz { q: 6, r: 0, z: -14 }, 3, None), onto(&map, at, Qrz { q: 4, r: 0, z: -14 }, 3, None), round(&map, at, from, Qrz { q: 0, r: 1, z: -14 }, 2, None)] {
+            assert_eq!(landing.expect("the floor runs on").z, -14, "standing on the floor");
+        }
+        assert_eq!(away(&map, Qrz { z: 1, ..at }, Qrz { z: 1, ..from }, 4, None).unwrap().z, 1, "and on the ground from the ground");
     }
 
     #[test]

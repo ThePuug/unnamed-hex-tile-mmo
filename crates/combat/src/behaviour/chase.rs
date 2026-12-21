@@ -121,7 +121,7 @@ pub fn chase(
             continue;
         };
         let from_home = loc.flat_distance(&home);
-        let floor = map.get_by_qr(loc.q, loc.r).map(|(floor, _)| floor);
+        let floor = map.stood(**loc);
 
         if returning {
             if from_home <= HOME {

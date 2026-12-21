@@ -80,10 +80,12 @@ pub fn update(
         let progress = activation.progress(now);
         let inside = lands(&within, *from, heading, arc, *stood);
 
-        let mut tiles = covered(&within, *from, heading, arc, |q, r| map.get_by_qr(q, r).map(|(tile, _)| tile));
+        // Each tile as the one struck meets it at its height
+        let met = |q: i32, r: i32| map.stood(Qrz { q, r, z: stood.z });
+        let mut tiles = covered(&within, *from, heading, arc, met);
         // The tile stood on is drawn once, spoked, after the rest
         tiles.retain(|tile| !inside || (tile.q, tile.r) != (stood.q, stood.r));
-        let stood_on = inside.then(|| map.get_by_qr(stood.q, stood.r)).flatten().map(|(tile, _)| tile);
+        let stood_on = inside.then(|| met(stood.q, stood.r)).flatten();
 
         for (tile, color) in tiles.into_iter().map(|tile| (tile, DANGER)).chain(stood_on.map(|tile| (tile, STOOD_IN))) {
             let vertices = drawn_vertices(&map, &origin, tile);

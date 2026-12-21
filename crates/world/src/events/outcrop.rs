@@ -171,7 +171,7 @@ impl WorldEvent for OutcropEvent {
         let sites = cell.downcast_ref::<[Site; 7]>()?;
         let (wx, wy) = hex_to_world(q, r);
         let near = nearness_of(sites, wx, wy);
-        if near <= 0.0 || below.water.is_some() {
+        if near <= 0.0 || below.road || below.water.is_some() {
             return None;
         }
         let rock = below.rock?;

@@ -19,7 +19,7 @@ const SPAWN: (i32, i32) = (104289, -4677);
 const TILES_PER_SEC: f64 = 4.33;
 
 fn composite() -> Composite {
-    Composite::standard(SEED)
+    Composite::geology(SEED, world::water::Params::default())
 }
 
 fn minutes(tiles: f64) -> f64 {

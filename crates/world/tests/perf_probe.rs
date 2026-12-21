@@ -16,7 +16,7 @@ use world::events::tilt::TiltEvent;
 const SEED: u64 = 0x9E3779B97F4A7C15;
 
 fn composite_full() -> Composite {
-    Composite::standard(SEED)
+    Composite::geology(SEED, world::water::Params::default())
 }
 
 /// All tiles within `radius` hex distance of (cq, cr).

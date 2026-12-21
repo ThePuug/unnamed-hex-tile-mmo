@@ -216,7 +216,8 @@ virtual clock would let one long server frame clamp every honest client.
 generated cover with what players changed laid over it. Every path that
 builds a tile for the map or the wire takes it through `laid_over`:
 `server::systems::gathering::WorldChanges` in `actor::merge_and_pack`,
-`client::systems::gathering::CoverChanges` in `world::do_spawn`. A
+`client::systems::gathering::CoverChanges` in `world::do_spawn` and,
+for the tiles under the ground, `renet::write_do`. A
 summary reads its samples through `WorldChanges::over`, in
 `summary::dispatch_summary_tasks` and `summary::revise_summaries`, but
 at the last level, which is the world as generated
@@ -228,7 +229,7 @@ player felled.
 **INV-009 — The world's stack is opaque.** Outside
 `crates/world/src/events`, the world is read through `Composite::tile_at` and
 its siblings (`tile_on`, a read standing on a coarser level of the water layer, `tiles_at`,
-`elevation_at`, `ground_at`, `water_at`, `water_through_at`, `tags_at`, `cover_at`, `cover_on`, `den_at`): a
+`elevation_at`, `ground_at`, `under_at`, `water_at`, `water_through_at`, `cover_at`, `cover_on`, `den_at`): a
 tile, composed. No caller learns which layers exist, reads a
 layer's index, or skips a layer it thinks it does not need. A layer's work
 changes behind that contract, and a bypass becomes load-bearing. A layer too
@@ -336,6 +337,26 @@ cargo. The server's environment and its output are the console's.
 
 **Async mesh pipeline.** All mesh generation runs off the main thread via
 `AsyncComputeTaskPool`. The old entity stays visible until its task completes.
+
+**Columns.** A tile is a point, `(q, r, z)`, and a column `(q, r)` may
+hold several, one under another: the ground open to the sky, and under
+it the floors of what is hollow, each carrying the level the rock over
+it begins at (`Map::roof_over`), never nearer than
+`common::grid::HEADROOM`. The rock is what lies between, so its faces
+are worked out from the tiles and nothing else is kept of it; the
+lowest tile of a column has rock under it without end and is drawn as
+a surface alone. Which of a column's tiles a thing at a height has to
+do with is one rule, `common::grid::stood`: the one it stands on, steps
+to or drops to, or the one whose rock is a wall to it. Movement, the
+paths, the mesh and the camera all read it (`Map::stood`). A read of
+"the tile at (q, r)" (`Map::get_by_qr`, `ground_at`) is the open
+ground, and is right only for what is asked of the sky's side: a
+summary, a teleport, where rain falls. Whatever stands or moves at a
+height asks by its height, or a walker under a roof is put on it. What
+stands or lies on a tile is that tile's (`Map::cover_on`), kept and
+sent by `(q, r, z)`: a pile laid under a roof lies on the floor there.
+What the world grows and what is built, a hub, a den, a construct,
+stand on open ground alone and are named by their column.
 
 **World event system.** Events implement `WorldEvent` — required `name`,
 `scale`, `deform`, `query`; optional `max_influence`, `register_indexes`,
@@ -699,13 +720,17 @@ points `VisualPosition` at it, `actor::update` renders it.
    surface: a tile is its whole level and the height its ground runs
    through before rounding (`common::grid::Ground`), which the wire and
    the `Map` carry beside the level. Corners by the corner rule
-   (`common::corner::meet_through`), which judges reach on the levels
-   and places a corner on the heights, fans between, a wall where
-   neighbours are out of reach. The mesh builder places
+   (`common::corner::meet`), which groups the cells at a corner by the
+   walk between their levels (`common::grid::walked`) and places
+   each group's one vertex on the heights, fans between, a vertical face
+   between groups. The mesh builder places
    vertices on it and `movement::surface_y` samples it, so feet stay on
-   what is drawn. Never blend, clamp, or smooth toward a neighbour by
-   another rule. Whether a tile may be entered is a separate concern on
-   tile z — `is_tile_blocked` and air-time in `calculate_movement`.
+   what is drawn, and what is drawn as a face is what an edge refuses
+   from below. Never blend, clamp, or smooth toward a neighbour by
+   another rule. Whether a tile may be entered is whether the edge is a
+   walk on tile z (`common::grid::walked`): `is_tile_blocked`, and the
+   air-time in `calculate_movement`. Everything that moves an actor
+   judges an edge by it, or an actor is put where it cannot leave.
 7. **Mixing schedules.** Physics — `input::apply` on the server, `input::tick`,
    `movement::predict_local_player` and `movement::simulate_remote` on the
    client — belongs to the fixed schedules; anything touching `Transform`

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tile_cover (chunk, q, r, z, cover)\n             SELECT * FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::INT[], $5::BIGINT[])\n             ON CONFLICT (chunk, q, r, z) DO UPDATE SET cover = EXCLUDED.cover",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "36717911a44dfbaee24ad248b574c3d4839a12e7ca194f29894dbf488a4a760b"
+}

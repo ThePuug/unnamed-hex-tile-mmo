@@ -31,7 +31,7 @@ const SHOT: usize = 384;
 #[ignore]
 fn horizon_probe() {
     let started = Instant::now();
-    let world = Composite::standard(WORLD_SEED);
+    let world = Composite::geology(WORLD_SEED, world::water::Params::default());
     println!("progress: reading the haven's ground, which routes its rivers");
     let _ = world.tile_at(HAVEN.0, HAVEN.1);
     println!("progress {:.0}s: routed", started.elapsed().as_secs_f64());

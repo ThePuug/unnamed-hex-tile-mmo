@@ -105,7 +105,7 @@ impl Spread {
 #[ignore]
 fn lod_shift_probe() {
     let started = Instant::now();
-    let world = Composite::standard(WORLD_SEED);
+    let world = Composite::geology(WORLD_SEED, world::water::Params::default());
     let (hx, hy) = hex_to_world(HAVEN.0, HAVEN.1);
     let site = continents::land_site(hx, hy, WORLD_SEED).expect("the haven stands on land");
     println!("progress: reading the haven's ground, which routes its rivers");

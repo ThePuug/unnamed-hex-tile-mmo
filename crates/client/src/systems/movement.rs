@@ -263,7 +263,7 @@ pub fn apply_displace(
         // Round `around` on its ring, standing on each tile's floor; a tile
         // with no floor loaded leaves the straight way.
         let circle = around.and_then(|centre| centre.circling(**loc, destination).into_iter()
-            .map(|tile| map.get_by_qr(tile.q, tile.r).map(|(floor, _)| origin.render_tile(&map, floor + qrz::Qrz::Z)))
+            .map(|tile| map.stood(tile).map(|floor| origin.render_tile(&map, floor + qrz::Qrz::Z)))
             .collect::<Option<Vec<Vec3>>>())
             .filter(|waypoints| waypoints.len() > 1);
 
@@ -271,7 +271,7 @@ pub fn apply_displace(
             visual.interpolate_along_path(&waypoints, duration_secs);
         } else if flat_dist > 1 {
             // Path on floor tiles: Loc and the destination stand one level up.
-            let current_floor = map.get_by_qr(loc.q, loc.r).map(|(f, _)| f).unwrap_or(**loc);
+            let current_floor = map.stood(**loc).unwrap_or(**loc);
             let dest_floor = qrz::Qrz { q: destination.q, r: destination.r, z: destination.z - 1 };
             let path = map.greedy_path(current_floor, dest_floor, flat_dist as usize);
             if path.is_empty() {

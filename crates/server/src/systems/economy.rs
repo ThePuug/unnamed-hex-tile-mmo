@@ -17,7 +17,7 @@ use common_bevy::{archetype::EnemyArchetype, components::equipment::{Item, Lot}}
 pub enum Holder {
     World,
     Character(Identity),
-    Pile(i32, i32, usize),
+    Pile(qrz::Qrz, usize),
     Camp(i32, i32),
     Depot(i32, i32),
 }

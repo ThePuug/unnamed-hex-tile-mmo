@@ -5,19 +5,18 @@ use qrz::Qrz;
 
 /// Haven location, in hex coordinates.
 ///
-/// Sited on open ground on the home continent, with a view: level and dry
-/// underfoot, no tree within forty tiles, the ground falling some 160
-/// z-levels over the next 300 tiles in front, and land seen out past the
-/// client's reach across a third of the round, some 700 z-levels of relief
-/// in it. `world`'s `haven_probe` scores the continent for such sites. The
-/// z is a placeholder — the server resolves the real one from the terrain
-/// at startup, because elevation is generated, not authored.
-pub const HAVEN_LOCATION: Qrz = Qrz { q: 107289, r: -7677, z: 0 };
+/// A landing of an island: land clear of the sea, level to within a step
+/// for some tiles about, with nothing hollow under it. That is what the world's seed
+/// draws there and no rule of the world's, so the server's
+/// `the_haven_stands_on_broad_level_land` holds the place to it. The z is
+/// a placeholder — the server resolves the real one from the terrain at
+/// startup, because elevation is generated, not authored.
+pub const HAVEN_LOCATION: Qrz = Qrz { q: 1060, r: 9566, z: 0 };
 
 /// The haven a process is launched with: `HAVEN=<q>,<r>`, else
 /// [`HAVEN_LOCATION`]. The server stands its spawn and its dens' difficulty
 /// there, and the world viewer centres there, so one setting moves both to
-/// another continent.
+/// another island.
 pub fn launch() -> Qrz {
     let Ok(spec) = std::env::var("HAVEN") else { return HAVEN_LOCATION };
     let (q, r) = spec.split_once(',').expect("HAVEN is <q>,<r>");

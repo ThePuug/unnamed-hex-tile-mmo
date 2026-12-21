@@ -680,7 +680,7 @@ pub fn evict_data(
         map.remove_chunk(chunk_id);
     }
     // A chunk sent again arrives with the server's changes already in it.
-    changes.0.retain(|&(q, r), _| !all_evicted.contains(&loc_to_chunk(qrz::Qrz { q, r, z: 0 })));
+    changes.0.retain(|&tile, _| !all_evicted.contains(&loc_to_chunk(tile)));
     loaded_chunks.evict(&all_evicted);
 }
 
@@ -1643,7 +1643,8 @@ fn collect_and_build_summary_mesh(
     // a summary's is painted on its ground from its parts.
     if radius == 0 {
         let tile_water = |q: i32, r: i32| -> Option<common::grid::Water> { map.water_running_at(q, r) };
-        return common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, coarse, None, None)
+        let hollow = |q: i32, r: i32| map.under_at(q, r);
+        return common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, coarse, None, None, Some(&hollow))
             .map_or(empty, |smr| {
                 let mut result = smr_to_result(smr);
                 let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height);
@@ -1682,7 +1683,7 @@ fn collect_and_build_summary_mesh(
     };
     let painted: Option<&dyn Fn(i32, i32) -> Option<common_bevy::summary_mesh::Painted>> = canopied.is_some().then_some(&summary_wet);
 
-    common_bevy::summary_mesh::build_summary_mesh_region(radius, region_key, &height, coarse, canopied, painted)
+    common_bevy::summary_mesh::build_summary_mesh_region(radius, region_key, &height, coarse, canopied, painted, None)
         .map_or(empty, |smr| {
             let mut result = smr_to_result(smr);
             if canopied.is_some() {
@@ -1707,11 +1708,11 @@ fn collect_and_build_summary_mesh(
 /// The built geometry as the main thread takes it, its buffers moved in.
 fn smr_to_result(smr: common_bevy::summary_mesh::SummaryMeshResult) -> SummaryMeshBuildResult {
     SummaryMeshBuildResult {
+        under: smr.ground_uv(),
         positions: smr.positions,
         normals: smr.normals,
         coarse: smr.coarse,
         canopy: smr.canopy,
-        under: smr.under,
         parts: Vec::new(),
         indices: smr.indices,
         tri_count: smr.tri_count,
@@ -1746,8 +1747,8 @@ fn build_bevy_mesh(
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, verts)
     // The ground has no texture coordinates: the slot carries how far
-    // under its painted water each vertex stands, nothing where the level
-    // paints none.
+    // under its painted water each vertex stands, then how far the rock
+    // over it shuts out the sky, nothing where the mesh has neither.
     .with_inserted_attribute(
         Mesh::ATTRIBUTE_UV_0,
         if under.len() == vert_count { under.to_vec() } else { vec![[0.0f32, 0.0]; vert_count] },

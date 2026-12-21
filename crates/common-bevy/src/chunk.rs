@@ -125,12 +125,18 @@ pub struct TerrainChunk {
     /// Each tile: where it stands, what it is, the water over it and how
     /// far its surface runs from its level (`common::grid::Ground::fine`).
     pub tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>,
+    /// The tiles under those, where the ground is hollow: each the place
+    /// of its column among `tiles`, where it stands, what it is, how far
+    /// its surface runs from its level, and the level the rock over it
+    /// begins at.
+    pub under: Vec<(u16, Qrz, EntityType, i8, i32)>,
 }
 
 impl TerrainChunk {
-    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>) -> Self {
+    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>, under: Vec<(u16, Qrz, EntityType, i8, i32)>) -> Self {
         Self {
             tiles,
+            under,
         }
     }
 }

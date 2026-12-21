@@ -70,7 +70,7 @@ pub fn update(
     }
     for lane in LANES {
         let Some(loc) = lane.held(target, ally).and_then(|ent| locs.get(ent).ok()) else { continue };
-        let Some((tile, _)) = map.get_by_qr(loc.q, loc.r) else { continue };
+        let Some(tile) = map.stood(**loc) else { continue };
         let vertices = drawn_vertices(&map, &origin, tile);
         gizmos.linestrip((0..=6).map(|corner| vertices[corner % 6]), color(lane));
     }

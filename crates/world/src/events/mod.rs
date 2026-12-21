@@ -94,6 +94,7 @@ pub mod den;
 pub mod field;
 pub mod forest;
 pub mod index;
+pub mod island;
 pub mod water;
 pub mod scarp;
 pub mod sky;
@@ -165,6 +166,15 @@ pub struct TileOutput {
     /// What the sky gives the tile ([`sky::sky_moisture`]), where a layer
     /// says.
     pub moisture: Option<f64>,
+    /// Whether a road runs over the tile, where a layer lays one: ground
+    /// kept clear of whatever would stand on it.
+    pub road: bool,
+    /// The floors under this tile, where a layer hollows the ground, each
+    /// a tile of its own in the column: the height it runs through, in
+    /// z-levels, and the level the rock over it begins at, a headroom
+    /// (`common::grid::HEADROOM`) or more above it. Every layer's are
+    /// kept.
+    pub under: Vec<(f64, i32)>,
     /// Where the tile stands among the plates, where a layer found it. A
     /// later layer's replaces an earlier one's.
     pub(crate) stand: Option<thrusting::Stand>,
@@ -221,6 +231,10 @@ pub struct TileView {
     pub crust: Option<Crust>,
     /// What the sky gives the tile, as [`TileOutput::moisture`].
     pub moisture: Option<f64>,
+    /// Whether a road runs over the tile, as [`TileOutput::road`].
+    pub road: bool,
+    /// The floors under the tile, as [`TileOutput::under`], in no order.
+    pub under: Vec<(f64, i32)>,
     /// Where the tile stands among the plates, as [`TileOutput::stand`]:
     /// for the layers above the one that found it, so a plate is looked up
     /// once a tile.
@@ -230,7 +244,7 @@ pub struct TileView {
 impl TileView {
     fn on(w: i64, q: i32, r: i32) -> Self {
         let (wx, wy) = hex_to_world(q, r);
-        TileView { q, r, w, wx, wy, elevation: 0.0, fine: None, gradient: (0.0, 0.0), slopes: true, water: None, fall: 0.0, run: (0.0, 0.0), rock: None, cover: Cover::NONE, den: None, wet: None, crust: None, moisture: None, stand: None }
+        TileView { q, r, w, wx, wy, elevation: 0.0, fine: None, gradient: (0.0, 0.0), slopes: true, water: None, fall: 0.0, run: (0.0, 0.0), rock: None, cover: Cover::NONE, den: None, wet: None, crust: None, moisture: None, road: false, under: Vec::new(), stand: None }
     }
 
     fn compose(&mut self, out: &TileOutput) {
@@ -263,6 +277,8 @@ impl TileView {
         if out.moisture.is_some() {
             self.moisture = out.moisture;
         }
+        self.road |= out.road;
+        self.under.extend(&out.under);
         if out.stand.is_some() {
             self.stand.clone_from(&out.stand);
         }
@@ -916,8 +932,8 @@ impl Composite {
         Below { core: Arc::downgrade(&self.core), layers: self.events.len() }
     }
 
-    /// The stack's layers alone, their ground not cut by water: for the
-    /// world viewer to set beside the world, never the game.
+    /// The geology's layers alone, their ground not cut by water: for the
+    /// world viewer to set beside the geology, never the game.
     #[cfg(feature = "inspect")]
     pub fn stack_alone(seed: u64) -> Self {
         Self::layered(seed, None)
@@ -977,17 +993,22 @@ impl Composite {
     /// whole world build it here, so what any of them reads is what the
     /// world generates.
     pub fn standard(seed: u64) -> Self {
-        Self::standard_with(seed, crate::water::Params::default())
+        let mut composite = Self::new(seed);
+        composite.add_event(Box::new(island::IslandEvent::new()));
+        composite.add_event(Box::new(outcrop::OutcropEvent::new()));
+        composite.add_event(Box::new(den::DenEvent::new()));
+        composite
     }
 
-    /// The world's stack, its water layer cutting by `p`: for the world viewer's
-    /// parameters, read from a file.
-    pub fn standard_with(seed: u64, p: crate::water::Params) -> Self {
+    /// The geology: plates, ranges, rock and the water cutting them by `p`,
+    /// with what stands on that ground. No world the game serves; the
+    /// world viewer and the probes of those layers build it.
+    pub fn geology(seed: u64, p: crate::water::Params) -> Self {
         Self::layered(seed, Some(p))
     }
 
-    /// The world's layers, water cutting the ground by `water` where it is
-    /// given: it stands after every layer that shapes the ground and
+    /// The geology's layers, water cutting the ground by `water` where it
+    /// is given: it stands after every layer that shapes the ground and
     /// before those that stand on it.
     fn layered(seed: u64, water: Option<crate::water::Params>) -> Self {
         let mut composite = Self::new(seed);
@@ -1098,6 +1119,15 @@ impl Composite {
     /// ground to levels kept ([`TileView::fine`]).
     pub fn ground_at(&self, q: i32, r: i32) -> common::grid::Ground {
         Self::ground_of(&self.tile_at(q, r))
+    }
+
+    /// The tiles under a column's ground, highest first: the floors of
+    /// what is hollow beneath it, each its ground and the level the rock
+    /// over it begins at.
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Ground, i32)> {
+        let mut under: Vec<_> = self.tile_at(q, r).under.iter().map(|&(floor, roof)| (Self::ground_through(floor.round() as i32, Some(floor)), roof)).collect();
+        under.sort_unstable_by(|a, b| b.0.z.cmp(&a.0.z));
+        under
     }
 
     fn ground_of(view: &TileView) -> common::grid::Ground {
@@ -1422,29 +1452,28 @@ mod tests {
     /// level, `w` apart, at the tiles and at a coarser level alike.
     #[test]
     fn the_grade_is_the_plane_through_the_neighbours_drawn() {
-        let c = Composite::standard(0x9E3779B97F4A7C15);
+        // The world over an island, and the geology over a range's flank.
+        let stacks = [(Composite::standard(0x9E3779B97F4A7C15), (965, 9_595)), (Composite::geology(0x9E3779B97F4A7C15, crate::water::Params::default()), (104_289, -4_677))];
         let mut steep = 0;
-        for w in [1i64, 27] {
-            for dq in (-120..=120).step_by(11) {
-                for dr in (-120..=120).step_by(11) {
-                    let (q, r) = (((104_289 + dq * w as i32) / w as i32) * w as i32, ((-4_677 + dr * w as i32) / w as i32) * w as i32);
-                    let v = c.tile_on(w, q, r);
-                    let (mut gx, mut gy) = (0.0, 0.0);
-                    for (aq, ar) in crate::lattice::DIRECTIONS {
-                        let (dx, dy) = hex_to_world(aq * w as i32, ar * w as i32);
-                        let dz = c.tile_on(w, q + aq * w as i32, r + ar * w as i32).elevation - v.elevation;
-                        gx += dz * dx;
-                        gy += dz * dy;
-                    }
-                    let spread = 3.0 * (w * w) as f64;
-                    let plane = (gx / spread, gy / spread);
-                    assert!(
-                        (v.gradient.0 - plane.0).abs() < 1e-9 && (v.gradient.1 - plane.1).abs() < 1e-9,
-                        "({q}, {r}) at {w}: grade {:?}, the neighbours' plane {plane:?}",
-                        v.gradient
-                    );
-                    steep += usize::from(plane.0.hypot(plane.1) > 0.5);
+        for (w, (c, about)) in [1i64, 27].into_iter().flat_map(|w| stacks.iter().map(move |stack| (w, stack))) {
+            for (dq, dr) in (-120..=120).step_by(11).flat_map(|dq| (-120..=120).step_by(11).map(move |dr| (dq, dr))) {
+                let (q, r) = (((about.0 + dq * w as i32) / w as i32) * w as i32, ((about.1 + dr * w as i32) / w as i32) * w as i32);
+                let v = c.tile_on(w, q, r);
+                let (mut gx, mut gy) = (0.0, 0.0);
+                for (aq, ar) in crate::lattice::DIRECTIONS {
+                    let (dx, dy) = hex_to_world(aq * w as i32, ar * w as i32);
+                    let dz = c.tile_on(w, q + aq * w as i32, r + ar * w as i32).elevation - v.elevation;
+                    gx += dz * dx;
+                    gy += dz * dy;
                 }
+                let spread = 3.0 * (w * w) as f64;
+                let plane = (gx / spread, gy / spread);
+                assert!(
+                    (v.gradient.0 - plane.0).abs() < 1e-9 && (v.gradient.1 - plane.1).abs() < 1e-9,
+                    "({q}, {r}) at {w}: grade {:?}, the neighbours' plane {plane:?}",
+                    v.gradient
+                );
+                steep += usize::from(plane.0.hypot(plane.1) > 0.5);
             }
         }
         assert!(steep > 50, "only {steep} reads about the spawn climb half a step a tile");

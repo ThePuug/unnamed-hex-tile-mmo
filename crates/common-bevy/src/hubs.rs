@@ -371,7 +371,7 @@ impl Hubs {
         let hearth = hub.hearth()?;
         let built: HashSet<Tile> = hub.items.iter().flat_map(|item| item.tiles.iter().copied()).collect();
         let level = |tile: Tile| self.levels.get(&tile).copied();
-        let walked = |a: Tile, b: Tile| level(a).zip(level(b)).is_none_or(|(a, b)| (a - b).abs() <= 1);
+        let walked = |a: Tile, b: Tile| level(a).zip(level(b)).is_none_or(|(a, b)| common::grid::walked(a, b, 1));
         let steep = |(q, r): Tile| level((q, r)).map_or(0, |here| qrz::DIRECTIONS.iter().filter_map(|d| level((q + d.q, r + d.r))).map(|there| (there - here).abs()).max().unwrap_or(0));
         let leaves = |tile: Tile| qrz::DIRECTIONS.iter().map(|d| (tile.0 + d.q, tile.1 + d.r)).any(|out| ground.tiles.binary_search(&out).is_err() && walked(tile, out));
         let near = |steps: &HashMap<Tile, u32>, open: &dyn Fn(Tile) -> bool| {

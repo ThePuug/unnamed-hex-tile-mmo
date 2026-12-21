@@ -303,7 +303,7 @@ fn floor_built() {
     let (q, r) = spec.split_once(',').expect("a tile is q,r");
     let from: (i32, i32) = (q.trim().parse().expect("a whole q"), r.trim().parse().expect("a whole r"));
     let step: i32 = std::env::var("SEA_STEP").ok().map_or(2, |s| s.parse().expect("a whole step"));
-    let world = world::events::Composite::standard(WORLD_SEED);
+    let world = world::events::Composite::geology(WORLD_SEED, world::water::Params::default());
     let under = StackGround::new(WORLD_SEED);
     for (dq, dr) in DIRECTIONS {
         let at = |k: i32| (from.0 + k * step * dq, from.1 + k * step * dr);

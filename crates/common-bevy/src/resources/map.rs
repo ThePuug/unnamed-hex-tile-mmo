@@ -27,34 +27,72 @@ pub struct Solid {
 /// half-width, with room to spare.
 const SOLID_REACH: f32 = 1.5;
 
-/// Data stored per tile.
-#[derive(Clone, Copy)]
-pub struct TileRecord {
-    pub z: i32,
-    pub typ: EntityType,
+/// The levels of the tiles in one column, one under another: the open
+/// ground on top and whatever lies under it, highest first. A column
+/// with nothing under its top keeps no list.
+#[derive(Clone)]
+struct Column {
+    top: i32,
+    under: Vec<i32>,
 }
 
-/// Map resource with chunk-sharded storage and flat elevation index.
+impl Column {
+    fn levels(&self) -> impl Iterator<Item = i32> + '_ {
+        std::iter::once(self.top).chain(self.under.iter().copied())
+    }
 
-/// Two indexes, each optimized for its access pattern:
-/// - `flat`: single DashMap shard probe for elevation lookups (hot path — physics)
-/// - `chunks`: O(1) chunk lookup for mesh generation and bulk eviction
+    /// Stands a tile at `z`, and gives the levels of those it takes the
+    /// place of: any no further from it than the headroom, which is the
+    /// rock under the one or the air over the other.
+    fn put(&mut self, z: i32) -> Vec<i32> {
+        let near = |level: &i32| (level - z).abs() <= common::grid::HEADROOM;
+        let gone: Vec<i32> = self.levels().filter(|level| *level != z && near(level)).collect();
+        let mut levels: Vec<i32> = self.levels().filter(|level| !near(level)).chain([z]).collect();
+        levels.sort_unstable_by(|a, b| b.cmp(a));
+        self.top = levels[0];
+        self.under = levels.split_off(1);
+        gone
+    }
 
+    /// The column without the tile at `z`, none where that was its last.
+    fn without(&self, z: i32) -> Option<Column> {
+        let mut levels = self.levels().filter(|&level| level != z);
+        let top = levels.next()?;
+        Some(Column { top, under: levels.collect() })
+    }
+}
+
+/// The tiles held, by column and by chunk.
+///
+/// A tile is a point, `(q, r, z)`, and a column `(q, r)` may hold several,
+/// one under another: the ground open to the sky and the floors of what
+/// is hollow beneath it. Whether one tile is stepped to from another is
+/// the walk between their levels (`common::grid::walked`), whichever
+/// columns they stand in.
+///
+/// `flat` answers which tiles a column holds in one shard probe, the hot
+/// path of physics; `chunks` holds what each tile is, by chunk, for
+/// meshing and for evicting a chunk whole. Each tile's surface and the
+/// rock over it are kept beside them by the tile.
+///
 /// Clone is O(1) — clones the Arc handles.
 #[derive(Clone, Resource)]
 pub struct Map {
     radius: f32,
     rise: f32,
-    /// Hot-path elevation index: single shard probe, no chunk derivation.
-    flat: Arc<DashMap<(i32, i32), i32>>,
+    /// Each column's levels: single shard probe, no chunk derivation.
+    flat: Arc<DashMap<(i32, i32), Column>>,
     /// Flooded tiles only: the water over each, its surface and the way it
     /// runs. A tile absent here is dry.
     water: Arc<DashMap<(i32, i32), common::grid::Water>>,
     /// How far each tile's surface runs from its level
     /// (`common::grid::Ground::fine`), where it is off it at all.
-    fine: Arc<DashMap<(i32, i32), i8>>,
+    fine: Arc<DashMap<(i32, i32, i32), i8>>,
+    /// The level the rock over a tile begins at, for each tile with
+    /// another over it in its column.
+    roofs: Arc<DashMap<(i32, i32, i32), i32>>,
     /// Chunk-sharded storage for mesh generation and EntityType lookups.
-    chunks: Arc<DashMap<ChunkId, HashMap<(i32, i32), TileRecord>>>,
+    chunks: Arc<DashMap<ChunkId, HashMap<(i32, i32, i32), EntityType>>>,
     changed: Arc<AtomicBool>,
     revision: Arc<std::sync::atomic::AtomicU64>,
     /// The dens' circles, each under every tile a walker in which may meet
@@ -74,6 +112,7 @@ impl Map {
             flat: Arc::new(DashMap::new()),
             water: Arc::new(DashMap::new()),
             fine: Arc::new(DashMap::new()),
+            roofs: Arc::new(DashMap::new()),
             chunks: Arc::new(DashMap::new()),
             changed: Arc::new(AtomicBool::new(false)),
             revision: Arc::default(),
@@ -83,13 +122,24 @@ impl Map {
         }
     }
 
+    /// Stands a tile at `qrz`, in place of any in its column within the
+    /// headroom of it (`common::grid::HEADROOM`) and beside the rest.
     pub fn insert(&self, qrz: Qrz, typ: EntityType) {
-        self.flat.insert((qrz.q, qrz.r), qrz.z);
-        let chunk_id = loc_to_chunk(qrz);
-        self.chunks.entry(chunk_id).or_default().insert(
-            (qrz.q, qrz.r),
-            TileRecord { z: qrz.z, typ },
-        );
+        let gone = match self.flat.entry((qrz.q, qrz.r)) {
+            dashmap::Entry::Occupied(mut column) => column.get_mut().put(qrz.z),
+            dashmap::Entry::Vacant(none) => {
+                none.insert(Column { top: qrz.z, under: Vec::new() });
+                Vec::new()
+            }
+        };
+        let mut bucket = self.chunks.entry(loc_to_chunk(qrz)).or_default();
+        for z in gone {
+            bucket.remove(&(qrz.q, qrz.r, z));
+            self.fine.remove(&(qrz.q, qrz.r, z));
+            self.roofs.remove(&(qrz.q, qrz.r, z));
+        }
+        bucket.insert((qrz.q, qrz.r, qrz.z), typ);
+        drop(bucket);
         self.touch();
     }
 
@@ -107,20 +157,47 @@ impl Map {
 
     /// Set how far a tile's surface runs from its level. Independent of
     /// `insert`, as its water is.
-    pub fn set_fine(&self, q: i32, r: i32, fine: i8) {
+    pub fn set_fine(&self, qrz: Qrz, fine: i8) {
         match fine {
-            0 => { self.fine.remove(&(q, r)); }
-            fine => { self.fine.insert((q, r), fine); }
+            0 => { self.fine.remove(&(qrz.q, qrz.r, qrz.z)); }
+            fine => { self.fine.insert((qrz.q, qrz.r, qrz.z), fine); }
         }
         self.touch();
     }
 
-    /// A tile's ground: its level and the height its surface runs through.
-    /// What the surface is drawn and walked through; whether a tile may be
-    /// entered reads the level alone.
+    /// Stands a tile at `qrz` under another in its column, as [`insert`]
+    /// does, the rock over it beginning at the level `roof`: the bottom
+    /// of the mass the tile above it is the top of.
+    ///
+    /// [`insert`]: Map::insert
+    pub fn insert_under(&self, qrz: Qrz, typ: EntityType, roof: i32) {
+        self.insert(qrz, typ);
+        self.roofs.insert((qrz.q, qrz.r, qrz.z), roof);
+    }
+
+    /// Whether the tile at `tile` is its column's ground open to the sky.
+    pub fn open(&self, tile: Qrz) -> bool {
+        self.flat.get(&(tile.q, tile.r)).is_some_and(|column| column.top == tile.z)
+    }
+
+    /// The level the rock over the tile at `tile` begins at, none where
+    /// it is its column's open ground.
+    pub fn roof_over(&self, tile: Qrz) -> Option<i32> {
+        self.roofs.get(&(tile.q, tile.r, tile.z)).map(|roof| *roof).filter(|_| !self.open(tile))
+    }
+
+    /// The ground open to the sky in a column: its level and the height
+    /// its surface runs through. What the surface is drawn and walked
+    /// through; whether a tile may be entered reads the level alone.
     pub fn ground_at(&self, q: i32, r: i32) -> Option<common::grid::Ground> {
-        let z = *self.flat.get(&(q, r))?.value();
-        Some(common::grid::Ground { z, fine: self.fine.get(&(q, r)).map_or(0, |f| *f) })
+        let z = self.flat.get(&(q, r))?.top;
+        Some(self.ground_of(Qrz { q, r, z }))
+    }
+
+    /// The ground of the tile at `tile`: its level and the height its
+    /// surface runs through.
+    pub fn ground_of(&self, tile: Qrz) -> common::grid::Ground {
+        common::grid::Ground { z: tile.z, fine: self.fine.get(&(tile.q, tile.r, tile.z)).map_or(0, |f| *f) }
     }
 
     /// Stands the circles of the den on tile `anchor` in place of any it
@@ -164,9 +241,9 @@ impl Map {
         self.solids.get(&(q, r)).map_or(Vec::new(), |held| held.clone())
     }
 
-    /// Every tile's height held, as `(q, r, z)`, in no order.
+    /// Every column's open ground held, as `(q, r, z)`, in no order.
     pub fn heights(&self) -> Vec<(i32, i32, i32)> {
-        self.flat.iter().map(|e| (e.key().0, e.key().1, *e.value())).collect()
+        self.flat.iter().map(|e| (e.key().0, e.key().1, e.value().top)).collect()
     }
 
     /// The level water stands at over a tile, or None where it is dry:
@@ -188,61 +265,92 @@ impl Map {
         self.water.get(&(q, r)).map(|w| *w)
     }
 
+    /// Takes the tile at `qrz` away, and its column's water with the
+    /// last of its tiles.
     pub fn remove(&self, qrz: Qrz) -> Option<EntityType> {
-        self.flat.remove(&(qrz.q, qrz.r));
-        self.water.remove(&(qrz.q, qrz.r));
-        self.fine.remove(&(qrz.q, qrz.r));
+        let key = (qrz.q, qrz.r);
         let chunk_id = loc_to_chunk(qrz);
-        let removed = self.chunks.get_mut(&chunk_id)
-            .and_then(|mut bucket| bucket.remove(&(qrz.q, qrz.r)).map(|r| r.typ));
-        if removed.is_some() {
-            if self.chunks.get(&chunk_id).map_or(false, |b| b.is_empty()) {
-                self.chunks.remove(&chunk_id);
+        let removed = self.chunks.get_mut(&chunk_id).and_then(|mut bucket| bucket.remove(&(qrz.q, qrz.r, qrz.z)))?;
+        self.chunks.remove_if(&chunk_id, |_, bucket| bucket.is_empty());
+        self.fine.remove(&(qrz.q, qrz.r, qrz.z));
+        self.roofs.remove(&(qrz.q, qrz.r, qrz.z));
+        match self.flat.get(&key).and_then(|column| column.without(qrz.z)) {
+            Some(left) => { self.flat.insert(key, left); }
+            None => {
+                self.flat.remove(&key);
+                self.water.remove(&key);
             }
-            self.touch();
         }
-        removed
+        self.touch();
+        Some(removed)
     }
 
-    /// O(1) chunk eviction — removes all tiles in the chunk from both indexes.
+    /// O(1) chunk eviction: every tile of the chunk goes, with its column.
     pub fn remove_chunk(&self, chunk_id: ChunkId) {
         if let Some((_, bucket)) = self.chunks.remove(&chunk_id) {
-            for &(q, r) in bucket.keys() {
+            for &(q, r, z) in bucket.keys() {
                 self.flat.remove(&(q, r));
                 self.water.remove(&(q, r));
-                self.fine.remove(&(q, r));
+                self.fine.remove(&(q, r, z));
+                self.roofs.remove(&(q, r, z));
             }
             self.touch();
         }
     }
 
-    /// Hot-path elevation + type lookup. Single flat-index shard probe for z,
-    /// then chunk lookup for EntityType.
+    /// The ground open to the sky in a column and what it is. Single
+    /// flat-index shard probe for z, then chunk lookup for EntityType.
     pub fn get_by_qr(&self, q: i32, r: i32) -> Option<(Qrz, EntityType)> {
-        let z = *self.flat.get(&(q, r))?.value();
-        let chunk_id = loc_to_chunk(Qrz { q, r, z });
-        let typ = self.chunks.get(&chunk_id)
-            .and_then(|b| b.get(&(q, r)).map(|r| r.typ))
-            .unwrap_or(EntityType::Unset);
-        Some((Qrz { q, r, z }, typ))
+        let z = self.flat.get(&(q, r))?.top;
+        let tile = Qrz { q, r, z };
+        Some((tile, self.get(tile).unwrap_or(EntityType::Unset)))
+    }
+
+    /// The tile a body standing at `at` has to do with in that column, its
+    /// level the one feet at `at` are on (`common::grid::stood`): the one
+    /// it stands on, steps to or drops to, or the one that is a wall to
+    /// it.
+    pub fn stood(&self, at: Qrz) -> Option<Qrz> {
+        let column = self.flat.get(&(at.q, at.r))?;
+        let roof = |level: i32| self.roofs.get(&(at.q, at.r, level)).map(|roof| *roof).filter(|_| level != column.top);
+        common::grid::stood(column.levels().map(|level| (level, roof(level))), at.z - 1).map(|z| Qrz { z, ..at })
+    }
+
+    /// The tiles under a column's open ground, highest first: each its
+    /// ground and the level the rock over it begins at.
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Ground, i32)> {
+        self.column(q, r).into_iter().filter_map(|tile| Some((self.ground_of(tile), self.roof_over(tile)?))).collect()
+    }
+
+    /// Every tile of a column, highest first.
+    pub fn column(&self, q: i32, r: i32) -> Vec<Qrz> {
+        self.flat.get(&(q, r)).map_or(Vec::new(), |column| column.levels().map(|z| Qrz { q, r, z }).collect())
     }
 
     pub fn get(&self, qrz: Qrz) -> Option<EntityType> {
-        let chunk_id = loc_to_chunk(qrz);
-        self.chunks.get(&chunk_id)?
-            .get(&(qrz.q, qrz.r))
-            .filter(|r| r.z == qrz.z)
-            .map(|r| r.typ)
+        self.chunks.get(&loc_to_chunk(qrz))?.get(&(qrz.q, qrz.r, qrz.z)).copied()
     }
 
-    /// What stands in a tile's slots: nothing where the tile is not
-    /// loaded or its ground is not a decorator. The one read movement and
-    /// the renderer take a tile's trees from.
-    pub fn cover_at(&self, q: i32, r: i32) -> common::Cover {
-        match self.get_by_qr(q, r) {
-            Some((_, EntityType::Decorator(d))) => d.cover,
+    /// What stands in the slots of the tile at `tile`: nothing where the
+    /// map holds none there or its ground is not a decorator.
+    pub fn cover_on(&self, tile: Qrz) -> common::Cover {
+        match self.get(tile) {
+            Some(EntityType::Decorator(d)) => d.cover,
             _ => common::Cover::NONE,
         }
+    }
+
+    /// The water over the tile at `tile`, its level and the height its
+    /// surface runs through: its column's, where the tile is the one open
+    /// to the sky. Nothing under ground is flooded.
+    pub fn water_over(&self, tile: Qrz) -> Option<common::grid::Ground> {
+        self.water_through_at(tile.q, tile.r).filter(|_| self.open(tile))
+    }
+
+    /// What stands in the slots of a column's open ground
+    /// ([`Map::cover_on`]): nothing where the column is not loaded.
+    pub fn cover_at(&self, q: i32, r: i32) -> common::Cover {
+        self.get_by_qr(q, r).map_or(common::Cover::NONE, |(tile, _)| self.cover_on(tile))
     }
 
     pub fn take_changed(&self) -> bool {
@@ -275,17 +383,19 @@ impl Map {
     }
 
     pub fn heap_size_estimate(&self) -> usize {
-        // Rough estimate: per entry ~48 bytes (key + TileRecord + HashMap overhead)
+        // Rough estimate: per entry ~48 bytes (key, what the tile is, and the map's own overhead)
         self.len() * 48
     }
 
+    /// The tiles a walk from `qrz`: in each column beside its own, every
+    /// tile a walk from its level.
     pub fn neighbors(&self, qrz: Qrz) -> Vec<(Qrz, EntityType)> {
         let mut result = Vec::new();
         for direction in qrz::DIRECTIONS.iter() {
             let n = qrz + *direction;
-            if let Some((actual, typ)) = self.get_by_qr(n.q, n.r) {
-                if (actual.z - qrz.z).abs() <= 1 {
-                    result.push((actual, typ));
+            for actual in self.column(n.q, n.r) {
+                if common::grid::walked(actual.z, qrz.z, 1) {
+                    result.push((actual, self.get(actual).unwrap_or(EntityType::Unset)));
                 }
             }
         }
@@ -327,8 +437,12 @@ impl Map {
         // built on these is exact however far out the tile is, and is
         // placed by its tile (`RenderOrigin::render_tile`).
         let mut verts = self.geo.vertices(Qrz { q: 0, r: 0, z: 0 });
-        let centre = self.ground_at(qrz.q, qrz.r).filter(|g| g.z == qrz.z).map_or(qrz.z as f32, |g| g.above(0));
-        let corner_zs = crate::surface::cell_corner_zs((qrz.q, qrz.r), |q, r| self.ground_at(q, r));
+        let own = self.ground_of(qrz);
+        let centre = own.above(0);
+        // Beside it, the tile one standing on this one meets in each
+        // column, as the walked surface reads it (`movement::surface_y_from`).
+        let beside = |q: i32, r: i32| if (q, r) == (qrz.q, qrz.r) { Some(own) } else { self.stood(Qrz { q, r, z: qrz.z + 1 }).map(|tile| self.ground_of(tile)) };
+        let corner_zs = crate::surface::cell_corner_zs((qrz.q, qrz.r), beside);
         for (v, z) in verts.iter_mut().zip(corner_zs) {
             v.y = crate::surface::height_y(z.unwrap_or(centre));
         }
@@ -442,6 +556,29 @@ mod tests {
         );
         assert_eq!(path.len(), 1);
         assert_eq!(path[0], Qrz { q: 1, r: 0, z: 0 });
+    }
+
+    /// A column holds a tile under another: each is found from its own
+    /// height, the upper from the sky, and a walk is to the tile at the
+    /// walker's level, not the one over it.
+    #[test]
+    fn a_column_holds_a_tile_under_another() {
+        let map = make_flat_map();
+        let (roof, cave) = (Qrz { q: 1, r: 0, z: 20 }, Qrz { q: 1, r: 0, z: 0 });
+        map.insert(roof, EntityType::Decorator(default()));
+        map.insert_under(cave, EntityType::Decorator(default()), common::grid::HEADROOM);
+        assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(roof));
+        assert!(map.open(roof) && !map.open(cave));
+        assert_eq!((map.roof_over(roof), map.roof_over(cave)), (None, Some(common::grid::HEADROOM)));
+        // Feet on the cave's floor, on the roof, and in the rock between.
+        assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 1 }), Some(cave));
+        assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 21 }), Some(roof));
+        assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 12 }), Some(roof));
+        assert!(map.get(roof).is_some() && map.get(cave).is_some());
+        let beside: Vec<Qrz> = map.neighbors(Qrz { q: 0, r: 0, z: 0 }).into_iter().map(|(tile, _)| tile).collect();
+        assert!(beside.contains(&cave) && !beside.contains(&roof));
+        map.remove(roof);
+        assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(cave));
     }
 
     #[test]

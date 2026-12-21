@@ -623,7 +623,7 @@ pub fn play_held(
 /// falls onto the standing level of the tile under it.
 fn time_to_land(at: Vec3, fallen_ms: f32, draft: f32, map: &Map, origin: &crate::resources::RenderOrigin) -> Option<f32> {
     let here = origin.tile_at(map, at);
-    let (floor, _) = map.get_by_qr(here.q, here.r)?;
+    let floor = map.stood(here)?;
     Some(fall_time(at.y - support_y_from(origin.tile(), at.xz(), floor, draft, map), fallen_ms) / 1000.0)
 }
 

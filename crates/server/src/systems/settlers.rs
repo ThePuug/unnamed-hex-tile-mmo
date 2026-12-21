@@ -646,7 +646,7 @@ fn asked_of(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Z
 fn side(map: &common_bevy::resources::map::Map, centre: (i32, i32), place: u8) -> Option<Qrz> {
     (0..6).map(|turn| qrz::DIRECTIONS[(place as usize + turn) % 6]).find_map(|dir| {
         let (tile, _) = map.get_by_qr(centre.0 + dir.q, centre.1 + dir.r)?;
-        (!common_bevy::systems::movement::is_full_cover(map, tile.q, tile.r)).then_some(tile)
+        (!common_bevy::systems::movement::is_full(map, tile)).then_some(tile)
     })
 }
 
@@ -977,7 +977,7 @@ fn approach(hubs: &Hubs, map: &common_bevy::resources::map::Map, hearth: (i32, i
     let line = gate.beyond(floor, crate::systems::aoi::AOI_RADIUS as usize);
     let open = |tile: &Qrz| {
         let (at, _) = map.get_by_qr(tile.q, tile.r)?;
-        (!common_bevy::systems::movement::is_full_cover(map, at.q, at.r) && path::find(map, at, floor, 1).is_some()).then_some(at)
+        (!common_bevy::systems::movement::is_full(map, at) && path::find(map, at, floor, 1).is_some()).then_some(at)
     };
     (1..=4).rev().filter_map(|k| line.get((line.len() * k / 4).checked_sub(1)?)).find_map(open).or_else(|| open(&gate))
 }
@@ -1056,7 +1056,7 @@ pub fn tend_camps(
                 let Some((floor, _)) = map.get_by_qr(stands.0, stands.1) else { continue };
                 let beside = Some(floor)
                     .filter(|_| stands != fire)
-                    .or_else(|| map.neighbors(floor).into_iter().map(|(tile, _)| tile).find(|tile| !common_bevy::systems::movement::is_full_cover(map, tile.q, tile.r)));
+                    .or_else(|| map.neighbors(floor).into_iter().map(|(tile, _)| tile).find(|tile| !common_bevy::systems::movement::is_full(map, *tile)));
                 let Some(at) = (if camp.arrived { None } else { approach(hubs, map, hearth, floor) }).or(beside) else { continue };
                 let stands = at + Qrz::Z;
                 // It rides in, and sits its horse until it has come to its hearth
@@ -1096,7 +1096,7 @@ pub fn tend_camps(
                 // One that has walked in comes out beside its home; one
                 // new to the hub comes from far off
                 let home = homes[place as usize];
-                let beside = || map.get_by_qr(home.0, home.1).and_then(|(floor, _)| map.neighbors(floor).into_iter().map(|(tile, _)| tile).find(|tile| !common_bevy::systems::movement::is_full_cover(map, tile.q, tile.r)));
+                let beside = || map.get_by_qr(home.0, home.1).and_then(|(floor, _)| map.neighbors(floor).into_iter().map(|(tile, _)| tile).find(|tile| !common_bevy::systems::movement::is_full(map, *tile)));
                 // One new to the hub rides in, as its first settler did
                 let rides = far.is_some() && place > joined;
                 let Some(at) = far.filter(|_| rides).or_else(beside) else { continue };
@@ -1783,7 +1783,7 @@ pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId) {
             // Each pair once, from its lesser tile's side
             for (dq, dr) in [(1, 0), (0, 1), (-1, 1)] {
                 let other = (tile.0 + dq, tile.1 + dr);
-                if site.ground.lies(other.0, other.1).is_some_and(|(level, _)| (level - z).abs() > 1) {
+                if site.ground.lies(other.0, other.1).is_some_and(|(level, _)| !common::grid::walked(level, z, 1)) {
                     cliffs.insert((tile.min(other), tile.max(other)));
                 }
             }

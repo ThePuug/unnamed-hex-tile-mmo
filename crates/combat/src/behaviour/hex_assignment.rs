@@ -133,7 +133,7 @@ pub fn assign_hexes(
         let standing = |ring: Vec<Qrz>| -> Vec<(Qrz, usize)> {
             ring.into_iter().enumerate()
                 .filter_map(|(i, hex)| {
-                    let (floor, _) = map.get_by_qr(hex.q, hex.r)?;
+                    let floor = map.stood(Qrz { z: player_tile.z, ..hex })?;
                     chase::uncrowded(&nntree, floor).then_some((floor + qrz::Qrz::Z, i))
                 })
                 .collect()

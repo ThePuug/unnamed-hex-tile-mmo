@@ -340,7 +340,10 @@ pub fn request(
         full.add(building::MAP_COST);
     }
     let bag = &full;
-    let mut offered = choices(map.cover_at(tile.q, tile.r), bag);
+    // What is built stands on open ground alone: a tile met under rock
+    // is offered nothing
+    let open = map.stood(tile).filter(|met| map.open(*met));
+    let mut offered = open.map_or(Vec::new(), |open| choices(map.cover_on(open), bag));
     if sheltered.0 {
         // Where each would stand is asked of the server as the tile faced changes
         if ghosts.asked != Some((tile.q, tile.r)) {

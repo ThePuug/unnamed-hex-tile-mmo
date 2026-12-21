@@ -49,12 +49,12 @@ pub fn leave_loot(mut heard: ParamSet<(MessageReader<Do>, Looters)>, dice: Res<c
         let Ok((EntityType::Actor(actor), loc, position)) = actors.get(ent) else { continue };
         let ActorIdentity::Npc(archetype) = actor.identity else { continue };
         let Some(stack) = rolled(archetype, dice.roll(("loot", ent)).share()) else { continue };
-        let Some((q, r, slot)) = looters.lay(stack, (loc.q, loc.r), (position.tile.q, position.tile.r), position.offset.xz(), None) else {
+        let Some((tile, slot)) = looters.lay(stack, **loc, (position.tile.q, position.tile.r), position.offset.xz(), None) else {
             info!("loot: a {} died at ({}, {}), where nothing it leaves can lie", archetype.profile().name, loc.q, loc.r);
             continue;
         };
-        looters.moved(stack, Holder::World, Holder::Pile(q, r, slot), Cause::Loot(archetype));
-        info!("loot: a {} left {} {:?} in slot {slot} of ({q}, {r})", archetype.profile().name, stack.count, stack.kind);
+        looters.moved(stack, Holder::World, Holder::Pile(tile, slot), Cause::Loot(archetype));
+        info!("loot: a {} left {} {:?} in slot {slot} of {tile:?}", archetype.profile().name, stack.count, stack.kind);
     }
 }
 

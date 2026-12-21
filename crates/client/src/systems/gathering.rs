@@ -46,12 +46,12 @@ pub struct LootWindow {
 /// cover now stands. A tile arriving in a chunk takes its change from here,
 /// since a change may reach the client before the chunk it lies in.
 #[derive(Resource, Default)]
-pub struct CoverChanges(pub HashMap<(i32, i32), common::Cover>);
+pub struct CoverChanges(pub HashMap<Qrz, common::Cover>);
 
 impl CoverChanges {
     /// The tile `typ` at `qrz` as the server has changed it.
     pub fn laid_over(&self, qrz: Qrz, typ: EntityType) -> EntityType {
-        match (typ, self.0.get(&(qrz.q, qrz.r))) {
+        match (typ, self.0.get(&qrz)) {
             (EntityType::Decorator(d), Some(&cover)) => EntityType::Decorator(Decorator { cover, ..d }),
             _ => typ,
         }
@@ -153,11 +153,12 @@ pub fn apply(
     mut meshes: ResMut<SummaryMeshes>,
 ) {
     for message in reader.read() {
-        let Do { event: Event::CoverChanged { q, r, cover, .. } } = message else { continue };
-        let (q, r, cover) = (*q, *r, *cover);
-        changes.0.insert((q, r), cover);
-        let Some((qrz, typ)) = map.get_by_qr(q, r) else { continue };
-        map.insert(qrz, changes.laid_over(qrz, typ));
+        let Do { event: Event::CoverChanged { tile, cover, .. } } = message else { continue };
+        let (tile, cover) = (*tile, *cover);
+        let (q, r) = (tile.q, tile.r);
+        changes.0.insert(tile, cover);
+        let Some(typ) = map.get(tile) else { continue };
+        map.insert(tile, changes.laid_over(tile, typ));
         for &radius in &LOD_LEVELS[..2] {
             let cell = summary_lattice(radius).cell_id(q, r);
             let (mn, mm) = mesh_region_lattice().cell_id(cell.0, cell.1);

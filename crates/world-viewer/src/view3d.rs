@@ -150,17 +150,29 @@ impl Surface {
     }
 }
 
-/// The world a view reads: the stack with its water layer, and the stack alone.
+/// What a view reads: the geology with its water layer, the geology
+/// alone, and the world the game serves.
 struct Worlds {
     world: Composite,
     stack: Composite,
+    served: Composite,
     params: Params,
 }
 
-/// One region's meshes as built, in the region's frame.
+/// How much of its light ground loses where rock shuts the sky out whole.
+const ROCK_SHADE: f32 = 0.75;
+
+/// The sea's plane under the served world: its colour, and how wide it is
+/// drawn, in world units, past any radius shown.
+const SEA: Color = Color::srgb(0.2, 0.42, 0.62);
+const SEA_WIDE: f32 = 20_000.0;
+
+/// One region's meshes as built, in the region's frame, and how far the
+/// rock over each vertex of its ground shuts out the sky.
 struct Region {
     offset: Vec3,
     ground: (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>),
+    shut: Vec<f32>,
     water: Option<(Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>)>,
 }
 
@@ -235,7 +247,7 @@ pub fn run(args: Vec<String>) {
     let haven = common_bevy::haven::launch();
     let centre = cli.centre.as_deref().map_or((haven.q, haven.r), pair);
     let params = read_params(&cli.params);
-    let worlds = Arc::new(Worlds { world: Composite::standard_with(cli.seed, params), stack: Composite::stack_alone(cli.seed), params });
+    let worlds = Arc::new(Worlds { world: Composite::geology(cli.seed, params), stack: Composite::stack_alone(cli.seed), served: Composite::standard(cli.seed), params });
     let (tx, rx) = channel();
     let look = cli.look.as_deref().map(pair).unwrap_or(centre);
     let (fx, fz) = flat_top_tile_center(look.0 - centre.0, look.1 - centre.1, 1.0);
@@ -341,7 +353,7 @@ fn reload(view: &mut View, path: &PathBuf) {
     let asked = Instant::now();
     let params = read_params(path);
     let seed = world::WORLD_SEED;
-    view.worlds = Arc::new(Worlds { world: Composite::standard_with(seed, params), stack: Composite::stack_alone(seed), params });
+    view.worlds = Arc::new(Worlds { world: Composite::geology(seed, params), stack: Composite::stack_alone(seed), served: Composite::standard(seed), params });
     view.generation += 1;
     view.built.clear();
     view.pending = None;
@@ -474,6 +486,11 @@ fn show(
         commands.entity(e).despawn();
     }
     let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, ..default() });
+    // The sea is one plane, as the game draws it.
+    if view.surface == Surface::Stack && view.water {
+        let sea = materials.add(StandardMaterial { base_color: SEA, perceptual_roughness: 0.6, ..default() });
+        commands.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(SEA_WIDE, SEA_WIDE))), MeshMaterial3d(sea), Transform::from_xyz(0.0, height_y(-0.5), 0.0), Shown));
+    }
     let water = materials.add(StandardMaterial { base_color: Color::srgba(0.15, 0.4, 0.85, 0.75), alpha_mode: AlphaMode::Blend, ..default() });
     // The ramp spans the heights shown.
     let mut zs: Vec<i32> = b.heights.values().copied().collect();
@@ -483,7 +500,9 @@ fn show(
     let span = (height_y(lo as f32), height_y(hi as f32).max(height_y(lo as f32) + 1.0));
     for region in &b.regions {
         let (pos, nor, idx) = &region.ground;
-        let colors: Vec<[f32; 4]> = pos.iter().zip(nor).map(|(p, n)| shade(p[1], *n, view.faces, span)).collect();
+        // Under rock the ground is drawn as dark as the sky is shut out.
+        let lit = |i: usize| 1.0 - ROCK_SHADE * region.shut.get(i).copied().unwrap_or(0.0);
+        let colors: Vec<[f32; 4]> = pos.iter().zip(nor).enumerate().map(|(i, (p, n))| { let [r, g, b, a] = shade(p[1], *n, view.faces, span); [r * lit(i), g * lit(i), b * lit(i), a] }).collect();
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor.clone());
@@ -545,13 +564,25 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
     cells.dedup();
     let mut heights: HashMap<(i32, i32), i32> = HashMap::new();
     let mut water: HashMap<(i32, i32), i32> = HashMap::new();
+    // The tiles' ground as the game draws it, and what is hollow under it.
+    let mut grounds: HashMap<(i32, i32), common::grid::Ground> = HashMap::new();
+    let mut hollows: HashMap<(i32, i32), Vec<(common::grid::Ground, i32)>> = HashMap::new();
     match surface {
         Surface::Stack => {
             for &(sq, sr) in &cells {
                 let z = if w == 1 {
-                    Some(worlds.stack.tile_at(sq, sr).elevation.round() as i32)
+                    let ground = worlds.served.ground_at(sq, sr);
+                    grounds.insert((sq, sr), ground);
+                    let under = worlds.served.under_at(sq, sr);
+                    if !under.is_empty() {
+                        hollows.insert((sq, sr), under);
+                    }
+                    if let Some(level) = worlds.served.water_at(sq, sr) {
+                        water.insert((sq, sr), level);
+                    }
+                    Some(ground.z)
                 } else {
-                    summarize(r, sq, sr, &worlds.stack).map(|s| s.z)
+                    summarize(r, sq, sr, &worlds.served).map(|s| s.z)
                 };
                 if let Some(z) = z {
                     heights.insert((sq, sr), z);
@@ -583,8 +614,9 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
     let mut built = Vec::new();
     for &(mn, mm) in &regions {
         let key = MeshRegionKey { r, mn, mm };
-        let height = |a: i32, b: i32| heights.get(&(a, b)).copied().map(common::grid::Ground::level);
-        let Some(ground) = build_summary_mesh_region(r, key, &height, None, None, None) else { continue };
+        let height = |a: i32, b: i32| grounds.get(&(a, b)).copied().or_else(|| heights.get(&(a, b)).copied().map(common::grid::Ground::level));
+        let hollow = |a: i32, b: i32| hollows.get(&(a, b)).cloned().unwrap_or_default();
+        let Some(ground) = build_summary_mesh_region(r, key, &height, None, None, None, Some(&hollow)) else { continue };
         let origin = key.origin();
         let (x, z) = flat_top_tile_center(origin.q - centre.0, origin.r - centre.1, 1.0);
         let wet = |a: i32, b: i32| water.get(&(a, b)).copied().map(common::grid::Water::from);
@@ -592,6 +624,7 @@ fn build(worlds: &Worlds, centre: (i32, i32), radius: i32, w: i64, surface: Surf
         built.push(Region {
             offset: Vec3::new(x, 0.0, z),
             ground: (ground.positions, ground.normals, ground.indices),
+            shut: ground.shut,
             water: water.map(|m| (m.positions, m.normals, [m.indices, m.fall_indices].concat())),
         });
     }
@@ -705,8 +738,12 @@ fn text(view: Res<View>, mut status: Query<&mut Text, (With<StatusText>, Without
     }
 }
 
-/// With `--shot`, the first view taken once it has drawn a few frames, and
-/// the viewer closed.
+/// How many frames a view is shown before `--shot` takes it: a wide
+/// area's meshes reach the screen some frames after they are spawned.
+const SHOT_AFTER: u32 = 240;
+
+/// With `--shot`, the first view taken once it has drawn [`SHOT_AFTER`]
+/// frames, and the viewer closed.
 fn shoot(mut view: ResMut<View>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
     if view.shown.is_some() {
         if let Some(tile) = view.read.take() {
@@ -723,10 +760,10 @@ fn shoot(mut view: ResMut<View>, mut commands: Commands, mut exit: MessageWriter
         return;
     }
     view.shot_wait += 1;
-    if view.shot_wait == 30 {
+    if view.shot_wait == SHOT_AFTER {
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
-    if view.shot_wait == 60 {
+    if view.shot_wait == SHOT_AFTER + 60 {
         exit.write(AppExit::Success);
     }
 }

@@ -9,7 +9,7 @@
 //! no per-call smoothing, no per-step constants that are not scaled by `dt`.
 
 use bevy::prelude::*;
-use common::grid::RISE;
+use common::grid::{walked, RISE};
 use qrz::{Convert, Qrz};
 
 use crate::{
@@ -117,9 +117,10 @@ pub fn pace(fullness: u8) -> f32 {
     1.0 - n / span as f32 * (1.0 - COVER_PACE_MIN)
 }
 
-/// Whether a tile's solid things fill it, so nothing walks in.
-pub fn is_full_cover(map: &Map, q: i32, r: i32) -> bool {
-    map.cover_at(q, r).fullness() >= COVER_FULL
+/// Whether the solid things on the tile at `floor` fill it, so nothing
+/// walks in.
+pub fn is_full(map: &Map, floor: Qrz) -> bool {
+    map.cover_on(floor).fullness() >= COVER_FULL
 }
 
 /// How far a fall `fallen_ms` old drops over its next `dt` milliseconds:
@@ -167,22 +168,23 @@ pub fn surface_y(world_xz: Vec2, floor: Qrz, map: &Map) -> f32 {
 pub fn surface_y_from(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> f32 {
     let floor_centre: Vec3 = map.convert(floor - tile);
     let from = |g: common::grid::Ground| common::grid::Ground { z: g.z - tile.z, ..g };
-    // The floor a walker stands on may be one the map no longer holds at
-    // that level; it is then walked at the level itself.
-    let own = map.ground_at(floor.q, floor.r).filter(|g| g.z == floor.z).unwrap_or(common::grid::Ground::level(floor.z));
-    crate::surface::surface_y(xz, (floor.q, floor.r), from(own), floor_centre, |q, r| map.ground_at(q, r).map(from))
+    let own = map.ground_of(floor);
+    // Beside it, each column's tile that one standing on the floor has
+    // to do with: the ground it runs on into, or the wall it meets.
+    let beside = |q: i32, r: i32| map.stood(Qrz { q, r, z: floor.z + 1 }).map(|tile| from(map.ground_of(tile)));
+    crate::surface::surface_y(xz, (floor.q, floor.r), from(own), floor_centre, beside)
 }
 
 /// A swimmer's pace, as a share of its pace on land: water deep enough to
 /// float it is a crossing, never a road.
 pub const SWIM_PACE: f32 = 0.4;
 
-/// The water's surface at the middle of tile `(q, r)` as a height over the
-/// level of `tile`, where it is drawn (`surface::water_under`); None where
-/// it is dry. What is read for the tile: whether it floats a body, how
-/// deep it is waded.
-pub fn water_y_from(tile: Qrz, q: i32, r: i32, map: &Map) -> Option<f32> {
-    map.water_through_at(q, r).map(|w| crate::surface::height_y(crate::surface::water_under(w.above(tile.z), -(tile.z as f32))))
+/// The water's surface at the middle of the tile `floor` as a height over
+/// the level of `tile`, where it is drawn (`surface::water_under`); None
+/// where it is dry. What is read for the tile: whether it floats a body,
+/// how deep it is waded.
+fn water_y_from(tile: Qrz, floor: Qrz, map: &Map) -> Option<f32> {
+    map.water_over(floor).map(|w| crate::surface::height_y(crate::surface::water_under(w.above(tile.z), -(tile.z as f32))))
 }
 
 /// The water's surface under a point given as `xz` from the centre of
@@ -192,7 +194,7 @@ pub fn water_y_from(tile: Qrz, q: i32, r: i32, map: &Map) -> Option<f32> {
 /// it is drawn. None where `floor` is dry.
 pub fn water_y_under(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> Option<f32> {
     let from = |g: common::grid::Ground| common::grid::Ground { z: g.z - tile.z, ..g };
-    let own = from(map.water_through_at(floor.q, floor.r)?).above(0);
+    let own = from(map.water_over(floor)?).above(0);
     let floor_centre: Vec3 = map.convert(floor - tile);
     let y = |z: f32| crate::surface::height_y(crate::surface::water_under(z, -(tile.z as f32)));
     let corners = crate::surface::cell_corner_zs((floor.q, floor.r), |q, r| map.water_through_at(q, r).map(from));
@@ -219,7 +221,7 @@ pub fn support_y(world_xz: Vec2, floor: Qrz, draft: f32, map: &Map) -> f32 {
 /// Whether the water over `floor` stands deeper than `draft` over its
 /// level, so a body that floats at `draft` swims there.
 fn floats(floor: Qrz, draft: f32, map: &Map) -> bool {
-    water_y_from(floor, floor.q, floor.r, map).is_some_and(|water| water - draft > map.rise())
+    water_y_from(floor, floor, map).is_some_and(|water| water - draft > map.rise())
 }
 
 /// Whether an actor at `position`, whose body floats at `draft`, is held up
@@ -227,7 +229,7 @@ fn floats(floor: Qrz, draft: f32, map: &Map) -> bool {
 /// is over water that will take it back.
 pub fn swimming(position: Position, draft: f32, map: &Map) -> bool {
     let here: Qrz = position.tile + map.convert(position.offset);
-    map.get_by_qr(here.q, here.r).is_some_and(|(floor, _)| {
+    map.stood(here).is_some_and(|floor| {
         let xz = position.offset.xz();
         support_y_from(position.tile, xz, floor, draft, map) > surface_y_from(position.tile, xz, floor, map)
     })
@@ -236,11 +238,11 @@ pub fn swimming(position: Position, draft: f32, map: &Map) -> bool {
 /// The level an actor whose body floats at `draft` stands at over `floor`,
 /// for what it may enter and where it falls: the floor's own, or where the
 /// water floats it, the highest level the water's surface covers, so a
-/// bank one level above that is climbed out onto and one two above is
+/// bank one level above that is walked out onto and one two above is
 /// jumped.
 fn standing_level(floor: Qrz, draft: f32, map: &Map) -> i32 {
-    match map.water_at(floor.q, floor.r) {
-        Some(w) if floats(floor, draft, map) => floor.z.max(crate::surface::water_z(w).floor() as i32),
+    match map.water_over(floor) {
+        Some(w) if floats(floor, draft, map) => floor.z.max(crate::surface::water_z(w.z).floor() as i32),
         _ => floor.z,
     }
 }
@@ -250,7 +252,7 @@ fn standing_level(floor: Qrz, draft: f32, map: &Map) -> i32 {
 /// ground as the water deepens over the tile's level, to [`SWIM_PACE`]
 /// where the body floats. Read for the tile, as its fullness is.
 pub fn wading(floor: Qrz, draft: f32, map: &Map) -> f32 {
-    let depth = water_y_from(floor, floor.q, floor.r, map).map_or(0.0, |water| water - map.rise());
+    let depth = water_y_from(floor, floor, map).map_or(0.0, |water| water - map.rise());
     1.0 - (1.0 - SWIM_PACE) * (depth / draft).clamp(0.0, 1.0)
 }
 
@@ -299,41 +301,44 @@ pub struct MovementOutput {
     pub airtime: Option<i16>,
 }
 
+/// The levels a step from over `here_floor` onto `next_floor` passes
+/// between, for a body that floats at `draft`: each the one it stands at
+/// there ([`standing_level`]). None where either has no floor.
+fn levels(here_floor: Option<Qrz>, next_floor: Option<Qrz>, draft: f32, map: &Map) -> Option<(i32, i32)> {
+    Some((standing_level(here_floor?, draft, map), standing_level(next_floor?, draft, map)))
+}
+
+/// Whether `next` takes no walker whatever its height: a solid decorator
+/// with no floor, a tile at its entity capacity, or trees in every slot.
+fn barred(next: Qrz, next_floor: Option<Qrz>, map: &Map, nntree: &NNTree) -> bool {
+    let solid = match map.get(next) {
+        Some(EntityType::Decorator(Decorator { is_solid, .. })) => is_solid,
+        _ => nntree.locate_all_at_point(&Loc::new(next)).count() >= MAX_ENTITIES_PER_TILE,
+    };
+    (solid && next_floor.is_none()) || next_floor.is_some_and(|floor| is_full(map, floor))
+}
+
 /// Whether a step from the tile over `here_floor` may land in `next`, for an
 /// entity whose feet stand `y` over the level of `tile`, the tile its walk
-/// is measured from, and whose body floats at `draft`. Refused by a rise of
-/// more than one level unless airborne at or above its standing height,
-/// each tile's level the one it stands at there ([`standing_level`]), by a
-/// solid decorator with no floor, by a tile at its entity capacity, and by
-/// trees in every slot. Water never refuses a step: it is waded or swum.
-#[allow(clippy::too_many_arguments)]
+/// is measured from, and whose body floats at `draft`. The edge between the
+/// two is judged by [`walked`], each tile's level the one it stands at
+/// there ([`standing_level`]): a step up an edge that is no walk is
+/// refused from below the height the walker would stand at there, which
+/// only one that has left the ground reaches; a step down is never
+/// refused, and is a fall. Refused too by what [`barred`] names.
+/// Water never refuses a step: it is waded or swum.
 pub fn is_tile_blocked(
     tile: Qrz,
     here_floor: Option<Qrz>,
     next: Qrz,
     y: f32,
-    airtime: Option<i16>,
     draft: f32,
     map: &Map,
     nntree: &NNTree,
 ) -> bool {
-    let next_floor = map.get_by_qr(next.q, next.r).map(|(floor, _)| floor);
-    let level = |floor: Qrz| standing_level(floor, draft, map);
-
-    let cliff = match (here_floor.map(level), next_floor.map(level)) {
-        (Some(here), Some(there)) if there - here > 1 => {
-            let standing = (there + 1 - tile.z) as f32 * map.rise();
-            airtime.is_none() || y < standing
-        }
-        _ => false,
-    };
-
-    let solid = match map.get(next) {
-        Some(EntityType::Decorator(Decorator { is_solid, .. })) => is_solid,
-        _ => nntree.locate_all_at_point(&Loc::new(next)).count() >= MAX_ENTITIES_PER_TILE,
-    };
-
-    cliff || (solid && next_floor.is_none()) || is_full_cover(map, next.q, next.r)
+    let next_floor = map.stood(next);
+    let cliff = levels(here_floor, next_floor, draft, map).is_some_and(|(here, there)| !walked(here, there, 1) && there > here && y < (there + 1 - tile.z) as f32 * map.rise());
+    cliff || barred(next, next_floor, map, nntree)
 }
 
 /// How far short of a refused face a walk stops, in world units: a hair, so
@@ -342,30 +347,43 @@ pub fn is_tile_blocked(
 /// the time is sliced.
 const FACE_MARGIN: f32 = 0.01;
 
+/// How near a refused face a walk may cross into the tile it bounds: under
+/// [`FACE_MARGIN`], which a slide along a wall keeps from it and so from
+/// the next tile's face with it at the wall's end, so a walk still rounds
+/// the end.
+const PINCH: f32 = FACE_MARGIN / 2.0;
+
 /// Faces one walk may meet. A sub-step crosses at most a tile or two,
-/// mounted, so a few crossings and slides cover it; the cap only ends the bounce between the
-/// two walls of a concave corner, which makes no progress.
+/// mounted, so a few crossings and slides cover it.
 const FACES_PER_WALK: usize = 16;
 
-/// Displacement of a walk of `reach` world units along the unit `heading`
-/// from `from`, a ground-plane point given from the centre of `tile`, in
-/// `here` whose floor is `floor`. The walk crosses the faces
-/// [`is_tile_blocked`] allows and slides along the ones it refuses: against
-/// a face only the heading's component along it is kept, so a graze keeps
-/// most of its speed, a head-on push stands, and past the face's end the
-/// heading resumes. Each tile is crossed at its own [`pace`] and its water's
-/// ([`wading`]), read at the face, so a slow tile spends the reach faster
-/// over the part of the walk inside it and the same however the walk is
-/// sliced. The faces are read
-/// with the tiles taken relative to `tile`, so the geometry is exact
-/// however far out the tile is; only the lookups name the tiles
-/// themselves. `y` is the feet's height over the level of `tile`.
+/// What a walk came to: how far it moved in the ground plane, and where a
+/// grounded walk left the ground, as the reach spent getting there and
+/// the height it left from.
+struct Walked {
+    moved: Vec2,
+    leaves: Option<(f32, f32)>,
+}
+
+/// A walk of `reach` world units along the unit `heading` from `from`, a
+/// ground-plane point given from the centre of `tile`, in `here` whose
+/// floor is `floor`. The walk crosses the faces [`is_tile_blocked`] allows
+/// and slides along the ones it refuses: against a face only the heading's
+/// component along it is kept, so a graze keeps most of its speed, a
+/// head-on push stands, as does a slide run into the corner of two refused
+/// faces, and past the face's end the heading resumes. A face is refused
+/// too within a hair of a tile beside it that the far side refuses, so no
+/// walk passes through a wall's corner. Each tile is crossed at its own
+/// [`pace`] and its water's ([`wading`]), read at the face, so a slow tile
+/// spends the reach faster over the part of the walk inside it and the
+/// same however the walk is sliced. The faces are read with the tiles
+/// taken relative to `tile`, so the geometry is exact however far out the
+/// tile is; only the lookups name the tiles themselves. `y` is the feet's
+/// height over the level of `tile`.
 ///
-/// A grounded walk leaves the ground where it first passes into a tile
-/// more than a level below, as [`is_tile_blocked`] refuses one more than a
-/// level above, each the level it stands at there: the second value is
-/// then the reach spent getting there and the height it was held at
-/// there, the edge. The walk carries on past it.
+/// A grounded walk leaves the ground where it first passes down an edge
+/// that is no walk ([`walked`]), each tile's level the one it stands at
+/// there. The walk carries on past it.
 #[allow(clippy::too_many_arguments)]
 fn walk(
     tile: Qrz,
@@ -380,15 +398,22 @@ fn walk(
     draft: f32,
     map: &Map,
     nntree: &NNTree,
-) -> (Vec2, Option<(f32, f32)>) {
+) -> Walked {
     let footprints = |here: Qrz| if collides { footprints(tile, here, map) } else { Vec::new() };
-    let drops = |from: Option<Qrz>, to: Option<Qrz>| match (from, to) {
-        (Some(from), Some(to)) => standing_level(from, draft, map) - standing_level(to, draft, map) > 1,
-        (Some(_), None) => true,
-        (None, _) => false,
+    let drops = |from: Option<Qrz>, to: Option<Qrz>| match levels(from, to, draft, map) {
+        Some((from, to)) => to < from && !walked(from, to, 1),
+        None => from.is_some(),
     };
-    let pace_of = |floor: Option<Qrz>, q: i32, r: i32| {
-        pace(map.cover_at(q, r).fullness()) * floor.map_or(1.0, |floor| wading(floor, draft, map))
+    let pace_of = |floor: Option<Qrz>| floor.map_or(1.0, |floor| pace(map.cover_on(floor).fullness()) * wading(floor, draft, map));
+    // Whether crossing from `here` into `next` at `at` comes out on a face
+    // of `next` it is refused at: a point there is either tile's, and the
+    // walk would stand on the refused one. Met only through a corner.
+    let pinched = |at: Vec2, here: Qrz, next: Qrz, y: f32| {
+        let next_floor = map.stood(next);
+        qrz::DIRECTIONS.iter().map(|&d| here + d).filter(|beside| beside.flat_distance(&next) == 1).any(|beside| {
+            let (normal, mid) = map.face(next - tile, beside - tile);
+            (mid - at).dot(normal) < PINCH && is_tile_blocked(tile, next_floor, beside, y, draft, map, nntree)
+        })
     };
     let mut leaves = None;
     let mut pos = from;
@@ -397,8 +422,10 @@ fn walk(
     // Speed along `dir` as a fraction of full: the cosine of the incidence
     // while sliding, so a slide spends `left` faster than it covers ground.
     let mut rate = 1.0;
-    let mut pace_here = pace_of(floor, here.q, here.r);
+    let mut pace_here = pace_of(floor);
     let mut about = footprints(here);
+    // The normal of the refused face the walk slides along.
+    let mut slid: Option<Vec2> = None;
     for _ in 0..FACES_PER_WALK {
         let (to_face, next) = map.exit(pos, dir, here - tile);
         let next = next + tile;
@@ -416,7 +443,7 @@ fn walk(
             pos += dir * s;
             left -= s / speed;
             // Met while sliding along a refused face, it stands in the corner.
-            if rate < 1.0 {
+            if slid.is_some() {
                 break;
             }
             let (to, spent, clear) = round(pos, centre, radius, heading, pace_here, left);
@@ -424,18 +451,18 @@ fn walk(
             let at = Qrz { q: tile.q + rel.q, r: tile.r + rel.r, z: here.z };
             if (at.q, at.r) != (here.q, here.r) {
                 // Round into a tile it may not enter, it stands at the contact.
-                if is_tile_blocked(tile, floor, at, y, airtime, draft, map, nntree) {
+                if is_tile_blocked(tile, floor, at, y, draft, map, nntree) {
                     break;
                 }
                 // Where the round passes the face is not solved for, so a
                 // round over a drop leaves the ground at the contact.
-                let at_floor = map.get_by_qr(at.q, at.r).map(|(floor, _)| floor);
+                let at_floor = map.stood(at);
                 if airtime.is_none() && leaves.is_none() && drops(floor, at_floor) {
                     leaves = floor.map(|floor| (reach - left, support_y_from(tile, pos, floor, draft, map)));
                 }
                 here = at;
                 floor = at_floor;
-                pace_here = pace_of(floor, at.q, at.r);
+                pace_here = pace_of(floor);
                 about = footprints(here);
             }
             pos = to;
@@ -447,37 +474,48 @@ fn walk(
             continue;
         }
 
-        if run <= to_face {
+        // A refused face is met short of it by the margin square to it,
+        // whatever the angle: a graze stands as far off it as a head-on
+        // push, and a run that would end there or nearer is held there,
+        // so a walk never stands inside the margin however it is sliced,
+        // and one of no reach is held where it stands.
+        let normal = map.face(here - tile, next - tile).0;
+        let short = (to_face - FACE_MARGIN / dir.dot(normal)).max(0.0);
+        let held = run >= short - FACE_MARGIN * 1e-2
+            && (is_tile_blocked(tile, floor, next, y, draft, map, nntree) || pinched(pos + dir * to_face, here, next, y));
+        if !held && run <= to_face {
             pos += dir * run;
             break;
         }
-        if is_tile_blocked(tile, floor, next, y, airtime, draft, map, nntree) {
-            let short = (to_face - FACE_MARGIN).max(0.0);
+        if held {
             pos += dir * short;
             left -= short / speed;
-            let along = map.face(here - tile, next - tile).0.perp();
+            let along = normal.perp();
             let kept = heading.dot(along);
-            if kept.abs() < 1e-6 {
-                break;
-            }
-            dir = along * kept.signum();
+            // With no way along this face, or none but back into the one
+            // the walk came along, it stands.
+            let slide = (kept.abs() >= 1e-6)
+                .then(|| along * kept.signum())
+                .filter(|slide| slid.is_none_or(|came| slide.dot(came) <= 1e-6));
+            let Some(slide) = slide else { break };
+            dir = slide;
             rate = kept.abs();
+            slid = Some(normal);
         } else {
             pos += dir * to_face;
             left -= to_face / speed;
-            let next_floor = map.get_by_qr(next.q, next.r).map(|(floor, _)| floor);
+            let next_floor = map.stood(next);
             if airtime.is_none() && leaves.is_none() && drops(floor, next_floor) {
                 leaves = floor.map(|floor| (reach - left, support_y_from(tile, pos, floor, draft, map)));
             }
             here = next;
             floor = next_floor;
-            pace_here = pace_of(floor, next.q, next.r);
+            pace_here = pace_of(floor);
             about = footprints(here);
-            dir = heading;
-            rate = 1.0;
+            (dir, rate, slid) = (heading, 1.0, None);
         }
     }
-    (pos - from, leaves)
+    Walked { moved: pos - from, leaves }
 }
 
 /// How far a walker keeps from what it walks round: the half-width of the
@@ -515,17 +553,20 @@ pub fn solid_extent(cover: common::Cover, q: i32, r: i32, k: usize) -> Option<(f
 /// it: each solid object taller than the waist, its centre from the centre
 /// of `tile` and the radius the walker keeps from it, as wide as it is
 /// drawn and the walker's own half-width more; and each den's circle
-/// taller than the waist that a walker in `about` may meet.
+/// taller than the waist that a walker in `about` may meet. What stands
+/// is on the tile the walker has to do with in each column
+/// ([`Map::stood`]), and a den on the open ground.
 fn footprints(tile: Qrz, about: Qrz, map: &Map) -> Vec<(Vec2, f32)> {
     let mut out = Vec::new();
-    for solid in map.solids_at(about.q, about.r).into_iter().filter(|s| s.height > WAIST) {
+    let open = map.stood(about).is_some_and(|floor| map.open(floor));
+    for solid in map.solids_at(about.q, about.r).into_iter().filter(|s| open && s.height > WAIST) {
         let anchor = Qrz { q: solid.anchor.0, r: solid.anchor.1, z: 0 };
         let home = map.convert(anchor - Qrz { q: tile.q, r: tile.r, z: 0 }).xz();
         out.push((home + solid.offset, solid.radius + WALKER_RADIUS));
     }
     for offset in std::iter::once(Qrz::default()).chain(qrz::DIRECTIONS) {
         let (q, r) = (about.q + offset.q, about.r + offset.r);
-        let cover = map.cover_at(q, r);
+        let cover = map.stood(Qrz { q, r, z: about.z }).map_or(common::Cover::NONE, |floor| map.cover_on(floor));
         if cover.is_empty() {
             continue;
         }
@@ -556,7 +597,9 @@ pub fn stand_point(
     map: &Map,
     nntree: &NNTree,
 ) -> Option<Vec2> {
-    let cover = map.cover_at(q, r);
+    let here: Qrz = tile + map.convert(from);
+    // What it works stands on the tile it meets in that column.
+    let cover = map.stood(Qrz { q, r, z: here.z }).map_or(common::Cover::NONE, |met| map.cover_on(met));
     let (x, z) = crate::geometry::slot_point(cover, (q, r), k, (tile.q, tile.r));
     let target = Vec2::new(x, z);
     let edge = match activity {
@@ -565,12 +608,11 @@ pub fn stand_point(
     };
     let stand = target - heading.to_world_dir() * (common::gathering::reach(activity) + edge);
 
-    let here: Qrz = tile + map.convert(from);
     let rel = map.convert(Vec3::new(stand.x, 0.0, stand.y));
     let at = Qrz { q: tile.q + rel.q, r: tile.r + rel.r, z: here.z };
     if (at.q, at.r) != (here.q, here.r) {
-        let floor = map.get_by_qr(here.q, here.r).map(|(floor, _)| floor);
-        if is_tile_blocked(tile, floor, at, from.y, None, f32::INFINITY, map, nntree) {
+        let floor = map.stood(here);
+        if is_tile_blocked(tile, floor, at, from.y, f32::INFINITY, map, nntree) {
             return None;
         }
     }
@@ -585,7 +627,7 @@ pub fn stand_point(
 /// there, and held on the tile it reaches.
 pub fn stepped(position: Position, stand: Vec2, map: &Map) -> Position {
     let here: Qrz = position.tile + map.convert(Vec3::new(stand.x, 0.0, stand.y));
-    let y = map.get_by_qr(here.q, here.r).map_or(position.offset.y, |(floor, _)| surface_y_from(position.tile, stand, floor, map));
+    let y = map.stood(here).map_or(position.offset.y, |floor| surface_y_from(position.tile, stand, floor, map));
     let mut stepped = Position { tile: position.tile, offset: Vec3::new(stand.x, y, stand.y) };
     stepped.rebase(stepped.reached(map), map);
     stepped
@@ -689,7 +731,7 @@ pub fn calculate_movement(
         let dir = dir.to_world_dir();
 
         let here: Qrz = tile + map.convert(offset);
-        let floor = map.get_by_qr(here.q, here.r).map(|(floor, _)| floor);
+        let floor = map.stood(here);
 
         // Over nothing, or more than a level above what holds it up, a
         // grounded entity starts to fall. The ground is the surface, never
@@ -697,8 +739,12 @@ pub fn calculate_movement(
         // the uphill part of a tile, and a level test read there falls
         // every few ticks.
         let support = |floor: Qrz, offset: Vec3| support_y_from(tile, offset.xz(), floor, input.draft, map);
-        if airtime.is_none() && floor.map_or(true, |floor| offset.y > support(floor, offset) + map.rise()) {
-            airtime = Some(0);
+        if airtime.is_none() {
+            match floor.map(|floor| support(floor, offset)) {
+                None => airtime = Some(0),
+                Some(ground) if offset.y > ground + map.rise() => airtime = Some(0),
+                Some(ground) => offset.y = ground,
+            }
         }
 
         if let Some(mut air) = airtime {
@@ -729,37 +775,33 @@ pub fn calculate_movement(
 
         if input.moving {
             let per_ms = input.movement_speed * input.pace * pace;
-            let step = |dt: i16| walk(
-                tile, offset.xz(), dir, per_ms * dt as f32,
-                here, floor, offset.y, airtime, input.collides, input.draft, map, nntree,
-            );
-            let (mut moved, leaves) = step(dt);
-            if let Some((spent, edge)) = leaves {
+            let step = |dt: i16| walk(tile, offset.xz(), dir, per_ms * dt as f32, here, floor, offset.y, airtime, input.collides, input.draft, map, nntree);
+            let mut walked = step(dt);
+            if let Some((spent, edge)) = walked.leaves {
                 // Split at the first whole millisecond past the edge, so the
                 // fall starts on the same one however the time is sliced.
                 let ms = ((spent / per_ms).ceil() as i16).max(1);
                 if ms < dt {
                     dt0 += dt - ms;
                     dt = ms;
-                    moved = step(dt).0;
+                    walked = step(dt);
                 }
                 offset.y = edge;
                 airtime = Some(0);
             }
-            offset.x += moved.x;
-            offset.z += moved.y;
+            offset.x += walked.moved.x;
+            offset.z += walked.moved.y;
         }
 
         // After the apex and edge splits, which may have shortened the sub-step.
         since_step_ms = since_step_ms.saturating_add(dt as u16).min(TURN_RESTED_MS);
 
         let here: Qrz = tile + map.convert(offset);
-        if let Some((floor, _)) = map.get_by_qr(here.q, here.r) {
+        if let Some(floor) = map.stood(here) {
             let ground = support(floor, offset);
-            if airtime.is_none() {
-                offset.y = ground;
-            } else {
-                offset.y = offset.y.max(ground);
+            match airtime {
+                None => offset.y = ground,
+                Some(_) => offset.y = offset.y.max(ground),
             }
         }
     }
@@ -809,6 +851,41 @@ mod tests {
             collides: true,
             draft: f32::INFINITY,
         }
+    }
+
+    /// Under a roof a walker stays on the cave's floor and walks it, one on
+    /// the roof stays on the roof, and the rock where the cave ends is a
+    /// wall to the one below and ground to the one above.
+    #[test]
+    fn a_walker_under_a_roof_walks_the_floor_under_it() {
+        let map = create_test_map();
+        flat_ground(&map, 3);
+        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        for q in -3..=3 {
+            for r in -3..=3 {
+                map.insert(Qrz { q, r, z: 20 }, ground);
+                map.insert_under(Qrz { q, r, z: 0 }, ground, 17);
+            }
+        }
+        let nntree = create_test_nntree();
+        let below = calculate_movement(walking(Heading::NORTH, true), 400, &map, &nntree);
+        assert_eq!(below.airtime, None);
+        assert!(below.position.offset.y.abs() < 1e-4, "left the floor: {:?}", below.position);
+        let above = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 21 }), ..walking(Heading::NORTH, true) };
+        let above = calculate_movement(above, 400, &map, &nntree);
+        assert_eq!(above.airtime, None);
+        assert!(above.position.offset.y.abs() < 1e-4, "left the roof: {:?}", above.position);
+        assert!((above.position.offset.xz() - below.position.offset.xz()).length() < 1e-4);
+
+        // The cave ends a tile north: nothing there but the rock's top.
+        map.remove(Qrz { q: 0, r: -1, z: 0 });
+        let stopped = calculate_movement(walking(Heading::NORTH, true), 2000, &map, &nntree);
+        let reached: Qrz = map.convert(stopped.position.offset);
+        assert_eq!((reached.q, reached.r), (0, 0), "walked into the rock: {:?}", stopped.position);
+        let over = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 21 }), ..walking(Heading::NORTH, true) };
+        let over = calculate_movement(over, 400, &map, &nntree);
+        let reached: Qrz = map.convert(over.position.offset);
+        assert!(reached.r < 0 && over.airtime.is_none(), "stopped on the roof: {:?}", over.position);
     }
 
     /// A burden slows a walk and never stops it or turns it.
@@ -1449,26 +1526,80 @@ mod tests {
         assert!(top < 3.0 * RISE, "a jump of {top} clears a three-level ledge");
     }
 
-    /// A rise of two levels is a cliff: the step toward it is refused and
-    /// the entity keeps its place.
+    /// On foot a level up is walked and two are refused; feet a jump over
+    /// the ground they left top two and no more.
     #[test]
-    fn cliffs_block_and_steps_do_not() {
+    fn a_level_is_walked_and_two_are_jumped() {
         let map = create_test_map();
-        flat_ground(&map, 3);
         let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        for (q, z) in [(0, 0), (1, 1), (-1, 2), (2, 3)] {
+            map.insert(Qrz { q, r: 0, z }, ground);
+        }
         let nntree = create_test_nntree();
-        let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
+        let (tile, floor) = (Qrz { q: 0, r: 0, z: 1 }, Some(Qrz { q: 0, r: 0, z: 0 }));
+        let refused = |q: i32, y: f32| is_tile_blocked(tile, floor, Qrz { q, r: 0, z: 1 }, y, f32::INFINITY, &map, &nntree);
+        assert!(!refused(1, 0.0), "a level up is refused on foot");
+        assert!(refused(-1, 0.0), "two levels up are walked");
+        assert!(!refused(-1, common::grid::JUMP as f32 * RISE), "a jump's height does not top two levels");
+        // From a tile it shares no edge with the check is the levels' alone.
+        assert!(refused(2, common::grid::JUMP as f32 * RISE), "a jump's height tops three levels");
+    }
 
-        map.insert(Qrz { q: 1, r: 0, z: 1 }, ground);
-        let step = calculate_movement(walking(east, true), 250, &map, &nntree);
-        assert!(step.position.offset.x > 0.5, "a one-level step is walked: {:?}", step.position.offset);
-
-        map.remove(Qrz { q: 1, r: 0, z: 1 });
-        map.insert(Qrz { q: 1, r: 0, z: 2 }, ground);
-        let cliff = calculate_movement(walking(east, true), 250, &map, &nntree);
-        let centre: Vec3 = map.convert(Qrz { q: 0, r: 0, z: 1 });
-        let where_it_stands: Qrz = map.convert(centre + cliff.position.offset);
-        assert_eq!((where_it_stands.q, where_it_stands.r), (0, 0), "held at the cliff: {:?}", cliff.position.offset);
+    /// Over broken ground, walkers sent every way, jumping as they go,
+    /// never come to stand further over the ground they last stood on
+    /// than a jump carries them from it. That ground is the surface,
+    /// which climbs toward a tile a level up, so a jump from the top of a
+    /// slope tops a level more than one from its tile's own.
+    #[test]
+    fn a_rise_is_topped_only_within_a_jump_of_the_ground_left() {
+        let map = create_test_map();
+        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        const R: i32 = 14;
+        // Broken ground: every kind of edge, walls among them, in reach of
+        // every tile.
+        let level = |q: i32, r: i32| {
+            let h = (q.wrapping_mul(73_856_093) ^ r.wrapping_mul(19_349_663)).rem_euclid(97);
+            match h % 8 {
+                0 => 9 + h % 5,
+                1 | 2 => 3 + h % 4,
+                _ => h % 3,
+            }
+        };
+        for q in -R..=R {
+            for r in -R..=R {
+                map.insert(Qrz { q, r, z: level(q, r) }, ground);
+            }
+        }
+        let nntree = create_test_nntree();
+        let (mut crossed, mut jumped) = (0, 0);
+        for start in [(0, 0), (3, -2), (-4, 1), (2, 5), (-1, -6)] {
+            for slot in 0..24 {
+                let at = Qrz { q: start.0, r: start.1, z: level(start.0, start.1) + 1 };
+                let mut input = MovementInput { position: Position::at_tile(at), turn: 1, ..walking(Heading::from_slot(slot), true) };
+                let mut stood = (at, level(at.q, at.r));
+                for tick in 0..1500 {
+                    if tick % 40 == 0 && input.airtime.is_none() {
+                        input.airtime = Some(JUMP_DURATION_MS);
+                    }
+                    let out = calculate_movement(input, 8, &map, &nntree);
+                    let now: Qrz = out.position.tile + map.convert(out.position.offset);
+                    if now.flat_distance(&Qrz { q: 0, r: 0, z: 0 }) >= R {
+                        break;
+                    }
+                    if out.airtime.is_none() && (now.q, now.r) != (stood.0.q, stood.0.r) {
+                        let up = level(now.q, now.r) - stood.1;
+                        assert!(up <= common::grid::JUMP as i32 + 1, "went up {up} levels from {:?} to {now:?}", stood.0);
+                        crossed += 1;
+                        jumped += (up >= common::grid::JUMP as i32) as i32;
+                        stood = (now, level(now.q, now.r));
+                    }
+                    let mut position = out.position;
+                    position.rebase(position.reached(&map), &map);
+                    input = MovementInput { position, heading: out.heading, since_step_ms: out.since_step_ms, airtime: out.airtime, ..input };
+                }
+            }
+        }
+        assert!(crossed > 500 && jumped > 5, "the walkers went nowhere: {crossed} tiles, {jumped} jumps");
     }
 
     #[test]
@@ -1517,7 +1648,7 @@ mod tests {
     fn deep_water_floats_a_body_and_shallow_water_is_waded() {
         let (map, nntree, input) = lake(3, 6);
         let out = calculate_movement(input, 16, &map, &nntree);
-        let water = water_y_from(input.position.tile, 0, 0, &map).unwrap();
+        let water = water_y_from(input.position.tile, map.get_by_qr(0, 0).unwrap().0, &map).unwrap();
         assert!((out.position.offset.y - (water - DRAFT)).abs() < 1e-5, "held at {}, the water at {water}", out.position.offset.y);
         assert_eq!(out.airtime, None, "the water holds it up");
         assert!(swimming(out.position, DRAFT, &map));
@@ -1540,7 +1671,7 @@ mod tests {
         let tile = Qrz { q: 0, r: 0, z: 0 };
         let across: Vec3 = map.convert(Qrz { q: 1, r: 0, z: 0 });
         let edge = across.xz() / 2.0;
-        let (high, low) = (water_y_from(tile, 0, 0, &map).unwrap(), water_y_from(tile, 1, 0, &map).unwrap());
+        let (high, low) = (water_y_from(tile, map.get_by_qr(0, 0).unwrap().0, &map).unwrap(), water_y_from(tile, map.get_by_qr(1, 0).unwrap().0, &map).unwrap());
         let from_high = water_y_under(tile, edge, tile, &map).unwrap();
         let from_low = water_y_under(tile, edge, Qrz { q: 1, r: 0, z: 0 }, &map).unwrap();
         assert!((from_high - from_low).abs() < 1e-4, "the edge from either tile: {from_high} and {from_low}");
@@ -1598,15 +1729,15 @@ mod tests {
         let input = MovementInput { draft: DRAFT, ..input };
         let out = run(input, 2000, 16, &map, &nntree);
         let here: Qrz = out.position.tile + map.convert(out.position.offset);
-        let water = water_y_from(out.position.tile, here.q, here.r, &map).expect("in the water");
+        let water = water_y_from(out.position.tile, map.get_by_qr(here.q, here.r).unwrap().0, &map).expect("in the water");
         assert_eq!(out.airtime, None);
         assert!((out.position.offset.y - (water - DRAFT)).abs() < 1e-5, "landed at {}, the water at {water}", out.position.offset.y);
     }
 
-    /// A swimmer climbs out onto a bank one level above the water's and is
-    /// held at one two above, which it jumps.
+    /// A swimmer walks out onto a bank one level above the water's, and
+    /// jumps one two above.
     #[test]
-    fn a_swimmer_climbs_one_level_out_and_jumps_two() {
+    fn a_swimmer_walks_one_level_out_and_jumps_two() {
         let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
         let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
         let out_onto = |bank: i32, jump: bool| {
@@ -1621,12 +1752,12 @@ mod tests {
             let input = MovementInput { position: Position::new(input.position.tile, Vec3::new(near.x, 0.0, near.y)), ..input };
             let input = MovementInput { airtime: None, ..carried(input, &calculate_movement(input, 16, &map, &nntree)) };
             let input = MovementInput { heading: east, moving: true, airtime: jump.then_some(JUMP_DURATION_MS), ..input };
-            let out = run(input, 1500, 16, &map, &nntree);
+            let out = run(input, 400, 16, &map, &nntree);
             let here: Qrz = out.position.tile + map.convert(out.position.offset);
             here.q
         };
         // The water at 3 covers the level 2 and stands under 3.
-        assert!(out_onto(3, false) > 0, "never climbed a bank one level up");
+        assert!(out_onto(3, false) > 0, "never walked out onto a bank one level up");
         assert_eq!(out_onto(4, false), 0, "walked up a bank two levels up");
         assert!(out_onto(4, true) > 0, "never jumped a bank two levels up");
     }
@@ -1651,9 +1782,10 @@ mod tests {
         }
     }
 
+    /// A wall over the flat ground at `(q, r)`: too tall to jump.
     fn cliff(map: &Map, q: i32, r: i32) {
         let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
-        map.insert(Qrz { q, r, z: 2 }, ground);
+        map.insert(Qrz { q, r, z: common::grid::JUMP as i32 + 1 }, ground);
     }
 
     /// A wall met at an angle is slid along: the heading's component along

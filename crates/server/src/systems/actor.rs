@@ -220,6 +220,7 @@ pub fn do_incremental(
 pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &EventRegistry) -> (TerrainChunk, Vec<(Qrz, Site)>) {
     let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]> = tinyvec::ArrayVec::new();
     let mut dens = Vec::new();
+    let mut under = Vec::new();
     let coords: Vec<(i32, i32)> = chunk::chunk_tiles(chunk_id).collect();
     registry.warm(&coords);
 
@@ -231,26 +232,39 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &EventRegistry) -> (Te
         let qrz = Qrz { q, r, z };
         let typ = EntityType::Decorator(Decorator { cover, is_solid: true });
         tiles.push((qrz, typ, water, ground.fine));
+        // Ground under ground is bare: the world grows nothing there.
+        let bare = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true });
+        under.extend(registry.under_at(q, r).into_iter().map(|(floor, roof)| (tiles.len() as u16 - 1, Qrz { q, r, z: floor.z }, bare, floor.fine, roof)));
         if let Some(site) = registry.den_at(q, r) {
             dens.push((qrz, site));
         }
     }
 
-    (TerrainChunk::new(tiles), dens)
+    (TerrainChunk::new(tiles, under), dens)
 }
+
+/// A chunk's tiles as sent: those open to the sky, and those under them.
+type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>, Vec<(u16, common::grid::Ground, EntityType, i32)>);
 
 /// Merge a chunk's tiles into the server Map for physics, collision and AI,
 /// leaving ground already there alone, and build the tiles as sent: each
 /// as generated with what players changed laid over it.
-fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]> {
+fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Packed {
     for &(qrz, typ, water, fine) in &chunk.tiles {
         if map.get(qrz).is_none() {
             map.insert(qrz, changes.laid_over(qrz, typ));
             map.set_water(qrz.q, qrz.r, water);
-            map.set_fine(qrz.q, qrz.r, fine);
+            map.set_fine(qrz, fine);
         }
     }
-    chunk.tiles.iter().map(|&(qrz, typ, water, fine)| (common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), water)).collect()
+    for &(_, qrz, typ, fine, roof) in &chunk.under {
+        if map.get(qrz).is_none() {
+            map.insert_under(qrz, changes.laid_over(qrz, typ), roof);
+            map.set_fine(qrz, fine);
+        }
+    }
+    let under = chunk.under.iter().map(|&(place, qrz, typ, fine, roof)| (place, common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), roof)).collect();
+    (chunk.tiles.iter().map(|&(qrz, typ, water, fine)| (common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), water)).collect(), under)
 }
 
 /// Dispatch chunk generation: cache hits → immediate Do, cache misses →
@@ -354,10 +368,10 @@ fn send_cached_chunk(
 ) {
     world_cache.access_order.get_or_insert(chunk_id, || ());
     let chunk = Arc::clone(world_cache.chunks.get(&chunk_id).unwrap());
-    let wire_tiles = merge_and_pack(&chunk, map, changes);
+    let (tiles, under) = merge_and_pack(&chunk, map, changes);
     for &ent in ents {
         writer.write(Do {
-            event: Event::ChunkData { ent, chunk_id, tiles: wire_tiles.clone() }
+            event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone() }
         });
     }
 }
@@ -395,10 +409,10 @@ pub fn poll_chunk_tasks(
                 den_sites.found(tile, site);
             }
 
-            let wire_tiles = merge_and_pack(&chunk, &map, &changes);
+            let (tiles, under) = merge_and_pack(&chunk, &map, &changes);
             for ent in task_queue.release(chunk_id, |ent| holders.get(ent).is_ok_and(|held| held.sent.contains(&chunk_id))) {
                 writer.write(Do {
-                    event: Event::ChunkData { ent, chunk_id, tiles: wire_tiles.clone() }
+                    event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone() }
                 });
             }
 

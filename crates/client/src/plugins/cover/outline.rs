@@ -137,7 +137,7 @@ fn follow(marked: Res<Marked>, kit: Res<CoverKit>, map: Res<Map>, origin: Res<Re
         // The thing's place on its own tile, as the mark's foot has it
         let about = (mark.foot - origin.render_tile(&map, mark.tile)).xz();
         let mut found = None;
-        standing_on(map.cover_at(mark.tile.q, mark.tile.r), (mark.tile.q, mark.tile.r), (mark.tile.q, mark.tile.r), |stood| {
+        standing_on(map.cover_on(mark.tile), (mark.tile.q, mark.tile.r), (mark.tile.q, mark.tile.r), |stood| {
             if stood.at.distance(about) < MATCH {
                 found = Some(stood);
             }

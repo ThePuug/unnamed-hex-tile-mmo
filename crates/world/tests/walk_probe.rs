@@ -395,7 +395,7 @@ fn report_section(label: &str, v: &[Sample]) {
 #[ignore]
 fn sections() {
     let range = locate();
-    let c = Composite::standard(SEED);
+    let c = Composite::geology(SEED, world::water::Params::default());
     let base = Composite::base(SEED);
     let fore = env_f("FORE").unwrap_or(300.0);
     for (label, b) in [("culmination", range.culmination()), ("saddle", range.saddle())] {
@@ -516,7 +516,7 @@ fn build_patch(range: &Range, s0: f64, s1: f64, fore: f64, back: f64) -> Patch {
     while start < picked.len() {
         let k = ((picked[start].3 - s0) / chunk).floor();
         let end = picked[start..].iter().position(|p| ((p.3 - s0) / chunk).floor() != k).map_or(picked.len(), |e| start + e);
-        let c = Composite::standard(SEED);
+        let c = Composite::geology(SEED, world::water::Params::default());
         let part: Vec<Tile> = par_map(&picked[start..end], |&(q, r, t, along)| {
             let view = c.tile_at(q, r);
             let (cx, cy) = hex_to_world(q, r);
@@ -1125,7 +1125,7 @@ fn convergent_coast() {
         println!("  none found in the area searched");
         return;
     };
-    let c = Composite::standard(SEED);
+    let c = Composite::geology(SEED, world::water::Params::default());
     let e = &outlines.plate(plate).unwrap().edges[k];
     println!("\n  section of the final ground across the nearest, from 200 out to 500 in:");
     println!("  {:>6} {:>8} {:>8} {:>6} {:>8} {:>14}", "d", "relief", "base", "final", "water", "hex");

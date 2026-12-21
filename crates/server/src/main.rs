@@ -211,7 +211,7 @@ fn main() {
                 (q.parse().expect("CLEARING's q is a whole number"), r.parse().expect("CLEARING's r is a whole number"))
             });
             info!("clearing {radius} tiles round ({}, {}){}", at.0, at.1, if fades { ", fading" } else { "" });
-            crate::systems::gathering::WorldChanges::clearing(|q, r| registry.cover_at(q, r), at, radius, fades)
+            crate::systems::gathering::WorldChanges::clearing(|q, r| (registry.ground_at(q, r).z, registry.cover_at(q, r)), at, radius, fades)
         }
         Err(_) => default(),
     };

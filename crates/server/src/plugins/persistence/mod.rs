@@ -147,7 +147,7 @@ struct Held {
 
 /// What a write in flight carries, to be written again should it fail.
 struct Carried {
-    tiles: Vec<(i32, i32)>,
+    tiles: Vec<Qrz>,
     dens: Vec<Qrz>,
     /// Each colony, by its number.
     colonies: Vec<(i32, i32)>,
@@ -183,7 +183,7 @@ struct Keeper {
     /// The accounts this server holds.
     accounts: HashMap<Identity, Held>,
     /// Tiles players changed since the last write.
-    dirty: HashSet<(i32, i32)>,
+    dirty: HashSet<Qrz>,
     /// Den sites whose den changed since the last write.
     changed_dens: HashSet<Qrz>,
     /// Colonies that changed since the last write.
@@ -223,7 +223,7 @@ struct Keeper {
     /// Whether an item moved since the last write: the next goes now.
     due: bool,
     recalls: Vec<(Vec<ChunkId>, Task<Result<Recalled, sqlx::Error>>)>,
-    reads: Vec<(((i32, i32), (i32, i32)), Task<Result<Vec<(i32, i32, common::Cover)>, sqlx::Error>>)>,
+    reads: Vec<(((i32, i32), (i32, i32)), Task<Result<Vec<(Qrz, common::Cover)>, sqlx::Error>>)>,
     entering: Vec<(Identity, Task<Result<Entered, sqlx::Error>>)>,
     /// The write in flight. One at a time, so writes land in the order
     /// they were made.
@@ -313,25 +313,28 @@ impl Keeper {
             batch.hubs = Some(hubs.kept());
         }
         let mut claimed = HashSet::new();
-        let tiles: Vec<(i32, i32)> = self.dirty.drain().collect();
-        for &(q, r) in &tiles {
-            let chunk = loc_to_chunk(Qrz { q, r, z: 0 });
-            let (Some(&epoch), Some(cover)) = (self.epochs.get(&chunk), changes.get(q, r)) else {
-                warn!("store: ({q}, {r}) changed on chunk {chunk:?}, which this server does not hold");
+        let tiles: Vec<Qrz> = self.dirty.drain().collect();
+        for &tile in &tiles {
+            let (q, r) = (tile.q, tile.r);
+            let chunk = loc_to_chunk(tile);
+            let (Some(&epoch), Some(cover)) = (self.epochs.get(&chunk), changes.get(tile)) else {
+                warn!("store: {tile:?} changed on chunk {chunk:?}, which this server does not hold");
                 continue;
             };
             if claimed.insert(chunk) {
                 batch.epochs.push((chunk, epoch));
             }
-            batch.tiles.push((chunk, q, r, cover));
-            if let Some(built) = constructs.on((q, r)) {
-                batch.constructs.push((chunk, (q, r), hub::built(built)));
+            batch.tiles.push((chunk, tile, cover));
+            // A column's construct stands on its open ground, and is
+            // written with that tile and no other of the column.
+            if changes.open(tile) {
+                batch.constructs.push((chunk, (q, r), constructs.on((q, r)).map(hub::built)));
             }
             for slot in 0..common::TILE_SLOTS as usize {
-                let playable = piles.held((q, r, slot)).map(stored::lot).into_iter();
-                let held: Vec<_> = playable.chain(self.lying.get(&(q, r, slot)).into_iter().flatten().cloned()).collect();
+                let playable = piles.held((tile, slot)).map(stored::lot).into_iter();
+                let held: Vec<_> = playable.chain(self.lying.get(&(tile, slot)).into_iter().flatten().cloned()).collect();
                 if !held.is_empty() {
-                    batch.piles.push((chunk, (q, r, slot), held));
+                    batch.piles.push((chunk, (tile, slot), held));
                 }
             }
         }
@@ -629,7 +632,7 @@ fn note(
         keeper.changed_calendar = true;
     }
     let before = keeper.dirty.len() + keeper.changed.len() + keeper.moved.len();
-    keeper.dirty.extend(reader.read().map(|changed| (changed.q, changed.r)));
+    keeper.dirty.extend(reader.read().map(|changed| changed.tile));
     keeper.changed.extend(bags.iter().map(|character| character.0));
     keeper.moved.extend(moved.read().copied());
     keeper.due |= keeper.dirty.len() + keeper.changed.len() + keeper.moved.len() > before;
@@ -672,14 +675,30 @@ fn receive(
     registry: Res<EventRegistry>,
     mut keeper: ResMut<Keeper>,
 ) {
-    let generated = |q, r| registry.cover_at(q, r);
+    // A tile as the world made it: the open ground with its cover, a
+    // tile under it bare, and none where the column has no tile at that
+    // level.
+    let generated = |tile: Qrz| {
+        if registry.ground_at(tile.q, tile.r).z == tile.z {
+            Some((registry.cover_at(tile.q, tile.r), true))
+        } else {
+            registry.under_at(tile.q, tile.r).iter().any(|(floor, _)| floor.z == tile.z).then_some((common::Cover::NONE, false))
+        }
+    };
     for (chunks, mut task) in std::mem::take(&mut keeper.recalls) {
         match block_on(poll_once(&mut task)) {
             None => keeper.recalls.push((chunks, task)),
             Some(Ok(recalled)) => {
                 debug!("store: recalled {} chunks, {} changed tiles, {} piles", chunks.len(), recalled.tiles.len(), recalled.piles.len());
-                changes.recall(recalled.tiles, generated);
+                for (tile, _) in recalled.tiles.iter().filter(|(tile, _)| generated(*tile).is_none()) {
+                    warn!("store: the cover kept at {tile:?} names no tile of the world; it stays kept and is not laid");
+                }
+                changes.recall(recalled.tiles, &generated);
                 for (key, held) in recalled.piles {
+                    if generated(key.0).is_none() {
+                        warn!("store: the pile kept at {key:?} names no tile of the world; it stays kept and is not laid");
+                        continue;
+                    }
                     let (lots, mut unplayable) = stored::lots(held);
                     let mut lots = lots.into_iter();
                     if let Some(lot) = lots.next() {

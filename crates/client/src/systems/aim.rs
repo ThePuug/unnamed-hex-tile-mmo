@@ -56,7 +56,8 @@ pub struct Aim {
 
 /// The nearest thing a key acts on in reach of a player at `position`
 /// facing `heading`, that returns to `returns` and lives at `lives`: cover
-/// on the tile it stands on or one of the three of its front half, and a
+/// on the tile it stands on or one of the three of its front half, each
+/// the tile it meets there at its height (`Map::stood`), and a
 /// settler within `building::HAIL` tiles any way, each as the server
 /// reaches. A hearth or a home the player has already is nothing to act
 /// on, and each of `settlers` is where a settler stands. Measured
@@ -69,12 +70,11 @@ pub fn aim(map: &Map, position: &Position, heading: Heading, returns: Option<Qrz
     let centre = |tile: Qrz| Vec2::from(flat_top_tile_center(tile.q - frame.0, tile.r - frame.1, 1.0));
     let reach: Vec<Qrz> = std::iter::once(here)
         .chain(heading.front_dirs().map(|dir| here + dir))
-        .filter_map(|tile| map.get_by_qr(tile.q, tile.r))
-        .map(|(tile, _)| tile)
+        .filter_map(|tile| map.stood(tile))
         .collect();
     let mut found: Vec<(f32, Aim)> = Vec::new();
     for &tile in &reach {
-        let cover = map.cover_at(tile.q, tile.r);
+        let cover = map.cover_on(tile);
         for slot in 0..common::TILE_SLOTS as usize {
             let gathered = common::gathering::anchor(cover, slot) == slot && common::gathering::reachable(cover, slot) && !building::used(cover, slot);
             if gathered {
@@ -82,6 +82,10 @@ pub fn aim(map: &Map, position: &Position, heading: Heading, returns: Option<Qrz
                 let at = Vec2::new(x, z);
                 found.push((at.distance_squared(from), Aim { tile, slot, stands: tile, at, acts: Acts::Gather }));
             }
+        }
+        // What is built stands on open ground alone
+        if !map.open(tile) {
+            continue;
         }
         // A building on more tiles than one is the same building from any of them
         let (q, r) = building::holder(|(q, r)| map.cover_at(q, r), (tile.q, tile.r));

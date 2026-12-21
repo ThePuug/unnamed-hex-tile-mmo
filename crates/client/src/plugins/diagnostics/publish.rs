@@ -98,7 +98,7 @@ pub fn publish(
     metrics.record(&m::TILES, map.len() as f64);
     if let Ok((transform, heading)) = player.single() {
         let qrz: qrz::Qrz = map.convert(origin.world(transform.translation));
-        let z = map.get_by_qr(qrz.q, qrz.r).map_or(qrz.z, |(real, _)| real.z);
+        let z = map.stood(qrz).map_or(qrz.z, |real| real.z);
         let (wx, wy) = common::hex_to_world(qrz.q, qrz.r);
         metrics.record(&m::Q, qrz.q);
         metrics.record(&m::R, qrz.r);
@@ -120,7 +120,7 @@ pub fn publish(
     if let Ok(eye) = view.single() {
         let at = origin.world(eye.translation);
         let under: qrz::Qrz = map.convert(at);
-        if let Some((floor, _)) = map.get_by_qr(under.q, under.r) {
+        if let Some(floor) = map.stood(under) {
             let ground = common_bevy::systems::movement::surface_y(at.xz(), floor, &map);
             metrics.record(&m::CAM_ABOVE_GROUND, at.y - ground);
         }

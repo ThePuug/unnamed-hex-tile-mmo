@@ -43,6 +43,11 @@ impl EventRegistry {
         self.composite.water_through_at(q, r)
     }
 
+    /// The tiles under a column's ground, highest first.
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Ground, i32)> {
+        self.composite.under_at(q, r)
+    }
+
     /// What stands in a tile's slots.
     pub fn cover_at(&self, q: i32, r: i32) -> Cover {
         self.composite.cover_at(q, r)
@@ -70,5 +75,29 @@ impl common::summary::SummarySource for EventRegistry {
 
     fn cell(&self, r: u32, sq: i32, sr: i32) -> Option<(common::grid::Ground, u16)> {
         self.composite.cell(r, sq, sr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The haven stands where its doc says: on land clear of the sea,
+    /// level to within a step for some tiles about, with nothing hollow
+    /// under it.
+    #[test]
+    fn the_haven_stands_on_broad_level_land() {
+        let world = Composite::standard(::world::WORLD_SEED);
+        let haven = common_bevy::haven::HAVEN_LOCATION;
+        let level = world.ground_at(haven.q, haven.r).z;
+        assert!(level >= 1, "the haven stands at {level}, in the sea");
+        for q in -4i32..=4 {
+            for r in (-4).max(-q - 4)..=4.min(-q + 4) {
+                let (q, r) = (haven.q + q, haven.r + r);
+                assert!(world.tile_at(q, r).water.is_none(), "water at ({q}, {r})");
+                assert!(common::grid::walked(world.ground_at(q, r).z, level, 1), "the ground at ({q}, {r}) is no walk from the haven's level");
+                assert!(world.under_at(q, r).is_empty(), "the ground at ({q}, {r}) is hollow");
+            }
+        }
     }
 }

@@ -333,7 +333,7 @@ pub fn revise_summaries(
     let laid = changes.over(registry.clone());
     let mut moved: HashSet<SummaryKey> = HashSet::new();
     for change in &fresh {
-        for (level, sq, sr, part) in ladder(change.q, change.r).into_iter().filter(|&(level, ..)| takes_changes(level)) {
+        for (level, sq, sr, part) in ladder(change.tile.q, change.tile.r).into_iter().filter(|&(level, ..)| takes_changes(level)) {
             let key = SummaryKey { r: level, sq, sr };
             let (cell, stats) = summary_cache.touch(key, || generate(level, sq, sr, &generated, &laid));
             let count = || {
@@ -349,7 +349,7 @@ pub fn revise_summaries(
             }
         }
         for &level in LOD_LEVELS[1..].iter().filter(|&&level| takes_changes(level)) {
-            let Some((sq, sr)) = sampled_by(level, change.q, change.r) else { continue };
+            let Some((sq, sr)) = sampled_by(level, change.tile.q, change.tile.r) else { continue };
             let key = SummaryKey { r: level, sq, sr };
             let Some(cell) = summary_cache.get_mut(&key) else { continue };
             let outcrop = summarize(level, sq, sr, &laid).expect("the registry has every tile").outcrop;

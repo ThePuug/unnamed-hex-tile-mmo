@@ -89,7 +89,7 @@ and kept per level and surface until the parameters are reloaded.
 | Control | Does |
 |---------|------|
 | 1–5 | the level: tiles, 3, 9, 27, 81 |
-| Z | the surface: the water layer, the water layer dry, the stack alone |
+| Z | the surface: the geology's water layer, that layer dry, the world the game serves (`stack`), its sea one plane and its ground dark under rock |
 | X | water on or off |
 | C | faces highlighted red |
 | L | the level's lines overlaid, each at its floor |

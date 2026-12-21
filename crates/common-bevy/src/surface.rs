@@ -2,17 +2,15 @@
 //! physics, so what an entity stands on is what is drawn.
 
 //! A hex lattice at any scale carries one height per cell. Each cell renders
-//! as a fan of six triangles from its centre to its six corners, and a corner
-//! is one vertex shared by the three cells meeting there, at the mean of
-//! the heights their ground runs through (`common::grid::Ground`): a cell's
-//! centre stands at its own, so ground lying in a plane is drawn as it. Adjacent cells share corners and edges, so the surface is
-//! watertight by construction; a large height difference between neighbours
-//! is a steep triangle, not a gap.
-//!
-//! A cell's corner is its own value by the corner rule (`common::corner`):
-//! cells whose levels are within a walkable span of each other meet, and
-//! cells out of reach each keep their own height there, so a face between
-//! them is a cliff, in the mesh and in physics alike.
+//! as a fan of six triangles from its centre to its six corners. A cell's
+//! centre stands at the height its ground runs through
+//! (`common::grid::Ground`), and its corner at its own value by the corner
+//! rule (`common::corner`): the three cells meeting there are grouped by
+//! the walk between them, a group shares one vertex at its mean, so ground
+//! lying in a plane is drawn as it, and cells in different groups stand
+//! apart, the edge between them a vertical face. What is walked is drawn
+//! as a slope and what is jumped or refused as a cliff, in the mesh and
+//! in physics alike.
 
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 
@@ -78,9 +76,8 @@ pub fn own_corner_z(cells: [Option<Ground>; 3], w: i32) -> Option<f32> {
     };
     // Measured from the cell's own level, so the sum keeps the fine steps
     // however high the ground stands.
-    let level = cells.map(|c| c.map_or(f64::NAN, |g| (g.z - own.z) as f64));
     let through = cells.map(|c| c.map_or(f64::NAN, |g| g.above(own.z) as f64));
-    Some(own.z as f32 + common::corner::meet_through(level, through, w as f64)[0] as f32)
+    Some(own.z as f32 + common::corner::meet(cells.map(|c| c.map(|g| g.z)), through, w as u32)[0] as f32)
 }
 
 /// Height of a corner from the cells meeting there, in z units: the mean of
@@ -331,6 +328,22 @@ mod tests {
                 let want = height_y(plane(at) as f32);
                 assert!((y - want).abs() < 2.0 * RISE / Ground::FINE as f32, "({q}, {r}) + {off}: {y} for {want}");
             }
+        }
+    }
+
+    /// A cliff is a vertical face: between tiles no walk joins, each keeps
+    /// its own height at the corners they share, whatever their ground
+    /// runs through, so the edge between them stands straight up.
+    #[test]
+    fn a_cliff_is_a_vertical_face() {
+        let (low, high) = (Ground { z: 10, fine: 40 }, Ground { z: 14, fine: -30 });
+        let ground = move |q: i32, _: i32| Some(if q >= 1 { high } else { low });
+        let (foot, top) = (cell_corner_zs((0, 0), ground), cell_corner_zs((1, 0), ground));
+        // The edge between (0, 0) and (1, 0) runs from the low tile's E
+        // corner to its SE, which are the high tile's NW and W.
+        for (below, above) in [(foot[1], top[5]), (foot[2], top[4])] {
+            assert_eq!(below, Some(low.above(0)), "the foot stands at the low ground");
+            assert_eq!(above, Some(high.above(0)), "the top stands at the high ground");
         }
     }
 

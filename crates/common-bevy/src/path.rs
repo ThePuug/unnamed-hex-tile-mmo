@@ -16,7 +16,7 @@ use std::{
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use qrz::{Convert, Qrz};
 
-use crate::{resources::map::Map, systems::movement::is_full_cover};
+use crate::{resources::map::Map, systems::movement::is_full};
 
 /// How many tiles of its way a walker looks along for one to walk
 /// straight to: far enough to cross open ground without a turn, near
@@ -37,8 +37,8 @@ fn straight(map: &Map, from: Qrz, to: Qrz) -> bool {
             return true;
         }
         let (far, next) = map.exit(pos, dir, over);
-        let Some((floor, _)) = map.get_by_qr(from.q + next.q, from.r + next.r) else { return false };
-        if !far.is_finite() || (floor.z - at.z).abs() > 1 || is_full_cover(map, floor.q, floor.r) {
+        let Some(floor) = map.stood(Qrz { q: from.q + next.q, r: from.r + next.r, z: at.z + 1 }) else { return false };
+        if !far.is_finite() || !common::grid::walked(floor.z, at.z, 1) || is_full(map, floor) {
             return false;
         }
         (pos, over, at) = (pos + dir * far, next, floor);
@@ -87,13 +87,13 @@ pub const SEARCH: usize = 4000;
 /// strays from the line is walked as bends.
 pub fn find(map: &Map, from: Qrz, goal: Qrz, near: i32) -> Option<Vec<Qrz>> {
     let reached = |at: Qrz| at.flat_distance(&goal) <= near && (near == 0 || (at.q, at.r) != (goal.q, goal.r));
-    let key = |at: Qrz| (at.q, at.r);
+    let key = |at: Qrz| (at.q, at.r, at.z);
     // How far a tile lies off the line from `from` to `goal`, as the area
     // the three span: whole numbers, so ties fall the same way everywhere
     let line = ((goal.q - from.q) as i64, (goal.r - from.r) as i64);
     let off = |at: Qrz| ((at.q - from.q) as i64 * line.1 - (at.r - from.r) as i64 * line.0).abs();
     // Each tile opened: how many steps it took, and the tile it was stepped from
-    let mut came: HashMap<(i32, i32), (i32, Qrz)> = HashMap::from([(key(from), (0, from))]);
+    let mut came: HashMap<(i32, i32, i32), (i32, Qrz)> = HashMap::from([(key(from), (0, from))]);
     let mut open = BinaryHeap::from([Reverse((from.flat_distance(&goal), 0i64, 0, from.q, from.r, from.z))]);
     while let Some(Reverse((_, _, steps, q, r, z))) = open.pop() {
         let at = Qrz { q, r, z };
@@ -114,7 +114,7 @@ pub fn find(map: &Map, from: Qrz, goal: Qrz, near: i32) -> Option<Vec<Qrz>> {
             continue;
         }
         for (next, _) in map.neighbors(at) {
-            if is_full_cover(map, next.q, next.r) || came.get(&key(next)).is_some_and(|&(best, _)| best <= steps + 1) {
+            if is_full(map, next) || came.get(&key(next)).is_some_and(|&(best, _)| best <= steps + 1) {
                 continue;
             }
             came.insert(key(next), (steps + 1, at));

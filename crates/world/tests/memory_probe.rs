@@ -44,7 +44,7 @@ fn private_bytes() -> u64 {
 #[test]
 #[ignore]
 fn memory_grows_with_cells_not_tiles() {
-    let c = Composite::standard(SEED);
+    let c = Composite::geology(SEED, world::water::Params::default());
     let (q0, r0) = (104_289 - WIDTH / 2, -4_677);
     c.tile_at(q0, r0);
     let base = private_bytes();

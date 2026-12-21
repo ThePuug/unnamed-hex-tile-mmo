@@ -14,7 +14,7 @@ const SEED: u64 = 0x9E3779B97F4A7C15;
 #[test]
 #[ignore]
 fn census() {
-    let c = Composite::standard(SEED);
+    let c = Composite::geology(SEED, world::water::Params::default());
     let lattice = site_lattice();
     let home = lattice.cell_id(107_289, -7_677);
     let (mut sites, mut on_land, mut showing) = (0, 0, 0);

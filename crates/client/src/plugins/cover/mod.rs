@@ -640,7 +640,9 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
 /// The cover of a mesh region at level `radius`, from the map's covers:
 /// one instance per filled site, stump, pile and boulder slot of every
 /// tile the region's cells cover, standing on the level's drawn surface
-/// at its slot, from the region's origin tile. The same covers at every level the map reaches, so a tree is
+/// at its slot, from the region's origin tile; and among the tiles
+/// themselves, what lies on a tile under the ground, on that tile's own
+/// floor. The same covers at every level the map reaches, so a tree is
 /// the same tree on both sides of a band edge and the edge hands one
 /// drawing of the cover to the other. Reads the map's covers and the
 /// level's heights and nothing else, so it runs where the ground is
@@ -661,12 +663,7 @@ pub fn place_cover(
     for cell in region_lat.tiles_in_cell((region_key.mn, region_key.mm)) {
         let Some(cell_z) = height(cell.0, cell.1) else { continue };
         for (q, r) in lattice.tiles_covered(cell) {
-            let cover = map.cover_at(q, r);
-            if cover.is_empty() {
-                continue;
-            }
-            standing_on(cover, (q, r), (origin.q, origin.r), |stood| {
-                let y = surface.at(stood.at).map_or(height_y(cell_z.above(0)), |(y, _)| y);
+            let mut stand = |stood: Stood, y: f32| {
                 out.push(CoverInstance {
                     translation: Vec3::new(stood.at.x, y, stood.at.y),
                     yaw: stood.yaw,
@@ -676,7 +673,23 @@ pub fn place_cover(
                     variation: stood.variation,
                     far: false,
                 });
-            });
+            };
+            let cover = map.cover_at(q, r);
+            if !cover.is_empty() {
+                standing_on(cover, (q, r), (origin.q, origin.r), |stood| {
+                    let y = surface.at(stood.at).map_or(height_y(cell_z.above(0)), |(y, _)| y);
+                    stand(stood, y);
+                });
+            }
+            if radius > 0 {
+                continue;
+            }
+            // What lies under rock stands at its floor's own height: the
+            // surface here is the open ground's.
+            for floor in map.column(q, r).into_iter().skip(1) {
+                let y = height_y(map.ground_of(floor).above(0));
+                standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| stand(stood, y));
+            }
         }
     }
     out

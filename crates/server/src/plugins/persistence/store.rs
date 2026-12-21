@@ -2,6 +2,7 @@
 //! reads anything of the game but the values handed it.
 
 use common::Cover;
+use qrz::Qrz;
 use common_bevy::{chunk::ChunkId, hubs::Kept};
 use sqlx::{postgres::PgPoolOptions, types::Json, PgPool};
 
@@ -14,7 +15,7 @@ pub struct Store {
 }
 
 /// A pile's place: its tile and slot.
-pub type PileKey = (i32, i32, usize);
+pub type PileKey = (Qrz, usize);
 
 /// Whose a construct is: its builder as a provider's name for a player,
 /// or the camp it is of as the tile of that camp's hearth.
@@ -38,7 +39,7 @@ pub struct Settled {
 /// `(q, r)` and a camp as its JSON by its hearth's.
 pub struct Recalled {
     pub epochs: Vec<(ChunkId, i64)>,
-    pub tiles: Vec<(i32, i32, Cover)>,
+    pub tiles: Vec<(Qrz, Cover)>,
     pub piles: Vec<(PileKey, Vec<serde_json::Value>)>,
     pub dens: Vec<((i32, i32), serde_json::Value)>,
     pub camps: Vec<((i32, i32), serde_json::Value)>,
@@ -65,9 +66,11 @@ pub struct Entry {
 #[derive(Default)]
 pub struct Batch {
     pub epochs: Vec<(ChunkId, i64)>,
-    pub tiles: Vec<(ChunkId, i32, i32, Cover)>,
+    pub tiles: Vec<(ChunkId, Qrz, Cover)>,
     pub piles: Vec<(ChunkId, PileKey, Vec<serde_json::Value>)>,
-    pub constructs: Vec<(ChunkId, (i32, i32), BuiltRow)>,
+    /// Each column whose open ground is written, by its `(q, r)`: whose
+    /// the construct on it is, or none where it holds none.
+    pub constructs: Vec<(ChunkId, (i32, i32), Option<BuiltRow>)>,
     /// Every hub, where any changed: they are
     /// written whole.
     pub hubs: Option<Vec<Kept>>,
@@ -195,20 +198,20 @@ impl Store {
         .into_iter()
         .map(|row| (chunk(row.chunk), row.epoch))
         .collect();
-        let tiles = sqlx::query!("SELECT q, r, cover FROM tile_cover WHERE chunk = ANY($1)", &keys)
+        let tiles = sqlx::query!("SELECT q, r, z, cover FROM tile_cover WHERE chunk = ANY($1)", &keys)
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
-            .map(|row| (row.q, row.r, Cover::from_bits(row.cover as u64)))
+            .map(|row| (Qrz { q: row.q, r: row.r, z: row.z }, Cover::from_bits(row.cover as u64)))
             .collect();
         let piles = sqlx::query!(
-            r#"SELECT q, r, slot, stacks AS "stacks: Json<Vec<serde_json::Value>>" FROM pile WHERE chunk = ANY($1)"#,
+            r#"SELECT q, r, z, slot, stacks AS "stacks: Json<Vec<serde_json::Value>>" FROM pile WHERE chunk = ANY($1)"#,
             &keys,
         )
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .map(|row| ((row.q, row.r, row.slot as usize), row.stacks.0))
+        .map(|row| ((Qrz { q: row.q, r: row.r, z: row.z }, row.slot as usize), row.stacks.0))
         .collect();
         let dens = sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM den WHERE chunk = ANY($1)"#, &keys)
             .fetch_all(&mut *tx)
@@ -347,9 +350,9 @@ impl Store {
 
     /// Every tile kept with `min.0 <= q <= max.0` and `min.1 <= r <= max.1`,
     /// whoever owns it.
-    pub async fn read(&self, min: (i32, i32), max: (i32, i32)) -> Result<Vec<(i32, i32, Cover)>, sqlx::Error> {
+    pub async fn read(&self, min: (i32, i32), max: (i32, i32)) -> Result<Vec<(Qrz, Cover)>, sqlx::Error> {
         Ok(sqlx::query!(
-            "SELECT q, r, cover FROM tile_cover WHERE q BETWEEN $1 AND $2 AND r BETWEEN $3 AND $4",
+            "SELECT q, r, z, cover FROM tile_cover WHERE q BETWEEN $1 AND $2 AND r BETWEEN $3 AND $4",
             min.0,
             max.0,
             min.1,
@@ -358,7 +361,7 @@ impl Store {
         .fetch_all(&self.pool)
         .await?
         .into_iter()
-        .map(|row| (row.q, row.r, Cover::from_bits(row.cover as u64)))
+        .map(|row| (Qrz { q: row.q, r: row.r, z: row.z }, Cover::from_bits(row.cover as u64)))
         .collect())
     }
 
@@ -459,26 +462,29 @@ impl Store {
 
         let tiles: Vec<_> = batch.tiles.iter().collect();
         let tile_chunks: Vec<i64> = tiles.iter().map(|t| key(t.0)).collect();
-        let qs: Vec<i32> = tiles.iter().map(|t| t.1).collect();
-        let rs: Vec<i32> = tiles.iter().map(|t| t.2).collect();
-        let covers: Vec<i64> = tiles.iter().map(|t| t.3.bits() as i64).collect();
+        let qs: Vec<i32> = tiles.iter().map(|t| t.1.q).collect();
+        let rs: Vec<i32> = tiles.iter().map(|t| t.1.r).collect();
+        let zs: Vec<i32> = tiles.iter().map(|t| t.1.z).collect();
+        let covers: Vec<i64> = tiles.iter().map(|t| t.2.bits() as i64).collect();
         sqlx::query!(
-            "INSERT INTO tile_cover (chunk, q, r, cover)
-             SELECT * FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::BIGINT[])
-             ON CONFLICT (chunk, q, r) DO UPDATE SET cover = EXCLUDED.cover",
+            "INSERT INTO tile_cover (chunk, q, r, z, cover)
+             SELECT * FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::INT[], $5::BIGINT[])
+             ON CONFLICT (chunk, q, r, z) DO UPDATE SET cover = EXCLUDED.cover",
             &tile_chunks,
             &qs,
             &rs,
+            &zs,
             &covers,
         )
         .execute(&mut *tx)
         .await?;
         sqlx::query!(
-            "DELETE FROM pile p USING UNNEST($1::BIGINT[], $2::INT[], $3::INT[]) AS t(chunk, q, r)
-             WHERE p.chunk = t.chunk AND p.q = t.q AND p.r = t.r",
+            "DELETE FROM pile p USING UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::INT[]) AS t(chunk, q, r, z)
+             WHERE p.chunk = t.chunk AND p.q = t.q AND p.r = t.r AND p.z = t.z",
             &tile_chunks,
             &qs,
             &rs,
+            &zs,
         )
         .execute(&mut *tx)
         .await?;
@@ -486,13 +492,14 @@ impl Store {
         let piles: Vec<_> = batch.piles.iter().collect();
         let stacks: Vec<String> = piles.iter().map(|p| serde_json::to_string(&p.2).expect("stacks serialize")).collect();
         sqlx::query!(
-            "INSERT INTO pile (chunk, q, r, slot, stacks)
-             SELECT chunk, q, r, slot, stacks::JSONB
-             FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::SMALLINT[], $5::TEXT[]) AS t(chunk, q, r, slot, stacks)",
+            "INSERT INTO pile (chunk, q, r, z, slot, stacks)
+             SELECT chunk, q, r, z, slot, stacks::JSONB
+             FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::INT[], $5::SMALLINT[], $6::TEXT[]) AS t(chunk, q, r, z, slot, stacks)",
             &piles.iter().map(|p| key(p.0)).collect::<Vec<_>>(),
-            &piles.iter().map(|p| p.1 .0).collect::<Vec<_>>(),
-            &piles.iter().map(|p| p.1 .1).collect::<Vec<_>>(),
-            &piles.iter().map(|p| p.1 .2 as i16).collect::<Vec<_>>(),
+            &piles.iter().map(|p| p.1 .0.q).collect::<Vec<_>>(),
+            &piles.iter().map(|p| p.1 .0.r).collect::<Vec<_>>(),
+            &piles.iter().map(|p| p.1 .0.z).collect::<Vec<_>>(),
+            &piles.iter().map(|p| p.1 .1 as i16).collect::<Vec<_>>(),
             &stacks,
         )
         .execute(&mut *tx)
@@ -500,22 +507,23 @@ impl Store {
         sqlx::query!(
             "DELETE FROM construct c USING UNNEST($1::BIGINT[], $2::INT[], $3::INT[]) AS t(chunk, q, r)
              WHERE c.chunk = t.chunk AND c.q = t.q AND c.r = t.r",
-            &tile_chunks,
-            &qs,
-            &rs,
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "INSERT INTO construct (chunk, q, r, provider, name, camp_q, camp_r)
-             SELECT * FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::TEXT[], $5::TEXT[], $6::INT[], $7::INT[])",
             &batch.constructs.iter().map(|c| key(c.0)).collect::<Vec<_>>(),
             &batch.constructs.iter().map(|c| c.1 .0).collect::<Vec<_>>(),
             &batch.constructs.iter().map(|c| c.1 .1).collect::<Vec<_>>(),
-            &batch.constructs.iter().map(|c| c.2.provider.clone()).collect::<Vec<_>>() as &[Option<String>],
-            &batch.constructs.iter().map(|c| c.2.name.clone()).collect::<Vec<_>>() as &[Option<String>],
-            &batch.constructs.iter().map(|c| c.2.camp.map(|camp| camp.0)).collect::<Vec<_>>() as &[Option<i32>],
-            &batch.constructs.iter().map(|c| c.2.camp.map(|camp| camp.1)).collect::<Vec<_>>() as &[Option<i32>],
+        )
+        .execute(&mut *tx)
+        .await?;
+        let built: Vec<(ChunkId, (i32, i32), &BuiltRow)> = batch.constructs.iter().filter_map(|(chunk, at, row)| Some((*chunk, *at, row.as_ref()?))).collect();
+        sqlx::query!(
+            "INSERT INTO construct (chunk, q, r, provider, name, camp_q, camp_r)
+             SELECT * FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::TEXT[], $5::TEXT[], $6::INT[], $7::INT[])",
+            &built.iter().map(|c| key(c.0)).collect::<Vec<_>>(),
+            &built.iter().map(|c| c.1 .0).collect::<Vec<_>>(),
+            &built.iter().map(|c| c.1 .1).collect::<Vec<_>>(),
+            &built.iter().map(|c| c.2.provider.clone()).collect::<Vec<_>>() as &[Option<String>],
+            &built.iter().map(|c| c.2.name.clone()).collect::<Vec<_>>() as &[Option<String>],
+            &built.iter().map(|c| c.2.camp.map(|camp| camp.0)).collect::<Vec<_>>() as &[Option<i32>],
+            &built.iter().map(|c| c.2.camp.map(|camp| camp.1)).collect::<Vec<_>>() as &[Option<i32>],
         )
         .execute(&mut *tx)
         .await?;
@@ -664,6 +672,11 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// A tile of column `(q, r)`.
+    fn on(q: i32, r: i32) -> Qrz {
+        Qrz { q, r, z: 5 }
+    }
+
     #[test]
     fn a_chunk_key_round_trips_every_quadrant() {
         for c in [ChunkId(0, 0), ChunkId(-1, 0), ChunkId(0, -1), ChunkId(-7, 12), ChunkId(i32::MIN, i32::MAX), ChunkId(i32::MAX, i32::MIN)] {
@@ -701,17 +714,17 @@ mod tests {
             let stacks = vec![serde_json::json!({"material": 1, "count": 3})];
             let batch = Batch {
                 epochs: claimed.epochs.clone(),
-                tiles: vec![(here, 40, -60, pine())],
-                piles: vec![(here, (40, -60, 4), stacks.clone())],
+                tiles: vec![(here, on(40, -60), pine())],
+                piles: vec![(here, (on(40, -60), 4), stacks.clone())],
                 ..Default::default()
             };
             assert!(store.write(batch).await.unwrap().is_empty());
 
             let again = store.recall(&[here]).await.unwrap();
-            assert_eq!(again.tiles, vec![(40, -60, pine())]);
-            assert_eq!(again.piles, vec![((40, -60, 4), stacks)]);
+            assert_eq!(again.tiles, vec![(on(40, -60), pine())]);
+            assert_eq!(again.piles, vec![((on(40, -60), 4), stacks)]);
             assert!(again.epochs[0].1 > claimed.epochs[0].1, "each claim raises the number");
-            assert_eq!(store.read((0, -100), (50, 0)).await.unwrap(), vec![(40, -60, pine())]);
+            assert_eq!(store.read((0, -100), (50, 0)).await.unwrap(), vec![(on(40, -60), pine())]);
             assert!(store.read((41, -100), (50, 0)).await.unwrap().is_empty());
         });
     }
@@ -731,8 +744,8 @@ mod tests {
             let player = store.enter("key", "ab", 5_000).await.unwrap();
             let batch = Batch {
                 epochs: epochs.clone(),
-                tiles: vec![(here, 20, 21, wall)],
-                constructs: vec![(here, (20, 21), whose.clone())],
+                tiles: vec![(here, on(20, 21), wall)],
+                constructs: vec![(here, (20, 21), Some(whose.clone()))],
                 hubs: Some(hubs.clone()),
                 accounts: vec![(player.account, player.epoch)],
                 characters: vec![(player.character, r#"{"home":{"q":-1,"r":4,"z":7}}"#.into())],
@@ -742,13 +755,13 @@ mod tests {
             };
             assert!(store.write(batch).await.unwrap().is_empty());
             let again = store.recall(&[here]).await.unwrap();
-            assert_eq!((again.tiles, again.constructs), (vec![(20, 21, wall)], vec![((20, 21), whose)]));
+            assert_eq!((again.tiles, again.constructs), (vec![(on(20, 21), wall)], vec![((20, 21), whose)]));
             let settled = store.settled(6_000 + 604_799_999).await.unwrap();
             assert!(store.settled(6_000 + 604_800_000).await.unwrap().residents.is_empty(), "a week on the calendar, it has not played of late");
             assert_eq!(store.calendar().await.unwrap(), Some((-7_200_000, Some(9_000))));
             assert_eq!(settled.hubs, hubs);
             assert_eq!(settled.residents, vec![("key".into(), "ab".into(), serde_json::json!({"q": -1, "r": 4, "z": 7}))]);
-            let down = Batch { epochs: again.epochs, tiles: vec![(here, 20, 21, Cover::NONE)], ..Default::default() };
+            let down = Batch { epochs: again.epochs, tiles: vec![(here, on(20, 21), Cover::NONE)], constructs: vec![(here, (20, 21), None)], ..Default::default() };
             assert!(store.write(down).await.unwrap().is_empty());
             assert!(store.recall(&[here]).await.unwrap().constructs.is_empty());
         });
@@ -765,8 +778,8 @@ mod tests {
             let hubs = BuiltRow { provider: None, name: None, camp: Some((20, 21)) };
             let stands = Batch {
                 epochs: epochs.clone(),
-                tiles: vec![(here, 22, 21, pine())],
-                constructs: vec![(here, (22, 21), hubs.clone())],
+                tiles: vec![(here, on(22, 21), pine())],
+                constructs: vec![(here, (22, 21), Some(hubs.clone()))],
                 camps: vec![(here, (20, 21), Some(r#"{"arrived":true}"#.into()))],
                 ..Default::default()
             };
@@ -850,10 +863,10 @@ mod tests {
             let here = ChunkId(0, 0);
             let first = store.recall(&[here]).await.unwrap();
             let second = store.recall(&[here]).await.unwrap();
-            let stale = Batch { epochs: first.epochs, tiles: vec![(here, 1, 1, pine())], ..Default::default() };
+            let stale = Batch { epochs: first.epochs, tiles: vec![(here, on(1, 1), pine())], ..Default::default() };
             assert_eq!(store.write(stale).await.unwrap().chunks, vec![here]);
             assert!(store.read((0, 0), (5, 5)).await.unwrap().is_empty());
-            let fresh = Batch { epochs: second.epochs, tiles: vec![(here, 1, 1, pine())], ..Default::default() };
+            let fresh = Batch { epochs: second.epochs, tiles: vec![(here, on(1, 1), pine())], ..Default::default() };
             assert!(store.write(fresh).await.unwrap().is_empty());
         });
     }
@@ -867,14 +880,22 @@ mod tests {
             let stone = vec![serde_json::json!({"material": 4, "count": 2})];
             let both = Batch {
                 epochs: epochs.clone(),
-                tiles: vec![(here, 3, 3, pine())],
-                piles: vec![(here, (3, 3, 1), stone.clone()), (here, (3, 3, 2), stone.clone())],
+                tiles: vec![(here, on(3, 3), pine())],
+                piles: vec![(here, (on(3, 3), 1), stone.clone()), (here, (on(3, 3), 2), stone.clone())],
                 ..Default::default()
             };
             store.write(both).await.unwrap();
-            let one = Batch { epochs, tiles: vec![(here, 3, 3, pine())], piles: vec![(here, (3, 3, 2), stone.clone())], ..Default::default() };
+            // A tile under it in its column is a tile of its own.
+            let under = Qrz { z: on(3, 3).z - 20, ..on(3, 3) };
+            let below = Batch { epochs: epochs.clone(), tiles: vec![(here, under, Cover::NONE)], piles: vec![(here, (under, 0), stone.clone())], ..Default::default() };
+            store.write(below).await.unwrap();
+            let one = Batch { epochs, tiles: vec![(here, on(3, 3), pine())], piles: vec![(here, (on(3, 3), 2), stone.clone())], ..Default::default() };
             store.write(one).await.unwrap();
-            assert_eq!(store.recall(&[here]).await.unwrap().piles, vec![((3, 3, 2), stone)]);
+            let mut again = store.recall(&[here]).await.unwrap();
+            again.piles.sort_by_key(|((tile, slot), _)| (tile.z, *slot));
+            again.tiles.sort_by_key(|(tile, _)| tile.z);
+            assert_eq!(again.piles, vec![((under, 0), stone.clone()), ((on(3, 3), 2), stone)]);
+            assert_eq!(again.tiles, vec![(under, Cover::NONE), (on(3, 3), pine())]);
         });
     }
 
@@ -907,10 +928,10 @@ mod tests {
             let here = ChunkId(0, 0);
             let first = store.recall(&[here]).await.unwrap().epochs;
             let hide = serde_json::json!({"material": 6});
-            let (world, pile, bag) = (serde_json::json!("world"), serde_json::json!({"pile": [1, 1, 3]}), serde_json::json!({"character": 9}));
+            let (world, pile, bag) = (serde_json::json!("world"), serde_json::json!({"pile": [1, 1, 5, 3]}), serde_json::json!({"character": 9}));
             let entry = |count, source: &serde_json::Value, dest: &serde_json::Value, cause, npc| Entry { item: hide.clone(), count, source: source.clone(), dest: dest.clone(), cause, npc };
             let moves = vec![entry(2, &world, &pile, 7, Some(1)), entry(1, &pile, &bag, 2, None)];
-            let batch = |epochs| Batch { epochs, tiles: vec![(here, 1, 1, pine())], ledger: moves.clone(), economy: true, ..Default::default() };
+            let batch = |epochs| Batch { epochs, tiles: vec![(here, on(1, 1), pine())], ledger: moves.clone(), economy: true, ..Default::default() };
 
             let held = store.recall(&[here]).await.unwrap().epochs;
             assert_eq!(store.write(batch(first)).await.unwrap().chunks, vec![here]);
@@ -957,7 +978,7 @@ mod tests {
             assert!(store.unjournaled().await.unwrap().is_empty());
             sqlx::query("CREATE TABLE stray (n INT)").execute(&store.pool).await.unwrap();
             assert_eq!(store.unjournaled().await.unwrap(), vec!["stray".to_string()]);
-            let unsaid = sqlx::query("INSERT INTO tile_cover VALUES (1, 2, 3, 0)").execute(&store.pool).await;
+            let unsaid = sqlx::query("INSERT INTO tile_cover VALUES (1, 2, 3, 0, 4)").execute(&store.pool).await;
             assert!(unsaid.is_err_and(|e| e.to_string().contains("names no moment")), "a write that does not say when is refused");
         });
     }
@@ -975,12 +996,12 @@ mod tests {
             let epochs = store.recall(&[here]).await.unwrap().epochs;
             let player = store.enter("key", "ab", 1_000).await.unwrap();
             let hide = serde_json::json!({"material": 6});
-            let entry = |count| Entry { item: hide.clone(), count, source: serde_json::json!("world"), dest: serde_json::json!({"pile": [3, 3, 1]}), cause: 7, npc: Some(1) };
+            let entry = |count| Entry { item: hide.clone(), count, source: serde_json::json!("world"), dest: serde_json::json!({"pile": [3, 3, 5, 1]}), cause: 7, npc: Some(1) };
             let pile = |count: u32| vec![serde_json::json!({"material": 6, "count": count})];
-            let at = |when: i64, cover: Cover, held: u32, bag: &str, tiles: Vec<(ChunkId, i32, i32, Cover)>| Batch {
+            let at = |when: i64, cover: Cover, held: u32, bag: &str, tiles: Vec<(ChunkId, Qrz, Cover)>| Batch {
                 epochs: epochs.clone(),
-                tiles: [vec![(here, 3, 3, cover)], tiles].concat(),
-                piles: vec![(here, (3, 3, 1), pile(held))],
+                tiles: [vec![(here, on(3, 3), cover)], tiles].concat(),
+                piles: vec![(here, (on(3, 3), 1), pile(held))],
                 accounts: vec![(player.account, player.epoch)],
                 characters: vec![(player.character, bag.into())],
                 ledger: vec![entry(held as i64)],
@@ -988,13 +1009,13 @@ mod tests {
                 ..Default::default()
             };
             assert!(store.write(at(2_000, pine(), 1, r#"{"at":1}"#, vec![])).await.unwrap().is_empty());
-            assert!(store.write(at(8_000, Cover::NONE, 5, r#"{"at":2}"#, vec![(here, 4, 4, pine())])).await.unwrap().is_empty());
+            assert!(store.write(at(8_000, Cover::NONE, 5, r#"{"at":2}"#, vec![(here, on(4, 4), pine())])).await.unwrap().is_empty());
 
             // Six seconds of the calendar back from 9000: to after the first write
             assert!(store.roll_back(true, 6_000, 9_000).await.unwrap() > 0);
             let then = store.recall(&[here]).await.unwrap();
-            assert_eq!(then.tiles, vec![(3, 3, pine())], "the tile as it was, and the one changed since unchanged again");
-            assert_eq!(then.piles, vec![((3, 3, 1), pile(1))]);
+            assert_eq!(then.tiles, vec![(on(3, 3), pine())], "the tile as it was, and the one changed since unchanged again");
+            assert_eq!(then.piles, vec![((on(3, 3), 1), pile(1))]);
             assert_eq!(store.enter("key", "ab", 3_000).await.unwrap().state, serde_json::json!({"at": 1}));
             assert_eq!(ledger(&store).await, vec![entry(1)]);
             assert_eq!(store.calendar().await.unwrap(), Some((-6_000, None)));
@@ -1037,7 +1058,7 @@ mod tests {
             let held = store.enter("key", "ab", 0).await.unwrap();
             let batch = Batch {
                 epochs: epochs.clone(),
-                tiles: vec![(here, 1, 1, pine())],
+                tiles: vec![(here, on(1, 1), pine())],
                 accounts: vec![(stale.account, stale.epoch)],
                 characters: vec![(stale.character, "{}".into())],
                 economy: true,

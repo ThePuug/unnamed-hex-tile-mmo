@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q, r, cover FROM tile_cover WHERE chunk = ANY($1)",
+  "query": "SELECT q, r, z, cover FROM tile_cover WHERE q BETWEEN $1 AND $2 AND r BETWEEN $3 AND $4",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "z",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tile_cover",
+            "name": "z"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "cover",
         "type_info": "Int8",
         "origin": {
@@ -39,14 +50,18 @@
     ],
     "parameters": {
       "Left": [
-        "Int8Array"
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4"
       ]
     },
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "e85173f0e9778017db4757662effa7b07f08a25f68951dba0ce0782de3295806"
+  "hash": "1ac99ed7f8dcbed6f05fe8a578d0b9865256354dad73dc57e4547240f71ee393"
 }

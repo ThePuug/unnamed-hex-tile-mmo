@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chunk::{chunk_tiles, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_TILES},
     resources::map::Map,
-    systems::movement::is_full_cover,
+    systems::movement::is_full,
 };
 
 type Tile = (i32, i32);
@@ -93,7 +93,7 @@ impl Leaf {
                 for d in qrz::DIRECTIONS.iter() {
                     let beside = (tile.0 + d.q, tile.1 + d.r);
                     let Some(to) = place(centre, beside) else { continue };
-                    if tiles[to].1 || parts[to].is_some() || (tiles[to].0 - tiles[at].0).abs() > 1 {
+                    if tiles[to].1 || parts[to].is_some() || !common::grid::walked(tiles[to].0, tiles[at].0, 1) {
                         continue;
                     }
                     parts[to] = Some(next);
@@ -135,7 +135,7 @@ impl Leaf {
     /// The chunk as `map` holds it now, or none while the map lacks any
     /// tile of it.
     pub fn read(map: &Map, chunk: ChunkId) -> Option<Leaf> {
-        let tiles = chunk_tiles(chunk).map(|(q, r)| Some((map.get_by_qr(q, r)?.0.z, is_full_cover(map, q, r)))).collect::<Option<Vec<_>>>()?;
+        let tiles = chunk_tiles(chunk).map(|(q, r)| map.get_by_qr(q, r).map(|(tile, _)| (tile.z, is_full(map, tile)))).collect::<Option<Vec<_>>>()?;
         let hearth = |&(_, (q, r)): &(usize, Tile)| common::building::standing(map.cover_at(q, r)).is_some_and(|construct| construct.kind == common::building::Kind::Hearth);
         Leaf::of(chunk, tiles, chunk_tiles(chunk).enumerate().filter(hearth).map(|(at, _)| at as u16).collect())
     }
@@ -225,7 +225,7 @@ impl Leaf {
             for d in qrz::DIRECTIONS.iter() {
                 let beside = (tile.0 + d.q, tile.1 + d.r);
                 let Some(to) = place(centre, beside) else { continue };
-                if self.tiles[to].1 || steps[to].is_some() || (self.tiles[to].0 - self.tiles[at].0).abs() > 1 {
+                if self.tiles[to].1 || steps[to].is_some() || !common::grid::walked(self.tiles[to].0, self.tiles[at].0, 1) {
                     continue;
                 }
                 steps[to] = Some(taken + 1);
@@ -247,7 +247,7 @@ impl Leaf {
             let here = walk[walk.len() - 1];
             let (next, onto) = qrz::DIRECTIONS.iter().map(|d| (here.0 + d.q, here.1 + d.r)).find_map(|beside| {
                 let (left, onto) = left(beside)?;
-                (left + 1 == left_here && (onto - level).abs() <= 1).then_some((beside, onto))
+                (left + 1 == left_here && common::grid::walked(onto, level, 1)).then_some((beside, onto))
             })?;
             walk.push(next);
             (left_here, level) = (left_here - 1, onto);
@@ -402,7 +402,7 @@ impl Chart {
         }
         leg.by == leg.to
             || (qrz::hex_distance(leg.by, leg.to) == 1
-                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| (onto - level).abs() <= 1))
+                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| common::grid::walked(onto, level, 1)))
     }
 
     /// The tiles `leg` crosses, from its `from` to its `to`: a shortest
@@ -439,7 +439,7 @@ impl Chart {
                 }
                 let Some(next) = self.leaf_of(onto) else { continue };
                 let Some(crossed) = side(leaf.chunk, next.chunk) else { continue };
-                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| (z - level).abs() <= 1) else { continue };
+                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| common::grid::walked(z, level, 1)) else { continue };
                 // Twice the tile less the two centres: how far it is from
                 // the middle of their side, with no half to round
                 let other = next.chunk.center();

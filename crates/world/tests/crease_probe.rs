@@ -17,7 +17,7 @@ const AXES: [(i32, i32); 3] = [(1, 0), (0, 1), (1, -1)];
 #[test]
 #[ignore]
 fn creases_about_the_haven() {
-    let c = Composite::standard(WORLD_SEED);
+    let c = Composite::geology(WORLD_SEED, world::water::Params::default());
     let n = (2 * REACH + 3) as usize;
     let at = |q: i32, r: i32| ((r + REACH + 1) as usize) * n + (q + REACH + 1) as usize;
     let mut height = vec![0.0f64; n * n];

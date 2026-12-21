@@ -25,11 +25,14 @@ pub enum Event {
     /// Tiles are ordered by `chunk_tiles(chunk_id)` iteration order — receiver
     /// reconstructs (q, r) by zipping with the same iterator. Per tile: its
     /// ground, type, and the water over it, its surface and the way it
-    /// runs, or None where dry.
+    /// runs, or None where dry. `under` is the tiles beneath those, where
+    /// the ground is hollow: each the place of its column in that order,
+    /// its ground, what it is, and the level the rock over it begins at.
     ChunkData {
         ent: Entity,
         chunk_id: ChunkId,
         tiles: ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>,
+        under: Vec<(u16, common::grid::Ground, EntityType, i32)>,
     },
     /// Server → Client: the client's actor, the game clock `dt` as it was
     /// sent, the world's calendar, which the date, the sky and the weather
@@ -128,12 +131,15 @@ pub enum Event {
     Mount { ent: Entity, on: bool },
     /// Server → Client: the bag, sent to its owner only
     Inventory { ent: Entity, bag: Inventory },
-    /// Client → Server (Try): gather what stands in `slot` of tile `(q, r)`
+    /// Client → Server (Try): gather what stands in `slot` of the tile the
+    /// player meets in column `(q, r)`, which the server finds from where
+    /// the player stands (`Map::stood`)
     Gather { ent: Entity, q: i32, r: i32, slot: u8 },
-    /// Server → Client: tile `(q, r)` now holds `cover`, sent to `ent`, a
-    /// player holding the tile's chunk. The whole cover, so applying it
-    /// twice or after the chunk's own copy leaves the same tile.
-    CoverChanged { ent: Entity, q: i32, r: i32, cover: common::Cover },
+    /// Server → Client: the tile at `tile` now holds `cover`, sent to
+    /// `ent`, a player holding the tile's chunk. The whole cover, so
+    /// applying it twice or after the chunk's own copy leaves the same
+    /// tile.
+    CoverChanged { ent: Entity, tile: qrz::Qrz, cover: common::Cover },
     /// Server → Client: the den whose pack stands on tile `at`, as drawn,
     /// or None where none stands there any more. Sent to `ent`, a player
     /// within sight of it; the whole den, so applying it twice leaves the

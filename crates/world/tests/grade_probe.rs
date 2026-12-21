@@ -15,7 +15,7 @@ const AXES: [(i32, i32); 3] = [(1, 0), (0, 1), (-1, 1)];
 #[test]
 #[ignore]
 fn grade_against_neighbours() {
-    let c = Composite::standard(SEED);
+    let c = Composite::geology(SEED, world::water::Params::default());
     for (name, (q0, r0)) in [("belt", (99_155, -2_309)), ("spawn", (104_289, -4_677))] {
         let (mut n, mut steep, mut sum_err, mut worst) = (0, 0, 0.0, 0.0f64);
         let mut buckets = [(0usize, 0.0f64, 0.0f64); 6];

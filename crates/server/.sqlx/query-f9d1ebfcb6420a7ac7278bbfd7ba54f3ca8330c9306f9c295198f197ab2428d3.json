@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO pile (chunk, q, r, z, slot, stacks)\n             SELECT chunk, q, r, z, slot, stacks::JSONB\n             FROM UNNEST($1::BIGINT[], $2::INT[], $3::INT[], $4::INT[], $5::SMALLINT[], $6::TEXT[]) AS t(chunk, q, r, z, slot, stacks)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int2Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f9d1ebfcb6420a7ac7278bbfd7ba54f3ca8330c9306f9c295198f197ab2428d3"
+}

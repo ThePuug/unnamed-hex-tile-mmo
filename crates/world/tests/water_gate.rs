@@ -25,7 +25,7 @@ const HAVEN: (i32, i32) = (107289, -7677);
 #[test]
 #[ignore]
 fn water_gate() {
-    let (one, other) = (Composite::standard(WORLD_SEED), Composite::standard(WORLD_SEED));
+    let (one, other) = (Composite::geology(WORLD_SEED, world::water::Params::default()), Composite::geology(WORLD_SEED, world::water::Params::default()));
     let base = Composite::base(WORLD_SEED);
     let mut failures = 0;
     for w in [243i64, 81, 27, 9, 3, 1] {
@@ -157,7 +157,7 @@ fn bake_probe() {
 #[test]
 #[ignore]
 fn carve_probe() {
-    let world = Composite::standard(WORLD_SEED);
+    let world = Composite::geology(WORLD_SEED, world::water::Params::default());
     let t = Instant::now();
     world.tile_at(HAVEN.0, HAVEN.1);
     println!("the first tile, its rivers routed: {:.1} s", t.elapsed().as_secs_f64());
@@ -204,7 +204,7 @@ fn perched_probe() {
     let (q, r) = spec.split_once(',').expect("a tile is q,r");
     let at: (i32, i32) = (q.trim().parse().expect("a whole q"), r.trim().parse().expect("a whole r"));
     let reach: i32 = std::env::var("BEDS_REACH").ok().map_or(60, |s| s.parse().expect("a reach"));
-    let (world, base) = (Composite::standard(WORLD_SEED), Composite::base(WORLD_SEED));
+    let (world, base) = (Composite::geology(WORLD_SEED, world::water::Params::default()), Composite::base(WORLD_SEED));
     let (mut wet, mut uncut, mut shown) = (0, 0, 0);
     for dq in -reach..=reach {
         for dr in -reach..=reach {
@@ -245,7 +245,7 @@ fn falls_probe() {
         (q.trim().parse().expect("a whole q"), r.trim().parse().expect("a whole r"))
     });
     let reach: i32 = std::env::var("BEDS_REACH").ok().map_or(60, |s| s.parse().expect("a reach"));
-    let (world, base) = (Composite::standard(WORLD_SEED), Composite::base(WORLD_SEED));
+    let (world, base) = (Composite::geology(WORLD_SEED, world::water::Params::default()), Composite::base(WORLD_SEED));
     let mut falls = Vec::new();
     for dq in -reach..=reach {
         for dr in -reach..=reach {
@@ -294,7 +294,7 @@ fn bare_probe() {
         (q.trim().parse().expect("a whole q"), r.trim().parse().expect("a whole r"))
     });
     let reach: i32 = std::env::var("BEDS_REACH").ok().map_or(60, |s| s.parse().expect("a reach"));
-    let (wet, dry) = (Composite::standard(WORLD_SEED), Composite::stack_alone(WORLD_SEED));
+    let (wet, dry) = (Composite::geology(WORLD_SEED, world::water::Params::default()), Composite::stack_alone(WORLD_SEED));
     #[derive(Default, Debug)]
     struct Tally {
         tiles: usize,

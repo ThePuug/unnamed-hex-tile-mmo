@@ -44,7 +44,6 @@ use common_bevy::{
     picture::{self, Sketch},
     resources::map::Map,
 };
-use qrz::Qrz;
 
 use crate::systems::{
     characters::Character,
@@ -367,11 +366,11 @@ pub fn try_draw(
 
 /// Keeps the ground as it lies now up with every tile that changes.
 pub fn relay(mut charts: ResMut<Charts>, map: Res<Map>, mut changed: MessageReader<TileChanged>, mut laid: MessageReader<Do>) {
-    let tiles = changed.read().map(|tile| (tile.q, tile.r)).chain(laid.read().filter_map(|message| match message.event {
-        Event::CoverChanged { q, r, .. } => Some((q, r)),
+    let tiles = changed.read().map(|changed| changed.tile).chain(laid.read().filter_map(|message| match message.event {
+        Event::CoverChanged { tile, .. } => Some(tile),
         _ => None,
     }));
-    let chunks: HashSet<ChunkId> = tiles.map(|(q, r)| loc_to_chunk(Qrz { q, r, z: 0 })).collect();
+    let chunks: HashSet<ChunkId> = tiles.map(loc_to_chunk).collect();
     for chunk in chunks {
         charts.relay(&map, chunk);
     }
@@ -380,6 +379,7 @@ pub fn relay(mut charts: ResMut<Charts>, map: Res<Map>, mut changed: MessageRead
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qrz::Qrz;
     use common_bevy::{
         chunk::chunk_tiles,
         components::entity_type::{decorator::Decorator, EntityType},

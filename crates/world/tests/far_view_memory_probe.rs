@@ -102,7 +102,7 @@ fn report(c: &Composite, what: &str, began: Instant, last: &mut u64) {
 #[test]
 #[ignore]
 fn memory_by_band() {
-    let c = Composite::standard(world::WORLD_SEED);
+    let c = Composite::geology(world::WORLD_SEED, world::water::Params::default());
     let began = Instant::now();
     let mut last = private_bytes();
     c.tile_at(HAVEN.0, HAVEN.1);
@@ -148,7 +148,7 @@ fn memory_by_band() {
 #[test]
 #[ignore]
 fn cost_by_layer() {
-    let c = Composite::standard(world::WORLD_SEED);
+    let c = Composite::geology(world::WORLD_SEED, world::water::Params::default());
     let began = Instant::now();
     let mut last = private_bytes();
     c.tile_at(HAVEN.0, HAVEN.1);
@@ -208,7 +208,7 @@ fn cost_by_layer() {
 #[test]
 #[ignore]
 fn costly_patch() {
-    let c = Composite::standard(world::WORLD_SEED);
+    let c = Composite::geology(world::WORLD_SEED, world::water::Params::default());
     c.tile_at(HAVEN.0, HAVEN.1);
     let r = *LOD_LEVELS.last().unwrap();
     let ring = std::env::var_os("RING_FIRST").is_some();
