@@ -2,8 +2,8 @@
 //! client draws over the game, and the one thing that starts a server
 //! (`child`). It has a page for each process publishing metrics to its
 //! kind's multicast group (`common::metrics`) and, last, a page for the
-//! server's control, its settings as the store keeps them and the server
-//! itself (`control`),
+//! server's control, its settings as the store keeps them, the server
+//! itself and the launching of a client (`control`),
 //! switched with a click on the strip at the top. The console is driven
 //! by the mouse alone, but for a setting's value being typed.
 //! A process's page is panels (`panel`): a summary of them all, and one
@@ -106,7 +106,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             load_fonts(&cc.egui_ctx);
-            Ok(Box::new(Console { rx, sources: Vec::new(), shown: Shown::Kind(Kind::Server), open: [None; Kind::ALL.len()], control: control::Page::new(), server: child::Server::default(), char_width: None, row_height: None }))
+            Ok(Box::new(Console { rx, sources: Vec::new(), shown: Shown::Control, open: [None; Kind::ALL.len()], control: control::Page::new(), server: child::Server::default(), clients: child::Clients::default(), char_width: None, row_height: None }))
         }),
     )
 }
@@ -148,12 +148,10 @@ impl Source {
     }
 }
 
-/// The page up: a source, a kind none of whose processes is heard, or
-/// the server's control.
+/// The page up: a source, or the server's control.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     Source(SocketAddr),
-    Kind(Kind),
     Control,
 }
 
@@ -166,6 +164,7 @@ struct Console {
     open: [Option<usize>; Kind::ALL.len()],
     control: control::Page,
     server: child::Server,
+    clients: child::Clients,
     char_width: Option<f32>,
     row_height: Option<f32>,
 }
@@ -189,15 +188,13 @@ impl Console {
     }
 
     /// The pages in the strip's order: the control; then each kind's
-    /// sources by number, or the kind alone while none is heard.
+    /// sources by number. A kind none of whose processes is heard has no
+    /// page.
     fn pages(&self) -> Vec<Shown> {
         let mut pages = vec![Shown::Control];
         for kind in Kind::ALL {
             let mut ofkind: Vec<&Source> = self.sources.iter().filter(|s| s.kind == kind).collect();
             ofkind.sort_by_key(|s| s.number);
-            if ofkind.is_empty() {
-                pages.push(Shown::Kind(kind));
-            }
             pages.extend(ofkind.iter().map(|s| Shown::Source(s.sender)));
         }
         pages
@@ -210,7 +207,6 @@ impl Console {
     fn kind_of(&self, page: Shown) -> Option<Kind> {
         match page {
             Shown::Source(sender) => self.source(sender).map(|s| s.kind),
-            Shown::Kind(kind) => Some(kind),
             Shown::Control => None,
         }
     }
@@ -218,7 +214,6 @@ impl Console {
     fn label(&self, page: Shown) -> String {
         match page {
             Shown::Source(sender) => self.source(sender).map_or_else(String::new, Source::label),
-            Shown::Kind(kind) => kind.label().to_string(),
             Shown::Control => "CONTROL".to_string(),
         }
     }
@@ -235,9 +230,8 @@ impl Console {
 
     /// The strip of pages: the control first, in the colour of what
     /// changes the server where a process's page only reads it; then
-    /// each process's, lit while it shows and dark while it is a kind
-    /// none of whose processes is heard; and at the right edge the shown
-    /// page's state.
+    /// each process's, lit while it shows; and at the right edge the
+    /// shown page's state.
     fn status(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -248,7 +242,6 @@ impl Console {
                     (true, Shown::Control) => COLOR_CONTROL,
                     (false, Shown::Control) => COLOR_CONTROL_DIM,
                     (true, _) => COLOR_NORMAL,
-                    (false, Shown::Kind(_)) => COLOR_BORDER,
                     (false, _) => COLOR_DIM,
                 };
                 if button(ui, &text, color) {
@@ -267,20 +260,14 @@ impl Console {
     /// since it was heard, and where it is, a source's address or the
     /// control's store.
     fn state(&self, ui: &mut egui::Ui) {
-        if self.shown == Shown::Control {
+        let Shown::Source(sender) = self.shown else {
             let (text, color) = self.control.status();
             ui.label(colored_mono(&control::store_address(), COLOR_BORDER));
             gap(ui);
             ui.label(colored_mono(text, color));
             return;
-        }
-        let Some(source) = (match self.shown {
-            Shown::Source(sender) => self.source(sender),
-            Shown::Kind(_) | Shown::Control => None,
-        }) else {
-            ui.label(colored_mono("NO SIGNAL", COLOR_CRITICAL));
-            return;
         };
+        let Some(source) = self.source(sender) else { return };
         ui.label(colored_mono(&source.sender.to_string(), COLOR_BORDER));
         if let Some(heard) = source.feed.heard() {
             let ago = heard.elapsed().as_secs_f64();
@@ -328,15 +315,11 @@ impl eframe::App for Console {
             self.status(ui);
             ui.add_space(4.0);
 
-            if self.shown == Shown::Control {
-                self.control.draw(ui, &mut self.server);
-                return;
-            }
             let Some(source) = (match self.shown {
                 Shown::Source(sender) => self.sources.iter().find(|s| s.sender == sender),
-                Shown::Kind(_) | Shown::Control => None,
+                Shown::Control => None,
             }) else {
-                ui.label(colored_mono("\n  AWAITING TELEMETRY...", COLOR_DIM));
+                self.control.draw(ui, &mut self.server, &mut self.clients);
                 return;
             };
             let (panels, budget, declared) = source.kind.page();

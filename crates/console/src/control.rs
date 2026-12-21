@@ -1,7 +1,7 @@
 //! The Control page: the server's settings (`common::settings`) as the
 //! store keeps them, changed there directly, so it works with no server
 //! running; and the server itself (`child`), started, stopped and
-//! restarted here. A server that is running hears each change from the
+//! restarted here, and a client launched. A server that is running hears each change from the
 //! store: a hot setting holds at once, a cold one from its next start.
 //!
 //! The store is asked on a thread of its own, one question at a time, so
@@ -17,7 +17,7 @@ use eframe::egui;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 use crate::{
-    child::{Server, State},
+    child::{Clients, Server, State},
     widgets::*,
 };
 
@@ -119,8 +119,8 @@ impl Page {
         }
     }
 
-    /// Draws the page: the server's row, then the settings.
-    pub fn draw(&mut self, ui: &mut egui::Ui, server: &mut Server) {
+    /// Draws the page: the processes' row, then the settings.
+    pub fn draw(&mut self, ui: &mut egui::Ui, server: &mut Server, clients: &mut Clients) {
         self.keep_up();
         // A value's field, drawn as the buttons are: bright on the dark
         let widgets = &mut ui.visuals_mut().widgets;
@@ -130,7 +130,7 @@ impl Page {
             state.bg_stroke = egui::Stroke::new(1.0_f32, edge);
             state.fg_stroke = egui::Stroke::new(1.0_f32, COLOR_NORMAL);
         }
-        self.draw_server(ui, server);
+        self.draw_processes(ui, server, clients);
         ui.add_space(8.0);
         if let Some(Err(why)) = &self.kept {
             // The store answers and has no table yet: a server makes it as it starts
@@ -206,8 +206,17 @@ impl Page {
         editing
     }
 
-    /// The server's row: how it stands, and the buttons that start, stop
-    /// and restart it.
+    /// The processes' row, a half of the page each: the server's, how it
+    /// stands and the buttons that start, stop and restart it; and the
+    /// clients', the button that launches one more and how many the
+    /// console launched still run.
+    fn draw_processes(&mut self, ui: &mut egui::Ui, server: &mut Server, clients: &mut Clients) {
+        ui.columns(2, |halves| {
+            self.draw_server(&mut halves[0], server);
+            self.draw_clients(&mut halves[1], clients);
+        });
+    }
+
     fn draw_server(&mut self, ui: &mut egui::Ui, server: &mut Server) {
         let state = server.state();
         let running = matches!(state, State::Running(_));
@@ -239,10 +248,24 @@ impl Page {
                 }
                 ui.label(colored_mono(&format!("   {text}"), color));
             });
-            ui.label(colored_mono("The console is the one thing that starts a server, and the server stops with it. STOP and RESTART drop every player.", COLOR_BORDER));
+            ui.label(colored_mono("It stops with the console. STOP and RESTART drop every player.", COLOR_BORDER));
+        });
+    }
+
+    fn draw_clients(&mut self, ui: &mut egui::Ui, clients: &mut Clients) {
+        draw_section(ui, "CLIENT", |ui| {
+            ui.horizontal(|ui| {
+                if button(ui, "LAUNCH", COLOR_WARN, true) {
+                    clients.launch();
+                }
+                let running = clients.running();
+                ui.label(colored_mono(&format!("   {running} LAUNCHED"), if running == 0 { COLOR_DIM } else { COLOR_NORMAL }));
+            });
+            ui.label(colored_mono("One launched is its player's own, and stays as the console closes.", COLOR_BORDER));
         });
     }
 }
+
 
 /// What a button and a value's field are filled with: a step off the
 /// page's ground, so their bright text and edge carry them.

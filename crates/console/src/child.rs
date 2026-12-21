@@ -39,10 +39,10 @@ pub struct Server {
     went: Option<String>,
 }
 
-/// What starts a server: cargo where the console itself was run by it,
-/// so the server is built as it is started; else the executable beside
-/// the console's own.
-fn command() -> Command {
+/// What starts the program `bin`: cargo where the console itself was run
+/// by it, so the program is built as it is started; else the executable
+/// beside the console's own.
+fn command(bin: &str) -> Command {
     /// What `cargo run` tells the console of its own package.
     const PACKAGE_ENV: [&str; 7] = [
         "CARGO_MANIFEST_DIR",
@@ -58,7 +58,7 @@ fn command() -> Command {
             // The workspace it was built in, wherever it is run from
             let workspace = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
             let mut command = Command::new(cargo);
-            command.args(["run", "--manifest-path", workspace, "--bin", "server"]);
+            command.args(["run", "--manifest-path", workspace, "--bin", bin]);
             // Cargo checks a build script's `rerun-if-env-changed` against its
             // own environment, and ring's names these: left as the console's,
             // every build from here and then from a shell rebuilds ring.
@@ -68,8 +68,41 @@ fn command() -> Command {
             command
         }
         None => {
-            let beside = std::env::current_exe().map(|console| console.with_file_name(format!("server{}", std::env::consts::EXE_SUFFIX)));
-            Command::new(beside.unwrap_or_else(|_| "server".into()))
+            let beside = std::env::current_exe().map(|console| console.with_file_name(format!("{bin}{}", std::env::consts::EXE_SUFFIX)));
+            Command::new(beside.unwrap_or_else(|_| bin.into()))
+        }
+    }
+}
+
+/// The clients the console launched that still run, each with its place
+/// among them. A client is its player's own once started: the console
+/// neither stops one nor takes it with it as it closes.
+#[derive(Default)]
+pub struct Clients {
+    running: Vec<(usize, Child)>,
+}
+
+impl Clients {
+    /// How many of them still run, being built or playing.
+    pub fn running(&mut self) -> usize {
+        self.running.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
+        self.running.len()
+    }
+
+    /// Starts a client, its output going where the console's does. The
+    /// first is the player the console's own environment names; each
+    /// beside it takes the lowest place free as its `IDENTITY`, or two
+    /// would be one player.
+    pub fn launch(&mut self) {
+        self.running();
+        let place = (1..).find(|place| !self.running.iter().any(|(held, _)| held == place)).unwrap();
+        let mut command = command("client");
+        if place > 1 {
+            command.env("IDENTITY", place.to_string());
+        }
+        match command.stdin(Stdio::null()).spawn() {
+            Ok(child) => self.running.push((place, child)),
+            Err(e) => tracing::warn!("a client would not start: {e}"),
         }
     }
 }
@@ -103,7 +136,7 @@ impl Server {
         if self.child.is_some() {
             return;
         }
-        match command().env(CONSOLE_ENV, "1").stdin(Stdio::piped()).spawn() {
+        match command("server").env(CONSOLE_ENV, "1").stdin(Stdio::piped()).spawn() {
             Ok(mut child) => {
                 let stdin = child.stdin.take();
                 self.child = Some((child, stdin));
