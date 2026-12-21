@@ -88,13 +88,26 @@ impl Setting {
     /// What it does, in a line.
     pub fn says(self) -> &'static str {
         match self {
-            Setting::DensShown => "The compass pins this many dens, the nearest",
-            Setting::DenSight => "A player is told of a den from this many tiles",
-            Setting::SettlerHaste => "Settlers come and work this many tenths as fast: 10 as made",
-            Setting::HearthPlayers => "Every hearth counts as this many more at home",
-            Setting::PlayerSlots => "The server takes this many clients at once",
-            Setting::FreeMaterials => "On, a build and a settler are given what they lack, for trying things",
-            Setting::LevelMinutes => "The country gives way to a hub a level in this many minutes",
+            Setting::DensShown => "How many dens the compass pins, nearest first",
+            Setting::DenSight => "How far away a player learns of a den",
+            Setting::SettlerHaste => "How fast settlers arrive and work",
+            Setting::HearthPlayers => "Extra players counted as at home at every hearth",
+            Setting::PlayerSlots => "How many clients may be connected at once",
+            Setting::FreeMaterials => "Disable material requirements for hubs",
+            Setting::LevelMinutes => "How long a hub takes to push the country around it back one level",
+        }
+    }
+
+    /// What its number counts, or nothing for a switch.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Setting::DensShown => "dens",
+            Setting::DenSight => "tiles",
+            Setting::SettlerHaste => "tenths",
+            Setting::HearthPlayers => "players",
+            Setting::PlayerSlots => "clients",
+            Setting::FreeMaterials => "",
+            Setting::LevelMinutes => "minutes",
         }
     }
 

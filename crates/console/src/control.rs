@@ -148,7 +148,7 @@ impl Page {
 
         // Apart, since a change to one holds at once and to the other waits
         let mut editing = None;
-        for (hot, title, holds) in [(true, "HOT SETTINGS", "A change holds at once, for every player."), (false, "COLD SETTINGS", "A change waits for the server's next start.")] {
+        for (hot, title, holds) in [(true, "HOT SETTINGS", "Changes apply immediately, for every player."), (false, "COLD SETTINGS", "Changes apply the next time the server starts.")] {
             draw_section(ui, title, |ui| {
                 for (at, setting) in Setting::ALL.into_iter().enumerate() {
                     if setting.hot() == hot && self.draw_setting(ui, at, setting) {
@@ -199,8 +199,8 @@ impl Page {
                 self.shown[at] = setting.default();
                 self.ask(Ask::Set(setting, setting.default()));
             }
-            let range = if switch { "OFF/ON".to_string() } else { format!("{least}..{most}") };
-            ui.label(colored_mono(&format!(" {range:<10} "), COLOR_NORMAL));
+            let range = if switch { "OFF/ON".to_string() } else { format!("{least}..{most} {}", setting.unit()) };
+            ui.label(colored_mono(&format!(" {range:<17} "), COLOR_NORMAL));
             ui.label(colored_mono(setting.says(), COLOR_DIM));
         });
         editing
