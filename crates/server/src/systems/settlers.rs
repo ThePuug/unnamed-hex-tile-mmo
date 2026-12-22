@@ -70,7 +70,6 @@ use common_bevy::{
         },
         equipment::{Equipment, Inventory, Item, Piece, Slot},
         heading::Heading,
-        loaded_by::LoadedBy,
         status::Status,
         movement_intent_state::MovementIntentState,
         position::Position,
@@ -676,7 +675,6 @@ fn body(hearth: (i32, i32), place: u8, stands: Qrz, rides: bool, now: Moment) ->
         Loc::new(stands),
         Side::PLAYERS,
         // Who sees it: every actor a client is shown holds this
-        LoadedBy::default(),
         outfit(),
         Settler { hearth, place, errand: Errand::Idle { think: now }, unreached: HashSet::new(), hitched: Moment::ZERO, rides },
         Status { mounted: rides, ..default() },

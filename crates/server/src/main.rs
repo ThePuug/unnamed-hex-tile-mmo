@@ -162,7 +162,6 @@ fn main() {
         (crate::systems::dens::age_hubs.run_if(on_timer(Duration::from_secs(1))), crate::systems::dens::tend_dens).chain(),
         crate::systems::dens::show_dens.run_if(on_timer(Duration::from_secs(1))),
         world::do_spawn,
-        world::try_spawn,
     ));
 
     app.add_systems(PostUpdate, (
@@ -179,6 +178,7 @@ fn main() {
     app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
 
     app.init_resource::<Lobby>();
+    app.init_resource::<aoi::Loaded>();
     app.init_resource::<renet::Shown>();
     app.init_resource::<crate::systems::characters::Characters>();
     app.init_resource::<crate::systems::gathering::Piles>();

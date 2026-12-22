@@ -35,6 +35,11 @@ impl NearestNeighbor {
     pub fn new(ent: Entity, loc: Loc) -> Self {
         NearestNeighbor { ent, loc }
     }
+
+    /// Whether it stands within `tiles` of `loc`, as the tree measures.
+    pub fn within_tiles(&self, loc: &Loc, tiles: i64) -> bool {
+        self.distance_2(loc) <= tiles * tiles
+    }
 }
 
 fn on_add(mut world: DeferredWorld, context: HookContext) {

@@ -89,7 +89,6 @@ fn get_message_type_name(message: &Do) -> &'static str {
 pub fn write_do(
     mut commands: Commands,
     mut do_writer: MessageWriter<Do>,
-    mut try_writer: MessageWriter<Try>,
     conn: Option<ResMut<ClientNet>>,
     entered: Res<crate::plugins::shell::Entered>,
     mut l2r: ResMut<EntityMap>,
@@ -225,8 +224,8 @@ pub fn write_do(
                 do_writer.write(Do { event: Event::Resolved { ent, ability, target, damage, outcome, dot } });
             }
             // Every other is about an entity, known here by an id of its
-            // own; one the client has not spawned is asked for. The ground
-            // comes on a channel of its own (`read_stream`).
+            // own; one about an actor fallen or gone from here is about
+            // nothing. The ground comes on a channel of its own (`read_stream`).
             Do { event: mut event @ (
                 Event::Confirm { .. }
                 | Event::Respawn { .. }
@@ -254,10 +253,7 @@ pub fn write_do(
                 | Event::Queued { .. }
             ) } => {
                 let Some(ent) = event.ent_mut() else { continue };
-                let Some(&local) = l2r.get_by_right(ent) else {
-                    try_writer.write(Try { event: Event::Spawn { ent: *ent, typ: EntityType::Unset, qrz: Qrz::default(), attrs: None }});
-                    continue
-                };
+                let Some(&local) = l2r.get_by_right(ent) else { continue };
                 *ent = local;
                 // An activation's target goes by the client's id too, or as
                 // none where it is unknown here
@@ -380,8 +376,8 @@ pub fn send_try(
     for message in reader.read() {
         let mut event = message.event.clone();
         match event {
-            // A spawn is asked for by the server's own id, and these are about no entity
-            Event::Spawn { .. } | Event::Play | Event::Arrive | Event::Leave | Event::Ping | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {}
+            // These are about no entity
+            Event::Play | Event::Arrive | Event::Leave | Event::Ping | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {}
             Event::Input { .. }
             | Event::UseAbility { .. }
             | Event::View { .. }

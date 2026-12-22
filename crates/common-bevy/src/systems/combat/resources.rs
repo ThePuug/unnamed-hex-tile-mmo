@@ -17,7 +17,6 @@ pub struct Fighter {
     pub endurance: Endurance,
     pub combat_state: CombatState,
     pub target: crate::components::target::Target,
-    pub loaded_by: crate::components::loaded_by::LoadedBy,
 }
 
 impl Fighter {
@@ -29,7 +28,6 @@ impl Fighter {
             endurance: Endurance::full(attrs.max_endurance(tuning)),
             combat_state: CombatState { in_combat: false, last_action: now },
             target: default(),
-            loaded_by: default(),
         }
     }
 }

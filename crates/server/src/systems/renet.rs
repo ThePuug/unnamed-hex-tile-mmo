@@ -141,7 +141,7 @@ pub fn do_presence(
     mut lobby: ResMut<Lobby>,
     mut buffers: ResMut<InputQueues>,
     mut guards: ResMut<crate::systems::input::InputGuards>,
-    mut loaded_by_query: Query<&mut common_bevy::components::loaded_by::LoadedBy>,
+    mut loaded: ResMut<crate::systems::aoi::Loaded>,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
     (runtime, settings, arriving, islands): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>, Res<crate::resources::islands::Islands>),
@@ -273,10 +273,8 @@ pub fn do_presence(
                     conn.drop_queued(client_id);
                     info!("Player {} left the world", client_id);
                     remember(ent, &playing, &mut known);
-                    for mut loaded_by in loaded_by_query.iter_mut() {
-                        loaded_by.players.remove(&ent);
-                    }
-                    release(ent, characters.contains(ent), &mut commands, &mut conn, &lobby, &mut buffers, &mut guards, &loaded_by_query);
+                    loaded.left(ent);
+                    release(ent, characters.contains(ent), &mut commands, &mut buffers, &mut guards);
                 }
                 // Answered whether or not it had entered: the client counts
                 // on one for each it asks
@@ -296,16 +294,9 @@ pub fn do_presence(
                 remember(ent, &playing, &mut known);
                 // What the client holds it holds still, now for the actor it
                 // views: AOI takes off its client what stands too far from there
-                let held = loaded_by_query.get(viewed).is_ok_and(|loaded_by| loaded_by.players.contains(&ent));
-                for mut loaded_by in loaded_by_query.iter_mut() {
-                    if loaded_by.players.remove(&ent) {
-                        loaded_by.players.insert(viewed);
-                    }
-                }
-                if let Ok(mut loaded_by) = loaded_by_query.get_mut(viewed) {
-                    loaded_by.players.remove(&viewed);
-                }
-                release(ent, characters.contains(ent), &mut commands, &mut conn, &lobby, &mut buffers, &mut guards, &loaded_by_query);
+                let held = loaded.holds(ent, viewed);
+                loaded.hand_over(ent, viewed);
+                release(ent, characters.contains(ent), &mut commands, &mut buffers, &mut guards);
                 lobby.insert(client_id, viewed);
                 // The client must know the actor to see as it
                 if let (false, Ok(synced)) = (held, synced.get(viewed)) {
@@ -352,18 +343,15 @@ fn remember(ent: Entity, playing: &Query<Playing>, known: &mut Characters) {
 }
 
 /// Takes `ent`, a lobby entry its client just left, out of the client's
-/// hands: a character leaves the world, despawned for everyone who saw it;
-/// a viewed actor stays as it was, only no longer streaming to the client.
-#[allow(clippy::too_many_arguments)]
+/// hands: a character leaves the world, and AOI takes it off everyone who
+/// saw it; a viewed actor stays as it was, only no longer streaming to the
+/// client.
 fn release(
     ent: Entity,
     character: bool,
     commands: &mut Commands,
-    conn: &mut ServerNet,
-    lobby: &Lobby,
     buffers: &mut InputQueues,
     guards: &mut crate::systems::input::InputGuards,
-    loaded_by_query: &Query<&mut common_bevy::components::loaded_by::LoadedBy>,
 ) {
     if !character {
         commands.entity(ent).try_remove::<(
@@ -375,13 +363,6 @@ fn release(
     }
     buffers.remove(&ent);
     guards.0.remove(&ent);
-
-    // Send Despawn to all players who had this entity loaded
-    if let Ok(loaded_by) = loaded_by_query.get(ent) {
-        let seeing = loaded_by.players.iter().filter_map(|player_ent| lobby.get_by_right(player_ent)).copied();
-        conn.send_each(seeing, Channel::Ordered, &Do { event: Event::Despawn { ent, died: false }});
-    }
-
     commands.entity(ent).despawn();
 }
 
@@ -428,10 +409,6 @@ pub fn write_try(
                 Event::Arrive => commands.trigger(Presence::Arrive { client_id }),
                 Event::Leave => commands.trigger(Presence::Leave { client_id }),
                 Event::View { ent, .. } => commands.trigger(Presence::View { client_id, ent }),
-                // An entity the client was told of and has not spawned, named by the server's id
-                Event::Spawn { ent, .. } => {
-                    writer.write(Try { event: Event::Spawn { ent, typ: EntityType::Unset, qrz: Qrz::default(), attrs: None }});
-                }
                 // An admin's party stands ahead of whichever actor it names,
                 // and an admin's calendar is the world's
                 Event::SpawnParty { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {
@@ -533,11 +510,13 @@ fn route(event: &Event) -> Option<Route> {
     }
 }
 
-/// Sends every `Do` on the bus to the clients its route names, encoded once.
+/// Sends every `Do` on the bus to the clients its route names, encoded
+/// once. A `Despawn` takes the actor off each it is sent to: one that
+/// stands again, a player respawned, is sent as any other coming near.
 pub fn send_do(
     mut conn: ResMut<ServerNet>,
     mut reader: MessageReader<Do>,
-    loaded_by_query: Query<&common_bevy::components::loaded_by::LoadedBy>,
+    mut loaded: ResMut<crate::systems::aoi::Loaded>,
     lobby: Res<Lobby>,
     metrics: Res<crate::plugins::metrics::Metrics>,
     characters: Query<(), With<PlayerControlled>>,
@@ -555,28 +534,24 @@ pub fn send_do(
             Route::Owner(ent) => owner(ent).map_or(0, |client_id| conn.send(*client_id, Channel::Ordered, message)),
             Route::Streamed(ent) => owner(ent).map_or(0, |client_id| conn.send(*client_id, Channel::Stream, message)),
             Route::Seen(ent) => {
-                let Ok(loaded_by) = loaded_by_query.get(ent) else {
-                    if matches!(message.event, Event::Despawn { .. }) {
-                        warn!("SERVER: Cannot send Despawn for entity {:?} - no LoadedBy component", ent);
-                    }
-                    continue;
-                };
                 // Its owner too: a client viewing the actor sees what befalls it
-                let seeing = loaded_by.players.iter().filter(|&&player| player != ent).filter_map(|player| lobby.get_by_right(player));
+                let seeing = loaded.seers(ent).filter_map(|seer| lobby.get_by_right(&seer));
                 conn.send_each(owner(ent).into_iter().chain(seeing).copied(), Channel::Ordered, message)
             }
             Route::Moving(ent) => {
-                let Ok(loaded_by) = loaded_by_query.get(ent) else { continue };
                 // A client viewing the actor simulates it as any other it sees;
                 // a character's own client predicts it and wants none
                 let viewer = owner(ent).filter(|_| !characters.contains(ent));
-                let simulating = loaded_by.players.iter().filter_map(|player| lobby.get_by_right(player)).chain(viewer);
+                let simulating = loaded.seers(ent).filter_map(|seer| lobby.get_by_right(&seer)).chain(viewer);
                 conn.send_each(simulating.copied(), Channel::Unreliable, message)
             }
         };
         // The terrain's share of what is sent
         match message.event {
             Event::ChunkData { .. } => metrics.record(&common::metrics::server::CHUNK_BYTES, sent as f64),
+            Event::Despawn { ent, .. } => {
+                loaded.gone(ent);
+            }
             _ => {}
         }
     }

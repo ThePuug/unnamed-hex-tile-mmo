@@ -47,8 +47,8 @@ pub fn cleanup_engagements(
             || (last_proximity.is_abandoned(Moment::ZERO + time.elapsed(), ABANDONMENT_TIMEOUT) && !watched(engagement_loc, &lobby, &locs));
 
         if should_cleanup {
-            // Emit Despawn events for all NPCs — send_do routes via LoadedBy,
-            // cleanup_despawned handles actual entity removal
+            // Each NPC goes by a Despawn: `send_do` tells the clients that
+            // hold it, and `cleanup_despawned` despawns it after
             for npc_entity in members.into_iter().flat_map(|members| members.iter()) {
                 writer.write(Do { event: Event::Despawn { ent: npc_entity, died: false } });
             }

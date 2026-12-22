@@ -15,9 +15,9 @@ pub enum Event {
     /// else gone from its sight. On the server's own bus, the entity goes.
     Despawn { ent: Entity, died: bool },
     /// Server → Client: a dead actor stands again at `qrz`, its pools
-    /// following. A client that kept its body moves it there unseen,
-    /// stands it, and shows it once it is alive; one that did not asks for
-    /// it as for any actor it has not spawned.
+    /// following. Its own client, which kept its body, moves it there
+    /// unseen, stands it, and shows it once it is alive; it left every
+    /// other as it fell, and is sent there as any actor coming near.
     Respawn { ent: Entity, qrz: qrz::Qrz },
     /// Server-side only: request to discover a chunk and send ChunkData to client
     DiscoverChunk { ent: Entity, chunk_id: ChunkId },

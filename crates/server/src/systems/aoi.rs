@@ -1,14 +1,16 @@
-//! # Area of Interest (AOI) System
-
-//! Manages entity visibility for networked clients. Each entity has a `LoadedBy`
-//! component tracking which players can see it. When entities move, this system
-//! updates membership and sends Spawn/Despawn events directly.
+//! # Area of interest
+//!
+//! Which actors each client holds. A client sees the world as its lobby
+//! entry, its character or an actor it views, and holds the actors that
+//! stand near that one: [`update_area_of_interest`] sends each as it comes
+//! near enough and takes it off as it goes, and everything about an actor
+//! goes to the clients [`Loaded`] says hold it.
 //!
 //! A foe lurking beyond its reach of a player (`targeting::unseen`) is held
 //! by no client of that player's: nothing about it is sent there, so no
 //! client, however altered, learns where it lurks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use common::network::Channel;
@@ -18,7 +20,6 @@ use common_bevy::{
     chunk::CHUNK_SPACING,
     components::{
         behaviour::Side,
-        loaded_by::LoadedBy,
         resources::RespawnTimer,
         status::Status,
         AttackRange, Loc,
@@ -41,8 +42,87 @@ use crate::{
 /// tile is as little as a world unit and a half from the next.
 pub(crate) const AOI_RADIUS: i32 = (common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + 1;
 
-/// Exit radius: hysteresis buffer to prevent enter/exit flicker at the boundary.
-pub(crate) const EXIT_RADIUS: i32 = AOI_RADIUS + CHUNK_SPACING as i32;
+/// How far an actor a client holds may stand and be held still. Past
+/// `AOI_RADIUS`, so one pacing the edge does not come and go with each
+/// step, and well within the chunks a client is streamed, so it never
+/// stands on ground the client lacks.
+pub(crate) const EXIT_RADIUS: i32 = AOI_RADIUS + CHUNK_SPACING;
+
+/// Which actors each client holds, told from both sides: who sees an
+/// actor, and what a seer's client holds. A seer is a lobby entry, and
+/// never among those that see it: its own client has it from entering.
+#[derive(Resource, Default)]
+pub struct Loaded {
+    seers: HashMap<Entity, HashSet<Entity>>,
+    held: HashMap<Entity, HashSet<Entity>>,
+    /// The actors lurking when who sees them was last chosen
+    lurking: HashSet<Entity>,
+}
+
+impl Loaded {
+    /// The lobby entries whose clients hold `actor`.
+    pub fn seers(&self, actor: Entity) -> impl Iterator<Item = Entity> + '_ {
+        self.seers.get(&actor).into_iter().flatten().copied()
+    }
+
+    /// The actors `seer`'s client holds.
+    fn held(&self, seer: Entity) -> impl Iterator<Item = Entity> + '_ {
+        self.held.get(&seer).into_iter().flatten().copied()
+    }
+
+    /// Whether `seer`'s client holds `actor`.
+    pub fn holds(&self, seer: Entity, actor: Entity) -> bool {
+        self.held.get(&seer).is_some_and(|held| held.contains(&actor))
+    }
+
+    fn load(&mut self, seer: Entity, actor: Entity) {
+        self.seers.entry(actor).or_default().insert(seer);
+        self.held.entry(seer).or_default().insert(actor);
+    }
+
+    fn unload(&mut self, seer: Entity, actor: Entity) {
+        for (map, key, other) in [(&mut self.seers, actor, seer), (&mut self.held, seer, actor)] {
+            if let Some(set) = map.get_mut(&key) {
+                set.remove(&other);
+                if set.is_empty() {
+                    map.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// `actor` is on no client any more: the seers that held it.
+    pub fn gone(&mut self, actor: Entity) -> Vec<Entity> {
+        self.lurking.remove(&actor);
+        let seers: Vec<Entity> = self.seers(actor).collect();
+        for &seer in &seers {
+            self.unload(seer, actor);
+        }
+        seers
+    }
+
+    /// `seer` sees no longer: its client left the world.
+    pub fn left(&mut self, seer: Entity) {
+        for actor in self.held.remove(&seer).unwrap_or_default() {
+            self.unload(seer, actor);
+        }
+    }
+
+    /// `seer`'s client sees the world as `next` from here on, and holds
+    /// what it held.
+    pub fn hand_over(&mut self, seer: Entity, next: Entity) {
+        let held: Vec<Entity> = self.held(seer).collect();
+        self.left(seer);
+        for actor in held.into_iter().filter(|&actor| actor != next) {
+            self.load(next, actor);
+        }
+    }
+
+    /// Notes whether `actor` lurks; true where that changed.
+    fn lurks(&mut self, actor: Entity, lurking: bool) -> bool {
+        if lurking { self.lurking.insert(actor) } else { self.lurking.remove(&actor) }
+    }
+}
 
 /// What a player's sight of an actor turns on beside distance: who is
 /// hostile to whom, and whether it lurks beyond its reach.
@@ -56,145 +136,80 @@ fn withheld(sights: &Query<Sight>, seen: Entity, seer: Entity) -> bool {
         && unseen(status, reach.copied().unwrap_or_default().0, at.flat_distance(from))
 }
 
-/// Puts `ent` on `player`'s client, or takes it off, as `shown` says,
-/// wherever its `LoadedBy` holds otherwise.
-fn load(
-    loaded_by: &mut LoadedBy,
-    ent: Entity,
-    player: Entity,
-    client_id: renet::ClientId,
-    shown: bool,
-    actors: &Query<Synced, Without<RespawnTimer>>,
-    conn: &mut ServerNet,
-) {
-    if shown && loaded_by.players.insert(player) {
-        if let Ok(synced) = actors.get(ent) {
-            for event in synced.events(ent) {
-                conn.send(client_id, Channel::Ordered, &event);
-            }
-        }
-    } else if !shown && loaded_by.players.remove(&player) {
-        conn.send(client_id, Channel::Ordered, &Do { event: Event::Despawn { ent, died: false } });
-    }
+/// Whether `seer`'s client is to hold `seen`, which it `held` or not: near
+/// enough to come, or not yet far enough to go, and not kept from it.
+fn shown(sights: &Query<Sight>, seen: Entity, seer: Entity, held: bool) -> bool {
+    let (Ok((&at, ..)), Ok((&from, ..))) = (sights.get(seen), sights.get(seer)) else { return false };
+    let reach = if held { EXIT_RADIUS } else { AOI_RADIUS } as i64;
+    NearestNeighbor::new(seen, at).within_tiles(&from, reach) && !withheld(sights, seen, seer)
 }
 
-/// Updates LoadedBy membership when entities move, or begin or end a lurk.
-
-/// When entity E's Loc changes:
-/// 1. Query NNTree for nearby entities within AOI_RADIUS
-/// 2. For each nearby entity X:
-///    - If X is a player not in E.LoadedBy → add, send Spawn(E) to X
-///    - If E is a player not in X.LoadedBy → add, send Spawn(X) to E
-///    - Either way, where the one is a foe lurking beyond its reach of the
-///      other, remove instead, sending Despawn
-/// 3. For each player P in E.LoadedBy not in nearby set → remove, send Despawn(E) to P
-/// 4. If E is a player: check entities at EXIT_RADIUS that have E in LoadedBy but are beyond AOI → clean up
+/// Puts each actor on the clients that are to hold it and takes it off
+/// those that are not, as actors move, begin or end a lurk, stand again
+/// after dying, or go.
+///
+/// What an actor that moved may change is itself on the clients near it
+/// and on those that hold it already, however far they now are; and where
+/// a client sees as it, what is near it and what that client holds.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_area_of_interest(
-    changed_query: Query<
+    changed: Query<
         (Entity, Ref<Loc>, Option<&Status>),
         (Or<(Changed<Loc>, Changed<Status>)>, Without<RespawnTimer>, With<NearestNeighbor>),
     >,
-    mut loaded_by_query: Query<&mut LoadedBy>,
-    actor_query: Query<Synced, Without<RespawnTimer>>,
+    mut gone: RemovedComponents<NearestNeighbor>,
+    actors: Query<Synced, Without<RespawnTimer>>,
     sights: Query<Sight>,
     nntree: Res<NNTree>,
     lobby: Res<Lobby>,
+    mut loaded: ResMut<Loaded>,
     mut conn: ResMut<ServerNet>,
     metrics: Res<Metrics>,
-    mut buf_nearby: Local<Vec<Entity>>,
-    mut buf_exited: Local<Vec<Entity>>,
-    mut buf_nearby_set: Local<HashSet<Entity>>,
+    mut near: Local<Vec<Entity>>,
+    mut pairs: Local<Vec<(Entity, Entity)>>,
 ) {
-    if changed_query.is_empty() { return; }
+    if changed.is_empty() && gone.is_empty() { return; }
     let _t = metrics.time(&common::metrics::server::AOI);
-    for (ent, loc, status) in &changed_query {
+    // One that left the world with no word of it, a character whose player left
+    for ent in gone.read() {
+        let seeing = loaded.gone(ent).into_iter().filter_map(|seer| lobby.get_by_right(&seer)).copied();
+        conn.send_each(seeing, Channel::Ordered, &Do { event: Event::Despawn { ent, died: false } });
+    }
+    for (ent, loc, status) in &changed {
         // A status changes each tick its effects count down; of those
         // changes only a lurk begun or ended changes who sees it
-        let lurking = status.is_some_and(Status::is_lurking);
-        let flipped = loaded_by_query.get_mut(ent).is_ok_and(|mut loaded_by| std::mem::replace(&mut loaded_by.lurking, lurking) != lurking);
+        let flipped = loaded.lurks(ent, status.is_some_and(Status::is_lurking));
         if !loc.is_changed() && !flipped {
             continue;
         }
-        let loc = *loc;
-        // A client sees the world as it: its character, or an actor it views
-        let client_id = lobby.get_by_right(&ent);
+        near.clear();
+        near.extend(nntree.within_tiles(*loc, AOI_RADIUS as i64).map(|nn| nn.ent).filter(|&near| near != ent));
 
-        // Step 1+2: Find nearby entities and handle enters
-        buf_nearby.clear();
-        buf_nearby.extend(
-            nntree
-                .within_tiles(loc, AOI_RADIUS as i64)
-                .filter(|nn| nn.ent != ent)
-                .map(|nn| nn.ent),
-        );
-
-        for &other_ent in &*buf_nearby {
-            // If other is a player → check if other should have E loaded
-            if let Some(other_client_id) = lobby.get_by_right(&other_ent) {
-                if let Ok(mut e_loaded_by) = loaded_by_query.get_mut(ent) {
-                    let shown = !withheld(&sights, ent, other_ent);
-                    load(&mut e_loaded_by, ent, other_ent, *other_client_id, shown, &actor_query, &mut conn);
-                }
-            }
-
-            // If E is a player → check if E should have other loaded
-            if let Some(client_id) = client_id {
-                if let Ok(mut other_loaded_by) = loaded_by_query.get_mut(other_ent) {
-                    let shown = !withheld(&sights, other_ent, ent);
-                    load(&mut other_loaded_by, other_ent, ent, *client_id, shown, &actor_query, &mut conn);
-                }
-            }
+        // Each `(seer, seen)` this may change, one held and near once
+        pairs.clear();
+        pairs.extend(loaded.seers(ent).map(|seer| (seer, ent)));
+        pairs.extend(near.iter().filter(|seer| lobby.contains_right(*seer)).map(|&seer| (seer, ent)));
+        if lobby.contains_right(&ent) {
+            pairs.extend(loaded.held(ent).map(|seen| (ent, seen)));
+            pairs.extend(near.iter().map(|&seen| (ent, seen)));
         }
+        pairs.sort_unstable();
+        pairs.dedup();
 
-        // Step 3: Check exits from E.LoadedBy — players that are no longer nearby
-        buf_nearby_set.clear();
-        buf_nearby_set.extend(buf_nearby.iter().copied());
-
-        if let Ok(mut e_loaded_by) = loaded_by_query.get_mut(ent) {
-            buf_exited.clear();
-            buf_exited.extend(
-                e_loaded_by
-                    .players
-                    .iter()
-                    .filter(|p| !buf_nearby_set.contains(p))
-                    .copied(),
-            );
-
-            for &player_ent in &*buf_exited {
-                e_loaded_by.players.remove(&player_ent);
-                // Send Despawn(E) to player
-                if let Some(client_id) = lobby.get_by_right(&player_ent) {
-                    conn.send(*client_id, Channel::Ordered, &Do { event: Event::Despawn { ent, died: false } });
+        for &(seer, seen) in &*pairs {
+            let Some(&client_id) = lobby.get_by_right(&seer) else { continue };
+            let held = loaded.holds(seer, seen);
+            let shown = shown(&sights, seen, seer, held);
+            if shown && !held {
+                // One waiting to respawn is on no client until it stands
+                let Ok(synced) = actors.get(seen) else { continue };
+                loaded.load(seer, seen);
+                for event in synced.events(seen) {
+                    conn.send(client_id, Channel::Ordered, &event);
                 }
-            }
-        }
-
-        // Step 4: If E is a player, handle "player walks away from static entities"
-        // Query at EXIT_RADIUS to find entities that still have E in their LoadedBy
-        // but are now beyond AOI_RADIUS
-        if let Some(client_id) = client_id {
-            buf_nearby.clear();
-            buf_nearby.extend(
-                nntree
-                    .within_tiles(loc, EXIT_RADIUS as i64)
-                    .filter(|nn| nn.ent != ent)
-                    .map(|nn| nn.ent),
-            );
-
-            for &other_ent in &*buf_nearby {
-                // Skip entities already in nearby (within AOI) — they're fine
-                if buf_nearby_set.contains(&other_ent) {
-                    continue;
-                }
-
-                // other_ent is beyond AOI but within EXIT — check if E is in other's LoadedBy
-                if let Ok(mut other_loaded_by) = loaded_by_query.get_mut(other_ent) {
-                    if other_loaded_by.players.remove(&ent) {
-                        // Send Despawn(other) to E
-                        conn.send(*client_id, Channel::Ordered, &Do { event: Event::Despawn { ent: other_ent, died: false } });
-                    }
-                }
+            } else if held && !shown {
+                loaded.unload(seer, seen);
+                conn.send(client_id, Channel::Ordered, &Do { event: Event::Despawn { ent: seen, died: false } });
             }
         }
     }
@@ -224,5 +239,40 @@ mod tests {
         }).unwrap();
 
         assert_eq!(kept, [true, false, false, false, false], "only the foe lurking beyond its own reach is kept away");
+    }
+
+    #[test]
+    fn an_actor_held_goes_further_off_than_one_comes() {
+        let mut world = World::new();
+        let at = |q| Loc::new(Qrz { q, r: 0, z: 0 });
+        let seer = world.spawn(at(0)).id();
+        let seen = [AOI_RADIUS, AOI_RADIUS + 1, EXIT_RADIUS, EXIT_RADIUS + 1].map(|q| world.spawn(at(q)).id());
+        let nowhere = world.spawn_empty().id();
+
+        let said = world.run_system_once(move |sights: Query<Sight>| {
+            [false, true].map(|held| seen.map(|seen| shown(&sights, seen, seer, held)))
+        }).unwrap();
+        assert_eq!(said, [[true, false, false, false], [true, true, true, false]]);
+        assert!(!world.run_system_once(move |sights: Query<Sight>| shown(&sights, nowhere, seer, true)).unwrap(), "one that is nowhere is on no client");
+    }
+
+    #[test]
+    fn what_a_client_holds_reads_the_same_from_both_sides() {
+        let [a, b, x, y] = [1, 2, 3, 4].map(|id| Entity::from_raw_u32(id).unwrap());
+        let mut loaded = Loaded::default();
+        for (seer, actor) in [(a, x), (a, y), (b, x)] {
+            loaded.load(seer, actor);
+        }
+        assert!(loaded.holds(a, x) && loaded.holds(b, x) && !loaded.holds(b, y));
+
+        // b's client now sees as y, which it is not told it holds
+        loaded.load(b, y);
+        loaded.hand_over(b, y);
+        assert!(loaded.holds(y, x) && !loaded.holds(y, y) && !loaded.holds(b, x));
+
+        assert_eq!(loaded.gone(x).into_iter().collect::<HashSet<_>>(), HashSet::from([a, y]), "both held it");
+        assert!(loaded.seers(x).next().is_none() && loaded.held(a).eq([y]), "and neither does now");
+        loaded.left(a);
+        assert!(loaded.seers.is_empty() && loaded.held.is_empty(), "nothing is kept of what is no more");
     }
 }

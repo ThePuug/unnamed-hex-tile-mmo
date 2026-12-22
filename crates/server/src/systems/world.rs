@@ -190,23 +190,6 @@ pub fn try_change_calendar(
     }
 }
 
-pub fn try_spawn(
-    mut reader: MessageReader<Try>,
-    mut writer: MessageWriter<Do>,
-    query: Query<Synced, Without<RespawnTimer>>,
-) {
-    for message in reader.read() {
-        let Try { event: Event::Spawn { ent, .. }} = message else { continue };
-        let ent = *ent;
-        // A dead player is spawned for no one until it respawns
-        // (`resources::process_respawn`)
-        let Ok(synced) = query.get(ent) else { continue; };
-        for event in synced.events(ent) {
-            writer.write(event);
-        }
-    }
-}
-
 pub fn do_spawn(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
@@ -218,9 +201,8 @@ pub fn do_spawn(
             let qrz = *qrz;
             let typ = *typ;
             let ent = *ent;
-            // A `Spawn` comes again for an actor a client asks after
-            // (`try_spawn`), and for one gone since: an actor standing
-            // already keeps what it has
+            // A `Spawn` comes again for an actor a client begins to view, and
+            // for one gone since: an actor standing already keeps what it has
             if let EntityType::Actor(_) = typ {
                 if entities.contains(ent) && existing_actors.get(ent).is_err() {
                     commands.entity(ent).insert((

@@ -18,7 +18,6 @@ use common_bevy::{
     components::{
         activation::Activation,
         entity_type::EntityType,
-        loaded_by::LoadedBy,
         rune::{Rune, RuneKind},
         Loc,
     },
@@ -87,7 +86,7 @@ pub fn cut(abilities: &mut Abilities, cast: &Cast, rune: Rune) -> Result<(), Abi
     let reach = reach_of(&tuning, rune);
     let until = Moment::ZERO + abilities.time.elapsed() + Duration::from_secs_f32(length(&tuning, rune));
     let stone = RuneStone { rune, caster: cast.ent, reach, until, next_pulse: Moment::ZERO, pulse: None };
-    let mut entity = abilities.commands.spawn((EntityType::Rune(rune), at, stone, LoadedBy::default()));
+    let mut entity = abilities.commands.spawn((EntityType::Rune(rune), at, stone));
     if let Some(side) = cast.side {
         entity.insert(side);
     }

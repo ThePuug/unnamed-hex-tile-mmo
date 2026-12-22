@@ -5,7 +5,6 @@ pub mod entity_type;
 pub mod equipment;
 pub mod heading;
 pub mod keybits;
-pub mod loaded_by;
 pub mod loadout;
 pub mod movement_intent_state;
 pub mod position;
