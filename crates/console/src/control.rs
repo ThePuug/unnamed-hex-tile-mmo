@@ -146,7 +146,7 @@ impl Page {
             if why.contains("\"setting\" does not exist") {
                 ui.label(colored_mono("  This store has no settings yet. START the server once and they show here.", COLOR_WARN));
             } else {
-                ui.label(colored_mono(&format!("  The store at {} does not answer: {why}", store_url()), COLOR_CRITICAL));
+                ui.label(colored_mono(&format!("  The store at {} does not answer: {why}", store_address()), COLOR_CRITICAL));
             }
             return;
         }
