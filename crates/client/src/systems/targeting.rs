@@ -1,6 +1,5 @@
-//! Client-specific targeting systems
-
-//! This module contains targeting system implementations that are specific to the client.
+//! The hostile and the ally each actor has targeted, picked for all of them
+//! every frame: whatever shows a target reads it and picks none.
 
 use bevy::prelude::*;
 

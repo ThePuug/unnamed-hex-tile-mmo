@@ -43,8 +43,8 @@ const VISUAL_TICKS: f32 = 2.0;
 /// authoritative tile is snapped to it.
 const DRIFT_LIMIT_TILES: f32 = 1.5;
 
-/// Seconds a `Loc` update with nothing else driving the entity takes to
-/// interpolate to the tile centre.
+/// Seconds a remote entity that has drifted off its tile takes to come back
+/// to the tile's centre.
 const LOC_SETTLE_SECS: f32 = 0.125;
 
 /// Replays the local player's open inputs from its confirmed position and
@@ -301,11 +301,11 @@ fn slid_over(from: qrz::Qrz, floors: &[qrz::Qrz], draft: f32, map: &Map, origin:
 
 /// Applies a `Loc` update to the entity's position and visual. A slide in
 /// progress re-anchors the position when its destination arrives, leaving
-/// what is drawn to the slide, and ignores tiles short of it; a simulated
+/// what is drawn to the slide, and ignores tiles short of it; any other
 /// remote entity is re-anchored to the tile, keeping its world position
-/// unless it has drifted; the local player keeps its confirmed position,
-/// which carries its own tile; and an entity nothing drives settles to the
-/// tile centre. However far it is from the last, a `Loc` is a step: only a
+/// unless it has drifted past [`DRIFT_LIMIT_TILES`], when it goes to the
+/// tile's centre; and the local player keeps its confirmed position, which
+/// carries its own tile. However far it is from the last, a `Loc` is a step: only a
 /// `Teleport` jumps ([`do_teleport`]).
 pub fn do_loc(
     mut reader: MessageReader<Do>,

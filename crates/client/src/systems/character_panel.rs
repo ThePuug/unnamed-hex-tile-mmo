@@ -359,7 +359,7 @@ macro_rules! create_attribute_section {
                             ..default()
                         },
                     )).with_children(|bar_container| {
-                        // Background track (full range -120 to +120)
+                        // The track, the ceiling out to either side (`ActorAttributes::ceiling`)
                         bar_container.spawn((
                             Node {
                                 width: Val::Percent(100.),
@@ -383,7 +383,7 @@ macro_rules! create_attribute_section {
                             BackgroundColor(Color::srgba(0.5, 0.5, 0.5, 0.8)),
                         ));
 
-                        // Spectrum range indicator (will be updated dynamically)
+                        // Its spans are laid by `update_attributes`
                         bar_container.spawn((
                             SpectrumRange,
                             Node {
@@ -401,10 +401,10 @@ macro_rules! create_attribute_section {
                         bar_container.spawn((
                             AxisMarker,
                             Node {
-                                width: Val::Px(0.),  // Will be set dynamically
+                                width: Val::Px(0.),
                                 height: Val::Percent(100.),
                                 position_type: PositionType::Absolute,
-                                left: Val::Percent(50.),  // Will be set dynamically
+                                left: Val::Percent(50.),
                                 border_radius: BorderRadius::all(Val::Px(2.)),
                                 ..default()
                             },
@@ -736,7 +736,6 @@ pub fn update_attributes(
         }
     }
 
-    // Update left current values
     for (left_entity, value) in &left_value_query {
         if let Ok(mut text) = text_query.get_mut(left_entity) {
             **text = format!("{}", display_attrs.value(value.0.ends().0));
@@ -750,13 +749,11 @@ pub fn update_attributes(
         }
     }
 
-    // Update bar visuals
     for (bar_entity, bar) in &bar_query {
         let (left, right) = bar.0.ends();
         let (left_reach, right_reach) = (display_attrs.reach(left), display_attrs.reach(right));
         let (left_current, right_current) = (display_attrs.value(left), display_attrs.value(right));
 
-        // Find child markers for this bar
         if let Ok(bar_children) = children.get(bar_entity) {
             for child in bar_children.iter() {
                 // Update spectrum range (blue bar - shows reach values)

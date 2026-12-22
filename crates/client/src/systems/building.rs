@@ -1,7 +1,7 @@
 //! Building on the client: B opens the build panel on the tile the player
 //! faces, which lists each kind the bag can pay for and the tile can take, or
 //! the taking down of what stands there, and under them a map drawn of
-//! the bag's fibre; a digit asks the server for it.
+//! the bag's fibre.
 //! A row's key chooses it and Enter does it. Chosen, a thing to build is
 //! described with what it takes, and its ghost stands where it would be
 //! built, following the player as it walks and turns, until Enter builds
@@ -337,8 +337,9 @@ pub fn drawn(bag: &Inventory, worn: &Equipment) -> Vec<Choice> {
     [false, true].into_iter().filter(|&copy| !copy || holds).map(|copy| Choice::Draw { copy }).collect()
 }
 
-/// Opens and shuts the panel on B, keeps its rows to the tile faced and
-/// the bag, and asks the server for the row whose digit is pressed.
+/// Opens and shuts the panel on B and keeps its rows to the tile faced and
+/// the bag: a row's digit chooses it, and Enter asks the server for the one
+/// chosen.
 pub fn request(
     mut keys: crate::systems::help::Keys,
     menu: Res<crate::plugins::shell::menu::GameMenu>,

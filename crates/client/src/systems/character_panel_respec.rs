@@ -108,7 +108,7 @@ pub fn handle_respec_confirmed(
     }
 }
 
-/// Show the apply label while a respec is in hand
+/// Shows the apply label while a respec is in hand.
 pub fn toggle_apply_label(
     state: Res<CharacterPanelState>,
     mut label_query: Query<&mut Visibility, With<ApplyRespecLabel>>,

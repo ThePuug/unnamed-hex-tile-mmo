@@ -63,9 +63,11 @@ impl TerrainCut {
 /// Where each band edge is drawn: the centre of the circle the finer
 /// level's cut and the coarser level's arrival share, keyed by the finer
 /// level. It follows the player only as fast as both levels are on screen
-/// around where it would go, and eases when it moves, so a plate is never
-/// cut before the plate replacing it is drawn and the seam never jumps.
-/// The keep set holds both levels' regions around a lagging centre.
+/// around where it would go, and eases when it moves, so a plate is not
+/// cut before the plate replacing it is drawn; one left far behind, by a
+/// teleport or a long wait for data, snaps to the player
+/// (`world::update_terrain_cut`). The keep set holds both levels' regions
+/// around a lagging centre.
 #[derive(Resource, Default)]
 pub struct EdgeCenters(pub HashMap<u32, Vec2>);
 
@@ -448,7 +450,7 @@ impl TerrainMaterial {
 pub struct LodTriangleStats {
     /// Total triangles across all meshes.
     pub total_tris: u64,
-    /// Total chunks with active meshes.
+    /// The mesh regions standing.
     pub mesh_count: u32,
     /// Per-band breakdown: r → (tris, mesh_count).
     pub per_band: std::collections::BTreeMap<u32, (u64, u32)>,

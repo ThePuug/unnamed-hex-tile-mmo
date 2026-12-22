@@ -1,5 +1,5 @@
 //! The loot window: the piles on a tile, a cell to each of the tile's
-//! slots, over the foot of the screen while it is open. A cell's digit
+//! slots, right of the middle of the screen while it is open. A cell's digit
 //! takes what lies in its slot, so a cell means the same slot whatever
 //! is taken or laid round it.
 

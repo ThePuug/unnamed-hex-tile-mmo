@@ -109,11 +109,10 @@ impl Clip {
         })
     }
 
-    /// The one-shot an ability plays: a swing, an Overpower and a Punish the attack,
-    /// a Frenzy its snap, a Clash its sweep, a Counter the counter,
-    /// a Leap the disengage, whichever way it goes, a blow that wounds
-    /// and a rune cut ahead the attack. A stance plays none: what it
-    /// leaves on its user shows it.
+    /// The one-shot an ability plays: a strike and a rune cut ahead the
+    /// attack, a block the parry or the counter, a move the disengage,
+    /// whichever way it goes, and a Frenzy its own. A stance plays none:
+    /// what it leaves on its user shows it.
     pub fn of(ability: AbilityType) -> Option<Clip> {
         match ability {
             AbilityType::AutoAttack | AbilityType::Overpower | AbilityType::Punish | AbilityType::Backstab

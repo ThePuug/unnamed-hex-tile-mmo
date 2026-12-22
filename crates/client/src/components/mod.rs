@@ -103,7 +103,9 @@ pub struct CombatLogContent;
 #[derive(Component)]
 pub struct CombatLogEntry;
 
-/// Marker for NPC entities in death pose (lying on side for 3s before despawn)
+/// An actor fallen, lying as it fell since `death_time` on the client's
+/// clock: the local player until it stands again, any other until it is
+/// despawned (`actor_dead_visibility`).
 #[derive(Component)]
 pub struct DeathMarker {
     pub death_time: Moment,

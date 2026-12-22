@@ -40,7 +40,8 @@ const WIDTH: u32 = 560;
 const HEIGHT: u32 = 720;
 /// The figure's height in its own units, which the frame is fitted to.
 const FIGURE_HEIGHT: f32 = 2.0;
-/// One turn of the closeup, the world camera's own step.
+/// One turn of the closeup on a press: a sixth of the way round, so a few
+/// show every side.
 const TURN: f32 = PI / 3.0;
 const TURN_SPEED: f32 = 12.0;
 const FOV: f32 = 25.0 * PI / 180.0;

@@ -47,8 +47,9 @@ const SLOT_BORDER_PX: f32 = 3.;
 /// Room between the bar's slots, along a line and between its lines
 const SLOT_GAP_PX: f32 = 10.;
 
-/// Setup action bar UI, hung below the resource bars' line
-/// Creates the ability slots, four to a row
+/// Lays out the action bar, hung below the resource bars' line: an empty
+/// grid, four slots to a row, which `sync_loadout` fills with the viewed
+/// actor's.
 pub fn setup(
     mut commands: Commands,
     query: Query<Entity, With<IsDefaultUiCamera>>,
@@ -81,10 +82,9 @@ pub fn setup(
             },
         ))
         .with_children(|parent| {
-            // The viewed actor's loadout, filled in by `sync_loadout`
             parent.spawn((bar_grid(), AbilitySlots));
-        });  // Close .with_children from line 73 (action bar children)
-    });  // Close outer .with_children
+        });
+    });
 }
 
 /// The bar's keys, a slot each of a `Loadout`'s eight.

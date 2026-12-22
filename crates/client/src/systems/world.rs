@@ -1130,8 +1130,7 @@ pub fn dispatch_summary_tasks(
     }
 
     // Dispatch build tasks for needed regions, nearest-first so the terrain
-    // in front of the camera fills before the horizon (matches the server's
-    // dispatch order).
+    // in front of the camera fills before the horizon.
     let pool = bevy::tasks::AsyncComputeTaskPool::get();
     let mut mesh_dispatched = 0;
     let mut queued = 0;
@@ -1151,12 +1150,7 @@ pub fn dispatch_summary_tasks(
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     for (_, region_key) in ordered {
-        // Built regions are final: their heights are durable. A region
-        // still waiting for data is retried once data has arrived since its
-        // build was dispatched, judged by epoch and never by this run's
-        // flag alone: the flag is consumed whether or not the region could
-        // act on it, and it cannot while a build is in flight or once the
-        // task budget is spent.
+        // Whether to build is the state's to say (`SummaryMeshState::wants_build`)
         let tiles_loaded = true;
         if summary_meshes.states.get(&region_key).is_some_and(|state| !state.wants_build(epoch, tiles_loaded)) {
             continue;
@@ -1440,18 +1434,10 @@ fn compute_band_regions(
     let bands = &horizon_bands(margin)[..1];
     let mut all_regions = std::collections::HashSet::new();
 
-    // Bands are split at the stream-radius boundary, not assigned to one
-    // side: a band straddling it contributes a gated segment (client-owned,
-    // chunk-fed) AND an ungated segment (server-fed). Assigning the
-    // whole band to one side left its other segment with no regions at all.
     for band in bands {
-        // Footprint-overlap enumeration over the band: a region is built
-        // if its FOOTPRINT overlaps the band, not just its center, so every
-        // fragment the cut keeps has geometry behind it. Regions are up to
-        // mesh_region_extent_wu(r) across — center-only membership left
-        // crescents near every band boundary covered by neither level.
-        // Regions are built whole; the shader cut (`update_terrain_cut`)
-        // is what confines a level to its band.
+        // A region is asked for if its footprint overlaps the band, so every
+        // fragment the cut keeps has geometry behind it: it is built whole,
+        // and the cut (`update_terrain_cut`) confines it to its band.
         let half_extent = 0.5 * common_bevy::summary::mesh_region_extent_wu(band.r);
         let (win_inner, win_outer) = (band.inner_wu, band.outer_wu);
         let lead = common_bevy::summary::LEAD_WU;
@@ -1459,7 +1445,7 @@ fn compute_band_regions(
         let band_outer = win_outer * (1.0 + margin) + lead + half_extent;
 
         if band_inner < local_boundary_wu {
-            // Segment within the local-data boundary: gate on loaded chunks
+            // As far as every tile is streamed, those a loaded chunk is under
             let gated_outer = band_outer.min(local_boundary_wu);
             let regions = visible_mesh_regions_in_band(
                 band.r,
@@ -1472,8 +1458,7 @@ fn compute_band_regions(
             all_regions.extend(regions);
         }
         if band_outer > local_boundary_wu {
-            // Segment beyond the boundary: ungated (SummaryCache-fed from
-            // the server)
+            // Past it, any whose footprint the band may still show
             let inner = band_inner.max(local_boundary_wu);
             let regions = visible_mesh_regions_in_band_ungated(
                 band.r,
