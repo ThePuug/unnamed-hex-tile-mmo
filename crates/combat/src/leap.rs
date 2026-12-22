@@ -3,6 +3,9 @@
 //! actor stands on the tile at once on the server and is drawn sliding to
 //! it on every client. A Leap's is made with the cast.
 //!
+//! A move goes where a walk would: a tile what stands on it fills stops it
+//! as a cliff does ([`open`]).
+//!
 //! No such move carries an NPC past its [`Leash`]: the walk stops at the
 //! last tile inside it, so a skill never sends its user home to heal. A
 //! player has no leash.
@@ -12,6 +15,7 @@ use common_bevy::{
     components::{position::Position, Loc},
     message::{Component as MessageComponent, Do, Event as GameEvent},
     resources::map::Map,
+    systems::movement::is_full,
 };
 use qrz::Qrz;
 
@@ -45,6 +49,12 @@ impl Leash {
     }
 }
 
+/// The floors a walker on `ground` may step to: those a step reaches,
+/// but for one what stands on it fills
+fn open(map: &Map, ground: Qrz) -> impl Iterator<Item = Qrz> + '_ {
+    map.neighbors(ground).into_iter().map(|(floor, _)| floor).filter(|&floor| !is_full(map, floor))
+}
+
 /// The standing tile up to `tiles` steps away from `from`, walking the
 /// ground from `at` along the line from `from` through it (`Qrz::beyond`),
 /// and stopping where the ground or its `leash` does; `None` when not even
@@ -54,15 +64,15 @@ impl Leash {
 pub fn away(map: &Map, at: Qrz, from: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
     let mut ground = map.stood(at)?;
     let line = match at.flat_distance(&from) {
-        0 => map.neighbors(ground).first().map_or(Vec::new(), |(off, _)| {
-            std::iter::once(*off).chain(off.beyond(at, tiles.saturating_sub(1))).collect()
+        0 => open(map, ground).next().map_or(Vec::new(), |off| {
+            std::iter::once(off).chain(off.beyond(at, tiles.saturating_sub(1))).collect()
         }),
         _ => at.beyond(from, tiles),
     };
     for next in line {
-        let Some((floor, _)) = map.neighbors(ground).into_iter()
-            .find(|(neighbor, _)| (neighbor.q, neighbor.r) == (next.q, next.r))
-            .filter(|(neighbor, _)| Leash::holds(leash, *neighbor))
+        let Some(floor) = open(map, ground)
+            .find(|floor| (floor.q, floor.r) == (next.q, next.r))
+            .filter(|&floor| Leash::holds(leash, floor))
         else {
             break;
         };
@@ -78,11 +88,11 @@ pub fn away(map: &Map, at: Qrz, from: Qrz, tiles: usize, leash: Option<Leash>) -
 pub fn toward(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
     let mut ground = map.stood(at)?;
     for _ in 0..tiles {
-        let Some((next, _)) = map.neighbors(ground).into_iter()
-            .filter(|(neighbor, _)| neighbor.flat_distance(&to) >= 1)
-            .min_by_key(|(neighbor, _)| neighbor.flat_distance(&to))
-            .filter(|(neighbor, _)| neighbor.flat_distance(&to) < ground.flat_distance(&to))
-            .filter(|(neighbor, _)| Leash::holds(leash, *neighbor))
+        let Some(next) = open(map, ground)
+            .filter(|floor| floor.flat_distance(&to) >= 1)
+            .min_by_key(|floor| floor.flat_distance(&to))
+            .filter(|floor| floor.flat_distance(&to) < ground.flat_distance(&to))
+            .filter(|&floor| Leash::holds(leash, floor))
         else {
             break;
         };
@@ -98,10 +108,10 @@ pub fn toward(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -
 pub fn onto(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> Option<Qrz> {
     let mut ground = map.stood(at)?;
     for _ in 0..tiles {
-        let Some((next, _)) = map.neighbors(ground).into_iter()
-            .min_by_key(|(neighbor, _)| neighbor.flat_distance(&to))
-            .filter(|(neighbor, _)| neighbor.flat_distance(&to) < ground.flat_distance(&to))
-            .filter(|(neighbor, _)| Leash::holds(leash, *neighbor))
+        let Some(next) = open(map, ground)
+            .min_by_key(|floor| floor.flat_distance(&to))
+            .filter(|floor| floor.flat_distance(&to) < ground.flat_distance(&to))
+            .filter(|&floor| Leash::holds(leash, floor))
         else {
             break;
         };
@@ -118,9 +128,9 @@ pub fn onto(map: &Map, at: Qrz, to: Qrz, tiles: usize, leash: Option<Leash>) -> 
 pub fn round(map: &Map, at: Qrz, center: Qrz, to: Qrz, steps: usize, leash: Option<Leash>) -> Option<Qrz> {
     let mut ground = map.stood(at)?;
     for next in center.circling(at, to).into_iter().take(steps) {
-        let Some((floor, _)) = map.neighbors(ground).into_iter()
-            .find(|(neighbor, _)| (neighbor.q, neighbor.r) == (next.q, next.r))
-            .filter(|(neighbor, _)| Leash::holds(leash, *neighbor))
+        let Some(floor) = open(map, ground)
+            .find(|floor| (floor.q, floor.r) == (next.q, next.r))
+            .filter(|&floor| Leash::holds(leash, floor))
         else {
             break;
         };
@@ -143,7 +153,7 @@ pub fn slide(ent: Entity, landing: Qrz, duration_ms: u16, around: Option<Qrz>, c
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common_bevy::components::entity_type::EntityType;
+    use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
 
     fn flat() -> Map {
         let map = Map::new(qrz::Map::new(1.0, 0.8));
@@ -191,6 +201,27 @@ mod tests {
             assert_eq!(landing.expect("the floor runs on").z, -14, "standing on the floor");
         }
         assert_eq!(away(&map, Qrz { z: 1, ..at }, Qrz { z: 1, ..from }, 4, None).unwrap().z, 1, "and on the ground from the ground");
+    }
+
+    /// Whatever a skill does with it, a move stops at a wall as a walk
+    /// does: it goes no further than the tile before, or round the wall's
+    /// end where one step is as near as another.
+    #[test]
+    fn a_move_stops_at_a_tile_that_is_full() {
+        let map = flat();
+        let boulders = (0..7).fold(Decorator::default(), |tile, slot| Decorator { cover: tile.cover.with_boulder(slot), is_solid: true });
+        for r in -12..=12 {
+            map.insert(Qrz { q: 3, r, z: 0 }, EntityType::Decorator(boulders));
+        }
+        assert!(is_full(&map, Qrz { q: 3, r: 0, z: 0 }), "a wall");
+        let (from, at) = (Qrz { q: 0, r: 0, z: 1 }, Qrz { q: 1, r: 0, z: 1 });
+        let beyond = Qrz { q: 6, r: 0, z: 1 };
+        for landing in [away(&map, at, from, 4, None), toward(&map, at, beyond, 6, None), onto(&map, at, beyond, 6, None)] {
+            assert_eq!(landing.expect("one step to the wall").q, 2);
+        }
+        let ring = round(&map, Qrz { q: 2, r: 0, z: 1 }, from, Qrz { q: -2, r: 0, z: 1 }, 6, None);
+        assert_eq!(ring.unwrap().flat_distance(&from), 2, "round a foe on this side of it, nothing is in the way");
+        assert_eq!(away(&map, Qrz { q: 2, r: 0, z: 1 }, from, 4, None), None, "against it, nowhere to go");
     }
 
     #[test]
