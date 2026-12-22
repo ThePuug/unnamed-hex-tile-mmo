@@ -39,7 +39,7 @@ pub enum Event {
     /// are read from (`systems::Calendar`), and where the haven stands.
     Init { ent: Entity, dt: Moment, calendar: crate::systems::Calendar, haven: qrz::Qrz, seed: u64 },
     /// Client → Server: change the world's calendar for everyone. An admin
-    /// request, as ungated on the wire as `Teleport` (issue #21).
+    /// request, as ungated on the wire as `Teleport`.
     ChangeCalendar { change: crate::systems::CalendarChange },
     /// Server → Client: every setting as it is in force, sent to a
     /// client as it enters and to every client when a hot one changes.
@@ -622,18 +622,20 @@ pub enum Component {
 }
 
 impl Component {
-    /// Insert this component into an entity via commands.
-    /// Panics on Loc/Heading — those require special handling in do_incremental.
+    /// Sets this component on `entity`, as the server has it; but for a
+    /// `Loc`, which moves what is drawn with it (`movement::do_loc`) and so
+    /// is not set alone.
     pub fn insert_into(self, entity: &mut EntityCommands) {
         match self {
             Component::CombatState(v) => { entity.insert(v); }
             Component::Endurance(v) => { entity.insert(v); }
             Component::Equipment(v) => { entity.insert(v); }
             Component::Health(v) => { entity.insert(v); }
+            Component::Heading(v) => { entity.insert(v); }
+            Component::Loc(_) => {}
             Component::PlayerControlled(v) => { entity.insert(v); }
             Component::Side(v) => { entity.insert(v); }
             Component::Status(v) => { entity.insert(v); }
-            _ => unreachable!("Loc/Heading require special handling"),
         }
     }
 }

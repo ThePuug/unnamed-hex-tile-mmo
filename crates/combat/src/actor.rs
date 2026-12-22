@@ -4,13 +4,14 @@
 use bevy::prelude::*;
 use common_bevy::{
     components::{position::Position, resources::RespawnTimer, Loc},
-    message::{Component, Do, Event, Try},
+    message::{Component, Do, Event},
     resources::map::Map,
 };
 
-/// Moves each actor's `Loc` onto the tile its `Position` has reached.
+/// Moves each actor's `Loc` onto the tile its `Position` has reached, and
+/// says so.
 pub fn update(
-    mut writer: MessageWriter<Try>,
+    mut writer: MessageWriter<Do>,
     mut query: Query<(Entity, &mut Loc, &mut Position), Changed<Position>>,
     map: Res<Map>,
 ) {
@@ -19,7 +20,7 @@ pub fn update(
         if **loc0 != qrz {
             position.rebase(qrz, &map);
             **loc0 = qrz;
-            writer.write(Try { event: Event::Incremental { ent, component: Component::Loc(Loc::new(qrz)) } });
+            writer.write(Do { event: Event::Incremental { ent, component: Component::Loc(Loc::new(qrz)) } });
         }
     }
 }

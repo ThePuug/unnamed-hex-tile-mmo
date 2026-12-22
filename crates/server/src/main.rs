@@ -119,8 +119,6 @@ fn main() {
 
     // World, network, and spawner systems
     app.add_systems(Update, (
-        common_bevy::systems::world::try_incremental,
-        common_bevy::systems::world::do_incremental,
         input::try_input,
         (actor::try_teleport, (world::follow_wall, world::try_change_calendar).chain()),
         engagement_spawner::try_spawn_party,

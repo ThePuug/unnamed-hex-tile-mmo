@@ -2,7 +2,6 @@ pub mod combat;
 pub mod movement;
 pub mod physics;
 pub mod targeting;
-pub mod world;
 
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};

@@ -118,6 +118,18 @@ pub fn update(
     }
 }
 
+/// Takes what the server says of an actor: each component is set, or added
+/// where it is the first said of it. A `Loc` is `movement::do_loc`'s, which
+/// moves what is drawn with it.
+pub fn do_incremental(mut commands: Commands, mut reader: MessageReader<Do>) {
+    for message in reader.read() {
+        let Do { event: Event::Incremental { ent, component } } = message else { continue };
+        if let Ok(mut actor) = commands.get_entity(*ent) {
+            component.clone().insert_into(&mut actor);
+        }
+    }
+}
+
 pub fn do_spawn(
     mut commands: Commands,
     mut reader: MessageReader<Do>,

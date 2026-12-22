@@ -188,8 +188,7 @@ fn main() {
         combat::track,
         (struck::on_resolved, struck::flash).chain(),
         ghost::ghost,
-        common_bevy::systems::world::try_incremental,
-        common_bevy::systems::world::do_incremental,
+        actor::do_incremental,
         // A Loc that arrives with a slide must see the Displacing marker the
         // slide inserted, so the slide handler runs (and its commands apply) first.
         movement::do_loc.after(movement::apply_displace),
