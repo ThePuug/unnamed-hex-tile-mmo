@@ -107,6 +107,8 @@ pub struct Foe {
     /// What that skill would land on it: none for one that is no strike,
     /// or is aimed elsewhere
     pub strike: f32,
+    /// That skill would drag it: a Kick or a Yank aimed at it
+    pub drags: bool,
     /// When the foe's next auto-attack comes due, on the game clock; None
     /// for one with no swing coming
     pub swing: Option<Moment>,
@@ -254,9 +256,7 @@ fn takes_hold(stance: Stance, view: &View) -> bool {
         Stance::PerfectStride | Stance::Bloodlust => in_reach,
         Stance::Lurk | Stance::Surge => view.foe.is_some() && !in_reach,
         Stance::Vigil => view.foe.is_some_and(|foe| !foe.in_arc),
-        Stance::Brace => view.foe.is_some_and(|foe| foe.activation.is_some_and(|activation| {
-            matches!(activation.ability, AbilityType::Kick | AbilityType::Yank) && view.lands_in.is_some()
-        })),
+        Stance::Brace => view.foe.is_some_and(|foe| foe.drags) && view.lands_in.is_some(),
     }
 }
 
@@ -646,8 +646,9 @@ mod tests {
         let mut calm = view(&tuning, AbilityType::Brace, ActorAttributes::default());
         assert!(!taken(&mut calm), "no bracing with nothing coming");
         let mut coming = struck_at(view(&tuning, AbilityType::Brace, ActorAttributes::default()), 30.0, 0.4);
-        coming.foe.as_mut().unwrap().activation.as_mut().unwrap().ability = AbilityType::Kick;
-        assert!(taken(&mut coming), "but against a kick mid-activation");
+        assert!(!taken(&mut coming), "nor against a strike that moves it nowhere");
+        coming.foe.as_mut().unwrap().drags = true;
+        assert!(taken(&mut coming), "but against a kick at it, mid-activation");
 
         let mut faced = view(&tuning, AbilityType::Vigil, ActorAttributes::default());
         assert!(!taken(&mut faced), "no vigil with its foe in front of it");

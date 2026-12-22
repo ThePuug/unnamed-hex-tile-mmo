@@ -138,6 +138,7 @@ impl Abilities<'_, '_> {
             flanked: targeting::flanked(target_heading, &target_loc, &loc),
             activation,
             strike,
+            drags: activation.is_some_and(|activation| activation.target == Some(ent) && matches!(activation.ability, AbilityType::Kick | AbilityType::Yank)),
             swing,
             auto: target_attrs.auto_damage(&tuning) * level,
             status: self.statuses.get(target).ok().copied().unwrap_or_default(),
