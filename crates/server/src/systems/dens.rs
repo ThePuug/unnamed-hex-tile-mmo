@@ -40,8 +40,8 @@
 //! A den is drawn about the tile its pack first stood on, as its
 //! archetype's model, standing or wrecked, its seed and turn its site's:
 //! its pieces' circles stand on the map for every walker to go round, the
-//! ground it stands on and [`OPEN`] tiles past it is cleared of all that
-//! grew or lay there as long as it stands, thinning back into what stood
+//! ground it stands on and [`OPEN`] tiles past it is cleared of what grows
+//! and of boulders as long as it stands, thinning back into what stood
 //! there over [`THIN`] more, so the den is seen over the wood round it,
 //! and every player within `Setting::DenSight` is told of it as it is
 //! (`show_dens`). A den is drawn once the map holds all the ground it
@@ -639,21 +639,30 @@ fn cleared_ground(at: Qrz, look: &DenLook) -> impl Iterator<Item = (Qrz, u32)> {
 
 /// What a den leaves of `stood`, tile `(q, r)`'s cover before it, `ring`
 /// tiles out from the den's own where its ground stays open out to
-/// `open`: nothing there, then each growth and boulder kept by its own
-/// roll, the more the further out, all of it past the thinning.
+/// `open`: no growth and no boulder there, then each kept by its own
+/// roll, the more the further out, all of them past the thinning. What
+/// players left on the tile stays.
 fn cleared_cover(stood: common::Cover, (q, r): (i32, i32), ring: u32, open: u32) -> common::Cover {
     let cut = 1.0 - ring.saturating_sub(open) as f64 / (THIN + 1) as f64;
-    let kept = common::Cover::NONE.with_rock(stood.rock());
-    let kept = stood.filled().filter(|&(site, _)| roll(q, r, site) >= cut).fold(kept, |cover, (site, growth)| cover.with(site, growth));
+    let cleared = stood.filled().filter(|&(site, _)| roll(q, r, site) < cut).fold(stood, |cover, (site, _)| cover.with(site, common::Content::Empty));
     let sites = common::SITES.len();
-    stood.boulders().filter(|&k| roll(q, r, sites + k) >= cut).fold(kept, |cover, k| cover.with_boulder(k))
+    stood.boulders().filter(|&k| roll(q, r, sites + k) < cut).fold(cleared, |cover, k| cover.without_boulder(k))
 }
 
-/// A den drawn on the map: how, and the cover it took from each tile of
-/// its ground it cleared, laid back when it goes.
+/// `now` with every growth and boulder a den took of `stood`, leaving
+/// `left`, back where it stood, but for those whose slots something has
+/// come to since.
+fn laid_back(now: common::Cover, stood: common::Cover, left: common::Cover) -> common::Cover {
+    let taken = |site| left.growth(site) == common::Content::Empty;
+    let grown = stood.filled().filter(|&(site, growth)| taken(site) && now.has_room(site, growth)).fold(now, |cover, (site, growth)| cover.with(site, growth));
+    stood.boulders().filter(|&k| !left.boulder(k) && now.content(k) == common::Content::Empty).fold(grown, |cover, k| cover.with_boulder(k))
+}
+
+/// A den drawn on the map: how, and each tile of its ground it cleared,
+/// with its cover before and after, laid back when it goes.
 pub struct Drawn {
     look: DenLook,
-    took: Vec<((i32, i32), common::Cover)>,
+    took: Vec<((i32, i32), common::Cover, common::Cover)>,
 }
 
 /// Lays back what each den gone from the map took and takes its circles
@@ -679,8 +688,16 @@ pub fn show_dens(
             return true;
         }
         map.set_solids((at.q, at.r), &[]);
-        for &((q, r), cover) in &den.took {
-            ground.put(&mut writer, q, r, cover);
+        for &((q, r), stood, left) in &den.took {
+            let Some(now) = ground.cover(q, r) else { continue };
+            let back = laid_back(now, stood, left);
+            // A tile players changed is kept whole, so what is laid back on
+            // it is kept with it
+            if now == left {
+                ground.put(&mut writer, q, r, back);
+            } else {
+                ground.set(&mut writer, q, r, back);
+            }
         }
         false
     });
@@ -705,7 +722,7 @@ pub fn show_dens(
             let cleared = cleared_cover(stood, (tile.q, tile.r), ring, open);
             if cleared != stood {
                 ground.put(&mut writer, tile.q, tile.r, cleared);
-                took.push(((tile.q, tile.r), stood));
+                took.push(((tile.q, tile.r), stood, cleared));
             }
         }
         drawn.insert(at, Drawn { look, took });
@@ -862,6 +879,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What players left on a den's ground outlasts its clearing and its
+    /// going: the wood comes back round it, and not where it lies.
+    #[test]
+    fn what_lies_on_a_dens_ground_stays() {
+        use common::{building::{Construct, Kind}, gathering::Material, Content, Cover};
+        let hide = Content::Pile(Material::Hide);
+        let piled = |cover: Cover, k: usize| common::gathering::left(cover, k, Material::Hide);
+        let stood = piled(Cover::NONE.with(0, Content::Pine).with(1, Content::Deciduous).with_boulder(0).with_boulder(5), 6);
+
+        let left = cleared_cover(stood, (3, 4), 0, 4);
+        assert_eq!(left, piled(Cover::NONE, 6), "all that is the world's goes, and the pile stays");
+        assert_eq!(cleared_cover(left, (3, 4), 0, 4), left, "cleared again, as after a restart, it is as it was");
+        assert_eq!(laid_back(left, stood, left), stood);
+
+        let now = piled(left, 1);
+        let back = laid_back(now, stood, left);
+        assert_eq!((back.content(1), back.growth(1), back.boulder(0), back.boulder(5)), (hide, Content::Deciduous, true, true), "no tree comes back over a pile laid since");
+        let hearth = Construct { kind: Kind::Hearth, of: Material::Limestone }.raised(Cover::NONE).unwrap();
+        assert_eq!(laid_back(hearth, stood, left), hearth, "nor anything over a hearth");
     }
 
     /// A den's open ground holds nothing, the wood past its thinning is the

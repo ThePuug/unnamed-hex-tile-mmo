@@ -481,6 +481,12 @@ impl Cover {
         self.with_content(k, Content::Boulder)
     }
 
+    /// This cover with no boulder in slot `k`; what else stands there
+    /// stays.
+    pub fn without_boulder(self, k: usize) -> Cover {
+        if self.boulder(k) { self.with_content(k, Content::Empty) } else { self }
+    }
+
     /// The slots boulders stand in.
     pub fn boulders(self) -> impl Iterator<Item = usize> {
         (0..TILE_SLOTS as usize).filter(move |&k| self.boulder(k))
