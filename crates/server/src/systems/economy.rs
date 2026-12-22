@@ -118,10 +118,29 @@ mod tests {
     /// Two causes under one number would each be kept as the other.
     #[test]
     fn every_cause_has_its_own_number() {
-        let causes = [Cause::Gather, Cause::Take, Cause::Drop, Cause::LetGo, Cause::Build, Cause::TakeDown, Cause::Loot(EnemyArchetype::Berserker), Cause::Outfit, Cause::Give, Cause::Draw, Cause::Haul];
-        let mut ids: Vec<u32> = causes.iter().map(|cause| cause.id()).collect();
+        // Each cause names the next, so one not named here does not compile
+        let next = |cause: &Cause| {
+            Some(match cause {
+                Cause::Gather => Cause::Take,
+                Cause::Take => Cause::Drop,
+                Cause::Drop => Cause::LetGo,
+                Cause::LetGo => Cause::Build,
+                Cause::Build => Cause::TakeDown,
+                Cause::TakeDown => Cause::Loot(EnemyArchetype::Berserker),
+                Cause::Loot(_) => Cause::Outfit,
+                Cause::Outfit => Cause::Give,
+                Cause::Give => Cause::Draw,
+                Cause::Draw => Cause::Haul,
+                Cause::Haul => Cause::Store,
+                Cause::Store => Cause::Withdraw,
+                Cause::Withdraw => Cause::Grant,
+                Cause::Grant => return None,
+            })
+        };
+        let mut ids: Vec<u32> = std::iter::successors(Some(Cause::Gather), next).map(|cause| cause.id()).collect();
+        let causes = ids.len();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), causes.len());
+        assert_eq!(ids.len(), causes);
     }
 }

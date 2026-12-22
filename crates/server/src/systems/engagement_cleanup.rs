@@ -20,15 +20,10 @@ use crate::{resources::Lobby, systems::dens::EngagementEnded};
 /// would despawn on a client that still holds them.
 const PROXIMITY_RANGE: i32 = crate::systems::aoi::EXIT_RADIUS + 8;
 
-/// System that cleans up completed or abandoned engagements
-
-/// Cleanup triggers:
-/// 1. All NPCs dead: the engine takes `Members` off with the last
-/// 2. Abandoned (no client watching within `PROXIMITY_RANGE` for `Setting::PackUnwatched`)
-
-/// Actions on cleanup:
-/// - Despawn engagement entity
-/// - Say that it ended ([`EngagementEnded`]), so its den stands unwatched
+/// Takes an engagement out of the world, and says that it ended
+/// ([`EngagementEnded`]), so its den stands unwatched: one whose NPCs are
+/// all dead, as the engine takes `Members` off with the last, or one no
+/// client watched within `PROXIMITY_RANGE` for `Setting::PackUnwatched`.
 pub fn cleanup_engagements(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
