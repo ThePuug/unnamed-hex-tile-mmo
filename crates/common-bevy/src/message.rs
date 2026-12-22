@@ -223,9 +223,12 @@ pub enum Event {
     /// A player raises a fixture of a hub by hand on tile `(q, r)`: its
     /// hitching post, or one of its first tents.
     Raise { ent: Entity, fixture: common::building::Fixture, q: i32, r: i32 },
-    /// A player asks for the hub it stands in as its planning shows it,
-    /// and the server answers its owner: none where no hub holds that
-    /// ground.
+    /// Client → Server (Try): `ent` opened the plan of the hub it stands
+    /// in, or put it away.
+    Planning { ent: Entity, open: bool },
+    /// Server → Client: the hub `ent` has the plan of open, as it opens
+    /// and each time what that shows changes; None where no hub holds the
+    /// ground it stands on, and the plan is shut. Sent to its owner only.
     Layout { ent: Entity, layout: Option<common::building::Layout> },
     /// A player asks where raising `fixture` would stand it were it to
     /// name tile `(q, r)`, and the server answers its owner with the tile
@@ -323,6 +326,7 @@ impl Event {
             | Event::Plan { ent, .. }
             | Event::Raise { ent, .. }
             | Event::Sited { ent, .. }
+            | Event::Planning { ent, .. }
             | Event::Layout { ent, .. }
             | Event::Planned { ent, .. }
             | Event::Draw { ent, .. }

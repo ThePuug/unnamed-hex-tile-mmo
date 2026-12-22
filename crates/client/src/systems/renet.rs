@@ -62,6 +62,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Plan { .. } => "Plan",
         Event::Raise { .. } => "Raise",
         Event::Sited { .. } => "Sited",
+        Event::Planning { .. } => "Planning",
         Event::Layout { .. } => "Layout",
         Event::Planned { .. } => "Planned",
         Event::Draw { .. } => "Draw",
@@ -390,7 +391,7 @@ pub fn send_try(
             | Event::Plan { .. }
             | Event::Raise { .. }
             | Event::Sited { .. }
-            | Event::Layout { .. }
+            | Event::Planning { .. }
             | Event::Draw { .. }
             | Event::Load { .. }
             | Event::Store { .. }

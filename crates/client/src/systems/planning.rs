@@ -85,11 +85,15 @@ pub struct Planning {
     planner: Option<u8>,
     ordered: Option<Order>,
     answer: Option<Answer>,
+    /// Whether the hub changed since the order chosen was asked after.
+    stale: bool,
     /// The occupancy being set, while its box is open: how many the hub
     /// would be planned for.
     counting: Option<u32>,
     /// The occupancy last set, which the occupancy option asks for.
     occupancy: Option<u32>,
+    /// Whether the server was told that the plan is open.
+    told: bool,
     /// When the hub was asked for, on the real clock, and whether the
     /// server has been too long answering.
     asked: std::time::Duration,
@@ -210,7 +214,6 @@ pub fn request(
             (planning.planner, planning.chosen, planning.counting, planning.occupancy) = (None, usize::MAX, None, None);
             planning.layout = None;
             (planning.asked, planning.unanswered) = (time.elapsed(), false);
-            writer.write(Try { event: Event::Layout { ent, layout: None } });
         }
     }
     // A server that knows nothing of planning never answers
@@ -304,10 +307,10 @@ pub fn request(
         let (None, Some(count)) = (planning.counting, planning.occupancy) else { return };
         order = Order::Residents(count);
     }
-    // Asked after anew as it is chosen, and as the cursor moves where it acts on the cursor
+    // Asked after anew as it is chosen, as the hub changes, and as the cursor moves where it acts on the cursor
     let moved = before.0 != planning.cursor;
-    if before.1 != planning.chosen || before.2 != planning.planner || (moved && aims(order)) {
-        (planning.ordered, planning.answer) = (None, None);
+    if before.1 != planning.chosen || before.2 != planning.planner || planning.stale || (moved && aims(order)) {
+        (planning.ordered, planning.answer, planning.stale) = (None, None, false);
         if !matches!(order, Order::Hire(_)) {
             planning.ordered = Some(order);
             writer.write(Try { event: Event::Plan { ent, order, carry: false } });
@@ -328,26 +331,36 @@ fn ready(planning: &Planning, order: Order) -> bool {
     }
 }
 
+/// Tells the server as the plan opens and as it is put away, whatever did
+/// either: it sends the hub for as long as the plan is open.
+pub fn tell(mut planning: ResMut<Planning>, player: Query<Entity, (With<Actor>, With<Position>)>, mut writer: MessageWriter<Try>) {
+    if planning.told == planning.open {
+        return;
+    }
+    planning.told = planning.open;
+    if let Ok(ent) = player.single() {
+        writer.write(Try { event: Event::Planning { ent, open: planning.open } });
+    }
+}
+
 /// Keeps the hub and what the server answers the order last given; an
 /// answer to any before it is of nothing shown. The order done, it is
-/// chosen no more, and the hub is asked for again as it stands then.
+/// chosen no more.
 // The player's own actor is the one with a position: another marked an actor may have none yet
-pub fn hear(mut reader: MessageReader<Do>, mut planning: ResMut<Planning>, player: Query<Entity, (With<Actor>, With<Position>)>, mut writer: MessageWriter<Try>) {
+pub fn hear(mut reader: MessageReader<Do>, mut planning: ResMut<Planning>, player: Query<Entity, (With<Actor>, With<Position>)>) {
     let Ok(me) = player.single() else { return };
     for message in reader.read() {
         match message {
-            Do { event: Event::Layout { ent, layout } } if *ent == me => {
+            Do { event: Event::Layout { ent, layout } } if *ent == me && planning.open => {
                 planning.layout = layout.clone();
-                if planning.open && layout.is_none() {
+                planning.stale = true;
+                if layout.is_none() {
                     info!("plan: no hub holds this ground");
                     planning.open = false;
                 }
             }
             Do { event: Event::Planned { ent, order, answer } } if *ent == me && planning.open && planning.ordered == Some(*order) => match answer {
-                Answer::Done => {
-                    (planning.chosen, planning.occupancy, planning.ordered, planning.answer) = (usize::MAX, None, None, None);
-                    writer.write(Try { event: Event::Layout { ent: me, layout: None } });
-                }
+                Answer::Done => (planning.chosen, planning.occupancy, planning.ordered, planning.answer) = (usize::MAX, None, None, None),
                 answer => planning.answer = Some(answer.clone()),
             },
             _ => {}

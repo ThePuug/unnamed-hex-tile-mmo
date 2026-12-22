@@ -1889,21 +1889,51 @@ pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId, out: i32) {
     site.hubs.survey(id, barred, cliffs, levels, fronts);
 }
 
-/// Answers each player that asks for the hub it stands in as its
-/// planning shows it.
-pub fn try_layout(mut reader: MessageReader<Try>, mut site: Site, camps: Res<Camps>, time: Res<Time>, runtime: Res<combat::RunTime>, players: Query<&Loc>) {
+/// A player with the plan of its hub open: the hub as it was last sent
+/// it, and when that is looked at next.
+#[derive(Component, Default)]
+pub struct Planning {
+    sent: Option<common::building::Layout>,
+    next: Moment,
+}
+
+/// How often the hub a plan is open of is looked at for a change.
+const SHOWS: Duration = Duration::from_millis(250);
+
+/// Keeps who has the plan of the hub it stands in open.
+pub fn try_planning(mut reader: MessageReader<Try>, mut site: Site, players: Query<&Loc>, mut commands: Commands) {
     for message in reader.read() {
-        let Try { event: Event::Layout { ent, .. } } = message else { continue };
-        let Ok(loc) = players.get(*ent) else {
-            warn!("settlers: {ent} asked for a hub's layout and is no player in the world");
+        let &Try { event: Event::Planning { ent, open } } = message else { continue };
+        let Ok(loc) = players.get(ent) else { continue };
+        if !open {
+            commands.entity(ent).try_remove::<Planning>();
             continue;
-        };
-        let held = site.hubs.holding((loc.q, loc.r));
-        if let Some(id) = held {
+        }
+        if let Some(id) = site.hubs.holding((loc.q, loc.r)) {
             survey(&mut site, id, 0);
         }
-        let layout = held.and_then(|id| laid_out(&site, &camps, id, runtime.when(&time)));
-        site.writer.write(Do { event: Event::Layout { ent: *ent, layout } });
+        commands.entity(ent).try_insert(Planning::default());
+    }
+}
+
+/// Sends each player with a plan open the hub it stands in, as its plan
+/// opens and each time what that shows has changed. Where no hub holds
+/// that ground it says so, and the plan is shut.
+pub fn show_plans(mut site: Site, camps: Res<Camps>, time: Res<Time>, runtime: Res<combat::RunTime>, mut players: Query<(Entity, &Loc, &mut Planning)>, mut commands: Commands) {
+    let now = Moment::ZERO + time.elapsed();
+    for (ent, loc, mut planning) in &mut players {
+        if now < planning.next {
+            continue;
+        }
+        planning.next = now + SHOWS;
+        let layout = site.hubs.holding((loc.q, loc.r)).and_then(|id| laid_out(&site, &camps, id, runtime.when(&time)));
+        if layout.is_none() {
+            commands.entity(ent).try_remove::<Planning>();
+        } else if layout == planning.sent {
+            continue;
+        }
+        planning.sent = layout.clone();
+        site.writer.write(Do { event: Event::Layout { ent, layout } });
     }
 }
 

@@ -440,7 +440,7 @@ pub fn write_try(
                 | Event::Plan { .. }
                 | Event::Raise { .. }
                 | Event::Sited { .. }
-                | Event::Layout { .. }
+                | Event::Planning { .. }
                 | Event::Draw { .. }
                 | Event::Load { .. }
                 | Event::Store { .. }

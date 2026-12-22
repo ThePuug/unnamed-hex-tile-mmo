@@ -271,7 +271,7 @@ fn main() {
     app.init_resource::<crate::systems::settlers::Stopped>();
     app.init_resource::<crate::systems::settlers::Loading>();
     app.init_resource::<crate::systems::planning::Planning>();
-    app.add_systems(Update, (crate::systems::planning::request, crate::systems::planning::hear, crate::systems::planning::update).chain());
+    app.add_systems(Update, (crate::systems::planning::request, crate::systems::planning::hear, crate::systems::planning::tell, crate::systems::planning::update).chain());
     app.init_resource::<crate::systems::chart::Reading>();
     app.init_resource::<crate::systems::chart::Maps>();
     // Whatever the screen: a map sent while another stands is still kept

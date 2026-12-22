@@ -147,7 +147,7 @@ fn main() {
             crate::systems::settlers::try_load,
             crate::systems::settlers::try_store,
             crate::systems::settlers::try_plan,
-            crate::systems::settlers::try_layout,
+            (crate::systems::settlers::try_planning, crate::systems::settlers::show_plans).chain(),
             crate::systems::settlers::try_send,
             crate::systems::settlers::heed_settings,
             crate::systems::charts::chart,
