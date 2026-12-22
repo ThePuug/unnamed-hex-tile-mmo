@@ -103,7 +103,7 @@ impl Plugin for OutlinePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<OutlineMaterial>::default());
         app.add_systems(Startup, setup);
-        app.init_resource::<MarkedActor>();
+        crate::plugins::shell::Stays::of_the_character(app, MarkedActor::default);
         app.add_systems(Update, (follow.run_if(resource_exists::<CoverKit>), follow_actor));
     }
 }

@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::{
+    plugins::shell::Stays,
     resources::{LoadedChunks, LodTriangleStats, SummaryMeshes, TerrainMaterial},
     systems::world,
 };
@@ -12,15 +13,15 @@ pub struct WorldStreamingPlugin;
 
 impl Plugin for WorldStreamingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LoadedChunks>();
-        app.init_resource::<SummaryMeshes>();
+        app.of_the_world(LoadedChunks::default);
+        app.of_the_world(SummaryMeshes::default);
         app.init_resource::<LodTriangleStats>();
         app.init_resource::<crate::systems::far::Solved>();
-        app.init_resource::<crate::systems::relief::Reliefs>();
+        app.of_the_world(crate::systems::relief::Reliefs::default);
         app.init_resource::<TerrainMaterial>();
-        app.init_resource::<crate::resources::EdgeCenters>();
+        app.of_the_world(crate::resources::EdgeCenters::default);
         app.init_resource::<crate::resources::CardBand>();
-        app.init_resource::<crate::systems::den::Dens>();
+        app.of_the_world(crate::systems::den::Dens::default);
 
         app.add_systems(Update, (
             crate::systems::gathering::apply,

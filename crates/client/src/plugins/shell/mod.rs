@@ -13,7 +13,10 @@
 mod credits;
 pub mod menu;
 mod screens;
+mod stay;
 pub mod view;
+
+pub use stay::{Parted, Stays};
 
 use std::time::Duration;
 
@@ -33,11 +36,8 @@ use common_bevy::{
 use crate::{
     components::{CombatLogEntry, FloatingText},
     network::Link,
-    resources::{EntityMap, LoadedChunks, RenderOrigin, Server, SummaryMesh, SummaryMeshes},
-    systems::{
-        character_panel::{self, CharacterPanel, CharacterPanelState},
-        closeup::Figure,
-    },
+    resources::{EntityMap, LoadedChunks, SummaryMesh, SummaryMeshes},
+    systems::closeup::Figure,
 };
 
 /// Where the client is, from connecting to playing.
@@ -148,7 +148,7 @@ impl Plugin for ShellPlugin {
         app.init_resource::<Loading>();
         app.init_resource::<Entered>();
         app.init_resource::<screens::RttSamples>();
-        app.init_resource::<view::Viewing>();
+        app.of_the_world(view::Viewing::default);
         app.init_resource::<view::Rejoin>();
         app.add_systems(Update, (view::do_view, view::end_when_gone).chain().run_if(in_state(InWorld)));
         app.add_systems(Update, view::rejoin.run_if(in_state(Stage::CharacterSelect)));
@@ -256,9 +256,9 @@ fn track_loading(
 }
 
 /// Takes down everything the world put on the client: its actors, its
-/// terrain and what hangs from them, and the state that tracked them, so
-/// entering again starts as the first entry did.
-#[allow(clippy::too_many_arguments)]
+/// terrain and what hangs from them. The state that tracked them is made
+/// anew behind it ([`Stays`]), so entering again starts as the first entry
+/// did.
 fn leave_world(
     mut commands: Commands,
     actors: Query<Entity, (Or<(With<EntityType>, With<Actor>)>, Without<Figure>, Without<Camera>)>,
@@ -273,26 +273,12 @@ fn leave_world(
     >,
     l2r: Res<EntityMap>,
     mut menu: ResMut<menu::GameMenu>,
-    mut character: ResMut<CharacterPanelState>,
-    mut character_view: Query<&mut Visibility, With<CharacterPanel>>,
     mut entered: ResMut<Entered>,
-    mut viewing: ResMut<view::Viewing>,
 ) {
     entered.0 = false;
-    viewing.0 = None;
     for entity in actors.iter().chain(world.iter()).chain(l2r.left_values().copied()) {
         commands.entity(entity).try_despawn();
     }
-    commands.insert_resource(crate::resources::world_map());
-    commands.insert_resource(EntityMap::default());
-    commands.insert_resource(InputQueues::default());
-    commands.insert_resource(LoadedChunks::default());
-    commands.insert_resource(SummaryMeshes::default());
-    commands.insert_resource(crate::systems::relief::Reliefs::default());
-    commands.insert_resource(RenderOrigin::default());
-    commands.insert_resource(Server::default());
+    commands.trigger(Parted);
     menu.close();
-    if let Ok(mut visibility) = character_view.single_mut() {
-        character_panel::close(&mut character, &mut visibility);
-    }
 }

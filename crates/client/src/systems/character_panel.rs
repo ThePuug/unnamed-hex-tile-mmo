@@ -580,6 +580,13 @@ pub fn toggle_panel(
     }
 }
 
+/// Closes the panel as the character it is of is gone.
+pub fn part(_: On<crate::plugins::shell::Parted>, mut state: ResMut<CharacterPanelState>, mut view: Query<&mut Visibility, With<CharacterPanel>>) {
+    if let Ok(mut visibility) = view.single_mut() {
+        close(&mut state, &mut visibility);
+    }
+}
+
 /// Closes the panel, dropping any respec not yet applied and the skill
 /// picked.
 pub fn close(state: &mut CharacterPanelState, visibility: &mut Visibility) {

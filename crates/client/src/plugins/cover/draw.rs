@@ -416,7 +416,7 @@ impl Plugin for CoverDrawPlugin {
             ExtractResourcePlugin::<CardBand>::default(),
             ExtractResourcePlugin::<Marked>::default(),
         ));
-        app.init_resource::<Marked>();
+        crate::plugins::shell::Stays::of_the_character(app, Marked::default);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<SpecializedMeshPipelines<ModelPipeline>>()

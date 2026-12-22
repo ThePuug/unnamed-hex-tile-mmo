@@ -208,6 +208,11 @@ impl Reading {
     }
 }
 
+/// Puts the map away as the character that read it is gone.
+pub fn part(_: On<crate::plugins::shell::Parted>, mut reading: ResMut<Reading>) {
+    reading.close();
+}
+
 /// Where the window each map was last read through is kept between runs.
 fn windows_path() -> Option<std::path::PathBuf> {
     user_data::folder("client").map(|folder| folder.join("maps.json"))

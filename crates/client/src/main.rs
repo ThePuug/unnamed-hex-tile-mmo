@@ -37,6 +37,7 @@ use crate::{
 };
 #[cfg(feature = "admin")]
 use crate::plugins::recorder;
+use crate::plugins::shell::Stays;
 
 /// The game's assets, what the asset server reads, the sounds and the
 /// music's bank: the `assets` folder beside the executable, as a release
@@ -201,8 +202,9 @@ fn main() {
         // The recorder's calendar is its script's
         world::do_calendar.run_if(not(recorder::holds_clock)),
         world::do_settings,
-        // Told once as the character enters, while the world still loads
-        (crate::systems::building::do_home, crate::systems::building::do_sheltered, crate::systems::building::do_sited),
+        // Told once, as the character enters or meets an actor, while the
+        // world still loads
+        (crate::systems::building::do_home, crate::systems::building::do_sheltered, crate::systems::building::do_sited, crate::systems::settlers::do_stopped, gathering::do_activity),
         (
             equipment::do_inventory,
             equipment::dress,
@@ -221,7 +223,6 @@ fn main() {
         gathering::request,
         crate::systems::aim::mark,
         gathering::do_loot,
-        gathering::do_activity,
         (crate::systems::building::request, crate::systems::building::update).chain(),
         crate::systems::building::update_claim,
         crate::systems::building::draw_ghost,
@@ -251,43 +252,43 @@ fn main() {
             .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
     ));
 
-    app.insert_resource(crate::resources::world_map());
-
-    app.init_resource::<InputQueues>();
-    app.init_resource::<input::Settling>();
+    app.of_the_world(crate::resources::world_map);
+    app.of_the_world(InputQueues::default);
+    app.of_the_world(EntityMap::default);
+    app.of_the_world(Server::default);
+    app.of_the_world(crate::resources::RenderOrigin::default);
+    app.of_the_world(common_bevy::haven::Haven::default);
+    app.of_the_character(input::Settling::default);
     app.init_resource::<crate::systems::rope::RopeKit>();
     app.init_resource::<common_bevy::tuning::Tuning>();
     app.init_resource::<common_bevy::settings::Settings>();
-    app.init_resource::<crate::resources::RenderOrigin>();
-    app.init_resource::<common_bevy::haven::Haven>();
-    app.init_resource::<gathering::LootWindow>();
-    app.init_resource::<crate::systems::building::BuildPanel>();
-    app.init_resource::<crate::systems::building::HomeHearth>();
-    app.init_resource::<crate::systems::building::Claims>();
-    app.init_resource::<crate::systems::building::Ghosts>();
-    app.init_resource::<crate::systems::building::Sheltered>();
-    app.init_resource::<crate::systems::settlers::Hailed>();
-    app.init_resource::<crate::systems::settlers::Carted>();
-    app.init_resource::<crate::systems::settlers::Stopped>();
-    app.init_resource::<crate::systems::settlers::Loading>();
-    app.init_resource::<crate::systems::planning::Planning>();
+    app.of_the_character(gathering::LootWindow::default);
+    app.of_the_character(crate::systems::building::BuildPanel::default);
+    app.of_the_character(crate::systems::building::HomeHearth::default);
+    app.of_the_character(crate::systems::building::Claims::default);
+    app.of_the_character(crate::systems::building::Ghosts::default);
+    app.of_the_character(crate::systems::building::Sheltered::default);
+    app.of_the_character(crate::systems::settlers::Hailed::default);
+    app.of_the_character(crate::systems::settlers::Carted::default);
+    app.of_the_character(crate::systems::settlers::Stopped::default);
+    app.of_the_character(crate::systems::settlers::Loading::default);
+    app.of_the_character(crate::systems::planning::Planning::default);
     app.add_systems(Update, (crate::systems::planning::request, crate::systems::planning::hear, crate::systems::planning::tell, crate::systems::planning::update).chain());
     app.init_resource::<crate::systems::chart::Reading>();
-    app.init_resource::<crate::systems::chart::Maps>();
+    app.add_observer(crate::systems::chart::part);
+    app.of_the_character(crate::systems::chart::Maps::default);
     // Whatever the screen: a map sent while another stands is still kept
     app.add_systems(Update, crate::systems::chart::do_charted);
     app.add_systems(Startup, crate::systems::chart::recall);
     app.add_systems(Update, crate::systems::chart::keep);
-    app.init_resource::<crate::systems::chart::Drawing>();
+    app.of_the_character(crate::systems::chart::Drawing::default);
     app.init_resource::<movement::Corrections>();
-    app.init_resource::<crate::systems::focus::NumpadFocus>();
+    app.of_the_character(crate::systems::focus::NumpadFocus::default);
     app.init_resource::<crate::systems::help::Help>();
-    app.init_resource::<camera::Look>();
+    app.of_the_character(camera::Look::default);
     app.add_systems(Startup, crate::systems::help::setup);
     app.add_systems(Update, crate::systems::help::show);
     app.init_resource::<hiding::HiddenMeshes>();
-    app.init_resource::<EntityMap>();
-    app.init_resource::<Server>();
 
     #[cfg(feature = "admin")]
     app.add_plugins(recorder::RecorderPlugin);

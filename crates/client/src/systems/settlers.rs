@@ -616,7 +616,6 @@ pub fn do_wants(
     mut reader: MessageReader<Do>,
     mut hailed: ResMut<Hailed>,
     mut carted: ResMut<Carted>,
-    mut stopped: ResMut<Stopped>,
     player: Query<&Position, With<Actor>>,
     predicted: crate::systems::movement::Predicted,
 ) {
@@ -632,8 +631,17 @@ pub fn do_wants(
                 }
             }
             Do { event: Event::Wagon { ent, wagon } } if player.contains(*ent) => carted.0 = wagon.clone(),
-            Do { event: Event::Stopped { ent, wagons } } if player.contains(*ent) => stopped.0 = wagons.clone(),
             _ => {}
+        }
+    }
+}
+
+/// Keeps where the stopped wagons that matter to the player stand.
+pub fn do_stopped(mut reader: MessageReader<Do>, mut stopped: ResMut<Stopped>, player: Query<(), With<Actor>>) {
+    for message in reader.read() {
+        let Do { event: Event::Stopped { ent, wagons } } = message else { continue };
+        if player.contains(*ent) {
+            stopped.0 = wagons.clone();
         }
     }
 }

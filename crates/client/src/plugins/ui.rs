@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use crate::plugins::shell::Stays;
 use crate::systems::{action_bar, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_log, combat_ui, compass, drop_panel, equipment_panel, resource_bars, status_marks, target_frame, target_indicator, ui};
 
 /// The game's UI: the panels, the HUD, the target rings and the combat
@@ -10,8 +11,9 @@ impl Plugin for UiPlugin {
         app.init_resource::<character_panel::CharacterPanelState>();
         app.init_resource::<closeup::Turn>();
         app.add_systems(OnEnter(crate::plugins::shell::Stage::Connecting), closeup::clear);
-        app.init_resource::<bag_panel::BagCursor>();
-        app.init_resource::<drop_panel::DropChoice>();
+        app.add_observer(character_panel::part);
+        app.of_the_character(bag_panel::BagCursor::default);
+        app.of_the_character(drop_panel::DropChoice::default);
 
         app.add_systems(
             Startup,

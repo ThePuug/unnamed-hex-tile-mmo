@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use common_bevy::message::{Do, Event, Try};
 
-use super::{leave, play, Entered, Stage};
+use super::{leave, play, Entered, Parted, Stage};
 use crate::components::Viewed;
 
 /// The actor the client sees as while it has no character in the world.
@@ -21,7 +21,8 @@ pub struct Viewing(pub Option<Entity>);
 #[derive(Resource, Default)]
 pub struct Rejoin(bool);
 
-/// Moves `Viewed` onto the actor the server says the client now sees as.
+/// Moves `Viewed` onto the actor the server says the client now sees as,
+/// its character gone from it ([`Parted`]).
 pub fn do_view(
     mut reader: MessageReader<Do>,
     viewed: Query<Entity, With<Viewed>>,
@@ -36,6 +37,7 @@ pub fn do_view(
             }
         }
         commands.entity(*ent).try_insert(Viewed);
+        commands.trigger(Parted);
         viewing.0 = Some(*ent);
     }
 }
