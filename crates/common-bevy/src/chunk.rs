@@ -141,13 +141,6 @@ impl TerrainChunk {
     }
 }
 
-/// Per-player discovery state: the chunk its stream was last computed for.
-#[derive(Component, Debug, Default)]
-pub struct PlayerDiscoveryState {
-    /// Last chunk position (for delta detection)
-    pub last_chunk: Option<ChunkId>,
-}
-
 /// World-level cache of generated terrain chunks (shared across all players)
 #[derive(Resource)]
 pub struct WorldDiscoveryCache {

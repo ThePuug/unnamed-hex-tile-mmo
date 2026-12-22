@@ -24,14 +24,16 @@ use common::den::Site;
 
 
 
-/// Cached chunk set, recomputed on chunk boundary crossings.
-/// Tracks which chunks have been sent to this player so we only send new ones.
-#[derive(bevy::prelude::Component)]
+/// The chunks streamed to a player, and the clouds with them. An actor
+/// has it for as long as a client sees the world as it, from before it is
+/// first told of: a chunk that lands is sent to who has it here.
+#[derive(bevy::prelude::Component, Default)]
+#[require(crate::systems::clouds::Sent)]
 pub struct VisibleChunkCache {
-    /// All chunks currently sent to this player
+    /// Every chunk asked for or sent, and not evicted since.
     pub sent: std::collections::HashSet<ChunkId>,
-    /// Chunk this was computed for (detect boundary crossings)
-    pub chunk_id: ChunkId,
+    /// The chunk it was last streamed round; none before the first.
+    pub chunk_id: Option<ChunkId>,
 }
 
 /// Maximum concurrent async chunk-generation tasks. A spawn queues 1,387
@@ -141,73 +143,30 @@ fn stream(ent: Entity, new_chunk: ChunkId, cache: &mut VisibleChunkCache, writer
         }
     }
 
-    cache.chunk_id = new_chunk;
+    cache.chunk_id = Some(new_chunk);
 }
 
-/// Streams the chunks round a player as it first spawns.
-pub fn do_spawn_discover(
-    mut commands: Commands,
+/// Streams the chunks round each player as it is first told of, and again
+/// as its `Loc` crosses into another chunk.
+pub fn do_stream(
     mut reader: MessageReader<Do>,
     mut writer: MessageWriter<Try>,
-    mut player_states: Query<&mut PlayerDiscoveryState>,
+    mut players: Query<&mut VisibleChunkCache>,
     metrics: Res<Metrics>,
 ) {
     let mut _t = None;
     for message in reader.read() {
-        let Do { event: Event::Spawn { ent, qrz, .. } } = message else { continue };
-        _t.get_or_insert_with(|| metrics.time(&m::SPAWN_DISC));
-        let ent = *ent;
-
-        // Only process entities with PlayerDiscoveryState (players)
-        let Ok(mut player_state) = player_states.get_mut(ent) else { continue };
-
-        // Only its first `Spawn` streams: one is written again whenever a
-        // client asks after the actor (`world::try_spawn`)
-        if player_state.last_chunk.is_some() {
-            continue;
+        let (ent, at) = match message {
+            Do { event: Event::Spawn { ent, qrz, .. } } => (*ent, *qrz),
+            Do { event: Event::Incremental { ent, component: Component::Loc(loc) } } => (*ent, **loc),
+            _ => continue,
+        };
+        let Ok(mut cache) = players.get_mut(ent) else { continue };
+        let chunk = loc_to_chunk(at);
+        if cache.chunk_id != Some(chunk) {
+            _t.get_or_insert_with(|| metrics.time(&m::STREAMED));
+            stream(ent, chunk, &mut cache, &mut writer);
         }
-
-        // Round where it is told of, as its client was told: it may have
-        // moved since, which `do_incremental` follows
-        let current_chunk = loc_to_chunk(*qrz);
-        let mut cache = VisibleChunkCache { sent: std::collections::HashSet::new(), chunk_id: current_chunk };
-        stream(ent, current_chunk, &mut cache, &mut writer);
-
-        player_state.last_chunk = Some(current_chunk);
-
-        commands.entity(ent).insert((cache, crate::systems::clouds::Sent::default()));
-    }
-}
-
-/// Streams the chunks round a player again as its `Loc` crosses into
-/// another chunk.
-pub fn do_incremental(
-    mut reader: MessageReader<Do>,
-    mut writer: MessageWriter<Try>,
-    mut player_queries: Query<(&mut PlayerDiscoveryState, &mut VisibleChunkCache)>,
-    metrics: Res<Metrics>,
-) {
-    let mut _t = None;
-    for message in reader.read() {
-        let Do { event: Event::Incremental { ent, component } } = message else { continue; };
-        let ent = *ent;
-        let component = *component;
-
-        // Only process Loc changes for chunk-based discovery
-        let Component::Loc(loc) = component else { continue };
-        _t.get_or_insert_with(|| metrics.time(&m::INCREMENTAL));
-
-        let Ok((mut player_state, mut cache)) = player_queries.get_mut(ent) else { continue };
-
-        let new_chunk = loc_to_chunk(*loc);
-
-        // Skip if still in same chunk (cache is still valid)
-        if cache.chunk_id == new_chunk {
-            continue;
-        }
-
-        stream(ent, new_chunk, &mut cache, &mut writer);
-        player_state.last_chunk = Some(new_chunk);
     }
 }
 

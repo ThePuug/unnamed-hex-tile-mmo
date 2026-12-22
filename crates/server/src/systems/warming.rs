@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 
-use common_bevy::chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, PlayerDiscoveryState, WorldDiscoveryCache, FIXED_STREAM_RADIUS};
+use common_bevy::chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, WorldDiscoveryCache, FIXED_STREAM_RADIUS};
 use common_bevy::message::{Component, Do, Event};
 
-use crate::systems::actor::ChunkTaskQueue;
+use crate::systems::actor::{ChunkTaskQueue, VisibleChunkCache};
 
 /// How many rings of chunks past its stream a player's ground is warmed.
 const AHEAD: u8 = 2;
@@ -29,7 +29,7 @@ pub fn warm_ahead(
     world_cache: Res<WorldDiscoveryCache>,
     mut task_queue: ResMut<ChunkTaskQueue>,
     mut warming: ResMut<Warming>,
-    players: Query<(), With<PlayerDiscoveryState>>,
+    players: Query<(), With<VisibleChunkCache>>,
 ) {
     for message in reader.read() {
         let Do { event: Event::Incremental { ent, component: Component::Loc(loc) } } = message else { continue };

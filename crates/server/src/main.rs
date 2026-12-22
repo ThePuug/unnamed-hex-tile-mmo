@@ -116,7 +116,6 @@ fn main() {
 
     // Actor systems
     app.add_systems(Update, (
-        actor::do_incremental,
         combat::actor::update,
     ));
 

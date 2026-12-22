@@ -18,7 +18,7 @@ impl Plugin for WorldStreamingPlugin {
         app.add_systems(Startup, world::setup);
 
         app.add_systems(Update, (
-            actor::do_spawn_discover,
+            actor::do_stream,
             actor::try_discover_chunk,
             actor::poll_chunk_tasks,
             clouds::send,

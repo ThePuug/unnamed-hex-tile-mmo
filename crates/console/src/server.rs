@@ -198,7 +198,7 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
                 s.half("changed", COLOR_DIM);
                 s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::CHANGES_HELD))), COLOR_DIM);
             });
-            for timer in [&m::SPAWN_DISC, &m::INCREMENTAL, &m::CHUNK_POLL] {
+            for timer in [&m::STREAMED, &m::CHUNK_POLL] {
                 v.timing(ui, timer);
             }
         });

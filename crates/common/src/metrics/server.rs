@@ -67,8 +67,7 @@ crate::metrics! {
     INPUT_VIOLATIONS = Metric::count(TOPIC, "input.violations");
     INPUT_DISCONNECTS = Metric::count(TOPIC, "input.disconnects");
 
-    SPAWN_DISC = Metric::timer("spawn_disc");
-    INCREMENTAL = Metric::timer("incremental");
+    STREAMED = Metric::timer("streamed");
     CHUNK_POLL = Metric::timer("chunk_poll");
     AOI = Metric::timer("aoi");
     SEND_DO = Metric::timer("send_do");

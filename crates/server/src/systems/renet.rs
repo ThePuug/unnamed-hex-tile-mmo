@@ -3,7 +3,6 @@ use common::network::Channel;
 use qrz::*;
 
 use common_bevy::{
-    chunk::PlayerDiscoveryState,
     components::{ *,
         behaviour::*,
         entity_type::{ *,
@@ -199,7 +198,7 @@ pub fn do_presence(
                     loc,
                     fighter,
                     (PlayerControlled, common_bevy::components::behaviour::Side::PLAYERS),
-                    PlayerDiscoveryState::default(),
+                    crate::systems::actor::VisibleChunkCache::default(),
                     Arriving,
                 )).id();
                 commands.entity(ent).insert((
@@ -253,7 +252,7 @@ pub fn do_presence(
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::Inventory { ent, bag }});
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::SetLoadout { ent, loadout }});
 
-                // Write Spawn to message bus so do_spawn_discover triggers initial chunk discovery
+                // Write Spawn to message bus so `do_stream` streams the ground round it
                 writer.write(Do { event: Event::Spawn { ent, typ, qrz, attrs: Some(attrs) } });
 
                 lobby.insert(client_id, ent);
@@ -326,9 +325,9 @@ pub fn do_presence(
                     conn.send(client_id, channel, &Do { event: Event::View { ent: viewed, qrz: *loc }});
                 }
                 // Streaming starts from the actor as it does from a character
-                // entering: `do_spawn_discover` sends the chunks round it,
+                // entering: `do_stream` sends the chunks round it,
                 // and AOI from its `Loc` changing, so what stands round it comes too
-                commands.entity(viewed).try_insert((PlayerDiscoveryState::default(), loc));
+                commands.entity(viewed).try_insert((crate::systems::actor::VisibleChunkCache::default(), loc));
                 writer.write(Do { event: Event::Spawn { ent: viewed, typ, qrz: *loc, attrs: attrs.copied() } });
             }
         }
@@ -371,7 +370,6 @@ fn release(
 ) {
     if !character {
         commands.entity(ent).try_remove::<(
-            PlayerDiscoveryState,
             crate::systems::actor::VisibleChunkCache,
             crate::systems::clouds::Sent,
         )>();

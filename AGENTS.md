@@ -190,7 +190,7 @@ chunk marking. Two spatial authorities produce bugs.
 
 **INV-005 — Server-authoritative eviction.** The server decides which chunks a
 client drops and says so with `Event::EvictChunks`; the client never evicts tile
-data on its own. `server::systems::actor::do_incremental` diffs
+data on its own. `server::systems::actor::do_stream` diffs
 `calculate_visible_chunks(new_chunk, FIXED_STREAM_RADIUS)` against
 `VisibleChunkCache.sent`; `client::systems::renet::read_stream` lays the
 chunks, what changes on them and their eviction on the map in the order they
