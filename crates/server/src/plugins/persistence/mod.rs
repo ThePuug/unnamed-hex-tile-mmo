@@ -706,7 +706,13 @@ fn note(
     let before = keeper.dirty.len() + keeper.changed.len() + keeper.moved.len();
     keeper.dirty.extend(reader.read().map(|changed| changed.tile));
     keeper.changed.extend(bags.iter().map(|character| character.0));
-    keeper.moved.extend(moved.read().copied());
+    // The ledger takes no entry of none, and one it refuses fails every write that carries it
+    keeper.moved.extend(moved.read().copied().filter(|moved| {
+        if moved.count == 0 {
+            error!("store: {moved:?} moves nothing, and is left out of the ledger");
+        }
+        moved.count > 0
+    }));
     keeper.due |= keeper.dirty.len() + keeper.changed.len() + keeper.moved.len() > before;
     // A character that left and a den that changed are written before
     // long, though no item moved

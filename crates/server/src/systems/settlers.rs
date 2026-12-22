@@ -1589,7 +1589,7 @@ pub fn try_store(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResM
             Some((Stowing::Unload, asked)) if carts => {
                 let camp = camps.change(key).expect("its camp stands");
                 let own = camp.load.iter_mut().find(|owned| owned.who == Some(who) && owned.stack.kind == asked.kind);
-                if let Some(owned) = own {
+                if let Some(owned) = own.filter(|_| asked.count > 0) {
                     let stack = Stack { kind: asked.kind, count: asked.count.min(owned.stack.count) };
                     owned.stack.count -= stack.count;
                     camp.load.retain(|owned| owned.stack.count > 0);
