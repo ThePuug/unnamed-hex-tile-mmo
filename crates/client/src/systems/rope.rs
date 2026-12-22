@@ -95,10 +95,14 @@ pub struct RopeShape {
     pub down: Vec4,
 }
 
-/// A rope's shape over the standard material it is lit as.
+/// A rope's shape over the standard material it is lit as, and the land's
+/// horizons (`plugins::horizon::HorizonCells`), where the cel light its
+/// fragment stage is reads them.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub struct RopeExtension {
-    #[uniform(100)]
+    #[texture(100, dimension = "2d_array", sample_type = "float", filterable = false)]
+    horizon: Handle<Image>,
+    #[uniform(101)]
     pub shape: RopeShape,
 }
 
@@ -305,7 +309,7 @@ pub fn throw(
     children: Query<&Children>,
     names: Query<&Name>,
     (cel, cels, standard, standards): (Query<&MeshMaterial3d<CelMaterial>>, Res<Assets<CelMaterial>>, Query<&MeshMaterial3d<StandardMaterial>>, Res<Assets<StandardMaterial>>),
-    (server, time): (Res<crate::resources::Server>, Res<Time>),
+    (server, time, horizon): (Res<crate::resources::Server>, Res<Time>, Res<crate::plugins::horizon::HorizonCells>),
 ) {
     let now = Moment::ZERO + time.elapsed();
     let game_now = server.now(time.elapsed().as_millis());
@@ -353,7 +357,7 @@ pub fn throw(
         let Some(tint) = tint_under(from, &children, &cel, &cels, &standard, &standards) else { continue };
         let material = materials.add(RopeMaterial {
             base: StandardMaterial { base_color: tint, unlit: true, ..default() },
-            extension: RopeExtension::default(),
+            extension: RopeExtension { horizon: horizon.0.clone(), ..default() },
         });
         rope.from = Some(from);
         commands.entity(ent).insert((
