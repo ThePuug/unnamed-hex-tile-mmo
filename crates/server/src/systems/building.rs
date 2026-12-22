@@ -30,6 +30,7 @@ use common_bevy::{
 };
 use qrz::Qrz;
 
+use crate::resources::islands::Islands;
 use crate::systems::{
     characters::Character,
     dens::Dens,
@@ -162,6 +163,13 @@ pub struct Site<'w, 's> {
     dens: Res<'w, Dens>,
     pub(crate) nntree: Res<'w, NNTree>,
     pub(crate) moved: MessageWriter<'w, Moved>,
+    islands: Res<'w, Islands>,
+}
+
+/// Where one that returns to or lives on `tile` stands: the ground the
+/// world has there, whether or not the map holds it.
+fn stood(islands: &Islands, tile: (i32, i32)) -> Qrz {
+    Qrz { q: tile.0, r: tile.1, z: islands.ground_at(tile.0, tile.1).z + 1 }
 }
 
 impl Site<'_, '_> {
@@ -475,14 +483,14 @@ pub fn try_site(mut reader: MessageReader<Try>, settings: Res<common_bevy::setti
 /// Holds where each player returns and where it lives to what the hubs
 /// say, and tells its client what changed: it returns to its hub's hearth
 /// where the one it claimed is one no more, and to the haven where no hub
-/// holds that ground; it lives in no home where its own stands no more.
+/// holds that ground; it lives where its home was moved to, and in no home
+/// where its own stands no more.
 pub fn rehouse(site: &Site, homes: &Query<(Entity, &Character, Option<&Home>, Option<&Lives>)>, commands: &mut Commands) {
-    let stood = |(q, r): (i32, i32)| Some(Qrz { q, r, z: site.ground.lies(q, r)?.0 + 1 });
     for (ent, &Character(who), home, lives) in homes.iter() {
         if let Some(home) = home {
             let now = site.hubs.returns((home.0.q, home.0.r));
             if now != Some((home.0.q, home.0.r)) {
-                let home = now.and_then(stood);
+                let home = now.map(|tile| stood(&site.islands, tile));
                 match home {
                     Some(home) => commands.entity(ent).insert(Home(home)),
                     None => commands.entity(ent).remove::<Home>(),
@@ -493,7 +501,7 @@ pub fn rehouse(site: &Site, homes: &Query<(Entity, &Character, Option<&Home>, Op
         if let Some(lives) = lives {
             let now = site.hubs.home_of(who);
             if now != Some((lives.0.q, lives.0.r)) {
-                let home = now.and_then(stood);
+                let home = now.map(|tile| stood(&site.islands, tile));
                 match home {
                     Some(home) => commands.entity(ent).insert(Lives(home)),
                     None => commands.entity(ent).remove::<Lives>(),
@@ -519,7 +527,7 @@ pub fn interrupt_building(mut commands: Commands, mut reader: MessageReader<Do>,
 /// tent that is a home of a hub with room for the player is its home: the
 /// player lives in the hub, and the hearth its founder laid is the hub's
 /// from then.
-pub fn try_use(mut reader: MessageReader<Try>, mut site: Site, mut commands: Commands, players: Query<(&Loc, &Heading, &Character)>) {
+pub fn try_use(mut reader: MessageReader<Try>, mut site: Site, mut commands: Commands, time: Res<Time>, runtime: Res<combat::RunTime>, players: Query<(&Loc, &Heading, &Character)>) {
     for message in reader.read() {
         let Try { event: Event::Gather { ent, q, r, slot } } = message else { continue };
         let (ent, q, r, slot) = (*ent, *q, *r, *slot as usize);
@@ -542,7 +550,7 @@ pub fn try_use(mut reader: MessageReader<Try>, mut site: Site, mut commands: Com
             continue;
         }
         // Refused, the player lives where it did
-        let Some(hub) = site.hubs.holding(tile).filter(|_| site.hubs.claim(who, tile)) else {
+        let Some(hub) = site.hubs.holding(tile).filter(|_| site.hubs.claim(who, tile, runtime.when(&time))) else {
             info!("build: {ent} cannot make its home on {tile:?}, which has no room or is no hub's");
             continue;
         };
@@ -578,20 +586,30 @@ pub fn shelter(mut commands: Commands, hubs: Res<Hubs>, mut writer: MessageWrite
 }
 
 /// Counts each character that enters the world among the players of late,
-/// living where it left while that home still has it, and returning to
-/// the hearth it left by while one is still laid there. Tells its client
-/// both.
-pub fn house(mut commands: Commands, mut hubs: ResMut<Hubs>, mut writer: MessageWriter<Do>, entered: Query<(Entity, &Character, Option<&Home>, Option<&Lives>), Added<Character>>) {
+/// living in the home it left by, or where that was moved to, while one
+/// stands for it, and returning to the hearth it left by, or to the one
+/// its ground's hub has now (`Hubs::returns`). Tells its client both.
+pub fn house(
+    mut commands: Commands,
+    mut hubs: ResMut<Hubs>,
+    mut writer: MessageWriter<Do>,
+    islands: Res<Islands>,
+    runtime: Res<combat::RunTime>,
+    time: Res<Time>,
+    entered: Query<(Entity, &Character, Option<&Home>, Option<&Lives>), Added<Character>>,
+) {
     for (ent, &Character(who), home, lives) in &entered {
-        hubs.resident(who, lives.map(|lives| (lives.0.q, lives.0.r)));
-        let lives = lives.map(|lives| lives.0).filter(|_| hubs.home_of(who).is_some());
-        if lives.is_none() {
-            commands.entity(ent).remove::<Lives>();
-        }
-        let home = home.map(|home| home.0).filter(|home| hubs.hearthed((home.q, home.r)));
-        if home.is_none() {
-            commands.entity(ent).remove::<Home>();
-        }
+        hubs.entered(who, lives.map(|lives| (lives.0.q, lives.0.r)), runtime.when(&time));
+        let lives = hubs.home_of(who).map(|tile| stood(&islands, tile));
+        let home = home.and_then(|home| hubs.returns((home.0.q, home.0.r))).map(|tile| stood(&islands, tile));
+        match lives {
+            Some(lives) => commands.entity(ent).insert(Lives(lives)),
+            None => commands.entity(ent).remove::<Lives>(),
+        };
+        match home {
+            Some(home) => commands.entity(ent).insert(Home(home)),
+            None => commands.entity(ent).remove::<Home>(),
+        };
         writer.write(Do { event: Event::Home { ent, home } });
         writer.write(Do { event: Event::Lives { ent, home: lives } });
     }

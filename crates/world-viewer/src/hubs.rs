@@ -70,7 +70,7 @@ pub fn settle(haven: (i32, i32), hearths: &[Hearth], count: usize) -> Hubs {
             let mut key = [0u8; 16];
             key[..4].copy_from_slice(&next.to_le_bytes());
             next += 1;
-            hubs.resident(Identity::Key(key), Some(home));
+            hubs.resident(Identity::Key(key), Some(home), When(0));
             at.push(Identity::Key(key));
         }
         if let Some(plan) = fewer.then(|| hubs.shrunk(id)).flatten() {

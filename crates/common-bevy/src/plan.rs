@@ -255,6 +255,11 @@ impl Item {
     fn lived(&self) -> u32 {
         self.players + self.settlers
     }
+
+    /// The tile that holds it on the ground, by which a home is lived in.
+    pub fn holder(&self) -> Tile {
+        self.kind.fixture().and_then(|fixture| fixture.lies(&self.tiles, self.front)).map_or(self.tiles[0], |(first, _)| first)
+    }
 }
 
 /// A hub: how many residents it is planned for, its zones' centres, what
@@ -308,6 +313,15 @@ pub struct Outcome {
     pub built: Vec<u32>,
     pub moved: Vec<Moved>,
     pub razed: Vec<u32>,
+}
+
+impl Outcome {
+    /// The home the people of home `id` live in after it: that one while
+    /// it stands, and the one built that took it in where it does not.
+    pub fn lives(&self, id: u32) -> Option<&Item> {
+        let home = |id: u32| self.hub.item(id).filter(|item| item.kind.houses() > 0);
+        home(id).or_else(|| self.built.iter().find_map(|&id| home(id)))
+    }
 }
 
 /// How a hub's claim lies on the ground.

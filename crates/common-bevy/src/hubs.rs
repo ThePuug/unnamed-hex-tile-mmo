@@ -68,6 +68,9 @@ pub const INFLUENCE_WALLS: f32 = 1.5;
 /// The players at home in a hub whose influence is whole over its ground.
 pub const INFLUENCE_WHOLE: f32 = 1000.0;
 
+/// How long after it was last in the world a player is still one of late.
+pub const LATE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
 /// Which hub: the tile it was founded on. It is the hub's for as long as
 /// the hub is, wherever a plan lays its hearth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -270,6 +273,9 @@ pub struct Plan {
     /// The tiles its paths come to cross, and those they cross no more.
     pub worn: Vec<Tile>,
     pub faded: Vec<Tile>,
+    /// Each home it moves or takes into another, by the tiles it stood
+    /// on, with the tile of the home its people live in after.
+    homes: Vec<(Vec<Tile>, Tile)>,
 }
 
 impl Plan {
@@ -280,15 +286,25 @@ impl Plan {
     }
 }
 
+/// A player that played of late: the tile of the home it lives in, or
+/// none, and when it was last in the world.
+#[derive(Clone, Copy, Debug)]
+struct Resident {
+    home: Option<Tile>,
+    seen: When,
+}
+
 /// Every hub, and where every player known to have played of late is at
 /// home.
 #[derive(Resource, Debug)]
 pub struct Hubs {
     haven: Tile,
     hubs: HashMap<HubId, Held>,
-    /// Each recent player's home, a tile of a home, or none where it
-    /// lives in none.
-    residents: HashMap<Identity, Option<Tile>>,
+    residents: HashMap<Identity, Resident>,
+    /// Each player whose home a plan moved or took into another, with the
+    /// tile of the home it lives in now, since [`Hubs::take_moved`] last
+    /// gave them.
+    moved: Vec<(Identity, Tile)>,
     /// Players each hub counts as living in it besides those who do: a
     /// fixture, for seeing what a hub's residents defend with no one else
     /// in the world.
@@ -344,7 +360,7 @@ impl Hubs {
     /// The hubs of a world whose haven is the tile `haven`: none, with
     /// nothing built.
     pub fn new(haven: Tile) -> Self {
-        Self { haven, hubs: HashMap::new(), residents: HashMap::new(), extra: 0, changed: false, levels: HashMap::new() }
+        Self { haven, hubs: HashMap::new(), residents: HashMap::new(), moved: Vec::new(), extra: 0, changed: false, levels: HashMap::new() }
     }
 
     /// `after` as it is held: its way in placed as the ground lies, and
@@ -557,8 +573,8 @@ impl Hubs {
     pub fn razed(&mut self, id: HubId) {
         let Some(held) = self.hubs.remove(&id) else { return };
         let homes: HashSet<Tile> = held.hub.items.iter().flat_map(|item| item.tiles.iter().copied()).collect();
-        for home in self.residents.values_mut().filter(|home| home.is_some_and(|at| homes.contains(&at))) {
-            *home = None;
+        for resident in self.residents.values_mut().filter(|resident| resident.home.is_some_and(|at| homes.contains(&at))) {
+            resident.home = None;
         }
         self.changed = true;
     }
@@ -570,44 +586,81 @@ impl Hubs {
         self.hubs.iter().find(|(_, held)| held.hub.on(tile).is_some_and(|item| plan::lodge(&held.hub, item.id, false).is_some())).map(|(&id, _)| id)
     }
 
-    /// `who` asks to live in the home on `tile`: it does from now where
-    /// that is its home already or has room for it, and whether it does.
-    /// Refused, it lives where it did.
-    pub fn claim(&mut self, who: Identity, tile: Tile) -> bool {
+    /// `who` asks at `now` to live in the home on `tile`: it does from now
+    /// where that is its home already or has room for it, and whether it
+    /// does. Refused, it lives where it did.
+    pub fn claim(&mut self, who: Identity, tile: Tile, now: When) -> bool {
         let lives = self.home_of(who) == Some(tile) || self.open(tile).is_some();
         if lives {
-            self.resident(who, Some(tile));
+            self.resident(who, Some(tile), now);
         }
         lives && self.home_of(who) == Some(tile)
     }
 
-    /// `who` played of late, living in the home on `home`, or in none. A
-    /// home that stands no more, or has no room, is none.
-    pub fn resident(&mut self, who: Identity, home: Option<Tile>) {
-        let mine = |at: Tile| self.residents.get(&who) == Some(&Some(at)) && self.homed(at);
+    /// `who` is in the world at `now`, living in the home on `home`, or in
+    /// none. A home that stands no more, or has no room, is none.
+    pub fn resident(&mut self, who: Identity, home: Option<Tile>, now: When) {
+        let mine = |at: Tile| self.home_of(who) == Some(at) && self.homed(at);
         let home = home.filter(|&at| mine(at) || self.open(at).is_some());
-        if self.residents.insert(who, home) != Some(home) {
+        if self.residents.insert(who, Resident { home, seen: now }).is_none_or(|was| was.home != home) {
+            self.people();
+        }
+    }
+
+    /// `who` comes into the world at `now`, and left it living in the home
+    /// on `left`. One that played of late lives where it does by now, for
+    /// its home may have moved, or been given up, since.
+    pub fn entered(&mut self, who: Identity, left: Option<Tile>, now: When) {
+        let home = self.residents.get(&who).map_or(left, |resident| resident.home);
+        self.resident(who, home, now);
+    }
+
+    /// Of the players of late, those in `playing` are in the world at
+    /// `now`, and each last in it [`LATE`] ago or longer is one no more.
+    pub fn seen(&mut self, playing: impl IntoIterator<Item = Identity>, now: When) {
+        for who in playing {
+            if let Some(resident) = self.residents.get_mut(&who) {
+                resident.seen = now;
+            }
+        }
+        let known = self.residents.len();
+        self.residents.retain(|_, resident| now.since(resident.seen) < LATE);
+        if self.residents.len() < known {
             self.people();
         }
     }
 
     /// `who` has not played of late, and lives in no hub's home.
     pub fn gone(&mut self, who: Identity) {
-        if self.residents.remove(&who).flatten().is_some() {
+        if self.residents.remove(&who).is_some_and(|resident| resident.home.is_some()) {
             self.people();
         }
     }
 
     /// The home `who` lives in, where it lives in one.
     pub fn home_of(&self, who: Identity) -> Option<Tile> {
-        self.residents.get(&who).copied().flatten()
+        self.residents.get(&who)?.home
+    }
+
+    /// Each player whose home a plan moved or took into another since the
+    /// last call, with the tile of the home it lives in now.
+    pub fn take_moved(&mut self) -> Vec<(Identity, Tile)> {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// A home that stands no more is no one's.
+    fn unhoused(&mut self) {
+        let homes: HashSet<Tile> = self.hubs.values().flat_map(|held| &held.hub.items).filter(|item| item.kind.what == What::Home).flat_map(|item| item.tiles.iter().copied()).collect();
+        for resident in self.residents.values_mut() {
+            resident.home = resident.home.filter(|at| homes.contains(at));
+        }
     }
 
     /// Makes every home lived in by the players at home in it, and its
     /// hub's settlers as many as it takes and has room for.
     fn people(&mut self) {
         let mut homes: HashMap<Tile, u32> = HashMap::new();
-        for &home in self.residents.values().flatten() {
+        for home in self.residents.values().filter_map(|resident| resident.home) {
             *homes.entry(home).or_default() += 1;
         }
         for held in self.hubs.values_mut() {
@@ -628,9 +681,22 @@ impl Hubs {
         ids
     }
 
+    /// Each home of hub `id` that `outcomes` move or take into another, as
+    /// [`Plan::homes`] has them.
+    fn rehomed(&self, id: HubId, outcomes: &[plan::Outcome]) -> Vec<(Vec<Tile>, Tile)> {
+        let homes = self.items(id).iter().filter(|item| item.kind.houses() > 0);
+        homes
+            .filter_map(|item| {
+                let to = outcomes.iter().find_map(|outcome| outcome.lives(item.id))?;
+                (to.holder() != item.holder() || to.tiles != item.tiles).then(|| (item.tiles.clone(), to.holder()))
+            })
+            .collect()
+    }
+
     /// What `after` changes of hub `id`'s things and of every wall, the
-    /// hubs in `taken` gone.
-    fn plan(&self, id: HubId, after: Vec<After>, taken: Vec<HubId>) -> Plan {
+    /// hubs in `taken` gone, the people of its homes gone where `homes`
+    /// says.
+    fn plan(&self, id: HubId, after: Vec<After>, taken: Vec<HubId>, homes: Vec<(Vec<Tile>, Tile)>) -> Plan {
         let was: Vec<&Held> = std::iter::once(id).chain(taken.iter().copied()).filter_map(|id| self.hubs.get(&id)).collect();
         let before: HashSet<Thing> = was.iter().flat_map(|held| held.hub.items.iter().map(Thing::of)).collect();
         let since: HashSet<Thing> = after.iter().flat_map(|after| after.hub.items.iter().map(Thing::of)).collect();
@@ -655,6 +721,7 @@ impl Hubs {
             pulled: sorted(stood.difference(&stands).copied().collect()),
             worn: sorted(treads.difference(&trod).copied().collect()),
             faded: sorted(trod.difference(&treads).copied().collect()),
+            homes,
             after,
             taken,
         }
@@ -671,6 +738,7 @@ impl Hubs {
     /// stood in it stands in this one, its hearth a home from then, and
     /// its planners work for this one.
     fn planned_as(&self, id: HubId, outcome: plan::Outcome) -> Option<Plan> {
+        let homes = self.rehomed(id, std::slice::from_ref(&outcome));
         let mut after = self.after(id, outcome.hub)?;
         let mut taken: Vec<HubId> = Vec::new();
         loop {
@@ -690,7 +758,7 @@ impl Hubs {
             taken.push(other);
         }
         after.hub = after.hub.peopled();
-        Some(self.plan(id, vec![after], taken))
+        Some(self.plan(id, vec![after], taken, homes))
     }
 
     /// What planning hub `id` for `want` residents would do: ground
@@ -793,7 +861,7 @@ impl Hubs {
             return None;
         }
         let after = After { walled: true, ..self.after(id, held.hub.clone())? };
-        Some(self.plan(id, vec![after], Vec::new()))
+        Some(self.plan(id, vec![after], Vec::new(), Vec::new()))
     }
 
     /// What shrinking hub `id` to what its residents defend would do, or
@@ -812,6 +880,7 @@ impl Hubs {
             extra -= room;
         }
         let parts = plan::shrink(&hub.peopled())?;
+        let homes = self.rehomed(id, &parts);
         let hearth = self.hearth(id);
         let keeps = parts.iter().position(|part| part.hub.hearth() == hearth).unwrap_or(0);
         let after = parts
@@ -826,11 +895,13 @@ impl Hubs {
                 }
             })
             .collect();
-        Some(self.plan(id, after, Vec::new()))
+        Some(self.plan(id, after, Vec::new(), homes))
     }
 
     /// Does what `plan` said: its hubs are as it leaves them, and those it
-    /// took in are no more. A zone a hub no longer has keeps no planner.
+    /// took in are no more. The people of a home it moved or took into
+    /// another live there from then ([`Hubs::take_moved`]). A zone a hub
+    /// no longer has keeps no planner.
     pub fn carry(&mut self, plan: &Plan) {
         // A hub keeps how far the country has given way to it, and one a
         // plan makes of others starts as far along as the furthest of them
@@ -848,11 +919,14 @@ impl Hubs {
             }
             self.hubs.insert(after.id, held);
         }
-        // A home given up is no one's home
-        let homes: Vec<Tile> = self.residents.values().flatten().copied().filter(|&at| !self.homed(at)).collect();
-        for home in self.residents.values_mut().filter(|home| home.is_some_and(|at| homes.contains(&at))) {
-            *home = None;
+        for (&who, resident) in &mut self.residents {
+            let to = resident.home.and_then(|home| plan.homes.iter().find(|(was, _)| was.contains(&home)));
+            if let Some(&(_, to)) = to.filter(|(_, to)| Some(*to) != resident.home) {
+                resident.home = Some(to);
+                self.moved.push((who, to));
+            }
         }
+        self.unhoused();
         self.people();
         self.changed = true;
         info!("hubs: {:?} planned: {} things raised, {} taken down, {} stakes raised, {} pulled, {} hubs taken in", plan.hub, plan.built.len(), plan.gone.len(), plan.raised.len(), plan.pulled.len(), plan.taken.len());
@@ -879,11 +953,12 @@ impl Hubs {
             .collect()
     }
 
-    /// Lays the hubs kept from an earlier run, and the recent players'
-    /// homes. A hub's way in is where it was kept, a tile of its wall: no
+    /// Lays the hubs kept from an earlier run, and the players of late,
+    /// each with its home and when it was last in the world. How far the
+    /// country has given way to each is for [`Hubs::age`]. A hub's way in is where it was kept, a tile of its wall: no
     /// survey has told how the ground lies yet, and one placed anew now
     /// would stand where the stakes do.
-    pub fn recall(&mut self, hubs: Vec<Kept>, residents: Vec<(Identity, Option<Tile>)>) {
+    pub fn recall(&mut self, hubs: Vec<Kept>, residents: Vec<(Identity, Option<Tile>, When)>) {
         for kept in hubs {
             let (hub, hired, walled) = kept.laid();
             let id = HubId(kept.id.0, kept.id.1);
@@ -895,14 +970,8 @@ impl Hubs {
             held.since = kept.since.map(When);
             self.hubs.insert(id, held);
         }
-        for (who, home) in residents {
-            self.residents.insert(who, home);
-        }
-        // A home that stands no more is no one's
-        let homes: Vec<Tile> = self.residents.values().flatten().copied().filter(|&at| !self.homed(at)).collect();
-        for home in self.residents.values_mut().filter(|home| home.is_some_and(|at| homes.contains(&at))) {
-            *home = None;
-        }
+        self.residents.extend(residents.into_iter().map(|(who, home, seen)| (who, Resident { home, seen })));
+        self.unhoused();
         self.people();
     }
 
@@ -1091,23 +1160,63 @@ mod tests {
         }
         let home = hubs.items(id).iter().find(|item| item.kind.what == What::Home && item.settlers == 0).unwrap().tiles[0];
         assert_eq!(hubs.open(home), Some(id));
-        hubs.resident(player(1), Some(home));
+        hubs.resident(player(1), Some(home), When(0));
         assert_eq!((hubs.home_of(player(1)), hubs.size(id), hubs.settlers(id)), (Some(home), 1, 2));
         assert!(hubs.hire(id, Zone::Residential), "the second settler is the second planner");
-        hubs.resident(player(2), Some(home));
+        hubs.resident(player(2), Some(home), When(0));
         assert_eq!(hubs.home_of(player(2)), None, "the home is full");
         let settled = (hubs.size(id), hubs.settlers(id), hubs.items(id).to_vec());
-        assert!(!hubs.claim(player(2), home) && hubs.claim(player(1), home), "a full home refuses another, and is its own player's still");
+        assert!(!hubs.claim(player(2), home, When(0)) && hubs.claim(player(1), home, When(0)), "a full home refuses another, and is its own player's still");
         assert!((hubs.size(id), hubs.settlers(id), hubs.items(id).to_vec()) == settled, "a claim refused moves no one");
         hubs.gone(player(1));
         assert_eq!((hubs.size(id), hubs.settlers(id)), (0, 1));
-        hubs.resident(player(1), Some(home));
+        hubs.resident(player(1), Some(home), When(0));
         let hearth = hubs.hearth(id).unwrap();
-        hubs.resident(player(3), Some(hearth));
+        hubs.resident(player(3), Some(hearth), When(0));
         assert_eq!((hubs.home_of(player(3)), hubs.size(id)), (None, 1), "no one lives at a hearth");
         assert_eq!((hubs.returns(hearth), hubs.returns(home), hubs.returns((9000, 9000))), (Some(hearth), Some(hearth), None), "a hearth is returned to, and its hub's from anywhere on its ground");
         hubs.razed(id);
         assert_eq!((hubs.home_of(player(1)), hubs.returns(hearth), hubs.each().count()), (None, None, 0));
+    }
+
+    /// The people of a home taken into another live in that one, though
+    /// they are not in the world, and one that comes back finds its home
+    /// where it is by then. A player counts until it has been gone too
+    /// long, and lives in no home after.
+    #[test]
+    fn people_go_where_their_home_does() {
+        let mut hubs = Hubs::new((0, 0));
+        let id = outpost(&mut hubs, (300, 0));
+        let plan = hubs.planned(id, 12);
+        carried(&mut hubs, plan);
+        assert!(hubs.hire(id, Zone::Residential) || hubs.settlers(id) == 1);
+        for _ in 0..5 {
+            let plan = hubs.raised(id, What::Home);
+            carried(&mut hubs, plan);
+        }
+        let homes: Vec<Tile> = hubs.standing(id, What::Home).collect();
+        for (n, &home) in homes.iter().enumerate() {
+            hubs.resident(player(n as u8), Some(home), When(0));
+        }
+        let lived = hubs.size(id);
+        let plan = homes.iter().filter_map(|&home| hubs.upgraded(id, home)).find(|plan| plan.gone.len() > 1).expect("a pavilion takes in the tents beside it");
+        carried(&mut hubs, Some(plan));
+        assert_eq!(hubs.size(id), lived, "no one is put out");
+        let moved = hubs.take_moved();
+        assert!(moved.len() > 1 && hubs.take_moved().is_empty());
+        for &(who, home) in &moved {
+            assert_eq!((hubs.home_of(who), hubs.item_on(id, home).map(|item| item.holder())), (Some(home), Some(home)));
+        }
+        let (who, home) = moved[0];
+        hubs.entered(who, Some((9, 9)), When(1));
+        assert_eq!(hubs.home_of(who), Some(home));
+        let week = LATE.as_millis() as u64;
+        hubs.seen([who], When(week - 1));
+        assert_eq!(hubs.size(id), lived);
+        hubs.seen([], When(week));
+        assert_eq!((hubs.size(id), hubs.home_of(who)), (1, Some(home)), "only the one that came back played of late");
+        hubs.seen([], When(2 * week));
+        assert_eq!((hubs.size(id), hubs.home_of(who)), (0, None));
     }
 
     /// A plan says what it would do and changes nothing until it is
@@ -1172,7 +1281,7 @@ mod tests {
             carried(&mut hubs, plan);
         }
         let home = hubs.items(town).iter().find(|item| item.kind.what == What::Home && item.settlers == 0).unwrap().tiles[0];
-        hubs.resident(player(1), Some(home));
+        hubs.resident(player(1), Some(home), When(0));
         let plan = hubs.shrunk(town).expect("one player and its settlers do not defend a wall planned for forty");
         assert!(!plan.pulled.is_empty() && plan.built.is_empty());
         hubs.carry(&plan);
@@ -1194,7 +1303,7 @@ mod tests {
         { let plan = hubs.walling(town); carried(&mut hubs, plan) };
         let hearth = hubs.hearth(town).unwrap();
         let mut back = Hubs::new((0, 0));
-        back.recall(hubs.kept(), vec![(player(1), Some(hearth)), (player(2), Some((9, 9)))]);
+        back.recall(hubs.kept(), vec![(player(1), Some(hearth), When(0)), (player(2), Some((9, 9)), When(0))]);
         assert!(back.hubs == hubs.hubs, "the hubs recalled are the hubs kept");
         assert_eq!((back.home_of(player(1)), back.home_of(player(2))), (None, None), "a hearth, and a home that stands no more, are no one's home");
 

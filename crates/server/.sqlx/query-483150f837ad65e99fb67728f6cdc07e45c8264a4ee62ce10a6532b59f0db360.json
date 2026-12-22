@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE player_character c\n             SET state = jsonb_set(jsonb_set(c.state, '{home,q}', to_jsonb(t.q)), '{home,r}', to_jsonb(t.r))\n             FROM UNNEST($1::TEXT[], $2::TEXT[], $3::INT[], $4::INT[]) AS t(provider, name, q, r)\n             JOIN identity i ON i.provider = t.provider AND i.name = t.name\n             WHERE c.account = i.account AND jsonb_typeof(c.state -> 'home') = 'object'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "483150f837ad65e99fb67728f6cdc07e45c8264a4ee62ce10a6532b59f0db360"
+}

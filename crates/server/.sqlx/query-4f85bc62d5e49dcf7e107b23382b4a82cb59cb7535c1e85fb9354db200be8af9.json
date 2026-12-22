@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT DISTINCT ON (c.id) i.provider, i.name, c.state -> 'home' AS \"home?: Json<serde_json::Value>\"\n             FROM player_character c JOIN identity i ON i.account = c.account\n             WHERE c.seen > $1::BIGINT - 604800000 AND c.state <> 'null'::JSONB\n             ORDER BY c.id",
+  "query": "SELECT DISTINCT ON (c.id) i.provider, i.name, c.seen, c.state -> 'home' AS \"home?: Json<serde_json::Value>\"\n             FROM player_character c JOIN identity i ON i.account = c.account\n             WHERE c.seen > $1 AND c.state <> 'null'::JSONB\n             ORDER BY c.id",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "seen",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "player_character",
+            "name": "seen"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "home?: Json<serde_json::Value>",
         "type_info": "Jsonb",
         "origin": "Expression"
@@ -40,8 +51,9 @@
     "nullable": [
       false,
       false,
+      false,
       null
     ]
   },
-  "hash": "5f954e6a6c5f3fa9033c91150bd248bee5a1cf2c31abab6dd8c15807cbb20f35"
+  "hash": "4f85bc62d5e49dcf7e107b23382b4a82cb59cb7535c1e85fb9354db200be8af9"
 }

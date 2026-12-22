@@ -455,11 +455,18 @@ fn post(map: &Map, site: Qrz, at: Qrz, group: usize, groups: u8) -> Qrz {
     }
 }
 
-/// Ages every hub to the calendar's moment, the country giving way to
-/// each a level in `Setting::LevelMinutes`.
-pub fn age_hubs(mut hubs: ResMut<Hubs>, settings: Res<Settings>, runtime: Res<combat::RunTime>, time: Res<Time>) {
-    let level = std::time::Duration::from_secs(60 * settings.get(Setting::LevelMinutes).max(1) as u64);
-    hubs.age(runtime.when(&time), level);
+/// How long the country takes to give way a level to a hub:
+/// `Setting::LevelMinutes`.
+pub fn giving_way(settings: &Settings) -> Duration {
+    Duration::from_secs(60 * settings.get(Setting::LevelMinutes).max(1) as u64)
+}
+
+/// Ages every hub to the calendar's moment, and holds who played of late
+/// to it.
+pub fn age_hubs(mut hubs: ResMut<Hubs>, settings: Res<Settings>, runtime: Res<combat::RunTime>, time: Res<Time>, playing: Query<&crate::systems::characters::Character>) {
+    let now = runtime.when(&time);
+    hubs.age(now, giving_way(&settings));
+    hubs.seen(playing.iter().map(|character| character.0), now);
 }
 
 /// Hears every frame which engagements left the world and which nests

@@ -27,10 +27,11 @@ pub struct BuiltRow {
 }
 
 /// Every hub kept, and every player that has played of late, by its
-/// provider and name, with its character's home as its JSON.
+/// provider and name, with its character's home as its JSON and the
+/// calendar's moment it was last in the world.
 pub struct Settled {
     pub hubs: Vec<Kept>,
-    pub residents: Vec<(String, String, serde_json::Value)>,
+    pub residents: Vec<(String, String, serde_json::Value, i64)>,
 }
 
 /// What a claim of chunks found: each chunk's new ownership number, and
@@ -87,6 +88,9 @@ pub struct Batch {
     pub accounts: Vec<(i64, i64)>,
     /// Each character written, by its id, as its state's JSON.
     pub characters: Vec<(i64, String)>,
+    /// Each player whose character lives elsewhere now, by its provider
+    /// and name, and the tile of its home, whoever holds its account.
+    pub homes: Vec<(String, String, (i32, i32))>,
     /// The economy interactions that made the holders written what they
     /// are, in the order they happened: appended with them or not at all.
     pub ledger: Vec<Entry>,
@@ -339,10 +343,10 @@ impl Store {
     }
 
     /// Every hub kept, and every player whose character was in the world
-    /// in the week before the calendar's moment `when`, with its home. A
+    /// after the calendar's moment `since`, with its home. A
     /// row with no `sites` holds its hub's hearths alone, and is read as a
     /// camp round the first.
-    pub async fn settled(&self, when: i64) -> Result<Settled, sqlx::Error> {
+    pub async fn settled(&self, since: i64) -> Result<Settled, sqlx::Error> {
         let hubs = sqlx::query!(r#"SELECT hearths AS "hearths?: Json<Vec<(i32, i32)>>", sites AS "sites?: Json<Kept>" FROM hub ORDER BY id"#)
             .fetch_all(&self.pool)
             .await?
@@ -350,16 +354,16 @@ impl Store {
             .filter_map(|row| row.sites.map(|kept| kept.0).or_else(|| Kept::of_hearths(&row.hearths?.0)))
             .collect();
         let residents = sqlx::query!(
-            r#"SELECT DISTINCT ON (c.id) i.provider, i.name, c.state -> 'home' AS "home?: Json<serde_json::Value>"
+            r#"SELECT DISTINCT ON (c.id) i.provider, i.name, c.seen, c.state -> 'home' AS "home?: Json<serde_json::Value>"
              FROM player_character c JOIN identity i ON i.account = c.account
-             WHERE c.seen > $1::BIGINT - 604800000 AND c.state <> 'null'::JSONB
+             WHERE c.seen > $1 AND c.state <> 'null'::JSONB
              ORDER BY c.id"#,
-            when,
+            since,
         )
         .fetch_all(&self.pool)
         .await?
         .into_iter()
-        .map(|row| (row.provider, row.name, row.home.map_or(serde_json::Value::Null, |home| home.0)))
+        .map(|row| (row.provider, row.name, row.home.map_or(serde_json::Value::Null, |home| home.0), row.seen))
         .collect();
         Ok(Settled { hubs, residents })
     }
@@ -633,6 +637,20 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        // After the characters: one written with them left by the home it had
+        sqlx::query!(
+            "UPDATE player_character c
+             SET state = jsonb_set(jsonb_set(c.state, '{home,q}', to_jsonb(t.q)), '{home,r}', to_jsonb(t.r))
+             FROM UNNEST($1::TEXT[], $2::TEXT[], $3::INT[], $4::INT[]) AS t(provider, name, q, r)
+             JOIN identity i ON i.provider = t.provider AND i.name = t.name
+             WHERE c.account = i.account AND jsonb_typeof(c.state -> 'home') = 'object'",
+            &batch.homes.iter().map(|home| home.0.clone()).collect::<Vec<_>>(),
+            &batch.homes.iter().map(|home| home.1.clone()).collect::<Vec<_>>(),
+            &batch.homes.iter().map(|home| home.2 .0).collect::<Vec<_>>(),
+            &batch.homes.iter().map(|home| home.2 .1).collect::<Vec<_>>(),
+        )
+        .execute(&mut *tx)
+        .await?;
         sqlx::query!(
             "INSERT INTO chart_leaf (map, chunk, tiles)
              SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[], $3::BYTEA[])
@@ -765,11 +783,15 @@ mod tests {
             assert!(store.write(batch).await.unwrap().is_empty());
             let again = store.recall(&[here]).await.unwrap();
             assert_eq!((again.tiles, again.constructs), (vec![(on(20, 21), wall)], vec![((20, 21), whose)]));
-            let settled = store.settled(6_000 + 604_799_999).await.unwrap();
-            assert!(store.settled(6_000 + 604_800_000).await.unwrap().residents.is_empty(), "a week on the calendar, it has not played of late");
+            let settled = store.settled(5_999).await.unwrap();
+            assert!(store.settled(6_000).await.unwrap().residents.is_empty(), "it has not played since");
             assert_eq!(store.calendar().await.unwrap(), Some((-7_200_000, Some(9_000))));
             assert_eq!(settled.hubs, hubs);
-            assert_eq!(settled.residents, vec![("key".into(), "ab".into(), serde_json::json!({"q": -1, "r": 4, "z": 7}))]);
+            assert_eq!(settled.residents, vec![("key".into(), "ab".into(), serde_json::json!({"q": -1, "r": 4, "z": 7}), 6_000)]);
+            // Its home moved while it is out of the world, and that of one no character is known of
+            let homes = vec![("key".into(), "ab".into(), (3, -4)), ("key".into(), "none".into(), (1, 1))];
+            assert!(store.write(Batch { homes, when: 7_000, ..Default::default() }).await.unwrap().is_empty());
+            assert_eq!(store.settled(5_999).await.unwrap().residents, vec![("key".into(), "ab".into(), serde_json::json!({"q": 3, "r": -4, "z": 7}), 6_000)]);
             let down = Batch { epochs: again.epochs, tiles: vec![(here, on(20, 21), Cover::NONE)], constructs: vec![(here, (20, 21), None)], ..Default::default() };
             assert!(store.write(down).await.unwrap().is_empty());
             assert!(store.recall(&[here]).await.unwrap().constructs.is_empty());

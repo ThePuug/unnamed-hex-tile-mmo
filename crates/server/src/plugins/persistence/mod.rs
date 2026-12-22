@@ -154,6 +154,8 @@ struct Carried {
     camps: Vec<(i32, i32)>,
     /// Each character, and its state as written.
     characters: Vec<(Identity, String)>,
+    /// Each player whose home a plan moved, and where it lives now.
+    homes: Vec<(Identity, (i32, i32))>,
     hubs: bool,
     calendar: bool,
     /// Each leaf a map charted, by the map's number and the chunk, and
@@ -169,7 +171,7 @@ struct Carried {
 
 impl Carried {
     fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.dens.is_empty() && self.colonies.is_empty() && self.camps.is_empty() && self.characters.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
+        self.tiles.is_empty() && self.dens.is_empty() && self.colonies.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
     }
 }
 
@@ -193,6 +195,9 @@ struct Keeper {
     camped: HashMap<(i32, i32), camp::Dormant>,
     /// Whether a hub changed since the last write.
     changed_hubs: bool,
+    /// Players whose home a plan moved since the last write, and where
+    /// each lives now, in the world or not.
+    homes: Vec<(Identity, (i32, i32))>,
     /// The leaves maps charted since the last write, each by its map's
     /// number and its chunk, and the maps used up.
     charted: HashSet<(u32, ChunkId)>,
@@ -259,6 +264,7 @@ impl Keeper {
             changed_camps: HashSet::new(),
             camped: HashMap::new(),
             changed_hubs: false,
+            homes: Vec::new(),
             charted: HashSet::new(),
             spent: Vec::new(),
             changed_depots: HashSet::new(),
@@ -426,6 +432,8 @@ impl Keeper {
             batch.characters.push((held.character, state.clone()));
             characters.push((identity, state));
         }
+        let homes = std::mem::take(&mut self.homes);
+        batch.homes = homes.iter().map(|&(identity, home)| (identity.provider().to_owned(), identity.name(), home)).collect();
         let moved = std::mem::take(&mut self.moved);
         for moved in &moved {
             match ledger::entry(moved, |identity| self.accounts.get(&identity).map(|held| held.character)) {
@@ -433,7 +441,7 @@ impl Keeper {
                 None => error!("store: {moved:?} names a player whose account this server does not hold; the ledger lacks it"),
             }
         }
-        (Carried { tiles, dens: sites, colonies, camps: hearths, characters, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
+        (Carried { tiles, dens: sites, colonies, camps: hearths, characters, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
     }
 
     /// The write carrying `carried` landed, was refused or failed.
@@ -501,6 +509,7 @@ impl Keeper {
         self.spent.splice(0..0, carried.spent);
         self.changed_depots.extend(carried.depots);
         self.changed.extend(carried.characters.into_iter().map(|(identity, _)| identity));
+        self.homes.splice(0..0, carried.homes);
         // What it carried happened before anything noted since
         self.moved.splice(0..0, carried.moved);
         self.due |= carried.economy;
@@ -532,6 +541,7 @@ fn keep(
     mut dens: ResMut<Dens>,
     mut runtime: ResMut<combat::RunTime>,
     anchor: Res<crate::systems::world::Anchor>,
+    settings: Res<Settings>,
     time: Res<Time>,
     mut keeper: ResMut<Keeper>,
 ) {
@@ -543,18 +553,20 @@ fn keep(
         info!("store: the calendar stands {shift} ms from the wall clock{}", if held.is_some() { ", held" } else { "" });
     }
     keeper.when = runtime.when(&time);
-    let settled = block_on(keeper.store.settled(keeper.when.0 as i64)).unwrap_or_else(|e| panic!("the store's hubs cannot be read: {e}"));
+    let settled = block_on(keeper.store.settled((keeper.when - common_bevy::hubs::LATE).0 as i64)).unwrap_or_else(|e| panic!("the store's hubs cannot be read: {e}"));
     let residents = settled
         .residents
         .into_iter()
-        .filter_map(|(provider, name, home)| {
+        .filter_map(|(provider, name, home, seen)| {
             let home: Option<Qrz> = serde_json::from_value(home).ok()?;
-            Some((Identity::named(&provider, &name)?, home.map(|home| (home.q, home.r))))
+            Some((Identity::named(&provider, &name)?, home.map(|home| (home.q, home.r)), When(seen as u64)))
         })
         .collect::<Vec<_>>();
     info!("store: recalled {} hubs and {} players of late", settled.hubs.len(), residents.len());
     hubs.recall(settled.hubs, residents);
     hubs.take_changed();
+    // Before anything asks what level a tile is, or whether it is quiet
+    hubs.age(keeper.when, crate::systems::dens::giving_way(&settings));
     let kept = block_on(keeper.store.charts()).unwrap_or_else(|e| panic!("the store's maps cannot be read: {e}"));
     let leaves = kept.len();
     for (map, chunk, tiles) in kept {
@@ -705,6 +717,7 @@ fn note(
     keeper.changed_colonies.extend(dens.take_changed_colonies());
     keeper.changed_camps.extend(camps.take_changed());
     keeper.changed_hubs |= hubs.take_changed();
+    keeper.homes.extend(hubs.take_moved());
 }
 
 /// Sends what the game asked after to the store.
