@@ -32,8 +32,8 @@ impl Fighter {
     }
 }
 
-/// Health an NPC returning to its spawn regains each second: a leash
-/// reset, not a regen (`Returning`)
+/// Health an NPC walking home regains each second: a leash reset, not a
+/// regen (`Status::returning`)
 pub const RETURNING_HEALTH_REGEN: f32 = 100.0;
 
 /// Health an actor in combat regains each second: none
@@ -43,18 +43,18 @@ pub const COMBAT_HEALTH_REGEN: f32 = 0.0;
 /// Runs in FixedUpdate schedule (125ms ticks)
 /// Endurance regenerates steadily, in combat or out, as fast for a deep
 /// pool as for a shallow one.
-/// Health regenerates at `RETURNING_HEALTH_REGEN` a second while
-/// Returning, else `Setting::RestingHealth` out of combat and
+/// Health regenerates at `RETURNING_HEALTH_REGEN` a second on the way
+/// home, else `Setting::RestingHealth` out of combat and
 /// `COMBAT_HEALTH_REGEN` in it.
 pub fn regenerate_resources(
     tuning: Res<Tuning>,
     settings: Res<Settings>,
-    mut query: Query<(&mut Health, Option<&mut Endurance>, &CombatState, Option<&crate::components::returning::Returning>)>,
+    mut query: Query<(&mut Health, Option<&mut Endurance>, &CombatState, Option<&crate::components::status::Status>)>,
     time: Res<Time>,
 ) {
     let dt = time.delta_secs();
 
-    for (mut health, endurance, combat_state, returning_opt) in &mut query {
+    for (mut health, endurance, combat_state, status) in &mut query {
         // The dead regenerate nothing, in combat or out
         if health.state <= 0.0 {
             continue;
@@ -65,7 +65,7 @@ pub fn regenerate_resources(
             endurance.state = (endurance.state + regained).min(endurance.max);
         }
 
-        let health_regen_rate = if returning_opt.is_some() {
+        let health_regen_rate = if status.is_some_and(|status| status.returning) {
             RETURNING_HEALTH_REGEN
         } else if !combat_state.in_combat {
             settings.get(Setting::RestingHealth) as f32

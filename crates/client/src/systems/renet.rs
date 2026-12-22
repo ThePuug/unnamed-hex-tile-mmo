@@ -33,7 +33,6 @@ fn get_message_type_name(message: &Do) -> &'static str {
             Component::Endurance(_) => "Inc:Endurance",
             Component::CombatState(_) => "Inc:Combat",
             Component::PlayerControlled(_) => "Inc:PlayerControlled",
-            Component::Returning(_) => "Inc:Returning",
             Component::Side(_) => "Inc:Side",
             Component::Status(_) => "Inc:Status",
             Component::Equipment(_) => "Inc:Equipment",

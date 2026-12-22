@@ -617,7 +617,6 @@ pub enum Component {
     Heading(Heading),
     Loc(Loc),
     PlayerControlled(PlayerControlled),
-    Returning(crate::components::returning::Returning),
     Side(crate::components::behaviour::Side),
     Status(crate::components::status::Status),
 }
@@ -632,7 +631,6 @@ impl Component {
             Component::Equipment(v) => { entity.insert(v); }
             Component::Health(v) => { entity.insert(v); }
             Component::PlayerControlled(v) => { entity.insert(v); }
-            Component::Returning(v) => { entity.insert(v); }
             Component::Side(v) => { entity.insert(v); }
             Component::Status(v) => { entity.insert(v); }
             _ => unreachable!("Loc/Heading require special handling"),

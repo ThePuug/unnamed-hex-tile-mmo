@@ -8,7 +8,6 @@ use common_bevy::{
         heading::{Heading, HEADING_SLOTS},
         Loc, resources::Health,
         behaviour::Side, status::Status, ActorAttributes, AttackRange, target::Target,
-        returning::Returning,
     },
     message::{Event, Do, Component as MessageComponent},
     moment::Moment,
@@ -28,8 +27,8 @@ use common_bevy::tuning::Tuning;
 const HOME: i32 = 2;
 
 /// An NPC's pursuit of what it fights: it takes a hostile within
-/// `acquisition_range` as its `Target` and keeps it while that one lives,
-/// and steps to the tile its movement channel chooses of its own and its
+/// `acquisition_range` as its `Target` and keeps it while that one lives
+/// and it sees it (`targeting::unseen`), and steps to the tile its movement channel chooses of its own and its
 /// uncrowded neighbours ([`moves`]). Its `Target` is this system's alone to
 /// set (`targeting::update_targets` leaves every `Chase` be).
 ///
@@ -45,8 +44,8 @@ const HOME: i32 = 2;
 /// and a foe that steps round past its arc has answered it.
 ///
 /// Further than `leash_distance` from its engagement's place it lets its
-/// target go and walks home (`Returning`), taking no target until it is
-/// back.
+/// target go and walks home (`Status::returning`), taking no target until
+/// it is back.
 ///
 /// With nothing to fight it strolls: every [`LINGER`] it has a new spot
 /// within [`STROLL`] tiles of its engagement's place ([`spot`]), walks
@@ -108,6 +107,17 @@ fn amble(commands: &mut Commands, npc: Entity, status: Option<&Status>, walks: b
     });
 }
 
+/// Has `npc` walk home, or be there, and tells its clients: they
+/// regenerate its health as the server does.
+fn returns(commands: &mut Commands, npc: Entity, returning: bool) {
+    commands.queue(move |world: &mut World| {
+        let Some(mut status) = world.get_mut::<Status>(npc) else { return };
+        status.returning = returning;
+        let status = *status;
+        world.write_message(Do { event: Event::Incremental { ent: npc, component: MessageComponent::Status(status) } });
+    });
+}
+
 /// Whether the floor tile `tile` has room to stand on
 pub(super) fn uncrowded(nntree: &NNTree, tile: Qrz) -> bool {
     nntree.locate_all_at_point(&Loc::new(tile + Qrz::Z)).count() < 7
@@ -131,7 +141,6 @@ fn seconds(tiles: i32, per_second: f32) -> f32 {
 pub fn chase(
     tuning: Res<Tuning>,
     mut commands: Commands,
-    mut writer: MessageWriter<Do>,
     mut actors: ParamSet<(Query<(
         Entity,
         &Chase,
@@ -139,7 +148,6 @@ pub fn chase(
         Body,
         Option<&ActorAttributes>,
         &mut Target,
-        Has<Returning>,
         &EngagementMember,
         Option<&AssignedHex>,
         &Side,
@@ -161,7 +169,7 @@ pub fn chase(
     let now = runtime.map_or(Moment::ZERO + dt.elapsed(), |runtime| runtime.now(&dt));
     // Which way each actor faces, read apart from the bodies this turns
     let headings: HashMap<Entity, Heading> = actors.p1().iter().map(|(ent, &heading)| (ent, heading)).collect();
-    for (npc, &chase, loc, mut body, attrs, mut target, returning, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges), activating) in actors.p0().iter_mut() {
+    for (npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges), activating) in actors.p0().iter_mut() {
         // Held, or committed to a skill: it neither walks nor turns, but
         // for one whose build moves through its activations
         let committed = activating.is_some_and(|activating| activating.0.is_some());
@@ -179,22 +187,20 @@ pub fn chase(
         let from_home = loc.flat_distance(&home);
         let floor = map.stood(**loc);
 
-        if returning {
+        if status.is_some_and(|status| status.returning) {
             amble(&mut commands, npc, status, false);
             if from_home <= HOME {
-                commands.entity(npc).remove::<Returning>();
+                returns(&mut commands, npc, false);
             } else if let Some((floor, next)) = floor.and_then(|floor| Some((floor, step(&map, &nntree, floor, *home)?))) {
                 body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings);
             }
             continue;
         }
 
-        // Past its leash it lets go and goes home. Clients are told: they
-        // regenerate a returning NPC's health as the server does.
+        // Past its leash it lets go and goes home
         if from_home > chase.leash_distance {
             *target = Target::default();
-            commands.entity(npc).insert(Returning);
-            writer.write(Do { event: Event::Incremental { ent: npc, component: MessageComponent::Returning(Returning) } });
+            returns(&mut commands, npc, true);
             continue;
         }
 
@@ -380,6 +386,7 @@ mod tests {
             Heading::default(),
             Turn::default(),
             AirTime::default(),
+            Status::default(),
         ));
         ent
     }
@@ -427,14 +434,14 @@ mod tests {
         // The tree learns where they stand now
         app.update();
         run(&mut app);
-        assert!(app.world().get::<Returning>(hunter).is_some(), "past the leash it goes home");
+        assert!(app.world().get::<Status>(hunter).unwrap().returning, "past the leash it goes home");
         assert_eq!(target_of(&app, hunter), None);
         run(&mut app);
         assert_eq!(target_of(&app, hunter), None, "on its way home it takes no target, though one stands beside it");
 
         app.world_mut().entity_mut(hunter).insert(Loc::new(Qrz { q: 1, r: 0, z: 1 }));
         run(&mut app);
-        assert!(app.world().get::<Returning>(hunter).is_none(), "home, it is returning no more");
+        assert!(!app.world().get::<Status>(hunter).unwrap().returning, "home, it is returning no more");
     }
 
     #[test]

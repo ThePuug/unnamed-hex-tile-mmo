@@ -37,6 +37,10 @@ pub struct Status {
     /// Held to a walk (`Setting::BurdenedPace`): a player carrying past the
     /// bag's burden limit, an NPC strolling with nothing to fight
     pub burden: bool,
+    /// Walking home, an NPC whose leash broke: until it is there it takes
+    /// no target, and regains `systems::combat::resources::RETURNING_HEALTH_REGEN`
+    /// health a second
+    pub returning: bool,
     /// The stacks of bleed on it, whoever laid them: the server's count,
     /// sent as it changes
     pub bleeds: u8,
