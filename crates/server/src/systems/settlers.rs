@@ -535,6 +535,14 @@ fn raised(site: &Site, key: (i32, i32), what: What) -> Option<(i32, i32)> {
     site.hubs.standing(id, what).find(|&tile| stands(site, what, tile))
 }
 
+/// What the camp of hub `id` is known by: the hub's own tile, or that of
+/// a hub it took in.
+fn camp_of(hubs: &Hubs, camps: &Camps, id: common_bevy::hubs::HubId) -> Option<(i32, i32)> {
+    let own = (id.0, id.1);
+    let others = || camps.camps.keys().copied().filter(|&key| hubs.of_hearth(key) == Some(id)).min();
+    camps.on(own).map(|_| own).or_else(others)
+}
+
 /// The tile the hub of the camp known by `key` has its first `what` on.
 fn planned(hubs: &Hubs, key: (i32, i32), what: What) -> Option<(i32, i32)> {
     hubs.standing(hubs.of_hearth(key)?, what).next()
@@ -1405,9 +1413,7 @@ fn wants(site: &Site, camp: &Camp, key: (i32, i32), zone: Option<Zone>) -> Wants
     let needs = remaining(site, camp, key).minus(coming).less(&camp.stock);
     let step = zone.and_then(|zone| camp.rising_of(zone).map(|(step, ..)| step).or_else(|| next_step(site, camp, key, zone, hearth_of(&site.hubs, key), &HashSet::new()).map(|(step, _)| step)));
     let id = site.hubs.of_hearth(key);
-    let hired = id.map_or(0, |id| site.hubs.hired(id).fold(0u8, |bits, zone| bits | 1 << zone.id()));
-    let hires = id.and_then(|id| Zone::ALL.into_iter().find(|&zone| site.hubs.hires(id, zone))).map_or(0, |zone| zone.id() as u8);
-    Wants { task: step.map(Step::task), needs, planned: id.map_or(0, |id| site.hubs.wants(id)), hired, hires, walled: id.is_some_and(|id| site.hubs.walled(id)), zone: zone.map_or(0, |zone| zone.id() as u8), busy: zone.is_some_and(|zone| camp.rising_of(zone).is_some()) }
+    Wants { task: step.map(Step::task), needs, planned: id.map_or(0, |id| site.hubs.wants(id)), walled: id.is_some_and(|id| site.hubs.walled(id)), zone: zone.map_or(0, |zone| zone.id() as u8), busy: zone.is_some_and(|zone| camp.rising_of(zone).is_some()) }
 }
 
 /// Whether the wagon of `camp`, known by `key`, stands ready to be
@@ -1844,7 +1850,7 @@ fn away(camp: &Camp) -> Option<Zone> {
 /// Hub `id` as its planning shows it at `when`.
 fn laid_out(site: &Site, camps: &Camps, id: common_bevy::hubs::HubId, when: When) -> Option<common::building::Layout> {
     let (hub, ground) = (site.hubs.hub(id)?, site.hubs.ground(id)?);
-    let camp = camps.camps.iter().find(|(key, _)| site.hubs.of_hearth(**key) == Some(id)).map(|(_, camp)| camp);
+    let camp = camp_of(&site.hubs, camps, id).and_then(|key| camps.on(key));
     let bits = |zones: &mut dyn Iterator<Item = Zone>| zones.fold(0u8, |bits, zone| bits | 1 << zone.id());
     let items = hub
         .items
@@ -1903,19 +1909,20 @@ fn ordered(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Pl
     }
 }
 
-/// Answers each player that asks the settler it hails for a plan: what
-/// an order to its hub's planners would do, and what the camp still
-/// lacks for it. A planner is hired on the asking, where the hub may
-/// hire one. Asked to carry a plan
-/// out, it does where the camp lacks nothing, and one that only gives
-/// up whatever it lacks; one the camp lacks materials for takes what the
-/// player's bag holds of those instead, and is asked for again. Carried out, the
-/// hubs are as the plan leaves them from then, a hub taken in
-/// gives its camp all it held and its storehouse's all to the hub's, each
-/// stack still its player's, each hub parted off has a camp and a
-/// settler of its own, and the settlers make the ground so in their own
-/// time. No plan is made by night, with the wagon on the road, or while
-/// the settler, or that of a hub the plan takes in, has a thing begun.
+/// Answers each player that asks the planners of the hub it stands in
+/// for a plan: what an order would do, and what the camp still lacks for
+/// it. A planner is hired on the asking, where the hub may hire one.
+/// Asked to carry a plan out, they do where the camp lacks nothing, and
+/// one that only gives up whatever it lacks; one the camp lacks materials
+/// for takes what the player's bag holds of those instead, and is asked
+/// for again. Carried out, the hubs are as the plan leaves them from
+/// then, a hub taken in gives its camp all it held and its storehouse's
+/// all to the hub's, each stack still its player's, each hub parted off
+/// has a camp and settlers of its own, and the settlers make the ground
+/// so in their own time. No plan is made by night, by the planner that
+/// drives the wagon, or taking in a hub whose wagon is on the road; and
+/// none is carried out by a planner with a thing begun, which its client
+/// is told (`Layout::busy`).
 #[allow(clippy::too_many_arguments)]
 pub fn try_plan(
     mut reader: MessageReader<Try>,
@@ -1925,7 +1932,6 @@ pub fn try_plan(
     mut depots: ResMut<Depots>,
     time: Res<Time>,
     runtime: Res<combat::RunTime>,
-    settlers: Query<(&Settler, &Loc)>,
     mut players: Query<(&Loc, &mut Inventory, &Character)>,
     homes: Query<(Entity, &Character, Option<&common_bevy::components::Home>, Option<&common_bevy::components::Lives>)>,
     mut commands: Commands,
@@ -1935,47 +1941,24 @@ pub fn try_plan(
         let (ent, order, carry, grow) = (*ent, *order, *carry, order.builds());
         let Ok((loc, mut bag, &Character(who))) = players.get_mut(ent) else { continue };
         let when = runtime.when(&time);
+        let hub = site.hubs.holding((loc.q, loc.r)).filter(|_| !when.is_night()).and_then(|id| Some((id, camp_of(&site.hubs, &camps, id)?)));
         // The ground is looked at before anything is planned on it
-        let surveyed = hailed(&settlers, loc).and_then(|(key, _)| site.hubs.of_hearth(key)).or_else(|| site.hubs.holding((loc.q, loc.r)));
-        if let Some(id) = surveyed {
+        if let Some((id, _)) = hub {
             survey(&mut site, id);
         }
-        // A planner takes no order while it has a thing begun, which its
-        // client is told (`Wants::busy`). A hub taken in has its wagon home
-        // first, or its load is lost
-        let busy = |key: (i32, i32), zone: Option<Zone>| zone.is_some_and(|zone| camps.on(key).is_some_and(|camp| camp.rising_of(zone).is_some()));
-        let home = |key: (i32, i32)| camps.on(key).is_none_or(|camp| camp.trip.is_none());
-        let near = hailed(&settlers, loc).filter(|_| !when.is_night());
-        // Away from every settler, on a hub's ground, an order goes to the
-        // planner whose it is: one that acts on what the player faces is
-        // carried there
-        let afar = || {
-            let id = site.hubs.holding((loc.q, loc.r)).filter(|_| !when.is_night())?;
-            camps.camps.keys().copied().find(|key| site.hubs.of_hearth(*key) == Some(id))
-        };
-        let camp = near.map(|(key, _)| key).or_else(afar);
-        // An order is its zone's planner's to take, and only a hire is any settler's
-        let asked = camp.and_then(|key| asked_of(&site.hubs, site.hubs.of_hearth(key)?, order));
-        let own = match near {
-            Some((key, place)) => zone_of(&site.hubs, key, place),
-            None => asked,
-        };
-        // An order goes to the planner whose it is, whichever settler stands
-        // nearest: it is given from the plan of the hub, not to one settler.
-        // One at work still says what an order would do, and only does none;
-        // one off with the wagon says nothing of its own
-        let gone = |key: (i32, i32)| asked.is_some() && camps.on(key).and_then(away) == asked;
-        let hailed = camp.filter(|&key| !(carry && busy(key, asked)) && !gone(key));
-        if let (Order::Hire(zone), Some(key), true) = (order, hailed, carry) {
-            let hired = site.hubs.of_hearth(key).is_some_and(|id| Zone::kept_as(zone).or_else(|| Zone::ALL.into_iter().find(|&zone| site.hubs.hires(id, zone))).is_some_and(|zone| site.hubs.hire(id, zone)));
-            info!("settlers: {ent} asked the hub of {key:?} to hire a planner for zone {zone}: {}", if hired { "hired" } else { "refused" });
+        if let (Order::Hire(zone), Some((id, _)), true) = (order, hub, carry) {
+            let hired = Zone::kept_as(zone).or_else(|| Zone::ALL.into_iter().find(|&zone| site.hubs.hires(id, zone))).is_some_and(|zone| site.hubs.hire(id, zone));
+            info!("settlers: {ent} asked {id:?} to hire a planner for zone {zone}: {}", if hired { "hired" } else { "refused" });
             site.writer.write(Do { event: Event::Planned { ent, plan: None } });
-            let said = wants(&site, &camps.camps[&key], key, near.and_then(|(key, place)| zone_of(&site.hubs, key, place)));
-            site.writer.write(Do { event: Event::Wants { ent, wants: Some(said) } });
             continue;
         }
-        let plan = hailed.and_then(|key| {
-            let plan = ordered(&site.hubs, site.hubs.of_hearth(key)?, order)?;
+        // Whether the planner whose order it is takes none
+        let shut = |id, key| {
+            asked_of(&site.hubs, id, order).is_some_and(|zone| camps.on(key).is_some_and(|camp| away(camp) == Some(zone) || carry && camp.rising_of(zone).is_some()))
+        };
+        let home = |key: (i32, i32)| camps.on(key).is_none_or(|camp| camp.trip.is_none());
+        let plan = hub.filter(|&(id, key)| !shut(id, key)).and_then(|(id, key)| {
+            let plan = ordered(&site.hubs, id, order)?;
             plan.taken.iter().all(|id| home((id.0, id.1))).then_some((key, plan))
         });
         let Some((key, plan)) = plan else {
@@ -2044,9 +2027,6 @@ pub fn try_plan(
         crate::systems::building::rehouse(&site, &homes, &mut commands);
         info!("settlers: {ent} had the planners of {key:?} carry out {order:?}");
         site.writer.write(Do { event: Event::Planned { ent, plan: None } });
-        let said = wants(&site, &camps.camps[&key], key, own);
-        site.writer.write(Do { event: Event::Wants { ent, wants: Some(said) } });
-        site.writer.write(Do { event: Event::Wagon { ent, wagon: None } });
     }
 }
 

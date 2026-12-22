@@ -2,23 +2,18 @@
 //! that is a hearth or a home to claim, a wagon or a storehouse to move
 //! materials at, or a settler to hail.
 //! A settler hailed has a panel while the player stands there: who it
-//! is, what it is at, and a row to each thing it may be asked for
-//! ([`offers`]), the orders of the zone it plans and the hiring of the
-//! hub's next planner. A row's key chooses it and asks the settler what
-//! it would do, which the panel says under the rows; numpad Enter then
-//! has it done, handing over first what the bag holds of what it lacks.
-//! With no row chosen Enter hands over what the hub's plans lack, or,
-//! of a settler with nothing more to raise, opens the map in the
-//! player's hand to choose which hub on it the wagon goes to
-//! (`chart::Reading::choose`), the map going with it.
+//! is and what it is at. Numpad Enter hands over what the hub's plans
+//! lack, or, of a settler with nothing more to raise, opens the map in
+//! the player's hand to choose which hub on it the wagon goes to
+//! (`chart::Reading::choose`), the map going with it. A planner's orders
+//! are given from the plan of its hub (`planning`), which lists what each
+//! offers ([`offers`]).
 //! A wagon and a storehouse share a panel of two sides ([`load`],
 //! [`update_wagon`]). The server finds the settler, the wagon or the
-//! storehouse and decides what is handed over, what a plan does and
-//! where the wagon may go. Unbuilt: a plan is told in words, and nothing
-//! marks its tiles on the ground.
+//! storehouse and decides what is handed over and where the wagon may go.
 
 use bevy::prelude::*;
-use common::building::{Fixture, Needs, Order, Planned, Stowing, Task, Wagon, Wants};
+use common::building::{Fixture, Needs, Order, Stowing, Task, Wagon, Wants};
 use common_bevy::{
     components::{equipment::Lot, position::Position, Actor},
     message::{Do, Event, Try},
@@ -187,8 +182,7 @@ const CRAFTING: u32 = 4;
 const FARMING: u32 = 5;
 const PLAZA: u32 = 6;
 
-
-/// A row of a planner's panel: the order it asks for, what it is called,
+/// A row of a planner's tab: the order it asks for, what it is called,
 /// where its icon is, where it has one, and what it takes where that is
 /// known before it is asked.
 #[derive(Clone, Debug, PartialEq)]
@@ -199,8 +193,7 @@ pub struct Offer {
     pub takes: Needs,
 }
 
-/// Whether `order` acts on what the player faces or where it stands, so
-/// that the player carries it there: an upgrade, a downgrade, a zone's
+/// Whether `order` acts on a tile: an upgrade, a downgrade, a zone's
 /// centre.
 pub fn aims(order: Order) -> bool {
     matches!(order, Order::Upgrade(..) | Order::Downgrade(..) | Order::Zone(..))
@@ -220,64 +213,47 @@ pub(crate) fn smaller(fixture: Fixture) -> Option<Fixture> {
     [Fixture::Tent, Fixture::Pavilion, Fixture::House].into_iter().find(|&lesser| larger(lesser) == Some(fixture))
 }
 
-/// The rows the settler hailed offers, in the order of their keys: the
-/// orders of the zone it plans, then the hiring of the hub's next
-/// planner where it may have one. A zone is centred on the tile
-/// `(q, r)`, where the player stands; a home is upgraded or downgraded
-/// on the tile `faced`, where `home` stands, and is offered only where
-/// it has one larger or smaller. One at work offers only the hiring.
-pub fn offers(wants: Wants, (q, r): (i32, i32), faced: (i32, i32), home: Option<Fixture>) -> Vec<Offer> {
-    let row = |order, name: &str| Offer { order, name: name.to_owned(), icon: None, takes: Needs::default() };
+/// A row for `order`, called `name`.
+fn row(order: Order, name: &str) -> Offer {
+    Offer { order, name: name.to_owned(), icon: None, takes: Needs::default() }
+}
+
+/// The orders the planner of the zone kept by `zone` offers, in the order
+/// of their keys. A zone is centred on tile `(q, r)`, and `home`, what
+/// stands there where it is a home, is upgraded or downgraded.
+pub fn offers(zone: u32, (q, r): (i32, i32), home: Option<Fixture>) -> Vec<Offer> {
     let raise = |fixture: Fixture| Offer { order: Order::Raise(fixture), name: fixture.name().to_owned(), icon: Some(format!("icons/{}.png", fixture.stem())), takes: fixture.needs() };
-    // What a home becomes: named, pictured and costed where one is faced that becomes anything
+    // What a home becomes: named, pictured and costed where one stands there that becomes anything
     let becomes = |order, to: Option<Fixture>, name: &str| match to {
         Some(to) => Offer { order, name: format!("{name} to {}", to.name().to_lowercase()), ..raise(to) },
         None => row(order, &format!("{name} a home")),
     };
-    let mut rows = Vec::new();
-    if !wants.busy {
-        match wants.zone as u32 {
-            LOGISTICS => rows.extend([
-                // How many the hub is planned for: by how many more or fewer is set where it is asked
-                row(Order::Residents(0), "Occupancy"),
-                row(Order::Shrink, "Shrink to defended wall"),
-                Offer { icon: Some("icons/stakes.png".to_owned()), ..row(Order::Wall, "Wall") },
-                raise(Fixture::Wagon),
-                raise(Fixture::Storehouse),
-                row(Order::Zone(LOGISTICS, q, r), "Move zone here"),
-            ]),
-            RESIDENTIAL => rows.extend([
-                raise(Fixture::Tent),
-                becomes(Order::Upgrade(faced.0, faced.1), home.and_then(larger), "Upgrade"),
-                becomes(Order::Downgrade(faced.0, faced.1), home.and_then(smaller), "Downgrade"),
-                row(Order::Zone(RESIDENTIAL, q, r), "Move zone here"),
-            ]),
-            zone @ (MARKET | CRAFTING | FARMING | PLAZA) => rows.push(row(Order::Zone(zone, q, r), "Move zone here")),
-            _ => {}
-        }
+    let centre = row(Order::Zone(zone, q, r), "Move zone here");
+    match zone {
+        LOGISTICS => vec![
+            // How many the hub is planned for: by how many more or fewer is set where it is asked
+            row(Order::Residents(0), "Occupancy"),
+            row(Order::Shrink, "Shrink to defended wall"),
+            Offer { icon: Some("icons/stakes.png".to_owned()), ..row(Order::Wall, "Wall") },
+            raise(Fixture::Wagon),
+            raise(Fixture::Storehouse),
+            centre,
+        ],
+        RESIDENTIAL => vec![
+            raise(Fixture::Tent),
+            becomes(Order::Upgrade(q, r), home.and_then(larger), "Upgrade"),
+            becomes(Order::Downgrade(q, r), home.and_then(smaller), "Downgrade"),
+            centre,
+        ],
+        MARKET | CRAFTING | FARMING | PLAZA => vec![centre],
+        _ => Vec::new(),
     }
-    if wants.hires != 0 {
-        rows.push(row(Order::Hire(0), hires(wants.hires as u32)));
-    }
-    rows
 }
 
-/// The plan the hailed settler was asked after: what it said the order
-/// would do, or that its hub does not take it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Plan {
-    Said(Planned),
-    Refused(Order),
-}
-
-/// The order the player last asked the hailed settler after, and what it
-/// answered; none where nothing was asked.
-#[derive(Resource, Default)]
-pub struct Asked {
-    pub order: Option<Order>,
-    pub plan: Option<Plan>,
-    /// The rows the settler hailed offers, as the player stands.
-    pub rows: Vec<Offer>,
+/// The hiring of the planner of the zone kept by `zone`, the next the hub
+/// may have.
+pub fn hiring(zone: u32) -> Offer {
+    row(Order::Hire(0), hires(zone))
 }
 
 /// What hiring the planner of the zone kept by `id` is called.
@@ -311,48 +287,6 @@ fn lacking(needs: Needs) -> Option<String> {
     let Needs { hide, wood, stone } = needs;
     let lacking: Vec<String> = [(hide, "hide"), (wood, "wood"), (stone, "stone")].into_iter().filter(|&(count, _)| count > 0).map(|(count, name)| format!("{count} {name}")).collect();
     (!lacking.is_empty()).then(|| lacking.join(", "))
-}
-
-/// What a settler says of `plan`, a line to each thing said.
-pub fn plans(plan: &Plan) -> Vec<String> {
-    let plan = match plan {
-        Plan::Refused(Order::Shrink) => return vec!["Nothing to shrink: the whole wall is defended".to_owned()],
-        Plan::Refused(Order::Residents(more)) if *more < 0 => return vec!["Can't plan for fewer: that many live here, or the hub is at its smallest".to_owned()],
-        Plan::Refused(Order::Wall) => return vec!["The wall is already ordered".to_owned()],
-        Plan::Refused(Order::Residents(_)) => return vec!["Can't plan for more residents here".to_owned()],
-        Plan::Refused(Order::Raise(fixture)) => return vec![format!("No room for a {} here", fixture.name().to_lowercase())],
-        Plan::Refused(Order::Zone(id, ..)) => return vec![format!("The {} zone can't be centred here", zone(*id))],
-        Plan::Refused(Order::Upgrade(..)) => return vec!["Can't upgrade: face a home with free tiles beside it".to_owned()],
-        Plan::Refused(Order::Downgrade(..)) => return vec!["Can't downgrade: face a home larger than a tent".to_owned()],
-        Plan::Refused(_) => return vec!["Not available".to_owned()],
-        Plan::Said(plan) => plan,
-    };
-    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let mut said = vec![match plan.order {
-        Order::Shrink => "Shrinks the hub to its defended wall".to_owned(),
-        Order::Residents(more) if more < 0 => format!("Plans for {} fewer residents", -more),
-        Order::Residents(more) => format!("Plans for {more} more residents"),
-        Order::Wall => "Builds a wall around the hub".to_owned(),
-        Order::Raise(fixture) => format!("Builds a {}", fixture.name().to_lowercase()),
-        Order::Zone(id, ..) => format!("Moves the {} zone here", zone(id)),
-        Order::Upgrade(..) => "Upgrades this home".to_owned(),
-        Order::Downgrade(..) => "Downgrades this home".to_owned(),
-        Order::Hire(_) => "Hires a planner".to_owned(),
-    }];
-    if !plan.gone.is_empty() {
-        said.push(format!("Removes {}", count(plan.gone.len(), "building tile", "building tiles")));
-    }
-    if plan.hubs > 0 {
-        said.push(if plan.order == Order::Shrink { format!("Splits the hub into {}", plan.hubs + 1) } else { format!("Absorbs {}", count(plan.hubs as usize, "hub", "hubs")) });
-    }
-    if !plan.raised.is_empty() || !plan.pulled.is_empty() {
-        said.push(format!("Wall: +{}, -{}", count(plan.raised.len(), "stake", "stakes"), plan.pulled.len()));
-    }
-    if !plan.worn.is_empty() || !plan.faded.is_empty() {
-        said.push(format!("Path: +{}, -{}", count(plan.worn.len(), "tile", "tiles"), plan.faded.len()));
-    }
-    said.push(lacking(plan.needs).map_or("Materials ready".to_owned(), |lacking| format!("Needs {lacking}")));
-    said
 }
 
 /// What a wagon with `load` on it holds, in a line.
@@ -410,9 +344,8 @@ pub fn request(
     focus: Res<NumpadFocus>,
     mut hailed: ResMut<Hailed>,
     mut carted: ResMut<Carted>,
-    mut asked: ResMut<Asked>,
     mut reading: ResMut<crate::systems::chart::Reading>,
-    player: Query<(Entity, &common_bevy::components::heading::Heading), (With<Actor>, With<Position>)>,
+    player: Query<Entity, (With<Actor>, With<Position>)>,
     (predicted, map, mut settling): (crate::systems::movement::Predicted, Res<Map>, ResMut<crate::systems::input::Settling>),
     (home, mut claims, time): (Res<crate::systems::building::HomeHearth>, ResMut<crate::systems::building::Claims>, Res<Time<Real>>),
     aiming: crate::systems::aim::Aiming,
@@ -422,10 +355,7 @@ pub fn request(
     if hailed.0.is_none() && carted.0.is_some() {
         carted.0 = None;
     }
-    if hailed.0.is_none() && (asked.order.is_some() || asked.plan.is_some()) {
-        *asked = Asked::default();
-    }
-    let (Ok((ent, heading)), Some(position)) = (player.single(), predicted.position()) else {
+    let (Ok(ent), Some(position)) = (player.single(), predicted.position()) else {
         hailed.0 = None;
         return;
     };
@@ -433,7 +363,7 @@ pub fn request(
         return;
     }
     let hail = keys.pressed(KEYCODE_HAIL, "Hail the settler outlined, or let it be; or claim the hearth or home outlined");
-    let Some((wants, stood)) = hailed.0 else {
+    let Some((_, stood)) = hailed.0 else {
         // The key is the aim's (`aim`): a hearth or a home is claimed, one
         // in place of another asked for twice; a wagon or a storehouse is
         // `load`'s; a settler is hailed; and anything else is G's
@@ -460,9 +390,7 @@ pub fn request(
         }
         return;
     };
-    // An order that acts on what the player faces is carried there: the settler waits on it
-    let carried = asked.order.is_some_and(aims);
-    if hail || (walked_off(&map, &stood, &position) && !carried) {
+    if hail || walked_off(&map, &stood, &position) {
         info!("hail: the settler is let be, {}", if hail { "asked to".to_owned() } else { format!("the player {:.2} from where it stood", gone(&map, &stood, &position)) });
         hailed.0 = None;
         return;
@@ -470,48 +398,13 @@ pub fn request(
     if !focus.has(Panel::Settler) {
         return;
     }
-    // A planner's orders are given from the plan of its hub (`planning`),
-    // where the whole of the hub is seen: hailed, it has none
-    let _ = (wants, heading);
-    let rows: Vec<Offer> = Vec::new();
-    if asked.rows != rows {
-        asked.rows = rows;
-    }
-    // The row chosen follows what the player faces as it walks and turns, and is asked after again
-    let follows = asked.order.filter(|order| aims(*order)).and_then(|order| asked.rows.iter().map(|row| row.order).find(|now| std::mem::discriminant(now) == std::mem::discriminant(&order)).filter(|now| *now != order));
-    if let Some(order) = follows {
-        (asked.order, asked.plan) = (Some(order), None);
-        writer.write(Try { event: Event::Plan { ent, order, carry: false } });
-    }
-    let planned = match &asked.plan {
-        Some(Plan::Said(plan)) => Some(plan.order),
-        _ => None,
-    };
-    if keys.take(KEYCODE_CLOSE, "Let the row chosen go, or the settler be") {
-        match asked.order.take() {
-            Some(_) => asked.plan = None,
-            None => hailed.0 = None,
-        }
-    } else if keys.take(KEYCODE_TAKE_ALL, "Do the row chosen, handing the settler what it lacks of what you carry; or choose on your map where its wagon goes") {
-        match (asked.order, planned, carted.0.as_ref().filter(|wagon| sends(wagon))) {
-            // A hire is asked for and done at once: there is nothing of it to show first
-            (Some(order @ Order::Hire(_)), ..) => {
-                writer.write(Try { event: Event::Plan { ent, order, carry: true } });
-                (asked.order, asked.plan) = (None, None);
-            }
-            (_, Some(order), _) => drop(writer.write(Try { event: Event::Plan { ent, order, carry: true } })),
-            (None, None, Some(wagon)) => reading.choose(wagon.hubs.clone()),
-            (None, None, None) => drop(writer.write(Try { event: Event::Hail { ent, give: true } })),
-            _ => {}
-        };
-    }
-    // A row's key chooses it, and asks the settler what it would do
-    for (row, key) in asked.rows.clone().into_iter().zip(ENTRY_KEYS) {
-        if keys.take(key, "Choose this row") {
-            (asked.order, asked.plan) = (Some(row.order), None);
-            if !matches!(row.order, Order::Hire(_)) {
-                writer.write(Try { event: Event::Plan { ent, order: row.order, carry: false } });
-            }
+    if keys.take(KEYCODE_CLOSE, "Let the settler be") {
+        hailed.0 = None;
+    } else if keys.take(KEYCODE_TAKE_ALL, "Hand the settler what it lacks of what you carry; or choose on your map where its wagon goes") {
+        // Speaking of a wagon to send, it lacks nothing
+        match carted.0.as_ref().filter(|wagon| sends(wagon)) {
+            Some(wagon) => reading.choose(wagon.hubs.clone()),
+            None => drop(writer.write(Try { event: Event::Hail { ent, give: true } })),
         }
     }
 }
@@ -782,15 +675,11 @@ pub fn do_wants(
     mut hailed: ResMut<Hailed>,
     mut carted: ResMut<Carted>,
     mut stopped: ResMut<Stopped>,
-    mut asked: ResMut<Asked>,
     player: Query<&Position, With<Actor>>,
     predicted: crate::systems::movement::Predicted,
-    planning: Res<crate::systems::planning::Planning>,
 ) {
     for message in reader.read() {
         match message {
-            // An order given from the plan of a hub is answered as a hail is, by the hub's settler; no settler was hailed, and none is from it
-            Do { event: Event::Wants { .. } } if planning.open() => {}
             Do { event: Event::Wants { ent, wants } } => {
                 let Ok(position) = player.get(*ent) else { continue };
                 let stood = predicted.position().unwrap_or(*position);
@@ -802,18 +691,6 @@ pub fn do_wants(
             }
             Do { event: Event::Wagon { ent, wagon } } if player.contains(*ent) => carted.0 = wagon.clone(),
             Do { event: Event::Stopped { ent, wagons } } if player.contains(*ent) => stopped.0 = wagons.clone(),
-            // With no plan said, it makes none; but for one just carried out
-            Do { event: Event::Planned { ent, plan } } if player.contains(*ent) => {
-                let carried = matches!(asked.plan, Some(Plan::Said(_))) && plan.is_none();
-                asked.plan = match (plan, asked.order) {
-                    (Some(plan), _) => Some(Plan::Said(plan.clone())),
-                    (None, Some(order)) if !carried => Some(Plan::Refused(order)),
-                    _ => None,
-                };
-                if carried {
-                    asked.order = None;
-                }
-            }
             _ => {}
         }
     }
@@ -825,8 +702,8 @@ pub struct SettlerRows;
 
 /// Shows the panel while a settler is hailed and lays its lines out again
 /// whenever what it said changes.
-pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, asked: Res<Asked>, mut rows: Query<(Entity, &mut Node), With<SettlerRows>>, asset_server: Res<AssetServer>) {
-    if !hailed.is_changed() && !carted.is_changed() && !asked.is_changed() {
+pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, mut rows: Query<(Entity, &mut Node), With<SettlerRows>>) {
+    if !hailed.is_changed() && !carted.is_changed() {
         return;
     }
     let root = match rows.single_mut() {
@@ -847,8 +724,6 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
     };
     let Some((wants, _)) = hailed.0 else { return };
     let text = |text: String, size: f32, shade: f32| (Text::new(text), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgb(shade, shade, shade)));
-    let icon = |path: String| (ImageNode::new(asset_server.load(path)), Node { width: Val::Px(ROW_ICON), height: Val::Px(ROW_ICON), ..default() });
-    let chosen = asked.order.and_then(|order| asked.rows.iter().find(|row| row.order == order));
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};
         // Who it is, and in a line each what it is at and how its hub stands
@@ -863,64 +738,20 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
         if let Some(wagon) = &carted.0 {
             list.spawn(text(carts(wagon).join(". "), 13.0, 0.6));
         }
-        // A row to each thing it may be asked for: its key, its icon and name, and what it takes
-        for (row, key) in asked.rows.iter().zip(crate::caps!(ENTRY_KEYS)) {
-            let lit = chosen == Some(row);
-            list.spawn((
-                Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), padding: UiRect::axes(Val::Px(8.), Val::Px(4.)), border: UiRect::all(Val::Px(1.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() },
-                BackgroundColor(if lit { CURSOR_ROW } else { OTHER_ROW }),
-                BorderColor::all(if lit { LIT } else { UNWORN }),
-            ))
-            .with_children(|cell| {
-                crate::systems::keycap::keycap(cell, key);
-                match &row.icon {
-                    Some(path) => cell.spawn(icon(path.clone())),
-                    // The same room where it has none, so the names line up
-                    None => cell.spawn(Node { width: Val::Px(ROW_ICON), height: Val::Px(ROW_ICON), ..default() }),
-                };
-                cell.spawn((text(row.name.clone(), 14.0, 0.9), Node { flex_grow: 1.0, ..default() }));
-                for (material, count) in [(common::Material::Hide, row.takes.hide), (common::Material::Softwood, row.takes.wood), (common::Material::Sandstone, row.takes.stone)] {
-                    if count > 0 {
-                        cell.spawn(icon(format!("icons/{}.png", material.stem())));
-                        cell.spawn(text(count.to_string(), 14.0, 0.9));
-                    }
-                }
-            });
+        let mut hints = Vec::new();
+        if !wants.needs.is_none() {
+            hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "hand over what it lacks"));
+        } else if carted.0.as_ref().is_some_and(sends) {
+            hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "send the wagon by your map"));
         }
-        // The row chosen: what it does, and what the settler said it would
-        match chosen {
-            Some(_) => {
-                let said = asked.plan.as_ref().map_or(Vec::new(), plans);
-                if !said.is_empty() {
-                    list.spawn(text(said.join(". "), 13.0, 0.85));
-                }
-                let lacks = matches!(&asked.plan, Some(Plan::Said(plan)) if plan.order.builds() && !plan.needs.is_none());
-                let refused = matches!(&asked.plan, Some(Plan::Refused(_)));
-                let mut hints = Vec::new();
-                if !refused {
-                    hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), if lacks { "hand over what it lacks" } else { "do it" }));
-                }
-                hints.push(Hint::key(crate::cap!(KEYCODE_CLOSE), "back"));
-                hint_row(list, None, &hints);
-            }
-            None => {
-                let mut hints = Vec::new();
-                if !wants.needs.is_none() {
-                    hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "hand over what it lacks"));
-                } else if carted.0.as_ref().is_some_and(sends) {
-                    hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "send the wagon by your map"));
-                }
-                hints.push(Hint::key(crate::cap!(crate::systems::planning::KEYCODE_PLAN), "plan"));
-                hints.push(Hint::key(crate::cap!(KEYCODE_CLOSE), "close"));
-                hint_row(list, None, &hints);
-            }
-        }
+        hints.push(Hint::key(crate::cap!(crate::systems::planning::KEYCODE_PLAN), "plan"));
+        hints.push(Hint::key(crate::cap!(KEYCODE_CLOSE), "close"));
+        hint_row(list, None, &hints);
     });
 }
 
-/// How wide the planner's panel is, and how large a row's icons.
+/// How wide the settler's panel is.
 const PLANNER: f32 = 440.0;
-const ROW_ICON: f32 = 28.0;
 
 #[cfg(test)]
 mod tests {
@@ -944,17 +775,15 @@ mod tests {
         assert!(walked_off(&map, &stood, &stepped));
     }
 
-    /// Every row a settler offers has a key, the hiring last; one at work
-    /// offers none; and a home is upgraded and downgraded whatever is
-    /// faced, to what the home faced becomes.
+    /// Every order a planner offers has a key, with one over for the
+    /// hiring; and a home is upgraded and downgraded whatever stands
+    /// there, to what that home becomes.
     #[test]
-    fn a_settler_offers_the_orders_of_its_zone() {
+    fn a_planner_offers_the_orders_of_its_zone() {
         for zone in [LOGISTICS, RESIDENTIAL, MARKET, CRAFTING, FARMING, PLAZA] {
-            let rows = offers(Wants { zone: zone as u8, hires: 3, ..Wants::default() }, (0, 0), (1, 0), Some(Fixture::Pavilion));
-            assert!(rows.len() <= ENTRY_KEYS.len() && rows.last().is_some_and(|row| row.order == Order::Hire(0)), "every row has a key, the hiring last");
+            assert!((1..ENTRY_KEYS.len()).contains(&offers(zone, (0, 0), Some(Fixture::Pavilion)).len()));
         }
-        assert!(offers(Wants { zone: LOGISTICS as u8, busy: true, ..Wants::default() }, (0, 0), (1, 0), None).is_empty(), "one at work takes no order");
-        let homes = |home| offers(Wants { zone: RESIDENTIAL as u8, ..Wants::default() }, (0, 0), (1, 0), home);
+        let homes = |home| offers(RESIDENTIAL, (1, 0), home);
         for home in [None, Some(Fixture::Tent), Some(Fixture::Tenement)] {
             let orders: Vec<Order> = homes(home).into_iter().map(|row| row.order).collect();
             assert!(orders.contains(&Order::Upgrade(1, 0)) && orders.contains(&Order::Downgrade(1, 0)));

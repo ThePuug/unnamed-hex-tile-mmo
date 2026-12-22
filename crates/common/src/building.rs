@@ -244,19 +244,15 @@ pub enum Task {
 /// What a settler says to a player who hails it: what its hub's planners
 /// do next, none once the ground is as its plans say, what its camp still
 /// lacks for all it has yet to raise, and how its hub stands: how many
-/// residents it is planned for, which zones have a planner, each a bit by
-/// the number the zone is kept by, the zone it may hire one for next,
-/// none as 0, whether its wall is to be raised, the zone the settler
-/// hailed is the planner of, none as 0: what it does next, and what it
-/// may be asked for, are that zone's; and whether it is busy, its task
-/// begun and not yet done, and takes no order until it is.
+/// residents it is planned for, whether its wall is to be raised, the
+/// zone the settler hailed is the planner of, none as 0, and whose what
+/// it does next is; and whether it is busy, its task begun and not yet
+/// done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wants {
     pub task: Option<Task>,
     pub needs: Needs,
     pub planned: u32,
-    pub hired: u8,
-    pub hires: u8,
     pub walled: bool,
     pub zone: u8,
     pub busy: bool,

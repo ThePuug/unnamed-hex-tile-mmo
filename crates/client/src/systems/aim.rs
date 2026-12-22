@@ -141,9 +141,8 @@ impl Aiming<'_, '_> {
 }
 
 /// Marks what the keys act on to be drawn outlined (`cover::outline`):
-/// the home an order carried to it would change, else the tile the open
-/// build panel builds on, else the aim, the cover it is or the settler.
-#[allow(clippy::too_many_arguments)]
+/// the tile the open build panel builds on, else the aim, the cover it is
+/// or the settler.
 pub fn mark(
     mut marked: ResMut<Marked>,
     mut actor: ResMut<MarkedActor>,
@@ -152,7 +151,6 @@ pub fn mark(
     origin: Res<RenderOrigin>,
     build: Res<crate::systems::building::BuildPanel>,
     ghosts: Res<crate::systems::building::Ghosts>,
-    asked: Res<crate::systems::settlers::Asked>,
 ) {
     let map = &*aiming.map;
     let mut hailed = None;
@@ -162,21 +160,17 @@ pub fn mark(
             let tile = map.get_by_qr(q, r)?.0;
             Some((tile, Vec2::from(flat_top_tile_center(tile.q - position.tile.q, tile.r - position.tile.r, 1.0))))
         };
-        let (stands, at) = match asked.order {
-            Some(building::Order::Upgrade(q, r) | building::Order::Downgrade(q, r)) => centred(building::holder(|(q, r)| map.cover_at(q, r), (q, r)))?,
+        let (stands, at) = if build.open {
             // A fixture offered is shown where it would stand, not on the tile faced
-            _ if build.open => {
-                let faced = crate::systems::building::faced(map, &position, heading);
-                centred(build.ghost().map(|(tile, _)| tile).or_else(|| ghosts.shown(build.choices()).filter(|_| !build.placing())).unwrap_or((faced.q, faced.r)))?
+            let faced = crate::systems::building::faced(map, &position, heading);
+            centred(build.ghost().map(|(tile, _)| tile).or_else(|| ghosts.shown(build.choices()).filter(|_| !build.placing())).unwrap_or((faced.q, faced.r)))?
+        } else {
+            let (_, aim) = aiming.aim(claims.lives)?;
+            if let Acts::Hail(who) = aim.acts {
+                hailed = Some(who);
+                return None;
             }
-            _ => {
-                let (_, aim) = aiming.aim(claims.lives)?;
-                if let Acts::Hail(who) = aim.acts {
-                    hailed = Some(who);
-                    return None;
-                }
-                (aim.stands, aim.at)
-            }
+            (aim.stands, aim.at)
         };
         let rise = common_bevy::systems::movement::surface_y_from(position.tile, at, stands, map);
         Some(Mark { foot: origin.render_tile(map, position.tile) + Vec3::new(at.x, rise, at.y), tile: stands })

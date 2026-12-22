@@ -270,7 +270,6 @@ fn main() {
     app.init_resource::<crate::systems::settlers::Carted>();
     app.init_resource::<crate::systems::settlers::Stopped>();
     app.init_resource::<crate::systems::settlers::Loading>();
-    app.init_resource::<crate::systems::settlers::Asked>();
     app.init_resource::<crate::systems::planning::Planning>();
     app.add_systems(Update, (crate::systems::planning::request, crate::systems::planning::hear, crate::systems::planning::update).chain());
     app.init_resource::<crate::systems::chart::Reading>();

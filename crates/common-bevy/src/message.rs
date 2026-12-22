@@ -217,8 +217,8 @@ pub enum Event {
     /// `give` hands it what its bag holds of what the settler lacks to
     /// build with
     Hail { ent: Entity, give: bool },
-    /// A player asks the settler it hails what growing its hub a tier,
-    /// or shrinking it, would do, or to carry that out.
+    /// A player asks the planners of the hub it stands in what `order`
+    /// would do, or to `carry` it out.
     Plan { ent: Entity, order: common::building::Order, carry: bool },
     /// A player raises a fixture of a hub by hand on tile `(q, r)`: its
     /// hitching post, or one of its first tents.

@@ -16,7 +16,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use common::building::{Fixture, Laid, Layout, Needs, Order, Planned, Wants};
+use common::building::{Fixture, Laid, Layout, Needs, Order, Planned};
 use common_bevy::{
     components::{position::Position, Actor},
     message::{Do, Event, Try},
@@ -28,7 +28,7 @@ use crate::systems::{
     equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
     focus::{NumpadFocus, Panel},
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
-    settlers::{aims, offers, Offer},
+    settlers::{aims, hiring, offers, Offer},
 };
 
 /// The key that opens the planning of the hub the player stands in, and
@@ -160,9 +160,9 @@ pub fn tabs(layout: &Layout) -> Vec<u8> {
 pub fn listed(layout: &Layout, planner: Option<u8>, cursor: (i32, i32)) -> Vec<(Offer, bool)> {
     let own = planner.into_iter().flat_map(|zone| {
         let waits = layout.busy & 1 << zone != 0;
-        offers(Wants { zone, ..Wants::default() }, cursor, cursor, home_on(layout, cursor)).into_iter().map(move |row| (row, waits))
+        offers(zone as u32, cursor, home_on(layout, cursor)).into_iter().map(move |row| (row, waits))
     });
-    own.chain(offers(Wants { hires: layout.hires, ..Wants::default() }, cursor, cursor, None).into_iter().map(|row| (row, false))).collect()
+    own.chain((layout.hires != 0).then(|| (hiring(layout.hires as u32), false))).collect()
 }
 
 /// Whether `order` has nothing to do with the cursor on `cursor`: an
