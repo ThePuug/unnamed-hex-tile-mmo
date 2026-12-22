@@ -415,8 +415,8 @@ fn texels(layout: &Layout, answer: Option<&Answer>, cursor: (i32, i32), player: 
         }
     }
     colours.insert(player, PLAYER);
-    // The window: every tile drawn, and the cursor, with a margin
-    let centre = |(q, r): (i32, i32)| Vec2::from(common_bevy::geometry::flat_top_tile_center(q, r, 1.0));
+    // The window: every tile drawn, and the cursor, with a margin. A place is measured from the cursor's tile
+    let centre = |(q, r): (i32, i32)| Vec2::from(common_bevy::geometry::flat_top_tile_center(q - cursor.0, r - cursor.1, 1.0));
     let (mut low, mut high) = (centre(cursor), centre(cursor));
     for &tile in colours.keys() {
         low = low.min(centre(tile));
@@ -436,7 +436,7 @@ fn texels(layout: &Layout, answer: Option<&Answer>, cursor: (i32, i32), player: 
             } else if (rr - r).abs() > (rs + q + r).abs() {
                 rr = -rq - rs;
             }
-            let tile = (rq as i32, rr as i32);
+            let tile = (rq as i32 + cursor.0, rr as i32 + cursor.1);
             let edge = at.distance(centre(tile)) > 0.80;
             let mut colour = colours.get(&tile).copied();
             // A zone's centre: a dot of the zone's colour, ringed dark so it shows on any ground.
@@ -840,5 +840,14 @@ mod tests {
         let drawn = texels(&hub, None, (0, 1), (0, 0));
         assert_eq!(drawn.len(), (SIDE * SIDE * 4) as usize);
         assert!(drawn.chunks(4).any(|texel| texel[..3] == [255, 255, 255]), "the cursor is ringed");
+        // The same hub millions of tiles out is the same picture
+        let out = |(q, r): (i32, i32)| (q + 7_000_003, r - 3_000_001);
+        let far = Layout {
+            ground: hub.ground.iter().copied().map(out).collect(),
+            zones: hub.zones.iter().map(|&(zone, q, r)| (zone, out((q, r)).0, out((q, r)).1)).collect(),
+            items: hub.items.iter().map(|laid| Laid { tiles: laid.tiles.iter().copied().map(out).collect(), ..laid.clone() }).collect(),
+            ..hub.clone()
+        };
+        assert!(texels(&far, None, out((0, 1)), out((0, 0))) == drawn);
     }
 }
