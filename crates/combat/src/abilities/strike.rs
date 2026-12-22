@@ -33,7 +33,7 @@ pub fn strike(abilities: &mut Abilities, cast: &Cast) {
             drag,
             ..Blow::default()
         };
-        abilities.attack(cast.ent, struck, cast.ability, blow);
+        abilities.attack(cast, struck, blow);
     }
 }
 

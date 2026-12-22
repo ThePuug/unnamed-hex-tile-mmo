@@ -180,8 +180,9 @@ Violations panic.
 
 **INV-003 — An attack resolves once, where both then stand.** Every strike
 and auto-attack lands through `combat::abilities::Abilities::attack` as its
-activation ends: reach, arc, block and interrupt are judged there and
-nowhere else, and nothing of a skill lands at its cast. A second path that
+activation ends, a dive as it lands, which on the server is at once: reach,
+arc (`Abilities::lands`), block and interrupt are judged then and nowhere
+else, and nothing of a skill with an activation lands at its cast. A second path that
 applies damage skips the block and the miss.
 
 **INV-004 — Chunk spatial authority.** The chunk system is the spatial

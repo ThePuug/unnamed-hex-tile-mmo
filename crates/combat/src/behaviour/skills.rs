@@ -336,10 +336,10 @@ const ENDURANCE_LEFT: Considered = Consideration {
 const CAPACITY: Considered = step("capacity", |view| flag(!view.capacity_taken));
 
 /// The strike could land from where it stands, by the strike's own rule:
-/// a Leap reaches its foe, a Backstab is struck from past its foe's
-/// forward faces. The gate lets both through to miss
+/// a Leap reaches its foe, and faces it, a Backstab is struck from past its
+/// foe's forward faces. The gate lets both through to miss
 const LANDS: Considered = step("lands", |view| flag(view.foe.is_some_and(|foe| {
-    let reaches = view.ability != AbilityType::Leap || foe.distance <= view.leap + view.reach;
+    let reaches = view.ability != AbilityType::Leap || (foe.in_arc && foe.distance <= view.leap + view.reach);
     reaches && (!view.ability.flanks() || foe.flanked)
 })));
 

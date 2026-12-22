@@ -38,7 +38,7 @@ pub fn strike(abilities: &mut Abilities, cast: &Cast) {
             bleed_secs: tuning.bleeds(cast.ability).1,
             ..Blow::default()
         };
-        abilities.attack(cast.ent, struck, cast.ability, blow);
+        abilities.attack(cast, struck, blow);
     }
     if cast.ability == AbilityType::Graze {
         let leash = abilities.leash(cast.ent);

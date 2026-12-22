@@ -189,14 +189,15 @@ fn turn(abilities: &mut Abilities, foe: Entity, at: Loc) {
     abilities.writer.write(Do { event: GameEvent::Incremental { ent: foe, component: common_bevy::message::Component::Heading(heading) } });
 }
 
-/// The runes standing over an attack by `source` on `target`: whether an
+/// The runes standing over an attack of `cast`'s on `target`: whether an
 /// Empower of the striker's side reaches it, whether a Sharpened Blades of
 /// its side does, and the Ward of the target's side that reaches the
 /// target, which a `skill` spends.
-pub fn over(abilities: &Abilities, source: Entity, target: Entity, skill: bool) -> (bool, bool, Option<Entity>) {
-    let stands = |ent: Entity| abilities.actors.get(ent).ok().and_then(|(&loc, _, _, side, ..)| Some((loc, *side?)));
-    let reached = |ent: Entity, rune: Rune| {
-        let (loc, side) = stands(ent)?;
+pub fn over(abilities: &Abilities, cast: &Cast, target: Entity, skill: bool) -> (bool, bool, Option<Entity>) {
+    let source = cast.side.map(|side| (cast.loc, side));
+    let target = abilities.actors.get(target).ok().and_then(|(&loc, _, _, side, ..)| Some((loc, *side?)));
+    let reached = |stands: Option<(Loc, _)>, rune: Rune| {
+        let (loc, side) = stands?;
         abilities.runes.iter()
             .find(|(stone, at, standing)| standing.rune == rune && at.flat_distance(&loc) <= standing.reach && abilities.rune_sides.get(*stone).is_ok_and(|theirs| *theirs == side))
             .map(|(stone, ..)| stone)

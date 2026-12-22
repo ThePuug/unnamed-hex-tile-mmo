@@ -24,7 +24,8 @@ pub fn landing(abilities: &Abilities, cast: &Cast) -> Result<(Entity, Loc, Qrz),
 
 /// Leap, a defence: carries its user to its [`landing`] at once. Clear of
 /// a target in reach, it strikes nothing. Toward one beyond it, a leap
-/// that lands in reach strikes it, and everyone hostile on its hex, for
+/// strikes from where it lands, as any strike does
+/// (`Abilities::lands`): the target, and everyone hostile on its hex, for
 /// `Tuning::leap_strike` of base potency as its user's Force and its
 /// strength have it; one that falls short strikes nothing.
 pub fn leap(abilities: &mut Abilities, cast: &Cast) {
@@ -32,10 +33,11 @@ pub fn leap(abilities: &mut Abilities, cast: &Cast) {
     let Ok((target, target_loc, landing)) = landing(abilities, cast) else { return };
     let dive = cast.loc.distance(&target_loc) > cast.reach;
     slide(cast.ent, landing, LEAP_MS, None, &mut abilities.commands, &mut abilities.writer);
-    if dive && Loc::new(landing).distance(&target_loc) <= cast.reach {
+    let landed = Cast { loc: Loc::new(landing), ..*cast };
+    if dive && abilities.lands(&landed, 0..=cast.reach).is_some() {
         let damage = cast.attrs.base_potency(&tuning) * tuning.damage(AbilityType::Leap) * cast.attrs.force(&tuning) * cast.strength;
-        for struck in abilities.on_hex(cast, target) {
-            abilities.attack(cast.ent, struck, AbilityType::Leap, Blow { damage, ..Blow::default() });
+        for struck in abilities.on_hex(&landed, target) {
+            abilities.attack(&landed, struck, Blow { damage, ..Blow::default() });
         }
     }
 }

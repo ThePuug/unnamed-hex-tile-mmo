@@ -322,7 +322,7 @@ impl Abilities<'_, '_> {
             }
             let damage = cast.attrs.auto_damage(&tuning) * self.swing_strength(&cast, busy);
             for struck in self.on_hex(&cast, target) {
-                self.attack(ent, struck, ability, Blow { damage, ..Blow::default() });
+                self.attack(&cast, struck, Blow { damage, ..Blow::default() });
             }
             return Ok(());
         }
@@ -412,30 +412,34 @@ impl Abilities<'_, '_> {
         }
     }
 
-    /// What `cast` does as its activation ends, from where its user and
-    /// its target then stand. One with a reach lands on the target it
-    /// named, living, within its reach and its user's arc
+    /// Where the target `cast` named stands, for a blow from where its user
+    /// now does to land on it: living, `within` reach and its user's arc
     /// (`ActorAttributes::strike_arc`), and for one that lands only from a
     /// flank (`AbilityType::flanks`) with its user past the target's
-    /// forward faces; else it misses. A strike its user paid for in
+    /// forward faces. None where it misses.
+    fn lands(&self, cast: &Cast, within: std::ops::RangeInclusive<i32>) -> Option<Loc> {
+        let (target, target_loc) = self.foe(cast).ok()?;
+        let facing = self.actors.get(target).ok().and_then(|(_, _, heading, ..)| heading);
+        let lands = within.contains(&cast.loc.distance(&target_loc))
+            && targeting::faces_within(cast.heading.as_ref(), &cast.loc, &target_loc, cast.attrs.strike_arc(&self.tuning))
+            && (!cast.ability.flanks() || targeting::flanked(facing, &target_loc, &cast.loc));
+        lands.then_some(target_loc)
+    }
+
+    /// What `cast` does as its activation ends, from where its user and
+    /// its target then stand. One with a reach lands on the target it
+    /// named or misses ([`Abilities::lands`]). A strike its user paid for in
     /// health then pulls the foes round its target's hex onto it, by
     /// Exertion's capstone.
     fn resolve(&mut self, cast: &Cast, effort: &Effort) {
         let tuning = *self.tuning;
         let mut cast = *cast;
         if let Some(within) = cast.ability.reach(&tuning, cast.reach) {
-            let arc = cast.attrs.strike_arc(&tuning);
-            let lands = self.foe(&cast).ok().filter(|(target, target_loc)| {
-                let facing = self.actors.get(*target).ok().and_then(|(_, _, heading, ..)| heading);
-                within.contains(&cast.loc.distance(target_loc))
-                    && targeting::faces_within(cast.heading.as_ref(), &cast.loc, target_loc, arc)
-                    && (!cast.ability.flanks() || targeting::flanked(facing, target_loc, &cast.loc))
-            });
-            let Some((_, target_loc)) = lands else {
+            cast.target_loc = self.lands(&cast, within);
+            if cast.target_loc.is_none() {
                 self.told(cast.ent, cast.ability, cast.target, 0.0, Outcome::Missed);
                 return;
-            };
-            cast.target_loc = Some(target_loc);
+            }
         }
         match cast.ability {
             AbilityType::AutoAttack => {}
@@ -604,8 +608,8 @@ impl Abilities<'_, '_> {
         self.writer.write(Do { event: GameEvent::Resolved { ent, ability, target, damage, outcome, dot: false } });
     }
 
-    /// An attack by `source` resolves on `target` as `ability`'s: a
-    /// strike's blow or a swing's, and all it carries. A rune is struck
+    /// An attack of `cast`'s resolves on `target`, from where its user
+    /// stands: a strike's blow or a swing's, and all it carries. A rune is struck
     /// down. A skill struck out of a Lurk ends it and lands harder by it; a
     /// Surge is spent on a skill strike; the level gap weighs the blow
     /// (`damage::level_factor`) and its damage is rolled within its range
@@ -618,16 +622,16 @@ impl Abilities<'_, '_> {
     /// ([`Abilities::land`]), then what it carries: a wound as long as its
     /// striker's Grasp makes it, a setback to the skill its target is
     /// activating, by Impact against Focus, a stun, a drag.
-    pub fn attack(&mut self, source: Entity, target: Entity, ability: AbilityType, blow: Blow) -> Outcome {
+    pub fn attack(&mut self, cast: &Cast, target: Entity, blow: Blow) -> Outcome {
         let tuning = *self.tuning;
+        let Cast { ent: source, ability, loc: from, attrs, .. } = *cast;
         if self.runes.contains(target) {
             self.writer.write(Do { event: GameEvent::Despawn { ent: target, died: true } });
             self.told(source, ability, Some(target), 0.0, Outcome::Landed);
             return Outcome::Landed;
         }
-        let places = self.actors.get(source).ok().map(|(&from, &attrs, ..)| (from, attrs))
-            .zip(self.actors.get(target).ok().map(|(&at, &attrs, heading, ..)| (at, attrs, heading.copied())));
-        let Some(((from, attrs), (at, target_attrs, facing))) = places.filter(|_| self.lives(target)) else {
+        let struck = self.actors.get(target).ok().map(|(&at, &attrs, heading, ..)| (at, attrs, heading.copied()));
+        let Some((at, target_attrs, facing)) = struck.filter(|_| self.lives(target)) else {
             self.told(source, ability, Some(target), 0.0, Outcome::Missed);
             return Outcome::Missed;
         };
@@ -652,7 +656,7 @@ impl Abilities<'_, '_> {
         let level = damage::level_factor(&tuning, attrs.total_level(), target_attrs.total_level());
         dealt *= level;
         // What the runes standing over the two change of it
-        let (empowered, sharpened, warded) = crate::runes::over(self, source, target, skill);
+        let (empowered, sharpened, warded) = crate::runes::over(self, cast, target, skill);
         if empowered {
             dealt *= 1.0 + tuning.empower_share;
         }
@@ -1319,6 +1323,21 @@ mod tests {
         app.update();
         assert!(q_of(&app, caster) > 0 && q_of(&app, caster) < 4, "toward one beyond it, never onto its tile");
         assert_eq!(outcome(&said, caster, AbilityType::Leap), Some(Outcome::Landed), "striking as it arrives");
+    }
+
+    /// A dive is judged from where it lands: facing its foe there it
+    /// strikes, whichever way the foe's Vigil guarded as it took off; its
+    /// back to its foe it carries it there and strikes nothing.
+    #[test]
+    fn a_dive_strikes_from_where_it_lands() {
+        let mut app = arena();
+        let (caster, far) = (actor(&mut app, Side::PLAYERS, 0), actor(&mut app, Side::WILD, 4));
+        turned_to(&mut app, caster, -4);
+        app.update();
+        let said = ask(&mut app, caster, AbilityType::Leap, Some(far));
+        app.update();
+        assert!(q_of(&app, caster) > 0, "carried there");
+        assert_eq!(ended(&said, caster, AbilityType::Leap), None, "and striking nothing behind its back");
     }
 
     #[test]
