@@ -96,9 +96,13 @@ use crate::systems::{
 };
 
 /// How fast settlers come and work: what a hub's growth may one day
-/// quicken.
+/// quicken. Its lengths are as built, and what is kept is counted in
+/// them; the pace is laid over them as time passes ([`Settling::does`]),
+/// so a change to it holds for what is under way.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct Settling {
+    /// How many tenths as fast it all goes, which is not zero: 10 as built.
+    pace: u32,
     /// How long after a hearth is built its settler comes.
     pub arrives: Duration,
     /// How long a settler works on a tent, on one tile of stakes, on a
@@ -114,7 +118,7 @@ pub struct Settling {
 
 impl Default for Settling {
     fn default() -> Self {
-        Self { arrives: Duration::from_secs(120), tent: Duration::from_secs(600), stakes: Duration::from_secs(45), wagon: Duration::from_secs(1200), post: Duration::from_secs(180), store: Duration::from_secs(900) }
+        Self { pace: 10, arrives: Duration::from_secs(120), tent: Duration::from_secs(600), stakes: Duration::from_secs(45), wagon: Duration::from_secs(1200), post: Duration::from_secs(180), store: Duration::from_secs(900) }
     }
 }
 
@@ -143,10 +147,24 @@ impl Settling {
         }
     }
 
-    /// Everything `tenths` tenths as fast, which is not zero: 10 as it is.
+    /// Everything `tenths` tenths as fast, which is not zero.
     pub fn hastened(self, tenths: u32) -> Self {
-        let by = |work: Duration| work * 10 / tenths;
-        Self { arrives: by(self.arrives), tent: by(self.tent), stakes: by(self.stakes), wagon: by(self.wagon), post: by(self.post), store: by(self.store) }
+        Self { pace: tenths, ..self }
+    }
+
+    /// How much work is done in `daytime`.
+    fn does(&self, daytime: Duration) -> Duration {
+        daytime * self.pace / 10
+    }
+
+    /// How much daytime `work` takes.
+    fn takes(&self, work: Duration) -> Duration {
+        work * 10 / self.pace
+    }
+
+    /// When one comes that comes at `arrives` as built.
+    fn comes(&self, arrives: When) -> When {
+        arrives - self.arrives + self.takes(self.arrives)
     }
 }
 
@@ -305,7 +323,7 @@ impl Step {
 /// is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Camp {
-    /// When its settler comes.
+    /// When its settler comes, at the pace as built ([`Settling::comes`]).
     pub arrives: When,
     /// Whether its settler has walked in, and stands by the hearth when
     /// it is next in the world.
@@ -886,10 +904,10 @@ fn caught_up(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i
         at = way.last().map_or(at, |end| (end.q, end.r));
         // A stage at a time, for as long as the time left covers one
         loop {
-            let left = camps.on(hearth).and_then(|camp| camp.rising_of(zone)).map_or(Duration::ZERO, |(.., left)| left);
+            let left = settling.takes(camps.on(hearth).and_then(|camp| camp.rising_of(zone)).map_or(Duration::ZERO, |(.., left)| left));
             if left > spare {
                 if let Some((.., left)) = camps.change(hearth).and_then(|camp| camp.rising.iter_mut().find(|(step, ..)| step.zone() == zone)) {
-                    *left -= spare;
+                    *left = left.saturating_sub(settling.does(spare));
                 }
                 return at;
             }
@@ -1082,16 +1100,20 @@ pub fn tend_camps(
                 camps.settlers.remove(&hearth);
                 camps.changed.push(hearth);
             }
-            (None, Some(near)) if !housed && posted && near <= WATCHED && when >= camp.arrives => {
+            (None, Some(near)) if !housed && posted && near <= WATCHED && (camp.arrived || when >= settling.comes(camp.arrives)) => {
                 if site.ground.map().get_by_qr(post.0, post.1).is_none() {
                     continue;
                 }
                 // Away long enough, it walked in unseen and worked on,
                 // through the days and never the nights
-                let owed = when.daytime_since(camp.worked);
                 let mut stands = post;
+                let camp = camps.change(hearth).expect("its camp stands");
+                // Nothing counted yet, its work begins as it comes
+                if !camp.arrived && camp.worked == camp.arrives {
+                    camp.worked = settling.comes(camp.arrives);
+                }
+                let owed = when.daytime_since(camp.worked);
                 if !hauling && owed >= AWAY {
-                    let camp = camps.change(hearth).expect("its camp stands");
                     (camp.arrived, camp.worked) = (true, when);
                     stands = catch_up(&mut site, camps, &settling, hearth, |_| owed);
                 }
@@ -1402,7 +1424,7 @@ pub fn settle(
                 body.face(loc, Qrz { q: at.0, r: at.1, z: z + 1 }, 1.0, dt, site.ground.map(), &site.nntree, &settings);
                 // The daytime just gone comes off the work its stage wants
                 let left = camps.camps.get_mut(&hearth).and_then(|camp| camp.rising.iter_mut().find(|(step, ..)| step.zone() == zone)).map_or(Duration::ZERO, |(.., left)| {
-                    *left = left.saturating_sub(gap);
+                    *left = left.saturating_sub(settling.does(gap));
                     *left
                 });
                 if !left.is_zero() {
@@ -1738,7 +1760,10 @@ fn part(site: &mut Site, camps: &mut Camps, depots: &mut Depots, key: (i32, i32)
         site.moved.write(Moved::stack(owned.stack, Holder::Camp(key.0, key.1), Holder::Camp(to.0, to.1), Cause::Give));
     }
     camps.found(to, when);
+    let settlers = site.hubs.settlers(parted).saturating_sub(1).min(u8::MAX as u32) as u8;
     let theirs = camps.change(to).expect("it was just founded");
+    // Its settlers lived there already, and none rides in
+    (theirs.arrived, theirs.joined) = (true, settlers);
     (theirs.rising, theirs.load) = (begun, load);
 }
 
