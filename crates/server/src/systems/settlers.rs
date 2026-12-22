@@ -2004,6 +2004,13 @@ pub fn try_plan(
             let ours = camps.change(key).expect("its camp stands");
             ours.credit = ours.credit.plus(camp.credit);
             ours.clearing.extend(camp.clearing);
+            for begun @ (step, at, _) in camp.rising {
+                match ours.rising_of(step.zone()) {
+                    None => ours.rising.push(begun),
+                    // Its zone's planner has one begun: this one comes down, to be raised again
+                    Some(_) => ours.clearing.push(at),
+                }
+            }
             for stack in camp.stock {
                 match ours.stock.iter_mut().find(|held| held.kind == stack.kind) {
                     Some(held) => held.count += stack.count,
