@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 
 use bevy::{
+    camera::visibility::NoFrustumCulling,
     color::{ColorToComponents, Luminance},
     image::{ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     math::ops::*,
@@ -85,22 +86,34 @@ pub struct SkyMaterial {
     pub core: Vec4,
     #[uniform(0)]
     pub nebulae: [Vec4; 2],
-    /// To the visitor, a unit vector in the world, and in `w` its radius
+    /// To the visitor where the bent sky shows it, a unit vector, and in `w` its radius
     /// as a chord.
     #[uniform(0)]
     pub visitor: Vec4,
-    /// To the moon, a unit vector in the world, and in `w` its radius as
+    /// To the moon where the bent sky shows it, a unit vector, and in `w` its radius as
     /// a chord: no star shows across its disc, lit or dark.
     #[uniform(0)]
     pub moon: Vec4,
 }
 
 impl Material for SkyMaterial {
+    fn vertex_shader() -> ShaderRef {
+        SKY_VERTEX.into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "shaders/sky.wesl".into()
     }
 
-    /// The camera is inside the dome, so its inner faces must draw.
+    /// The depth prepass places a mesh flat, and the dome is drawn bent:
+    /// it is in no prepass, where it would stand in front of itself.
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    /// The camera is inside the dome, so its inner faces must draw. It
+    /// writes no depth: nothing is behind it, and the discs stand as far
+    /// off as it does, where its flat faces would cut across them.
     fn specialize(
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -108,19 +121,36 @@ impl Material for SkyMaterial {
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
+        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
+            depth_stencil.depth_write_enabled = Some(false);
+        }
         Ok(())
     }
 }
 
-/// The dome's radius: past the discs, inside the culling far plane.
+/// The dome's vertex stage: it is drawn on the world's curve
+/// (`systems::curve`), so the sky bends down to the horizon as the ground
+/// does.
+const SKY_VERTEX: &str = "shaders/sky_vertex.wesl";
+
+/// The dome's radius: past the cloud deck, inside the culling far plane
+/// once it is bent.
 fn sky_radius_wu() -> f32 {
     common_bevy::summary::reach_wu() * 1.4
 }
 
+/// How finely the dome is cut, in cuts to an edge of the icosahedron it
+/// is made from: its faces are what carry its bend, and coarser ones
+/// would have a star waver as it crossed from one to the next.
+const SKY_FACETS: u32 = 24;
+
 /// The sun's, the moon's and the visitor's discs in the sky, unlit and
-/// unfogged, held `disc_distance_wu` from the camera in their body's
-/// direction.
+/// unfogged, held `disc_distance_wu` from the camera where the bent sky
+/// shows their body (`shown`). A disc is placed there whole and drawn
+/// flat, so it stays round; bounds lowered as a bent mesh's are
+/// (`curve::bound`) would cull it, so it is never culled.
 #[derive(Component)]
+#[require(NoFrustumCulling)]
 pub enum Disc { Sun, Moon, Visitor }
 
 /// A disc's material: the lit hemisphere of a sphere facing the camera,
@@ -223,10 +253,18 @@ impl Material for DiscMaterial {
     }
 }
 
-/// Past the frontier, so the ground hides a disc as it sets, and inside
-/// the culling far plane.
+/// As far off as the dome, every disc. Past the frontier, so the ground
+/// hides a disc as it sets.
 fn disc_distance_wu() -> f32 {
-    common_bevy::summary::reach_wu() * 1.25
+    sky_radius_wu()
+}
+
+/// Where the bent sky shows a direction of the flat one, `toward`: the
+/// way from the camera to the dome's point that way, dropped as the curve
+/// drops it. The same turn as `shown` in `shaders/sky.wesl`.
+fn shown(toward: Vec3) -> Vec3 {
+    let at = toward * sky_radius_wu();
+    (at - Vec3::Y * curve::drop(at.xz().length())).normalize()
 }
 /// The sun's disc over the sky's brightness: the sky is the same light
 /// scattered, so at one the disc would sink into it. The moon's disc is
@@ -509,7 +547,7 @@ fn tint(share: f32) -> Color {
 use crate::{
     components::{Moon, Sun},
     plugins::weather::{CloudDeck, CloudMaterial, SkyWeather, DECK_HEIGHT},
-    systems::camera::HAZE_COLOR,
+    systems::{camera::HAZE_COLOR, curve},
     resources::{
         LodTriangleStats, LoadedChunks,
         Server, SummaryMesh, SummaryMeshBuildResult, SummaryMeshState, SummaryMeshes,
@@ -556,7 +594,7 @@ pub fn setup(
         Moon::default()));
 
     commands.spawn((
-        Mesh3d(meshes.add(Sphere::new(sky_radius_wu()).mesh().ico(3).expect("a sphere subdivides"))),
+        Mesh3d(meshes.add(Sphere::new(sky_radius_wu()).mesh().ico(SKY_FACETS).expect("a sphere subdivides"))),
         MeshMaterial3d(sky_materials.add(SkyMaterial {
             sun: Vec4::X,
             base: LinearRgba::BLACK,
@@ -781,7 +819,7 @@ pub fn update(
     let (v_behind, v_wide) = (visit.east, VISITOR_WIDE * visit.near.powf(VISITOR_SHRINKS));
     let toward_of = |day: f32| toward(orbit(day, SUNRISE, NOON, SUNSET), s_tilt);
     let v_toward = toward_of(dtd - v_behind);
-    let open = 1. - covered(s_toward.angle_between(v_toward), s_near * SUN_ANGULAR_DIAMETER / 2., v_wide / 2.);
+    let open = 1. - covered(shown(s_toward).angle_between(shown(v_toward)), s_near * SUN_ANGULAR_DIAMETER / 2., v_wide / 2.);
 
     let s_direct = direct(s_elevation);
     let sky_bright = smoothstep(-TWILIGHT_BELOW, CLEAR_ABOVE, s_elevation) * (ECLIPSE_SKY + (1. - ECLIPSE_SKY) * open);
@@ -884,8 +922,8 @@ pub fn update(
         sky.halo = LinearRgba::from_vec3(s_glow * HALO * s_glare * (ECLIPSE_HALO + (1. - ECLIPSE_HALO) * open) * gloom * (1. - 0.6 * cover));
         sky.haze = haze;
         sky.night = Vec4::new(stars, 1. - open, 1. - visibility, 0.);
-        sky.visitor = v_toward.extend(2. * sin(v_wide / 4.));
-        sky.moon = m_toward.extend(2. * sin(MOON_ANGULAR_DIAMETER / 4.));
+        sky.visitor = shown(v_toward).extend(2. * sin(v_wide / 4.));
+        sky.moon = shown(m_toward).extend(2. * sin(MOON_ANGULAR_DIAMETER / 4.));
         (sky.turn_east, sky.turn_up, sky.turn_south) = (sphere.x_axis.extend(0.), sphere.y_axis.extend(0.), sphere.z_axis.extend(0.));
     }
 
@@ -916,16 +954,17 @@ pub fn update(
         clouds.blaze = weather.blaze.extend(0.);
     }
 
-    // Each disc faces the camera from its body's direction, in its light's
-    // colour; the ground occludes it as it sets.
+    // Each disc faces the camera from where the bent sky shows its body,
+    // in its light's colour; the ground occludes it as it sets. Its light
+    // is measured in `flat`, its frame in the flat sky, which the bend
+    // turns whole; what lies across it, by where each is shown.
     let camera = camera.translation();
     for (disc, mut transform, material, giant) in &mut q_discs {
         let toward = match disc { Disc::Sun => s_toward, Disc::Moon => m_toward, Disc::Visitor => v_toward };
-        transform.translation = camera + toward * disc_distance_wu();
-        transform.rotation = Quat::from_rotation_arc(Vec3::Z, -toward);
+        let flat = Quat::from_rotation_arc(Vec3::Z, -toward);
+        transform.translation = camera + shown(toward) * disc_distance_wu();
+        transform.rotation = Quat::from_rotation_arc(toward, shown(toward)) * flat;
         if let Disc::Visitor = disc {
-            // Nearer than the sun's disc, so it is drawn across it.
-            transform.translation = camera + toward * disc_distance_wu() * 0.98;
             transform.scale = Vec3::splat((v_wide / VISITOR_WIDE).max(1e-4));
             let Some(mut material) = giant.and_then(|giant| giant_materials.get_mut(&giant.0)) else { continue };
             // The sun as the visitor has it, from where each stands.
@@ -936,10 +975,10 @@ pub fn update(
             let along = (ahead - v_toward * ahead.dot(v_toward)).try_normalize().unwrap_or(Vec3::X);
             let (sin_round, cos_round) = (std::f32::consts::TAU * visit.bearing).sin_cos();
             let pole: Vec3 = v_toward.cross(along) * cos(GIANT_LEAN) + (v_toward * cos_round + along * sin_round) * sin(GIANT_LEAN);
-            material.sun = (transform.rotation.inverse() * light).extend(0.);
-            material.pole = (transform.rotation.inverse() * pole.normalize()).extend(0.);
+            material.sun = (flat.inverse() * light).extend(0.);
+            material.pole = (flat.inverse() * pole.normalize()).extend(0.);
             material.color = LinearRgba::WHITE * GIANT_BRIGHTNESS;
-            let across = transform.rotation.inverse() * s_toward;
+            let across = transform.rotation.inverse() * shown(s_toward);
             let radius = tan(v_wide / 2.).max(1e-5);
             material.behind = if across.z < 0. {
                 (across.xy() / -across.z / radius).extend(s_near * tan(SUN_ANGULAR_DIAMETER / 2.) / radius).extend(1.)
@@ -954,7 +993,7 @@ pub fn update(
                 material.color = s_light.color.to_linear() * SUN_DISC_BRIGHTNESS;
                 // Where the visitor stands on the sun's disc, in its radii.
                 transform.scale = Vec3::splat(s_near);
-                let across = transform.rotation.inverse() * v_toward;
+                let across = transform.rotation.inverse() * shown(v_toward);
                 let radius = s_near * tan(SUN_ANGULAR_DIAMETER / 2.);
                 material.bite = if v_wide > 0. && across.z < 0. {
                     (across.xy() / -across.z / radius).extend(tan(v_wide / 2.) / radius).extend(0.)
@@ -966,7 +1005,7 @@ pub fn update(
                 let facing = -m_toward;
                 let sunward = (s_toward - s_toward.dot(facing) * facing).try_normalize().unwrap_or(Vec3::Y);
                 let light = facing * cos(m_elongation) + sunward * sin(m_elongation).abs();
-                material.sun = (transform.rotation.inverse() * light).extend(0.);
+                material.sun = (flat.inverse() * light).extend(0.);
                 material.color = m_light.color.to_linear() * MOON_DISC_BRIGHTNESS;
             }
             Disc::Visitor => {}
