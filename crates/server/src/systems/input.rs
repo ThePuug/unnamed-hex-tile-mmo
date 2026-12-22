@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use common_bevy::{
     components::{
         heading::Heading, keybits::*, movement_intent_state::MovementIntentState,
-        position::Position, resources::{Endurance, Health, RespawnTimer}, *,
+        position::Position, resources::{Endurance, Health, RespawnTimer}, status::Status, *,
     },
     message::{Event, *},
     plugins::nntree::NNTree,
@@ -229,12 +229,14 @@ pub fn try_input(
 /// replaces it in place. A dead player's inputs keep the sequence moving but
 /// do not move it. An input that walks a player is told as its step
 /// (`combat::Stepped`), which cancels the skill it is activating once its
-/// user has settled; a turn or a jump in place never is.
+/// user has settled; a turn or a jump in place never is. A press that gets
+/// a rider off its horse is sent as the whole of its status, behind the
+/// input before it, so its client replays each on what it rode or walked.
 pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&common_bevy::components::status::Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
+    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
     nntree: Res<NNTree>,
     settings: Res<common_bevy::settings::Settings>,
@@ -243,7 +245,7 @@ pub fn apply(
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
         let Some(buffer) = buffers.get_mut(&ent) else { continue };
-        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, status, typ)) = query.get_mut(ent) else { continue };
+        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ)) = query.get_mut(ent) else { continue };
         let Some(front) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
@@ -265,12 +267,17 @@ pub fn apply(
             continue;
         }
 
+        let mut status = kept.as_deref().copied().unwrap_or_default();
         // A held player's keys do nothing; the client predicts it the same way
-        let key_bits = if common_bevy::components::status::Status::holds(status) { KeyBits::default() } else { key_bits };
+        let key_bits = if Status::holds(Some(&status)) { KeyBits::default() } else { key_bits };
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
-            airtime.state = press(airtime.state, status, &settings);
+            airtime.state = press(airtime.state, &mut status, &settings);
+            if let Some(mut kept) = kept.filter(|kept| **kept != status) {
+                *kept = status;
+                commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
+            }
         }
         let out = calculate_movement(MovementInput {
             position: *position,
@@ -281,10 +288,10 @@ pub fn apply(
             since_step_ms: turn.since_step_ms,
             airtime: airtime.state,
             movement_speed: attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed()),
-            pace: common_bevy::components::status::Status::pace_of(status, &settings),
-            turn_pace: common_bevy::components::status::Status::turn_pace_of(status, &settings),
+            pace: status.pace(&settings),
+            turn_pace: status.turn_pace(&settings),
             collides: true,
-            draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status),
+            draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             settings: *settings,
         }, dt as i16, &map, &nntree);
         let walked = key_bits.moving() && out.position.offset.xz() != position.offset.xz();
@@ -512,7 +519,9 @@ mod tests {
     }
 
     /// A press acts as its input opens and never again, however many
-    /// messages add time to that input with the bit still on them.
+    /// messages add time to that input with the bit still on them: the
+    /// glider a rider opens gets it off its horse, and its clients are told
+    /// once.
     #[test]
     fn a_press_acts_once_for_its_input() {
         let mut app = App::new();
@@ -527,7 +536,7 @@ mod tests {
 
         // Falling, over nothing
         let falling = AirTime { state: common_bevy::components::Air::Falling(0), ..default() };
-        let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling)).id();
+        let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { mounted: true, burden: true, ..default() })).id();
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
             queue: [Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 }].into(), ..default() }));
         let pressed = KeyBits { key_bits: KB_JUMP, accumulator: 0 };
@@ -535,6 +544,10 @@ mod tests {
             app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt, seq: 2 } });
             app.update();
             assert_eq!(app.world().get::<AirTime>(ent).unwrap().state, common_bevy::components::Air::Gliding, "after {dt} ms more");
+            assert_eq!(app.world().get::<Status>(ent), Some(&Status { burden: true, ..default() }), "it is off its horse and nothing else");
+            let told = app.world_mut().resource_mut::<Messages<Do>>().drain()
+                .filter(|message| matches!(message.event, Event::Incremental { component: common_bevy::message::Component::Status(status), .. } if !status.mounted)).count();
+            assert_eq!(told, (dt == 0) as usize, "told as it opens, and no more");
         }
         app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt: 0, seq: 3 } });
         app.update();

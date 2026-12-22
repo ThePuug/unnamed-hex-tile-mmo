@@ -235,7 +235,8 @@ pub fn do_confirm(
 
         if let Ok((mut pos, mut air, mut turn0, attrs, status, typ)) = query.get_mut(ent) {
             let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, status, typ, &map, &nntree, &settings).position;
+            let mut status = status.copied().unwrap_or_default();
+            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, &map, &nntree, &settings).position;
             let off = map.convert(position.tile - predicted.tile) + position.offset - predicted.offset;
             corrections.furthest = corrections.furthest.max(off.length());
             *pos = *position;

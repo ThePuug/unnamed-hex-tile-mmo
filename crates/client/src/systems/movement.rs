@@ -77,8 +77,9 @@ pub fn predict_local_player(
 }
 
 /// The local player's state after every input of `queue`, oldest first,
-/// run from its confirmed `position`, `turn` and `air`. The position
-/// stays in the frame of the confirmed tile.
+/// run from its confirmed `position`, `turn`, `air` and `status`, each
+/// input on what the one before it left. The position stays in the frame
+/// of the confirmed tile.
 #[allow(clippy::too_many_arguments)]
 fn replayed(
     queue: &std::collections::VecDeque<Event>,
@@ -92,10 +93,11 @@ fn replayed(
     nntree: &NNTree,
     settings: &Settings,
 ) -> MovementOutput {
+    let mut status = status.copied().unwrap_or_default();
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
     queue.iter().rev().fold(start, |at, input| {
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
-        replay(input, at.position, turn, at.airtime, movement_speed, status, typ, map, nntree, settings)
+        replay(input, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, nntree, settings)
     })
 }
 
@@ -123,8 +125,9 @@ impl Predicted<'_, '_> {
     }
 }
 
-/// The local player's state after `input`, run from `position` with `turn`
-/// and `air` as the server runs it, for the actor `typ` names.
+/// The local player's state after `input`, run from `position` with `turn`,
+/// `air` and `status` as the server runs it, for the actor `typ` names.
+/// `status` is left as the input leaves it.
 #[allow(clippy::too_many_arguments)]
 pub fn replay(
     input: &Event,
@@ -132,7 +135,7 @@ pub fn replay(
     turn: Turn,
     mut air: Air,
     movement_speed: f32,
-    status: Option<&Status>,
+    status: &mut Status,
     typ: Option<&EntityType>,
     map: &Map,
     nntree: &NNTree,
@@ -140,7 +143,7 @@ pub fn replay(
 ) -> MovementOutput {
     let Event::Input { key_bits, dt, .. } = input else { unreachable!() };
     // A held player's keys do nothing, as on the server
-    let key_bits = if Status::holds(status) { KeyBits::default() } else { *key_bits };
+    let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
     if key_bits.is_pressed(KB_JUMP) { air = press(air, status, settings); }
     calculate_movement(MovementInput {
         position,
@@ -151,10 +154,10 @@ pub fn replay(
         since_step_ms: turn.since_step_ms,
         airtime: air,
         movement_speed,
-        pace: Status::pace_of(status, settings),
-        turn_pace: Status::turn_pace_of(status, settings),
+        pace: status.pace(settings),
+        turn_pace: status.turn_pace(settings),
         collides: true,
-        draft: ActorIdentity::draft_of(typ, status),
+        draft: ActorIdentity::draft_of(typ, Some(&*status)),
         settings: *settings,
     }, *dt as i16, map, nntree)
 }
@@ -367,5 +370,42 @@ pub fn do_teleport(
         *loc = Loc::new(*qrz);
         *position = Position::at_tile(*qrz);
         visual.snap_to(origin.render_tile(&map, *qrz));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::grid::{HEX_RADIUS, RISE};
+    use common_bevy::{components::entity_type::decorator::Decorator, plugins::nntree::NNTreePlugin};
+    use qrz::Qrz;
+
+    /// Each queued input is replayed on what the one before it left: a
+    /// rider rides up to the press that opens its glider and is afoot from
+    /// it on, through the glide and the fall after, before the server has
+    /// said so.
+    #[test]
+    fn a_rider_is_replayed_afoot_from_the_press_that_opens_its_glider() {
+        let mut app = App::new();
+        app.add_plugins(NNTreePlugin);
+        let nntree = app.world().resource::<NNTree>();
+        let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+        for (q, r) in (-20..=20).flat_map(|q| (-20..=20).map(move |r| (q, r))) {
+            map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+        }
+        let mut aloft = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
+        aloft.offset.y = 40.0 * RISE;
+        let run = |keys: &[u8], status: Option<&Status>| {
+            let queue = keys.iter().enumerate().rev().map(|(seq, &key_bits)| Event::Input {
+                ent: Entity::PLACEHOLDER, key_bits: KeyBits { key_bits, accumulator: 0 }, dt: 120, seq: seq as u8,
+            }).collect();
+            replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, status, None, &map, nntree, &Settings::default())
+        };
+        let riding = Status { mounted: true, ..default() };
+
+        let opened = [KB_JUMP | KB_FORWARD, KB_FORWARD | KB_RIGHT, KB_JUMP | KB_FORWARD, KB_FORWARD, KB_FORWARD | KB_RIGHT];
+        assert_eq!(run(&opened, Some(&riding)), run(&opened, None), "it glides and falls as one afoot");
+        let rode = [KB_FORWARD, KB_JUMP | KB_FORWARD];
+        assert_ne!(run(&rode, Some(&riding)), run(&rode, None), "it rode until the press");
     }
 }

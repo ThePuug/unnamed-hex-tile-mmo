@@ -1,10 +1,12 @@
 //! A player's horse on the client: / asks the server to get on it or off
 //! it, and an actor the server says is mounted (`Status::mounted`) is drawn
-//! on one. The horse's scene is a child of the actor, the rider's rig hangs
-//! from its `socket.saddle` with its rest pelvis on the socket's point,
-//! and the animator plays the horse's gaits in the rider's place while the
-//! rider sits its `mounted` clip, which lifts the hips so the seat lands on
-//! the saddle; a body without one holds its idle.
+//! on one. Under a glider it is drawn on none, whatever that says: opening
+//! one gets a rider off its horse, and is drawn before the server's word of
+//! it comes. The horse's scene is a child of the actor, the rider's rig
+//! hangs from its `socket.saddle` with its rest pelvis on the socket's
+//! point, and the animator plays the horse's gaits in the rider's place
+//! while the rider sits its `mounted` clip, which lifts the hips so the
+//! seat lands on the saddle; a body without one holds its idle.
 //!
 //! An actor on the road with a wagon (`Activity::Haul`) is drawn the same
 //! way, but for where things stand: the wagon is where the actor is, the
@@ -16,7 +18,7 @@ use std::collections::HashSet;
 use bevy::{gltf::GltfNode, prelude::*, world_serialization::WorldAssetRoot};
 
 use common_bevy::{
-    components::{behaviour::PlayerControlled, entity_type::EntityType, status::Status, Actor},
+    components::{behaviour::PlayerControlled, entity_type::EntityType, status::Status, Actor, Air, AirTime},
     message::{Event, Try},
 };
 
@@ -99,17 +101,17 @@ pub fn request(
 }
 
 /// Brings a horse under each actor the server says is mounted, once its own
-/// scene is animated, and takes it away from each that got down: the rider
-/// stands back where it stood. An actor on the road with a wagon gets the
-/// horse ahead of it and the wagon under it.
+/// scene is animated, and takes it away from each that got down or opened
+/// its glider: the rider stands back where it stood. An actor on the road
+/// with a wagon gets the horse ahead of it and the wagon under it.
 pub fn saddle(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    actors: Query<(Entity, Option<&Status>, Option<&Mount>, Option<&crate::systems::gathering::Gathering>), With<Animates>>,
+    actors: Query<(Entity, &AirTime, Option<&Status>, Option<&Mount>, Option<&crate::systems::gathering::Gathering>), With<Animates>>,
 ) {
-    for (actor, status, mount, doing) in &actors {
+    for (actor, air, status, mount, doing) in &actors {
         let hauling = doing.is_some_and(|doing| doing.0 == common::gathering::Activity::Haul);
-        let mounted = status.is_some_and(|s| s.mounted) || hauling;
+        let mounted = (status.is_some_and(|s| s.mounted) && air.step != Air::Gliding) || hauling;
         match mount {
             None if mounted => {
                 let horse = commands.spawn((

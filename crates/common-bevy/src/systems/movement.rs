@@ -56,14 +56,17 @@ fn glide_sink(settings: &Settings) -> f32 {
 /// carries it opens: a jump from the ground, and in the air a glider
 /// opened, a jump's ascent ending there, or let go for a fall. The fall
 /// begins at the age gravity has gathered the glide's sink by, so the drop
-/// carries on from the speed it had. A rider opens none.
-pub fn press(air: Air, status: Option<&Status>, settings: &Settings) -> Air {
-    let glides = !status.is_some_and(|status| status.mounted);
+/// carries on from the speed it had. A rider that opens a glider gets off
+/// its horse to: `status` is left as the press leaves the actor, for this
+/// input and every one after it.
+pub fn press(air: Air, status: &mut Status, settings: &Settings) -> Air {
     match air {
         Air::Grounded => Air::Rising(JUMP_DURATION_MS),
-        Air::Rising(_) | Air::Falling(_) if glides => Air::Gliding,
+        Air::Rising(_) | Air::Falling(_) => {
+            status.mounted = false;
+            Air::Gliding
+        }
         Air::Gliding => Air::Falling((glide_sink(settings) / GRAVITY) as i16),
-        air => air,
     }
 }
 
@@ -2089,19 +2092,27 @@ mod tests {
     }
 
     /// A press jumps from the ground, opens a glider in the air and lets
-    /// it go again, and a rider's opens none.
+    /// it go again. A rider's jump is its horse's, and the glider it opens
+    /// gets it off the horse, and nothing else.
     #[test]
     fn a_press_jumps_then_opens_a_glider_then_lets_it_go() {
         let settings = Settings::default();
-        let press = |air: Air, status: Option<&Status>| press(air, status, &settings);
-        let jumped = press(Air::Grounded, None);
-        assert!(matches!(jumped, Air::Rising(_)));
-        assert_eq!(press(jumped, None), Air::Gliding, "a press through the ascent opens it");
-        assert_eq!(press(Air::Falling(300), None), Air::Gliding);
-        assert!(matches!(press(Air::Gliding, None), Air::Falling(_)));
-        let riding = Status { mounted: true, ..default() };
-        assert_eq!(press(Air::Falling(300), Some(&riding)), Air::Falling(300));
-        assert!(matches!(press(Air::Grounded, Some(&riding)), Air::Rising(_)), "its horse still jumps");
+        for afoot in [Status::default(), Status { burden: true, ..default() }] {
+            let riding = Status { mounted: true, ..afoot };
+            for before in [afoot, riding] {
+                let mut status = before;
+                let jumped = press(Air::Grounded, &mut status, &settings);
+                assert!(matches!(jumped, Air::Rising(_)));
+                assert_eq!(status, before, "a rider jumps on its horse");
+                for air in [jumped, Air::Falling(300)] {
+                    let mut status = before;
+                    assert_eq!(press(air, &mut status, &settings), Air::Gliding, "from {air:?}");
+                    assert_eq!(status, afoot, "it glides afoot");
+                    assert!(matches!(press(Air::Gliding, &mut status, &settings), Air::Falling(_)));
+                    assert_eq!(status, afoot, "and falls so");
+                }
+            }
+        }
     }
 
     /// A glide sinks slower than a fall, carries its bearer ahead with no
@@ -2152,7 +2163,7 @@ mod tests {
         let still = run(landed, 500, 16, &map, &nntree);
         assert_eq!(still.position.offset.xz(), landed.position.offset.xz(), "it glided on along the ground");
 
-        let let_go = MovementInput { airtime: press(Air::Gliding, None, &Settings::default()), ..aloft(Air::Gliding) };
+        let let_go = MovementInput { airtime: press(Air::Gliding, &mut Status::default(), &Settings::default()), ..aloft(Air::Gliding) };
         let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map, &nntree), calculate_movement(let_go, 16, &map, &nntree));
         let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
         assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
@@ -2271,7 +2282,7 @@ mod tests {
             for tick in 0..500 {
                 // Now and again it jumps, as one held against a taller rock does
                 if tick % 60 == 59 && input.airtime == Air::Grounded {
-                    input.airtime = press(input.airtime, None, &input.settings);
+                    input.airtime = press(input.airtime, &mut Status::default(), &input.settings);
                 }
                 let next = run(input, 16, 16, &map, &nntree);
                 let moved = next.position.offset.xz().distance(input.position.offset.xz());

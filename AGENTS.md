@@ -286,7 +286,9 @@ carries it ahead whatever it holds. The jump key is a press, and a press
 acts once, as the input carrying it opens (`movement::press`), on the
 server and in the client's replay alike: a jump from the ground, a
 glider opened or let go in the air. A press applied per message toggles
-a glide as many times as its input has messages.
+a glide as many times as its input has messages. A rider that opens one
+is off its horse by the same press, so a press leaves a status as well as
+an air, and a replay carries both from each queued input to the next.
 
 **Render origin.** The client draws about `client::resources::RenderOrigin`,
 a tile near the player at `z = 0`. A rendered position is

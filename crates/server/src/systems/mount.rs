@@ -1,32 +1,33 @@
 //! A player's horse: it rides out of combat, and anything but riding puts
-//! it on its feet. The ride is `Status::mounted`, sent whole to every
-//! client that sees the actor, so each moves and draws it at the horse's
-//! pace.
+//! it on its feet, opening a glider among the rest
+//! (`common_bevy::systems::movement::press`). The ride is
+//! `Status::mounted`, sent whole to every client that sees the actor, so
+//! each moves and draws it at the horse's pace.
 
 use bevy::prelude::*;
 
 use common_bevy::{
-    components::{resources::CombatState, status::Status},
+    components::{resources::CombatState, status::Status, Air, AirTime},
     message::{Component, Event, *},
 };
 
 use crate::systems::gathering::Working;
 
 /// Gets a player on its horse or off it as its client asks: on only out of
-/// combat and away from work.
+/// combat, away from work and not under a glider.
 pub fn try_mount(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
     mut commands: Commands,
     mut statuses: Query<&mut Status>,
-    riders: Query<(Option<&CombatState>, Has<Working>)>,
+    riders: Query<(Option<&CombatState>, Has<Working>, Option<&AirTime>)>,
 ) {
     for message in reader.read() {
         let Try { event: Event::Mount { ent, on } } = message else { continue };
         let (ent, on) = (*ent, *on);
-        let Ok((combat, working)) = riders.get(ent) else { continue };
-        if on && (combat.is_some_and(|c| c.in_combat) || working) {
-            info!("mount: {ent} refused, in combat or at work");
+        let Ok((combat, working, air)) = riders.get(ent) else { continue };
+        if on && (combat.is_some_and(|c| c.in_combat) || working || air.is_some_and(|air| air.state == Air::Gliding)) {
+            info!("mount: {ent} refused, in combat, at work or gliding");
             continue;
         }
         if statuses.get(ent).map_or(false, |s| s.mounted) == on {
