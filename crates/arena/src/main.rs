@@ -547,7 +547,7 @@ fn timeline(world: &mut World, elapsed: Duration) {
             target.and_then(|t| t.entity).map(|t| t.index()))
     }).collect();
     let mut engagements = world.query::<&HexAssignment>();
-    let assigning: Vec<_> = engagements.iter(world).map(|h| format!("{:?}@{:?}", h.target_player.map(|e| e.index()), h.last_player_tile.map(|t| (t.q, t.r)))).collect();
+    let assigning: Vec<_> = engagements.iter(world).map(|h| h.0.iter().map(|ring| format!("{:?}@{:?}", ring.target.index(), (ring.tile.q, ring.tile.r))).collect::<Vec<_>>().join("+")).collect();
     println!("    t={:>5.1}s {} || engagements {}", elapsed.as_secs_f32(), lines.join(" | "), assigning.join(" "));
 }
 

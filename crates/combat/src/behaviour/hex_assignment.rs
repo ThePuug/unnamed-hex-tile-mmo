@@ -1,9 +1,8 @@
-//! Assigns each melee NPC in an engagement its own hex to stand on, round
-//! its target at its `AttackRange`, so each swings from its reach and never
-//! closes past it. The NPCs of an engagement spread round the ring, each
+//! Assigns each NPC in an engagement its own hex to stand on, round its own
+//! target at its `AttackRange`, so each swings from its reach and never
+//! closes past it. Those that chase one target spread round the ring, each
 //! taking the free place furthest from those taken and, among places alike,
-//! the one nearest it. Recalculates when the target changes tile or an NPC
-//! dies.
+//! the one nearest it.
 
 use bevy::prelude::*;
 use bevy::platform::collections::HashMap;
@@ -21,7 +20,7 @@ use common_bevy::{
     resources::map::Map,
 };
 use crate::behaviour::chase::{self, Chase};
-use crate::engagement::{AssignedHex, EngagementMember, HexAssignment, Members};
+use crate::engagement::{AssignedHex, EngagementMember, HexAssignment, Members, Ring};
 
 /// Steps between two entries of a ring `slots` long, the shorter way
 /// round: `min(|a - b|, slots - |a - b|)`.
@@ -75,94 +74,67 @@ pub fn calculate_assignments(
     assignments
 }
 
-/// Assigns the living melee NPCs of each engagement their hexes: when the
-/// engagement first has a target, when that target changes tile, and when
-/// one of its NPCs falls.
+/// Assigns the living NPCs of each engagement their hexes, those that chase
+/// one target round it: as one takes a target or leaves it, falls, or its
+/// target changes tile. One with no place left has none, and strikes from
+/// wherever it is in reach.
 pub fn assign_hexes(
     mut commands: Commands,
-    mut engagement_query: Query<(&Members, &mut HexAssignment)>,
-    npc_query: Query<(Entity, &Loc, Has<Chase>, Option<&Target>, &AttackRange), With<EngagementMember>>,
-    sided: Query<(Entity, &Loc), With<Side>>,
-    health_query: Query<&Health>,
+    mut engagements: Query<(&Members, &mut HexAssignment)>,
+    npcs: Query<(&Loc, &Target, &AttackRange, &Health), (With<Chase>, With<EngagementMember>)>,
+    sided: Query<&Loc, With<Side>>,
     map: Res<Map>,
     nntree: Res<NNTree>,
 ) {
-    for (members, mut hex_assign) in engagement_query.iter_mut() {
-        // Find the target player for this engagement's NPCs
-        let target_player = find_engagement_target(members, &npc_query);
-        let Some(target_player) = target_player else {
-            continue; // No NPC has a target yet
-        };
-
-        let Ok((_, player_loc)) = sided.get(target_player) else {
-            continue; // Target isn't a sided actor or doesn't exist
-        };
-
-        let player_tile = **player_loc;
-
-        // Assigned already for this target, on this tile, with these alive
-        let living = members.iter()
-            .filter(|&npc| health_query.get(npc).is_ok_and(|health| health.current() > 0.0))
-            .count();
-        let assigning_for = HexAssignment { target_player: Some(target_player), last_player_tile: Some(player_tile), living };
-        if *hex_assign == assigning_for {
-            continue;
-        }
-        *hex_assign = assigning_for;
-
-        // Collect the living NPCs that chase, and the reach every one of
-        // them swings from
-        let mut reach = u32::MAX;
-        let alive_npcs: Vec<(Entity, Qrz)> = members.iter()
-            .filter_map(|npc_ent| {
-                // Check NPC is alive
-                let health = health_query.get(npc_ent).ok()?;
-                if health.current() <= 0.0 { return None; }
-
-                let (_, loc, chases, _, range) = npc_query.get(npc_ent).ok()?;
-                if !chases { return None; }
-                reach = reach.min(range.0.max(1) as u32);
-                Some((npc_ent, **loc))
-            })
-            .collect();
-        // With none alive the rings go unused and the assignments empty
-        let reach = if alive_npcs.is_empty() { 1 } else { reach };
-
-        // The standing tile over each floor of a ring round the target
-        // that exists in terrain and is not crowded
-        let standing = |ring: Vec<Qrz>| -> Vec<(Qrz, usize)> {
-            ring.into_iter().enumerate()
-                .filter_map(|(i, hex)| {
-                    let floor = map.stood(Qrz { z: player_tile.z, ..hex })?;
-                    chase::uncrowded(&nntree, floor).then_some((floor + qrz::Qrz::Z, i))
-                })
-                .collect()
-        };
-        let available_reach: Vec<(Qrz, usize)> = standing(player_tile.ring(reach)).into_iter()
-            .filter(|(hex, _)| swings_from(*hex, player_tile, reach))
-            .collect();
-        let available_secondary: Vec<Qrz> = standing(player_tile.ring(reach + 1)).into_iter().map(|(hex, _)| hex).collect();
-
-        for (npc_ent, hex) in calculate_assignments(&alive_npcs, &available_reach, 6 * reach as usize, &available_secondary) {
-            commands.entity(npc_ent).insert(AssignedHex(hex));
-        }
-    }
-}
-
-/// Find the player that this engagement's NPCs are targeting.
-fn find_engagement_target(
-    members: &Members,
-    npc_query: &Query<(Entity, &Loc, Has<Chase>, Option<&Target>, &AttackRange), With<EngagementMember>>,
-) -> Option<Entity> {
-    for npc_ent in members.iter() {
-        if let Ok((_, _, _, Some(target), _)) = npc_query.get(npc_ent) {
-            if let Some(target_ent) = target.entity {
-                return Some(target_ent);
+    for (members, mut assigned) in &mut engagements {
+        let mut rings: Vec<Ring> = Vec::new();
+        for npc in members.iter() {
+            let Ok((_, target, _, health)) = npcs.get(npc) else { continue };
+            let Some(target) = target.entity.filter(|_| health.current() > 0.0) else { continue };
+            let Ok(&at) = sided.get(target) else { continue };
+            match rings.iter_mut().find(|ring| ring.target == target) {
+                Some(ring) => ring.npcs.push(npc),
+                None => rings.push(Ring { target, tile: *at, npcs: vec![npc] }),
             }
         }
+        for ring in rings.iter().filter(|ring| !assigned.0.contains(ring)) {
+            // Those round this target already choose first, so one that
+            // joins them moves none that has come to its place
+            let held = assigned.0.iter().find(|held| held.target == ring.target);
+            let mut pack: Vec<(Entity, Qrz)> = ring.npcs.iter().filter_map(|&npc| Some((npc, **npcs.get(npc).ok()?.0))).collect();
+            pack.sort_by_key(|(npc, _)| !held.is_some_and(|held| held.npcs.contains(npc)));
+            // The reach every one of them swings from
+            let reach = ring.npcs.iter().filter_map(|&npc| Some(npcs.get(npc).ok()?.2.0.max(1) as u32)).min().unwrap_or(1);
+
+            // The standing tile over each floor of a ring round the target
+            // that exists in terrain and is not crowded
+            let standing = |round: Vec<Qrz>| -> Vec<(Qrz, usize)> {
+                round.into_iter().enumerate()
+                    .filter_map(|(i, hex)| {
+                        let floor = map.stood(Qrz { z: ring.tile.z, ..hex })?;
+                        chase::uncrowded(&nntree, floor).then_some((floor + Qrz::Z, i))
+                    })
+                    .collect()
+            };
+            let available_reach: Vec<(Qrz, usize)> = standing(ring.tile.ring(reach)).into_iter()
+                .filter(|(hex, _)| swings_from(*hex, ring.tile, reach))
+                .collect();
+            let available_secondary: Vec<Qrz> = standing(ring.tile.ring(reach + 1)).into_iter().map(|(hex, _)| hex).collect();
+
+            let places = calculate_assignments(&pack, &available_reach, 6 * reach as usize, &available_secondary);
+            for &(npc, _) in &pack {
+                match places.get(&npc) {
+                    Some(&hex) => commands.entity(npc).insert(AssignedHex(hex)),
+                    None => commands.entity(npc).remove::<AssignedHex>(),
+                };
+            }
+        }
+        if assigned.0 != rings {
+            assigned.0 = rings;
+        }
     }
-    None
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -299,14 +271,14 @@ mod tests {
     }
 
     #[test]
-    fn a_place_taken_by_hand_stands_until_the_target_moves_or_an_npc_falls() {
+    fn places_are_assigned_afresh_as_the_target_moves_or_an_npc_falls_and_not_otherwise() {
         let (mut app, target, [near, other]) = engaged();
         let world = app.world_mut();
         assign(world);
         let first = place(world, near).expect("the first assignment places every NPC");
         assert_ne!(Some(first), place(world, other));
 
-        // As a Flank does: a place on the ring the rule puts neither of them on
+        // A place on the ring the rule puts neither of them on
         let taken = Qrz { q: 0, r: 2, z: 1 };
         assert_ne!(taken, first);
         world.entity_mut(near).insert(AssignedHex(taken));
@@ -325,5 +297,27 @@ mod tests {
         world.entity_mut(target).insert(Loc::new(Qrz { q: 1, r: 0, z: 1 }));
         assign(world);
         assert_ne!(place(world, near), Some(taken), "the target moved: assigned afresh");
+    }
+
+    /// Two of a pack on two players each stand round their own, and one
+    /// that turns to the other's target joins it there, the one before it
+    /// staying where it stands.
+    #[test]
+    fn each_of_a_pack_stands_round_its_own_target() {
+        let (mut app, target, [near, other]) = engaged();
+        let world = app.world_mut();
+        let second = world.spawn((Loc::new(Qrz { q: -4, r: 4, z: 1 }), Side::PLAYERS)).id();
+        world.get_mut::<Target>(other).unwrap().entity = Some(second);
+        assign(world);
+        let from = |world: &World, npc: Entity, of: Entity| place(world, npc).unwrap().flat_distance(world.get::<Loc>(of).unwrap());
+        let reach = AttackRange::default().0;
+        assert_eq!((from(world, near, target), from(world, other, second)), (reach, reach));
+
+        let stands = place(world, other);
+        world.get_mut::<Target>(near).unwrap().entity = Some(second);
+        assign(world);
+        assert_eq!(place(world, other), stands, "the one there first keeps its place");
+        assert_eq!(from(world, near, second), reach);
+        assert_ne!(place(world, near), stands);
     }
 }
