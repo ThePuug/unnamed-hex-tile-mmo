@@ -297,8 +297,8 @@ impl Step {
         }
     }
 
-    /// The number a store keeps the step by, given once. 2 was a second
-    /// kind of tent.
+    /// The number a store keeps the step by, given once. 2 is never given
+    /// again: a row holding it reads as [`Step::Home`].
     pub fn id(self) -> u32 {
         match self {
             Step::Home => 1,
@@ -507,8 +507,9 @@ pub struct Settler {
     unreached: HashSet<(i32, i32)>,
     /// Whether it is on the road, its wagon behind it.
     hitched: bool,
-    /// Whether it sits its horse, as it does until its camp has a post
-    /// begun to tie it at.
+    /// Whether it sits its horse: the first settler until it has come to
+    /// its hearth ([`Camp::arrived`]), any other until it has come onto
+    /// its hub's ground.
     rides: bool,
 }
 

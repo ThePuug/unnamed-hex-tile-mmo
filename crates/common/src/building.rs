@@ -624,8 +624,9 @@ pub fn rising(cover: Cover) -> Option<(Fixture, u8)> {
     }
 }
 
-/// `cover` with `content`, a construct or stakes, in the centre and
-/// every other slot filled by it.
+/// `cover` with `content` in the centre and every other slot filled by
+/// it, as a tile is by whatever fills it: a construct, a fixture that
+/// fills, a building's other tiles.
 fn stood(cover: Cover, content: Content) -> Cover {
     (0..TILE_SLOTS as usize).fold(cover, |cover, k| cover.with_content(k, if k == SLOT { content } else { Content::Filled }))
 }
@@ -749,9 +750,8 @@ mod tests {
 
     /// A fixture is begun on a clear tile, in no one's way, and carried
     /// a stage at a time until it is raised, each stage kept as itself;
-    /// stakes fill their tile and a tent leaves its tile walked; none is
-    /// a construct a player takes down, and nothing else is begun where
-    /// one is.
+    /// every fixture but the wagon fills its tile; none is a construct a
+    /// player takes down, and nothing else is begun where one is.
     #[test]
     fn a_fixture_is_begun_in_the_open_and_raised_by_stages() {
         assert_eq!(advanced(Cover::NONE), None, "nothing is raised that was not begun");

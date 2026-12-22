@@ -119,7 +119,7 @@ pub struct KeptItem {
     pub what: u32,
     pub level: u8,
     pub tiles: Vec<Tile>,
-    /// The tile its entry opens on; none kept before buildings had one.
+    /// The tile its entry opens on; absent where the row names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front: Option<Tile>,
 }
@@ -128,10 +128,9 @@ pub struct KeptItem {
 /// planned for, its zones by their numbers, what stands in it, the ground
 /// it has open, the zones with a planner, the way in through its wall and
 /// its paths as a plan last put them, each tile of one with the next
-/// toward the hearth, and the hubs it took in. `sites`
-/// is how a hub was kept while it was build sites on a lattice, each with
-/// the number of what stood on it: one kept so has no `items`, and is laid
-/// again from them.
+/// toward the hearth, and the hubs it took in. A row with no `items` is
+/// laid from its `sites` instead: things of one tile, each with the number
+/// of what stands on it ([`Kept::laid`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Kept {
     pub id: Tile,
@@ -163,8 +162,8 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// A hub kept as its hearths, before hubs had ground: a camp round
-    /// the first, known by it, the others names it answers to.
+    /// A hub of which a row names only hearths: a camp round the first,
+    /// known by it, the others names it answers to.
     pub fn of_hearths(hearths: &[Tile]) -> Option<Kept> {
         let (&id, took) = hearths.split_first()?;
         Some(Kept { took: took.to_vec(), ..Kept::of(id, &plan::camp(id), &BTreeSet::new(), false, &[]) })
@@ -189,10 +188,10 @@ impl Kept {
     }
 
     /// The hub kept, the zones it has a planner for and whether its wall
-    /// is raised. One kept as build sites is a hub of one-tile things on
-    /// those sites, planned for as many as its homes house, with the
-    /// planners and the wall every hub had then. A thing this build has
-    /// no number for is a home.
+    /// is raised. One with no items is a hub of one-tile things on its
+    /// sites, planned for as many as its homes house, with logistics and
+    /// residential planners and a wall. A thing this build has no number
+    /// for is a home.
     fn laid(&self) -> (plan::Hub, BTreeSet<Zone>, bool) {
         if self.items.is_empty() {
             let mut hub = plan::Hub { wants: plan::CAMP, zones: Default::default(), items: Vec::new(), open: Default::default(), next: 1, barred: Default::default(), cliffs: Default::default(), paths: Default::default(), gate: None };
@@ -1337,9 +1336,9 @@ mod tests {
     }
 
     /// What is kept of the hubs lays them again as they were. A hub kept
-    /// as build sites is laid as one-tile things on those sites, with the
-    /// planners and the wall every hub had then, and a hub kept as its
-    /// hearths is a camp round the first that answers to the others.
+    /// as sites is laid as one-tile things on them, with two planners and
+    /// a wall, and a hub kept as its hearths is a camp round the first
+    /// that answers to the others.
     #[test]
     fn hubs_are_recalled_as_they_were_kept() {
         let mut hubs = Hubs::new((0, 0));
