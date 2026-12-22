@@ -256,6 +256,13 @@ each solid object above its waist, each as wide as it is drawn from the
 shared forms (`movement::footprints`, `common::cover::TreeForm`), and
 anything else walks through: the slide on the circle is solved in closed
 form (`movement::round`), never stepped, so it holds to the same rule.
+What an actor is doing off the ground is one state, `Air`: grounded,
+rising, falling by its age, or gliding, which sinks at one rate and
+carries it ahead whatever it holds. The jump key is a press, and a press
+acts once, as the input carrying it opens (`movement::press`), on the
+server and in the client's replay alike: a jump from the ground, a
+glider opened or let go in the air. A press applied per message toggles
+a glide as many times as its input has messages.
 
 **Render origin.** The client draws about `client::resources::RenderOrigin`,
 a tile near the player at `z = 0`. A rendered position is
@@ -271,13 +278,6 @@ wire are world. Cross at the read with `origin.render*` and `origin.world`, as
 actor's `Transform` for the map has the origin to add.
 
 **Client-side prediction.** `InputQueue` distinguishes local from remote
-What an actor is doing off the ground is one state, `Air`: grounded,
-rising, falling by its age, or gliding, which sinks at one rate and
-carries it ahead whatever it holds. The jump key is a press, and a press
-acts once, as the input carrying it opens (`movement::press`), on the
-server and in the client's replay alike: a jump from the ground, a
-glider opened or let go in the air. A press applied per message toggles
-a glide as many times as its input has messages.
 players. `input::update_keybits` pushes a new `seq` at the front on any key
 change, `input::tick` attributes the fixed tick to the front and puts it on
 the wire, the server's `input::apply` runs exactly that dt and answers

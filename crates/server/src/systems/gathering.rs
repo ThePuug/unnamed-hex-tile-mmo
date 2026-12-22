@@ -561,10 +561,6 @@ impl Looters<'_, '_> {
                 other != slot && self.piles.0.get(&(tile, other)).is_some_and(|pile| pile.lot.joins(stack.into()) && pile.kept_for.is_none())
             });
             let Some(other) = joins else { continue };
-        if air.state == common_bevy::components::Air::Gliding {
-            info!("gather: {ent} asked gliding");
-            continue;
-        }
             if let Some(pile) = self.piles.0.get_mut(&(tile, other)) {
                 pile.lot.grow(stack.count);
                 self.piles.0.remove(&(tile, slot));
@@ -642,6 +638,10 @@ pub fn try_gather(
         let draft = common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status);
         if common_bevy::systems::movement::swimming(*position, draft, &looters.ground.map) {
             info!("gather: {ent} asked swimming");
+            continue;
+        }
+        if air.state == common_bevy::components::Air::Gliding {
+            info!("gather: {ent} asked gliding");
             continue;
         }
         let (loc, heading, position) = (**loc, *heading, *position);
