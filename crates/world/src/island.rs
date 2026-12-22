@@ -1654,6 +1654,11 @@ fn lowly(share: f64) -> f64 {
 /// The six ways from a tile to the tiles beside it.
 pub const DIRECTIONS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
 
+/// How far from its seat an island's tiles are read, in tiles: past its
+/// furthest shore.
+#[cfg(test)]
+pub(crate) const REACH: i32 = 430;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1818,8 +1823,4 @@ mod tests {
         }
         assert!(rivers > 0, "the island at {:?} has a spring and no river", island.centre);
     }
-
-    /// How far from its seat an island's tiles are read, in tiles: past
-    /// its furthest shore.
-    const REACH: i32 = 430;
 }

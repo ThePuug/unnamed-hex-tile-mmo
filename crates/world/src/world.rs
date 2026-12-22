@@ -189,6 +189,7 @@ fn through(z: i32, fine: f64) -> Ground {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::island::REACH;
 
     /// Two worlds under one seed give the same tiles, whatever order they
     /// are asked in.
@@ -237,25 +238,31 @@ mod tests {
         assert!(dens > 0 && crags > 0, "{dens} dens and {crags} crags");
     }
 
-    /// The world is the same world on every machine: a fixed spread of
-    /// tiles over several islands, everything each holds, comes to one
-    /// number. A change to how the world is solved changes it, and is set
-    /// here again; a machine that gives another number solves another
-    /// world, and its players would stand on ground the server has not.
+    /// The world is the same world on every machine: every tile of a few
+    /// islands, everything each holds, comes to one number an island. A
+    /// change to how the world is solved changes them, and is set here
+    /// again; a machine that gives another number solves another world,
+    /// and its players would stand on ground the server has not. The
+    /// islands are read whole, since a change may move a few tiles of one.
     #[test]
     fn the_world_has_one_fingerprint() {
         let world = World::new(crate::WORLD_SEED);
-        let mut print = 0xcbf29ce484222325u64;
-        for q in (-900..=900).step_by(7) {
-            for r in (-900..=900).step_by(11) {
-                // A tile holds whole numbers alone, so what it prints as
-                // is all of it.
-                for byte in format!("{:?}", world.tile(q, r)).bytes() {
-                    print = (print ^ byte as u64).wrapping_mul(0x100000001b3);
+        let print = |cell: CellId| {
+            let (q, r) = world.island(cell).expect("an island").centre;
+            let mut print = 0xcbf29ce484222325u64;
+            for dq in -REACH..=REACH {
+                for dr in (-REACH).max(-REACH - dq)..=REACH.min(REACH - dq) {
+                    // A tile holds whole numbers alone, so what it prints
+                    // as is all of it.
+                    for byte in format!("{:?}", world.tile(q + dq, r + dr)).bytes() {
+                        print = (print ^ byte as u64).wrapping_mul(0x100000001b3);
+                    }
                 }
             }
-        }
-        assert_eq!(print, FINGERPRINT, "the world's fingerprint is {print:#018x}");
+            print
+        };
+        let prints = std::thread::scope(|scope| FINGERPRINTS.map(|(cell, _)| (cell, scope.spawn(move || print(cell)))).map(|(cell, print)| (cell, print.join().expect("read"))));
+        assert_eq!(prints, FINGERPRINTS, "the world's fingerprints are {:?}", prints.map(|(cell, print)| format!("{cell:?} {print:#018x}")));
     }
 
     /// One who is sent a world's clouds holds that world: nothing of an
@@ -280,5 +287,7 @@ mod tests {
         assert_ne!(given.known(q + px, r + py), before, "the point raised and the ground as it was");
     }
 
-    const FINGERPRINT: u64 = 0x418a5a801c31a0e6;
+    /// The islands the world is known by, and what each comes to. A way
+    /// spans the sea on the last.
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x3c096c3f0f86a438), ((1, 2), 0x5088ef42388b161d), ((-14, 3), 0xbf1c54c1955a24d9)];
 }
