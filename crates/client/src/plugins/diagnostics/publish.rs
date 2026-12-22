@@ -139,10 +139,10 @@ pub fn publish(
     metrics.record(&m::CARDS, cover.card_instances);
     metrics.record(&m::CARD_DRAWS, cover.cards);
 
-    for (name, group) in [("terrain", &census.terrain), ("cover", &census.cover), ("actors", &census.actors), ("other", &census.other)] {
-        metrics.record_in(&m::CENSUS_DRAWS, name, group.draws);
-        metrics.record_in(&m::CENSUS_INSTANCES, name, group.instances);
-        metrics.record_in(&m::CENSUS_TRIANGLES, name, group.triangles as f64);
+    for (told, group) in [(&m::TERRAIN, &census.terrain), (&m::COVER, &census.cover), (&m::ACTORS, &census.actors), (&m::OTHER, &census.other)] {
+        metrics.record(&told.draws, group.draws);
+        metrics.record(&told.instances, group.instances);
+        metrics.record(&told.triangles, group.triangles as f64);
     }
     metrics.record(&m::TRIANGLES, census.total_triangles() as f64);
 

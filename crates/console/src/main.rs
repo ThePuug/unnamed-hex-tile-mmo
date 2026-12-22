@@ -59,11 +59,11 @@ impl Kind {
     }
 
     /// The topic this kind publishes every time, whose clock the status
-    /// line reads.
+    /// line reads: that of a metric it never goes without.
     fn clock_topic(self) -> &'static str {
         match self {
-            Kind::Server => "server",
-            Kind::Client => "frame",
+            Kind::Server => metrics::server::TICK_COUNT.topic,
+            Kind::Client => metrics::client::FPS.topic,
         }
     }
 

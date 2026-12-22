@@ -203,8 +203,8 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
             // rasteriser, and in how many draws.
             v.row(ui, |s| {
                 s.half(&format!("{:>7}", "DRAWN"), COLOR_DIM);
-                s.half(&format!("{:<2}{:<5}", GLYPH_TRIANGLES, LOD_TRIS.fmt(v.latest_in(&m::CENSUS_TRIANGLES, "terrain"))), COLOR_DIM);
-                s.half(&format!("{:>4}drw", LOD_CT.fmt(v.latest_in(&m::CENSUS_DRAWS, "terrain"))), COLOR_DIM);
+                s.half(&format!("{:<2}{:<5}", GLYPH_TRIANGLES, LOD_TRIS.fmt(v.latest(&m::TERRAIN.triangles))), COLOR_DIM);
+                s.half(&format!("{:>4}drw", LOD_CT.fmt(v.latest(&m::TERRAIN.draws))), COLOR_DIM);
             });
             let mut bands: Vec<(u32, &str)> = v.labels(&m::BAND_TRIS).into_iter().filter_map(|band| Some((band.parse().ok()?, band))).collect();
             bands.sort();
@@ -242,12 +242,12 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
     });
 }
 
-const GROUPS: [(&str, &str); 4] = [("GROUND", "terrain"), ("COVER", "cover"), ("ACTORS", "actors"), ("OTHER", "other")];
+static GROUPS: [(&str, &m::Counted); 4] = [("GROUND", &m::TERRAIN), ("COVER", &m::COVER), ("ACTORS", &m::ACTORS), ("OTHER", &m::OTHER)];
 
 /// Everything the rasteriser is handed: its triangles, and how many
 /// draws they came in.
 fn render_summary(ui: &mut egui::Ui, v: &View) {
-    let draws: f64 = GROUPS.iter().map(|(_, group)| v.latest_in(&m::CENSUS_DRAWS, group)).sum();
+    let draws: f64 = GROUPS.iter().map(|(_, group)| v.latest(&group.draws)).sum();
     v.row(ui, |s| {
         s.half(&format!("{:<2}TRIS ", GLYPH_TRIANGLES), COLOR_DIM);
         s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::TRIANGLES))), COLOR_DIM);
@@ -281,7 +281,7 @@ fn render_detail(ui: &mut egui::Ui, v: &View) {
             // pass is paid in; the draws beside them say whether they came
             // in one go.
             for (what, group) in GROUPS {
-                drawn(ui, what, v.latest_in(&m::CENSUS_TRIANGLES, group), v.latest_in(&m::CENSUS_DRAWS, group));
+                drawn(ui, what, v.latest(&group.triangles), v.latest(&group.draws));
             }
         });
         // The cover's own systems on the render thread: its stands made,

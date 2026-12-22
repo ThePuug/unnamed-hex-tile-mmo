@@ -144,11 +144,18 @@ pub static HEAP_SITE_COUNT: Family = Metric::gauge("heap", "site_n").family();
 pub static BAND_TRIS: Family = Metric::gauge("terrain", "band_tris").family();
 pub static BAND_CHUNKS: Family = Metric::gauge("terrain", "band_chunks").family();
 
-/// The scene by what a thing is (`terrain`, `cover`, `actors`, `other`):
-/// its draws, the copies those stand for, and its triangles.
-pub static CENSUS_DRAWS: Family = Metric::gauge("census", "draws").family();
-pub static CENSUS_INSTANCES: Family = Metric::gauge("census", "instances").family();
-pub static CENSUS_TRIANGLES: Family = Metric::gauge("census", "triangles").family();
+/// What the scene is counted by, a thing being one of the four: its draws,
+/// the copies those stand for, and its triangles.
+pub struct Counted {
+    pub draws: Metric,
+    pub instances: Metric,
+    pub triangles: Metric,
+}
+
+pub static TERRAIN: Counted = Counted { draws: Metric::gauge("census", "draws/terrain"), instances: Metric::gauge("census", "instances/terrain"), triangles: Metric::gauge("census", "triangles/terrain") };
+pub static COVER: Counted = Counted { draws: Metric::gauge("census", "draws/cover"), instances: Metric::gauge("census", "instances/cover"), triangles: Metric::gauge("census", "triangles/cover") };
+pub static ACTORS: Counted = Counted { draws: Metric::gauge("census", "draws/actors"), instances: Metric::gauge("census", "instances/actors"), triangles: Metric::gauge("census", "triangles/actors") };
+pub static OTHER: Counted = Counted { draws: Metric::gauge("census", "draws/other"), instances: Metric::gauge("census", "instances/other"), triangles: Metric::gauge("census", "triangles/other") };
 
 /// Every pass the engine times, by its path: milliseconds the thread
 /// encoding it spent, and the GPU.
