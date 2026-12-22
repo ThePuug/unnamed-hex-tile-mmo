@@ -213,6 +213,16 @@ impl Material for CloudMaterial {
         AlphaMode::Premultiplied
     }
 
+    /// Drawn before the water. What blends is ordered by how far along
+    /// the view its middle lies, and the dome's is the camera, nearer than
+    /// any water's, though the deck is behind all of it: bent, it runs on
+    /// below the horizon, and drawn last it lies over every water seen
+    /// through. This is past the tiles, which is as far as water blends,
+    /// and short of the discs, however far to the side one is seen.
+    fn depth_bias(&self) -> f32 {
+        -0.3 * deck_radius_wu()
+    }
+
     /// The camera is inside the dome, so its inner faces must draw.
     fn specialize(
         _pipeline: &MaterialPipeline,
