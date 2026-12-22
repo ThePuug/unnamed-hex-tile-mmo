@@ -1445,7 +1445,7 @@ pub fn touch(a: &Hub, b: &Hub) -> bool {
 /// more than they defend, it parts in two between the two of those homes
 /// furthest apart, each thing and each open tile going with the nearer,
 /// and each part is drawn in on its own. Parts whose grounds would touch
-/// are no parts.
+/// are no parts, nor is one with no ground for a hearth.
 fn parted(hub: &Hub, deep: u32) -> Vec<Outcome> {
     let homes: Vec<&Item> = hub.items.iter().filter(|item| item.players > 0).collect();
     let alone = Hub { wants: hub.wants, zones: BTreeMap::new(), items: homes.iter().map(|&item| item.clone()).collect(), open: BTreeSet::new(), next: hub.next, barred: hub.barred.clone(), cliffs: hub.cliffs.clone(), paths: BTreeMap::new(), gate: None };
@@ -1473,7 +1473,8 @@ fn parted(hub: &Hub, deep: u32) -> Vec<Outcome> {
                 gate: hub.gate,
             };
             let parts: Vec<Outcome> = [parted(&side(true), deep + 1), parted(&side(false), deep + 1)].concat();
-            if !(0..parts.len()).any(|i| (i + 1..parts.len()).any(|j| touch(&parts[i].hub, &parts[j].hub))) {
+            let founded = parts.iter().all(|part| part.hub.hearth().is_some());
+            if founded && !(0..parts.len()).any(|i| (i + 1..parts.len()).any(|j| touch(&parts[i].hub, &parts[j].hub))) {
                 return parts;
             }
         }

@@ -279,8 +279,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// The hubs the plan parts off, each known by the tile its hearth is
-    /// laid on.
+    /// The hubs the plan parts off.
     pub fn parted(&self) -> impl Iterator<Item = HubId> + '_ {
         self.after.iter().map(|after| after.id).filter(move |id| *id != self.hub)
     }
@@ -865,9 +864,11 @@ impl Hubs {
     }
 
     /// What shrinking hub `id` to what its residents defend would do, or
-    /// none where they defend its wall already. The part that keeps the
-    /// hub's hearth, or else the first, keeps its name and its planners;
-    /// each other is known by the tile its hearth is laid on.
+    /// none where they defend its wall already. The part with the hub's
+    /// hearth, wherever that is laid by then, is the hub still, with its
+    /// name, its planners and its wall. Each other is a hub with none of
+    /// them, known by the tile its hearth is laid on, or by another of its
+    /// own where a hub is known by that one.
     pub fn shrunk(&self, id: HubId) -> Option<Plan> {
         let held = self.hubs.get(&id)?;
         let mut hub = held.hub.clone();
@@ -881,21 +882,18 @@ impl Hubs {
         }
         let parts = plan::shrink(&hub.peopled())?;
         let homes = self.rehomed(id, &parts);
-        let hearth = self.hearth(id);
-        let keeps = parts.iter().position(|part| part.hub.hearth() == hearth).unwrap_or(0);
-        let after = parts
+        let hearth = held.hub.items.iter().find(|item| item.kind.what == What::Hearth)?.id;
+        let after: Option<Vec<After>> = parts
             .into_iter()
-            .enumerate()
-            .map(|(i, part)| {
-                let at = part.hub.hearth().map_or(id, |tile| HubId(tile.0, tile.1));
-                if i == keeps {
-                    After { id, hub: part.hub, hired: held.hired.clone(), walled: held.walled, took: held.took.clone() }
-                } else {
-                    After { id: at, hub: part.hub, hired: BTreeSet::new(), walled: held.walled, took: Vec::new() }
+            .map(|part| {
+                if part.hub.item(hearth).is_some() {
+                    return Some(After { id, hub: part.hub, hired: held.hired.clone(), walled: held.walled, took: held.took.clone() });
                 }
+                let (q, r) = part.hub.hearth().into_iter().chain(part.hub.claim()).find(|&tile| self.of_hearth(tile).is_none())?;
+                Some(After { id: HubId(q, r), hub: part.hub, hired: BTreeSet::new(), walled: false, took: Vec::new() })
             })
             .collect();
-        Some(self.plan(id, after, Vec::new(), homes))
+        Some(self.plan(id, after?, Vec::new(), homes))
     }
 
     /// Does what `plan` said: its hubs are as it leaves them, and those it
@@ -903,18 +901,17 @@ impl Hubs {
     /// another live there from then ([`Hubs::take_moved`]). A zone a hub
     /// no longer has keeps no planner.
     pub fn carry(&mut self, plan: &Plan) {
-        // A hub keeps how far the country has given way to it, and one a
-        // plan makes of others starts as far along as the furthest of them
+        // The country has given way to what a plan leaves as far as to the
+        // eldest of the hubs it is made of
         let pushed = |id: &HubId| self.hubs.get(id).and_then(|held| Some((held.since?, held.given)));
-        let eldest = plan.taken.iter().chain(plan.after.iter().map(|after| &after.id)).filter_map(pushed).min_by_key(|&(since, _)| since);
-        let before: Vec<Option<(When, f32)>> = plan.after.iter().map(|after| pushed(&after.id).or(eldest)).collect();
+        let eldest = plan.taken.iter().chain([&plan.hub]).filter_map(pushed).min_by_key(|&(since, _)| since);
         for id in &plan.taken {
             self.hubs.remove(id);
         }
-        for (after, pushed) in plan.after.iter().zip(before) {
+        for after in &plan.after {
             let mut held = self.hold(after);
             held.hired.retain(|zone| *zone == Zone::Logistics || held.hub.zones.contains_key(zone));
-            if let Some((since, given)) = pushed {
+            if let Some((since, given)) = eldest {
                 (held.since, held.given) = (Some(since), given);
             }
             self.hubs.insert(after.id, held);
@@ -1082,6 +1079,7 @@ mod tests {
         Identity::Key([n; 16])
     }
 
+    #[track_caller]
     fn carried(hubs: &mut Hubs, plan: Option<Plan>) -> Plan {
         let plan = plan.expect("the plan is one the hub takes");
         hubs.carry(&plan);
@@ -1288,6 +1286,41 @@ mod tests {
         assert_eq!(hubs.home_of(player(1)), Some(home));
         assert!(hubs.wants(town) < 40);
         assert_eq!(hubs.shrunk(town), None, "what is left, they defend");
+    }
+
+    /// A hub whose people live too far apart to hold one wall parts in
+    /// two: the part with its hearth is the hub still, and the other a hub
+    /// of its own with no planner and no wall, every player at home in one
+    /// of them, and the country as far back round both.
+    #[test]
+    fn a_hub_parts_and_keeps_its_name_where_its_hearth_is() {
+        let mut hubs = Hubs::new((0, 0));
+        let town = outpost(&mut hubs, (300, 0));
+        { let plan = hubs.planned(town, 60); carried(&mut hubs, plan) };
+        { let plan = hubs.walling(town); carried(&mut hubs, plan) };
+        hubs.age(When(0), std::time::Duration::from_secs(1));
+        let edge = |hubs: &Hubs, sign: i32| hubs.hub(town).unwrap().claim().into_iter().max_by_key(|&(q, r)| (sign * (2 * q + r), q, r)).unwrap();
+        // A home for each settler a player's coming puts out of its own
+        let spare = hubs.site(town, What::Home, (300, 0), |_| true).expect("there is room by its hearth");
+        { let plan = hubs.raised_at(town, What::Home, spare); carried(&mut hubs, plan) };
+        let mut homes = Vec::new();
+        for sign in [1, -1] {
+            let to = hubs.site(town, What::Home, edge(&hubs, sign), |_| true).expect("there is room at its edge");
+            let plan = hubs.raised_at(town, What::Home, to);
+            homes.push(carried(&mut hubs, plan).built[0].at);
+        }
+        for (n, &home) in homes.iter().enumerate() {
+            hubs.resident(player(n as u8), Some(home), When(0));
+        }
+        let hearth = hubs.items(town).iter().find(|item| item.kind.what == What::Hearth).unwrap().id;
+        let plan = hubs.shrunk(town);
+        let plan = carried(&mut hubs, plan);
+        let parted: Vec<HubId> = plan.parted().collect();
+        assert_eq!((parted.len(), hubs.each().count()), (1, 2));
+        assert!(hubs.items(town).iter().any(|item| item.id == hearth) && hubs.hired(town).any(|zone| zone == Zone::Logistics) && hubs.walled(town));
+        assert!(hubs.hired(parted[0]).next().is_none() && hubs.stakes(parted[0]).is_empty() && hubs.hearth(parted[0]).is_some());
+        assert_eq!((hubs.size(town), hubs.size(parted[0])), (1, 1));
+        assert_eq!(hubs.hubs[&parted[0]].since, Some(When(0)));
     }
 
     /// What is kept of the hubs lays them again as they were. A hub kept

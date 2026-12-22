@@ -1652,18 +1652,46 @@ pub fn try_load(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResMu
 
 /// Has the camp known by `key` take down what is its hub's and stands
 /// where the hub's plans have nothing: on no thing's tile, on no tile of
-/// the wall it is to raise, and not a thing being raised. A hub kept
-/// before its plans were, and one taken in, leave such things.
+/// the wall it is to raise, and not a thing being raised. What a camp
+/// raised is the hub's whose ground it stands on, and off every hub's
+/// ground its own hub's. A hub kept before its plans were, one taken in
+/// and one that is no more leave such things.
 fn stray(site: &Site, camps: &mut Camps, key: (i32, i32)) {
     let Some(id) = site.hubs.of_hearth(key) else { return };
     let Some(camp) = camps.on(key) else { return };
     let wall = site.hubs.stakes(id);
     let planned = |tile: &(i32, i32)| site.hubs.item_on(id, *tile).is_some() || wall.contains(tile) || camp.rising.iter().any(|(_, at, _)| at == tile) || camp.clearing.contains(tile);
-    let strays: Vec<(i32, i32)> = site.constructs.of_camps().filter(|&(tile, of)| site.hubs.of_hearth(of) == Some(id) && !planned(&tile) && clearable(site, tile).is_some()).map(|(tile, _)| tile).collect();
+    let strays: Vec<(i32, i32)> = site.constructs.of_camps().filter(|&(tile, of)| site.hubs.holding(tile).or_else(|| site.hubs.of_hearth(of)) == Some(id) && !planned(&tile) && clearable(site, tile).is_some()).map(|(tile, _)| tile).collect();
     if !strays.is_empty() {
         info!("settlers: the camp of {key:?} takes down {} things its hub's plans have no place for", strays.len());
         camps.give_up(key, strays.into_iter());
     }
+}
+
+/// Makes a camp of hub `parted`, which a plan parted off the hub known by
+/// `key`. What went with its things is its own from then: a thing begun
+/// on its ground, what the storehouse holds and what is loaded on the
+/// wagon.
+fn part(site: &mut Site, camps: &mut Camps, depots: &mut Depots, key: (i32, i32), parted: common_bevy::hubs::HubId, when: When) {
+    let to = (parted.0, parted.1);
+    let has = |key: (i32, i32), what: What| planned(&site.hubs, key, what).is_some();
+    let went = |what: What| !has(key, what) && has(to, what);
+    let (stores, carts) = (went(What::Store), went(What::Wagon));
+    if stores {
+        for owned in depots.join(key, to) {
+            site.moved.write(Moved::stack(owned.stack, Holder::Depot(key.0, key.1), Holder::Depot(to.0, to.1), Cause::Give));
+        }
+    }
+    let Some(ours) = camps.change(key) else { return };
+    let (begun, kept) = ours.rising.drain(..).partition(|&(_, at, _)| site.hubs.holding(at) == Some(parted));
+    ours.rising = kept;
+    let load = if carts { std::mem::take(&mut ours.load) } else { Vec::new() };
+    for owned in &load {
+        site.moved.write(Moved::stack(owned.stack, Holder::Camp(key.0, key.1), Holder::Camp(to.0, to.1), Cause::Give));
+    }
+    camps.found(to, when);
+    let theirs = camps.change(to).expect("it was just founded");
+    (theirs.rising, theirs.load) = (begun, load);
 }
 
 /// Whether an admin has materials provided (`Setting::FreeMaterials`).
@@ -1996,10 +2024,10 @@ pub fn try_plan(
             camp.rising.retain(|(_, at, _)| !given.contains(at));
         }
         camps.give_up(key, given.into_iter());
-        for parted in plan.parted() {
-            camps.found((parted.0, parted.1), when);
-        }
         site.hubs.carry(&plan);
+        for parted in plan.parted() {
+            part(&mut site, &mut camps, &mut depots, key, parted, when);
+        }
         if provided(&settings) {
             grant(&mut site, &mut camps, key);
         }
