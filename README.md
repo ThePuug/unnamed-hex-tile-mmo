@@ -24,7 +24,7 @@ Cities are contested because survival isn't guaranteed. Players create safe spac
 - `cargo build`
 
 # Run
-- `cargo run --bin server`
+- `cargo run --bin console`, the admin console, which starts, stops and restarts the server
 - `cargo run --bin client`
 
 # Play
@@ -68,7 +68,7 @@ This is a combat prototype, not a full game. You spawn at the haven, pick a dire
 
 Try this: Start near the haven. When it feels easy, push 400-800 tiles out. When that's comfortable, venture to 1200+ and see how long you survive. Each kind of ground raises a different archetype - find your favorite to fight.
 
-Build with `cargo build`, then run `cargo run --bin server` and `cargo run --bin client` in separate terminals.
+Build with `cargo build`, then run `cargo run --bin console`, start the server from its Control page, and run `cargo run --bin client` in another terminal.
 
 # Technical Notes
 

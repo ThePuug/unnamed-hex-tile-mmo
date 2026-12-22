@@ -44,7 +44,7 @@ sudo apt install -y clang mold pkg-config libasound2-dev libudev-dev
 ```bash
 git submodule update --init   # assets/ is the private assets repo; ask for access
 cargo build                  # Build everything
-cargo run --bin server       # Run server
+cargo run --bin console      # Run the admin console, which starts the server
 cargo run --bin client       # Run client (requires display)
 ```
 
@@ -52,13 +52,13 @@ cargo run --bin client       # Run client (requires display)
 
 ### world-viewer
 
-Headless world composite visualization tool. Renders PNGs for validating terrain generation and world event output without running the full client.
+Renders the world the server reads to an image, headless, or in 3D in a window, for looking at its ground without running the client.
 
 ```bash
-cargo run --bin world-viewer -- --layers elevation,plate-edges --radius 15000 --scale 8 --format png --output world.png
+cargo run --bin world-viewer -- --layers ground,cloud --radius 900 --scale 2 --format png --output world.png
 ```
 
-Views, what each reads, and when one is added or removed: `crates/world-viewer/README.md`.
+Its views and what each draws: `crates/world-viewer/README.md`.
 
 See `cargo run --bin world-viewer -- --help` for all options.
 
@@ -68,7 +68,7 @@ The `assets/` submodule is the private `unnamed-hex-tile-mmo-assets` repo: every
 
 ### console
 
-Server monitoring console tool.
+The admin console: a page of metrics for the server and for a client built with `admin`, and the Control page, which changes the server's settings and starts, stops and restarts it. Nothing else starts a server. It needs the PostgreSQL that `AGENTS.md` says how to make.
 
 ```bash
 cargo run --bin console

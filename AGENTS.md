@@ -35,14 +35,14 @@ cargo run --bin client
 HAVEN=<q>,<r> cargo run --bin console  # the haven and the spawn elsewhere, for the server it starts; the viewer's centre follows it too
 cargo run --bin music-player       # needs a SoundFont: $SOUNDFONT or ~/soundfonts/GeneralUser.sf2
 cargo run --bin arena               # archetype v archetype balance, headless; keys in arena/src/main.rs
-cargo run --bin arena -- tune screen|balance|minds|settle|loop|show|apply   # searches; bounds in arena/src/tune.toml
+cargo run --bin arena -- tune screen|balance|minds|restart|exploit|settle|loop|show|apply   # searches; bounds in arena/src/tune.toml
 cargo run --bin arena -- curves|skills   # the minds and the kit as JSON, which the spec site's build runs and draws (`../internal` `site/site.mjs`)
 cargo run --bin metrics -- serve   # records the server's and client's published metrics; then `metrics page|stats|snapshot|list|subscribe`
 cargo test                         # all tests
 cargo test -p common-bevy physics  # specific module
 cargo test -p combat abilities
 
-cargo build --release --no-default-features -p server -p client   # optimized
+cargo build --release --no-default-features -p console -p server -p client   # optimized; target/release/console starts the server beside it
 ```
 
 The server keeps the changed world and its characters in the PostgreSQL at
@@ -72,8 +72,8 @@ for Linux, Windows and macOS, the version read from
 The sampled banks are a release of their own, `music-banks-v<n>`: a `.7z`
 the player installs into the user's data folder when it is dropped on the
 window (`music-player/src/banks.rs`). It must hold every file
-`music::voices` names; the assets repo's `banks/README.md` says how one is
-packed.
+`music::voices` names; the assets repo's `crates/musicgen/banks/README.md`
+says how one is packed.
 
 A client release is built the same way, for Linux and Windows, by the
 *client release* workflow, into a draft, `client-v<version>`, that only the
@@ -116,7 +116,7 @@ flat-top hex grid. All crates under `crates/`:
 
 | Crate | Role |
 |-------|------|
-| `common` | Non-Bevy shared library — plate tags, hex spatial grid, pure data |
+| `common` | Non-Bevy shared library — the tile grid and the corner rule, the rules of cover, kit and building, metrics, settings, pure data |
 | `common-bevy` | Shared Bevy code — components, chunks, physics, messages, map |
 | `client` | Rendering, input, networking |
 | `combat` | The fight with no networking — activation and recharge, attacks, blocks and interrupts, runes, NPC behaviour and minds, engagements; the server and the arena both install its plugins |
@@ -266,7 +266,7 @@ Movement is `Heading` (24 bearings) × speed × dt in
 `movement::calculate_movement()`, the canonical physics;
 `physics::steer()` is a thin wrapper for NPCs. Turning is physics too: a
 held turn key steps the heading once per `TURN_REPEAT_MS` of input time
-at whole pace, slower as `Status::pace` falls and never at none, inside
+at whole pace, slower as `Status::turn_pace` falls and never at none, inside
 the same loop, with `Turn` carrying the clock, so the wire carries
 keys and never a heading. The result must not depend on how dt is
 partitioned — no per-call smoothing, no per-step constant unscaled by dt —
@@ -404,12 +404,14 @@ internal repo is the spec.
 **NNTree.** `common-bevy/plugins/nntree.rs` wraps `RTree<NearestNeighbor>` keyed
 on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert on
 `Changed<Loc>`. Metric is Hexhattan: `max(|Δq|, |Δr|, |Δs|) + |Δz|` where
-`s = -q - r`, and `distance_2` returns it squared. Queries therefore take
-squared distance: `locate_within_distance(loc, 100)` searches radius 10, not
-100.
+`s = -q - r`, and `distance_2` returns it squared. A query goes through
+`NNTree::within_tiles`, which takes its radius in tiles and squares it: the
+tree's own `locate_within_distance` takes it squared, and handed 100
+searches radius 10.
 
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
+`work`, hands busy at what is being raised, `sleep`,
 `mounted`, the rider sitting its horse, `glide`, hung from its glider's
 bar, and
 the three a skill plays of its own, `frenzy`, `parry` and `disengage`
@@ -510,8 +512,8 @@ takes (`plan::wall_for`); a zone is a centre, a tile lying in the zone
 whose centre is nearest; a building stands in its own zone, apart from
 every other (`plan::SPACE`). `common_bevy::hubs::Hubs` holds every hub
 by those rules. Nothing changes a hub but a plan: each asking method of
-`Hubs` (`planned`, `raised`, `raised_at`, `zoned`, `walling`, `shrunk`)
-says what one would do and `Hubs::carry` does it. Players coming and
+`Hubs` (`planned`, `raised`, `raised_at`, `upgraded`, `downgraded`,
+`zoned`, `walling`, `shrunk`) says what one would do and `Hubs::carry` does it. Players coming and
 going change who lives in its homes, and so the wall its residents
 defend, never its ground. A zone is its planner's (`Hubs::hire`), and a
 hub with no logistics planner has no stakes. A hearth is laid on the
@@ -533,8 +535,10 @@ three lists). It stands on the first of its tiles, turned in sixths
 by the way its cover faces (`building::turn`), and its other tiles
 hold `Content::Annex`, each facing the next tile toward the one that
 holds it: `building::holder` finds the building from any tile by
-steps, never a search. Whatever acts on a building, a claim, an
-upgrade, the server resolves the tile named through `holder`.
+steps, never a search. A claim is of the building the tile named is
+held by, which the server resolves through `holder`; an upgrade or a
+downgrade is of the plan's, whose item stands on any of its tiles
+(`Hubs::item_on`).
 
 **Paths and doors.** A hub's paths are a tree from its hearth, kept
 with the hub as each tile and the next toward the hearth
@@ -609,7 +613,10 @@ lies now, kept up as tiles change, and a way found on a map
 (`Chart::way`, a `Leg` to a chunk, never a tile at a time) is tried
 against it a leg at a time (`Chart::open`). Whatever travels by a map
 goes that way: plan on the map, try on `lies`, and never plan on `lies`,
-or a blockade stops no one.
+or a blockade stops no one. The end of a way is all that is found on
+`lies` (`Trip::aim`): its last leg out, to the hub standing there now, and
+what is left of it on the ground of the hub it is bound for, since what a
+hub raises on its own ground is no blockade.
 
 **Stores.** What a hub's storehouse holds is each player's own
 (`haul::Depots`, a stack and its player, `haul::Owned`): what it left
@@ -628,7 +635,8 @@ changes when the wagon arrives; a blockade stops the trip itself,
 through `Charts::lies`. A stopped wagon waits, however long, pinned on
 the compass of those it matters to (`settlers::tell_stopped`), and goes
 on when its leg opens or its driver is handed a map there: a new trip
-from where it stands (`haul::destinations`), never a way found on `lies`.
+from where it stands (`haul::destinations`), never a way found on `lies`
+but on the ground of the hub it is bound for.
 
 **Rollback.** Every table the store keeps of the world journals its
 changes (`history`, by the `journal` trigger), each stamped with the
