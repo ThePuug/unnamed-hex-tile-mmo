@@ -293,7 +293,7 @@ pub fn read_stream(
         }
 
         match message {
-            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under } } => {
+            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under, bends } } => {
                 // Each column's `(q, r)` is its place in the chunk's order
                 let columns: Vec<(i32, i32)> = common_bevy::chunk::chunk_tiles(chunk_id).collect();
                 for (&(q, r), (ground, typ, water)) in columns.iter().zip(tiles) {
@@ -305,6 +305,10 @@ pub fn read_stream(
                 for (column, floor, typ) in under {
                     let Some(&(q, r)) = columns.get(column as usize) else { continue };
                     map.insert_under(q, r, floor, typ);
+                }
+                for (column, bends) in bends {
+                    let Some(&(q, r)) = columns.get(column as usize) else { continue };
+                    map.set_bends(q, r, bends);
                 }
                 loaded_chunks.insert(chunk_id);
             }

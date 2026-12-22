@@ -67,13 +67,17 @@ pub struct TerrainChunk {
     /// The tiles under those, where the ground is hollow: each the place
     /// of its column among `tiles`, how it lies there, and what it is.
     pub under: Vec<(u16, common::grid::Floor, EntityType)>,
+    /// The columns a cliff bends out of their hexagons, each by its place
+    /// among `tiles`.
+    pub bends: Vec<(u16, common::corner::Bends)>,
 }
 
 impl TerrainChunk {
-    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>, under: Vec<(u16, common::grid::Floor, EntityType)>) -> Self {
+    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>, under: Vec<(u16, common::grid::Floor, EntityType)>, bends: Vec<(u16, common::corner::Bends)>) -> Self {
         Self {
             tiles,
             under,
+            bends,
         }
     }
 }

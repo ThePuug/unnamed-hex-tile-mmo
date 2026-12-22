@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
+use common::corner::{parted, Bend, Bends, CORNER_NEIGHBOURS};
 use common::den::Site;
 use common::grid::{Floor, Ground, Water};
 use common::{Cover, HexLattice, Rock};
@@ -54,6 +55,9 @@ pub struct World {
     clouds: DashMap<CellId, Cloud>,
     islands: DashMap<CellId, Arc<Island>>,
     tiles: DashMap<(i32, i32), Tile>,
+    /// The corners read that a cliff goes by, each by the tile whose east
+    /// one, or else west one, it is.
+    bends: DashMap<((i32, i32), bool), Bend>,
 }
 
 impl World {
@@ -64,7 +68,7 @@ impl World {
 
     /// The world under `seed` as one holds it who is sent its clouds.
     pub fn given(seed: u64) -> Self {
-        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new() }
+        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
     }
 
     pub fn seed(&self) -> u64 {
@@ -93,6 +97,7 @@ impl World {
         self.clouds.insert(cell, cloud);
         self.islands.remove(&cell);
         self.tiles.clear();
+        self.bends.clear();
         true
     }
 
@@ -175,7 +180,48 @@ impl World {
         self.tiles.insert((q, r), tile.clone());
         Some(tile)
     }
+
+    /// Where the corners of the tile at (q, r) stand off its hexagon's,
+    /// on the lines of the cliffs that go by it ([`Island::bend`]): each
+    /// corner one place, whichever of its three tiles it is read from. A
+    /// cliff is an island's own, so none stands off where the three are
+    /// not one island's, or where this world does not hold it.
+    pub fn bends(&self, q: i32, r: i32) -> Bends {
+        // Each corner is the east or the west one of just one tile, and
+        // is kept as that tile has it: that tile, which of the two, and
+        // which of the three about it this one is, counted round.
+        const WHOSE: [((i32, i32), usize, usize); 6] = [((1, -1), WEST, 2), ((0, 0), EAST, 0), ((1, 0), WEST, 1), ((-1, 1), EAST, 2), ((0, 0), WEST, 0), ((-1, 0), EAST, 1)];
+        Bends(WHOSE.map(|((dq, dr), corner, nth)| self.bend((q + dq, r + dr), corner).from_each()[nth]))
+    }
+
+    /// The east or the west corner of a tile, as the tile has it.
+    fn bend(&self, tile: (i32, i32), corner: usize) -> Bend {
+        let about = [(0, 0), CORNER_NEIGHBOURS[corner][0], CORNER_NEIGHBOURS[corner][1]].map(|(dq, dr)| (tile.0 + dq, tile.1 + dr));
+        let level = |(q, r): (i32, i32)| self.tiles.get(&(q, r)).map(|tile| tile.ground.z).or_else(|| self.known(q, r).map(|tile| tile.ground.z));
+        let [Some(a), Some(b), Some(c)] = about.map(level) else { return Bend::default() };
+        if parted([a, b, c]).is_none() {
+            return Bend::default();
+        }
+        let key = (tile, corner == EAST);
+        if let Some(bend) = self.bends.get(&key) {
+            return *bend;
+        }
+        let bend = match about.map(|(q, r)| self.cell_of(q, r)) {
+            [Some(cell), second, third] if second == Some(cell) && third == Some(cell) => self.island(cell).map_or(Bend::default(), |island| island.bend(about, [a, b, c])),
+            _ => Bend::default(),
+        };
+        if self.bends.len() >= TILES {
+            self.bends.clear();
+        }
+        self.bends.insert(key, bend);
+        bend
+    }
 }
+
+/// A tile's corners east and west of its middle, as
+/// [`CORNER_NEIGHBOURS`] counts them.
+const EAST: usize = 1;
+const WEST: usize = 4;
 
 /// The sea's water, the same everywhere.
 const SEA: Water = Water::still(Ground::level(0));
@@ -248,8 +294,47 @@ mod tests {
         assert!(dens > 0 && crags > 0, "{dens} dens and {crags} crags");
     }
 
+    /// A corner is bent at a cliff and nowhere else, is one place told
+    /// from each of its tiles in any order, and is slid from the tile the
+    /// cliff parts from the others.
+    #[test]
+    fn a_corner_is_bent_by_its_cliff_alone() {
+        let (world, other) = (World::new(crate::WORLD_SEED), World::new(crate::WORLD_SEED));
+        let island = world.island((0, 0)).expect("an island");
+        let (cq, cr) = island.centre;
+        let place = |(q, r): (i32, i32), corner: usize, bends: Bends| {
+            let (dx, dy) = bends.corners()[corner];
+            (1.5 * q as f64 + dx as f64, 3f64.sqrt() * (r as f64 + q as f64 / 2.0) + dy as f64)
+        };
+        let (mut bent, mut limits) = (0, 0);
+        for (q, r) in (-60..60).flat_map(|q| (-60..60).map(move |r| (cq + q, cr + r))) {
+            for (i, beside) in CORNER_NEIGHBOURS.into_iter().enumerate() {
+                let bends = world.bends(q, r);
+                let about = [(q, r), (q + beside[0].0, r + beside[0].1), (q + beside[1].0, r + beside[1].1)];
+                let level = about.map(|(q, r)| world.tile(q, r).ground.z);
+                assert!(parted(level).is_some() || bends.0[i] == Bend::default(), "({q}, {r}) bent at {i} with no cliff there: {level:?}");
+                if bends.0[i] == Bend::default() {
+                    continue;
+                }
+                bent += 1;
+                let here = place((q, r), i, bends);
+                for k in 1..3 {
+                    let there = (0..6).map(|c| place(about[k], c, other.bends(about[k].0, about[k].1))).map(|(x, y)| (x - here.0).hypot(y - here.1)).fold(f64::INFINITY, f64::min);
+                    assert!(there < 1e-4, "corner {i} of ({q}, {r}) is {there} off the same one of {:?}", about[k]);
+                }
+                let (of, by) = bends.0[i].told();
+                if by.abs() == Bend::STEPS {
+                    limits += 1;
+                }
+                assert_eq!(Some(of), parted(level), "({q}, {r}) at {i}");
+            }
+        }
+        assert!(bent > 1000 && limits < bent * 3 / 4, "{bent} corners bent, {limits} as far as they slide");
+    }
+
     /// The world is the same world on every machine: every tile of a few
-    /// islands, everything each holds, comes to one number an island. A
+    /// islands, everything each holds and where its corners stand, comes
+    /// to one number an island. A
     /// change to how the world is solved changes them, and is set here
     /// again; a machine that gives another number solves another world,
     /// and its players would stand on ground the server has not. The
@@ -264,7 +349,7 @@ mod tests {
                 for dr in (-REACH).max(-REACH - dq)..=REACH.min(REACH - dq) {
                     // A tile holds whole numbers alone, so what it prints
                     // as is all of it.
-                    for byte in format!("{:?}", world.tile(q + dq, r + dr)).bytes() {
+                    for byte in format!("{:?}{:?}", world.tile(q + dq, r + dr), world.bends(q + dq, r + dr)).bytes() {
                         print = (print ^ byte as u64).wrapping_mul(0x100000001b3);
                     }
                 }
@@ -299,5 +384,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x369e0ebd83acdc09), ((1, 2), 0x6e25f3f34b79b303), ((-14, 3), 0x190d5d090799d042)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x1a2d5c96e27d83f4), ((1, 2), 0xbad851751f312474), ((-14, 3), 0x9e746c3c391cc384)];
 }

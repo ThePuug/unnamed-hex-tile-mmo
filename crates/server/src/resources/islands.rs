@@ -33,6 +33,11 @@ impl Islands {
         self.world.tile(q, r).under
     }
 
+    /// Where a tile's corners stand off its hexagon's.
+    pub fn bends_at(&self, q: i32, r: i32) -> common::corner::Bends {
+        self.world.bends(q, r)
+    }
+
     /// What stands in a tile's slots.
     pub fn cover_at(&self, q: i32, r: i32) -> Cover {
         self.world.tile(q, r).cover

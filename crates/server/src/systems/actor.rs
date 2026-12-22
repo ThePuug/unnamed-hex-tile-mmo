@@ -184,6 +184,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainC
     let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]> = tinyvec::ArrayVec::new();
     let mut dens = Vec::new();
     let mut under = Vec::new();
+    let mut bends = Vec::new();
     let coords: Vec<(i32, i32)> = chunk::chunk_tiles(chunk_id).collect();
     for &(q, r) in &coords {
         let ground = registry.ground_at(q, r);
@@ -196,12 +197,16 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainC
         // Ground under ground is bare: the world grows nothing there.
         let bare = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true });
         under.extend(registry.under_at(q, r).into_iter().map(|floor| (tiles.len() as u16 - 1, floor, bare)));
+        let bent = registry.bends_at(q, r);
+        if !bent.is_none() {
+            bends.push((tiles.len() as u16 - 1, bent));
+        }
         if let Some(site) = registry.den_at(q, r) {
             dens.push((qrz, site));
         }
     }
 
-    (TerrainChunk::new(tiles, under), dens)
+    (TerrainChunk::new(tiles, under, bends), dens)
 }
 
 /// A chunk's tiles as sent: those open to the sky, and those under them.
@@ -217,6 +222,10 @@ fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Pa
             map.set_water(qrz, water);
             map.set_fine(qrz, fine);
         }
+    }
+    for &(place, bends) in &chunk.bends {
+        let (qrz, ..) = chunk.tiles[place as usize];
+        map.set_bends(qrz.q, qrz.r, bends);
     }
     let under = chunk.under.iter().map(|&(place, floor, typ)| {
         let qrz = Qrz { z: floor.ground.z, ..chunk.tiles[place as usize].0 };
@@ -335,7 +344,7 @@ fn send_cached_chunk(
     let (tiles, under) = merge_and_pack(&chunk, map, changes);
     for &ent in ents {
         writer.write(Do {
-            event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone() }
+            event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone(), bends: chunk.bends.clone() }
         });
     }
 }
@@ -376,7 +385,7 @@ pub fn poll_chunk_tasks(
             let (tiles, under) = merge_and_pack(&chunk, &map, &changes);
             for ent in task_queue.release(chunk_id, |ent| holders.get(ent).is_ok_and(|held| held.sent.contains(&chunk_id))) {
                 writer.write(Do {
-                    event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone() }
+                    event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone(), bends: chunk.bends.clone() }
                 });
             }
 

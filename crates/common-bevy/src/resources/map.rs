@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use common::corner::Bends;
 pub use common::grid::Floor;
 use qrz::{self, Convert, Qrz};
 
@@ -30,11 +31,13 @@ const SOLID_REACH: f32 = 1.5;
 
 /// The levels of the tiles in one column, one under another: the open
 /// ground on top and whatever lies under it, highest first. A column
-/// with nothing under its top keeps no list.
+/// with nothing under its top keeps no list. And where its corners stand,
+/// one plan for every tile of it.
 #[derive(Clone)]
 struct Column {
     top: i32,
     under: Vec<i32>,
+    bends: Bends,
 }
 
 impl Column {
@@ -59,7 +62,7 @@ impl Column {
     fn without(&self, z: i32) -> Option<Column> {
         let mut levels = self.levels().filter(|&level| level != z);
         let top = levels.next()?;
-        Some(Column { top, under: levels.collect() })
+        Some(Column { top, under: levels.collect(), bends: self.bends })
     }
 }
 
@@ -129,7 +132,7 @@ impl Map {
         let gone = match self.flat.entry((qrz.q, qrz.r)) {
             dashmap::Entry::Occupied(mut column) => column.get_mut().put(qrz.z),
             dashmap::Entry::Vacant(none) => {
-                none.insert(Column { top: qrz.z, under: Vec::new() });
+                none.insert(Column { top: qrz.z, under: Vec::new(), bends: Bends::default() });
                 Vec::new()
             }
         };
@@ -178,6 +181,22 @@ impl Map {
         self.roofs.insert((qrz.q, qrz.r, qrz.z), floor.roof);
         self.set_fine(qrz, floor.ground.fine);
         self.set_water(qrz, floor.water);
+    }
+
+    /// Stands the corners of the column `(q, r)` where `bends` has them,
+    /// at its hexagon's until then. Nothing where the map holds no tile of
+    /// it.
+    pub fn set_bends(&self, q: i32, r: i32, bends: Bends) {
+        let bent = self.flat.get_mut(&(q, r)).is_some_and(|mut column| std::mem::replace(&mut column.bends, bends) != bends);
+        if bent {
+            self.touch();
+        }
+    }
+
+    /// Where the corners of the column `(q, r)` stand off its hexagon's:
+    /// nowhere for one the map does not hold.
+    pub fn bends_at(&self, q: i32, r: i32) -> Bends {
+        self.flat.get(&(q, r)).map_or(Bends::default(), |column| column.bends)
     }
 
     /// Whether the tile at `tile` is its column's ground open to the sky.

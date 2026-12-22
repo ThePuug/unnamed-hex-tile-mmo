@@ -104,6 +104,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
+use common::corner::{parted, Bend};
 use common::den::{Habitat, Site as Den};
 use common::grid::{walked, HEADROOM, JUMP};
 use common::{Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
@@ -1342,7 +1343,12 @@ impl Island {
     /// the ground; a way too near under another has no floor of its own
     /// there.
     fn dry(&self, q: i32, r: i32) -> Column {
-        let (x, y) = self.local(q, r);
+        self.lies(self.local(q, r))
+    }
+
+    /// The column at a place, any place, as [`Island::dry`] has it at a
+    /// tile's middle.
+    fn lies(&self, (x, y): (f64, f64)) -> Column {
         let near = Self::beside(&self.lanes, (x, y), ROAD + SHOULDER);
         let (land, slab) = match self.land((x, y)) {
             Ok((land, slab)) => (Ok(land), slab),
@@ -1401,6 +1407,33 @@ impl Island {
             }
         }
         Column { top, under }
+    }
+
+    /// Where the corner three tiles share stands off their hexagons'
+    /// ([`Bend`]), as the first of them has it: on the line of the cliff
+    /// that goes by it, as far as a corner slides. `tiles` go in turn
+    /// round it and stand at `level`. The line is where the dry land
+    /// comes past the middle of the face, from the tile the cliff parts
+    /// from the others to the nearer in height of those.
+    pub fn bend(&self, tiles: [(i32, i32); 3], level: [i32; 3]) -> Bend {
+        let Some(of) = parted(level) else { return Bend::default() };
+        let [(x, y), a, b] = [of, (of + 1) % 3, (of + 2) % 3].map(|k| self.local(tiles[k].0, tiles[k].1));
+        let [own, one, other] = [of, (of + 1) % 3, (of + 2) % 3].map(|k| self.dry(tiles[k].0, tiles[k].1).top.surface);
+        let next = if (one - own).abs() <= (other - own).abs() { one } else { other };
+        // From its middle to where the three meet, a radius off.
+        let out = ((a.0 + b.0 - 2.0 * x) / 3.0, (a.1 + b.1 - 2.0 * y) / 3.0);
+        let owns = |by: i32| {
+            let far = 1.0 + by as f64 * Bend::MOST as f64 / Bend::STEPS as f64;
+            let stands = self.lies((x + out.0 * far, y + out.1 * far)).top.surface;
+            (stands - own).abs() < (stands - next).abs()
+        };
+        // The last step at which the land is still that tile's.
+        let (mut held, mut past) = (-Bend::STEPS - 1, Bend::STEPS + 1);
+        while past - held > 1 {
+            let mid = (held + past) / 2;
+            if owns(mid) { held = mid } else { past = mid }
+        }
+        Bend::slid(of, held.max(-Bend::STEPS))
     }
 
     /// The rock at the surface of ground at `level`: soft by the shore,
@@ -1930,6 +1963,35 @@ mod tests {
                 assert_eq!(format!("{here:?}"), format!("{there:?}"));
             }
         }
+    }
+
+    /// A corner slid short of its furthest stands on its cliff's line:
+    /// the dry land there is still at the height of the tile it is slid
+    /// from, and a step on it is nearer the other side's.
+    #[test]
+    fn a_bent_corner_stands_on_the_line_of_its_cliff() {
+        let mut on = 0;
+        for island in islands().take(3) {
+            for (q, r) in (-90..90).step_by(2).flat_map(|q| (-90..90).step_by(3).map(move |r| (q + 1, r))) {
+                let tiles = [(0, 0), (1, 0), (1, -1)].map(|(dq, dr)| (island.centre.0 + q + dq, island.centre.1 + r + dr));
+                let level = tiles.map(|(q, r)| island.at(q, r).top.level);
+                let (of, by) = island.bend(tiles, level).told();
+                if by == 0 || by.abs() == Bend::STEPS {
+                    continue;
+                }
+                on += 1;
+                let [own, a, b] = [0, 1, 2].map(|k| tiles[(of + k) % 3]).map(|(q, r)| (island.local(q, r), island.dry(q, r).top.surface));
+                let height = |by: i32| {
+                    let far = (1.0 + by as f64 * Bend::MOST as f64 / Bend::STEPS as f64) / 3.0;
+                    let out = |own: f64, a: f64, b: f64| own + (a + b - 2.0 * own) * far;
+                    island.lies((out(own.0.0, a.0.0, b.0.0), out(own.0.1, a.0.1, b.0.1))).top.surface
+                };
+                let nearer = |height: f64| (height - own.1).abs() < (height - a.1).abs().min((height - b.1).abs());
+                assert!(nearer(height(by)), "the land at the corner of {tiles:?} slid {by} is not its own");
+                assert!((height(by + 1) - own.1).abs() >= (height(by + 1) - a.1).abs().min((height(by + 1) - b.1).abs()), "the land past the corner of {tiles:?} slid {by} is still its own");
+            }
+        }
+        assert!(on > 200, "{on} corners on a line");
     }
 
     /// Every point of an island's cloud is walked to from the sea, the
