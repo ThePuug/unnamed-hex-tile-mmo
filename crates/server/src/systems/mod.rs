@@ -16,5 +16,4 @@ pub mod loot;
 pub mod mount;
 pub mod renet;
 pub mod settlers;
-pub mod warming;
 pub mod world;

@@ -96,8 +96,9 @@ impl ChunkTaskQueue {
         self.asked.values().map(|asked| asked.elapsed().as_secs_f32() * 1000.0).fold(0.0, f32::max)
     }
 
-    /// Queues `chunk_id` for no one, ahead of need: it is generated after
-    /// every chunk a player waits on, and kept for whoever asks for it.
+    /// Queues `chunk_id` for no one, ahead of need, where it is not queued
+    /// or in flight: it is generated after every chunk a player waits on,
+    /// and kept for whoever asks for it.
     pub fn prefetch(&mut self, chunk_id: ChunkId) {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.waiters.entry(chunk_id) {
             slot.insert(Vec::new());
@@ -146,12 +147,19 @@ fn stream(ent: Entity, new_chunk: ChunkId, cache: &mut VisibleChunkCache, writer
     cache.chunk_id = Some(new_chunk);
 }
 
+/// How many rings of chunks past its stream a player's ground is built
+/// ahead of need, so what it comes to next is sent from the cache.
+const AHEAD: u8 = 2;
+
 /// Streams the chunks round each player as it is first told of, and again
-/// as its `Loc` crosses into another chunk.
+/// as its `Loc` crosses into another chunk, and has those of the next
+/// [`AHEAD`] rings built.
 pub fn do_stream(
     mut reader: MessageReader<Do>,
     mut writer: MessageWriter<Try>,
     mut players: Query<&mut VisibleChunkCache>,
+    world_cache: Res<WorldDiscoveryCache>,
+    mut task_queue: ResMut<ChunkTaskQueue>,
     metrics: Res<Metrics>,
 ) {
     let mut _t = None;
@@ -166,6 +174,11 @@ pub fn do_stream(
         if cache.chunk_id != Some(chunk) {
             _t.get_or_insert_with(|| metrics.time(&m::STREAMED));
             stream(ent, chunk, &mut cache, &mut writer);
+            for ahead in calculate_visible_chunks(chunk, FIXED_STREAM_RADIUS + AHEAD) {
+                if !cache.sent.contains(&ahead) && !world_cache.chunks.contains_key(&ahead) {
+                    task_queue.prefetch(ahead);
+                }
+            }
         }
     }
 }
@@ -254,7 +267,7 @@ pub fn try_discover_chunk(
                 continue;
             }
 
-            // Queued or in flight already: joins its waiters, served on completion.
+            // Queued, or joins the waiters of one queued or in flight
             task_queue.enqueue(chunk_id, ent);
         }
     }
