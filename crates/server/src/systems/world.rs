@@ -202,6 +202,7 @@ pub fn do_spawn(
     mut reader: MessageReader<Do>,
     entities: &Entities,
     existing_actors: Query<(), With<Actor>>,
+    headings: Query<&Heading>,
 ) {
     for message in reader.read() {
         if let Do { event: Event::Spawn { qrz, typ, ent, .. } } = message {
@@ -212,11 +213,13 @@ pub fn do_spawn(
             // for one gone since: an actor standing already keeps what it has
             if let EntityType::Actor(_) = typ {
                 if entities.contains(ent) && existing_actors.get(ent).is_err() {
+                    // A character entering faces the way it left
+                    let heading = headings.get(ent).copied().unwrap_or_default();
                     commands.entity(ent).insert((
                         Actor,
                         AirTime { state: Air::Rising(movement::JUMP_DURATION_MS), step: Air::Grounded },
-                        Heading::default(),
-                        Turn::default(),
+                        heading,
+                        Turn { heading, ..default() },
                         Position::at_tile(qrz),
                     ));
                 }
