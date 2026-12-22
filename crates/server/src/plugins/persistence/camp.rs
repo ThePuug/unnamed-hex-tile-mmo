@@ -83,6 +83,13 @@ pub struct Dormant {
 }
 
 impl Dormant {
+    /// Takes in what `other` holds, of a camp that is this one now. What
+    /// its wagon carried is on this one's.
+    pub fn join(&mut self, other: Dormant) {
+        self.stock.extend(other.stock);
+        self.load.extend(other.load.into_iter().chain(other.cargo));
+    }
+
     /// How many things it holds.
     pub fn count(&self) -> usize {
         self.stock.len() + self.load.len() + self.cargo.len()

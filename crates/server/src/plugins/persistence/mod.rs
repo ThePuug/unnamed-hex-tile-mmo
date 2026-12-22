@@ -370,6 +370,22 @@ impl Keeper {
         let colonies: Vec<(i32, i32)> = self.changed_colonies.drain().collect();
         batch.colonies = colonies.iter().map(|&id| (id, dens.colony(id).map(|colony| serde_json::to_string(colony).expect("a colony serializes")))).collect();
 
+        // What this build cannot play follows a hub taken in to the one that took it
+        let camp = |key| hubs.of_hearth(key).and_then(|id| crate::systems::settlers::camp_of(hubs, camps, id));
+        let gone: Vec<_> = self.camped.keys().copied().filter(|&key| camps.on(key).is_none()).filter_map(|key| Some((key, camp(key)?))).collect();
+        for (from, to) in gone {
+            let held = self.camped.remove(&from).expect("it was just found");
+            self.camped.entry(to).or_default().join(held);
+            self.changed_camps.extend([from, to]);
+        }
+        let hub = |key| hubs.of_hearth(key).map(|id| (id.0, id.1)).filter(|&hub| hub != key);
+        let gone: Vec<_> = self.deposited.keys().filter_map(|&key| Some((key, hub(key)?))).collect();
+        for (from, to) in gone {
+            let held = self.deposited.remove(&from).expect("it was just found");
+            self.deposited.entry(to).or_default().extend(held);
+            self.changed_depots.extend([from, to]);
+        }
+
         let hearths: Vec<(i32, i32)> = self.changed_camps.drain().collect();
         for &(q, r) in &hearths {
             let chunk = loc_to_chunk(Qrz { q, r, z: 0 });
