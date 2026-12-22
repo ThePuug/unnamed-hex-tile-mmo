@@ -3,11 +3,10 @@
 //! its wall. A cursor moves over it a tile at a time by the arrows, which
 //! walk the player nowhere while the plan is open (`input::update_keybits`).
 //! Each planner has a tab, plus and minus turning between them, and a
-//! digit chooses one of the options of the tab shown ([`listed`]). One list holds every order the hub's planners take
-//! at the cursor ([`actions`]): plus and minus choose one, the server
-//! says what it would change, which is drawn over the hub, and Enter has
-//! it done. The server holds the hub ([`Layout`]) and decides every plan;
-//! this only asks and draws.
+//! digit chooses one of the options of the tab shown ([`listed`]). The
+//! server says what that would change, which is drawn over the hub, and
+//! Enter has it done. The server holds the hub ([`Layout`]) and decides
+//! every plan; this only asks and draws.
 
 use std::collections::HashMap;
 
@@ -513,7 +512,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
     let drawn = images.add(drawn);
     let rows = listed(layout, planning.planner, planning.cursor);
     let icon = |path: String| (ImageNode::new(asset_server.load(path)), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
-    // The panel is read at a glance and in any tongue: signs from the glyph font, and pictures
+    // The panel is read at a glance: a sign from the glyph font or a picture to each thing said, with no more than a label beside it
     let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
     let sign = |sign: String, size: f32, shade: f32| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgb(shade, shade, shade)));
     // A zone's colour, as the hub is drawn in it; faint for a planner that takes nothing yet
