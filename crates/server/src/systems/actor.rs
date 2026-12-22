@@ -391,36 +391,56 @@ pub fn poll_chunk_tasks(
     task_queue.tasks = pending;
 }
 
+/// A teleport asked for: where to, and the tile whose ground is being
+/// read, another one where a later ask came while it was.
+pub struct Landing {
+    to: (i32, i32),
+    read: (i32, i32),
+    ground: std::thread::JoinHandle<Qrz>,
+}
+
 /// Puts a player on the ground at the tile it asks for, as a spawn does:
 /// standing on the terrain there, whatever the map holds yet, and the tile
 /// broadcast so the stream, the area of interest and every client follow.
 /// The ground there is read off the frame, so the player moves once it is:
 /// ground no one has stood near can take the world's generator longer to
 /// build than a connection waits on a frame. It is read on a thread of its
-/// own, never queued behind the chunks and summaries the stream has asked
-/// for. A player's later ask for another tile replaces one still waiting;
-/// an ask for the same tile leaves it be. Any connection may move its own
-/// entity; there is no admin identity on the wire.
+/// own, never queued behind the chunks the stream has asked for, one at a
+/// time for each player: its latest ask is read once the one before it is
+/// done, which then moves no one. Any connection may move its own entity;
+/// there is no admin identity on the wire.
 pub fn try_teleport(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
     mut query: Query<(&mut Loc, &mut Position, &mut AirTime), With<PlayerControlled>>,
     registry: Res<Islands>,
-    mut waiting: Local<std::collections::HashMap<Entity, ((i32, i32), std::thread::JoinHandle<Qrz>)>>,
+    mut waiting: Local<std::collections::HashMap<Entity, Landing>>,
 ) {
+    let read = |(q, r): (i32, i32)| {
+        let registry = registry.clone();
+        std::thread::spawn(move || Qrz { q, r, z: registry.elevation_at(q, r) + 1 })
+    };
     for message in reader.read() {
         let Try { event: Event::Teleport { ent, qrz } } = message else { continue };
-        let (ent, q, r) = (*ent, qrz.q, qrz.r);
-        if !query.contains(ent) || waiting.get(&ent).is_some_and(|(to, _)| *to == (q, r)) {
+        let to = (qrz.q, qrz.r);
+        if !query.contains(*ent) {
             continue;
         }
-        let registry = registry.clone();
-        waiting.insert(ent, ((q, r), std::thread::spawn(move || Qrz { q, r, z: registry.elevation_at(q, r) + 1 })));
+        waiting.entry(*ent).or_insert_with(|| Landing { to, read: to, ground: read(to) }).to = to;
     }
-    let landed: Vec<Entity> = waiting.iter().filter(|(_, (_, read))| read.is_finished()).map(|(&ent, _)| ent).collect();
+    let landed: Vec<Entity> = waiting.iter().filter(|(_, landing)| landing.ground.is_finished()).map(|(&ent, _)| ent).collect();
     for ent in landed {
-        let (_, read) = waiting.remove(&ent).expect("a landed teleport is waiting");
-        let qrz = read.join().expect("the teleport's ground read");
+        let Some(landing) = waiting.remove(&ent) else { continue };
+        if landing.to != landing.read {
+            if query.contains(ent) {
+                waiting.insert(ent, Landing { read: landing.to, ground: read(landing.to), ..landing });
+            }
+            continue;
+        }
+        let Ok(qrz) = landing.ground.join() else {
+            error!("teleport: the ground at {:?} could not be read; {ent} stays where it is", landing.to);
+            continue;
+        };
         let Ok((mut loc, mut position, mut airtime)) = query.get_mut(ent) else { continue };
         *loc = Loc::new(qrz);
         *position = Position::at_tile(qrz);
@@ -431,11 +451,8 @@ pub fn try_teleport(
     }
 }
 
-/// Broadcast heading changes to clients
-
-/// Detects when Heading components change and broadcasts them as Incremental events.
-/// This ensures clients see NPCs facing the correct direction and can calculate proper
-/// interpolation targets for remote players.
+/// Asks for every heading changed this tick to be sent, so clients turn
+/// what they draw with it.
 pub fn broadcast_heading_changes(
     mut writer: MessageWriter<Try>,
     query: Query<(Entity, &Heading), Changed<Heading>>,
