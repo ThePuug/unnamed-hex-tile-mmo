@@ -616,8 +616,9 @@ impl Hub {
 
     /// Whether a building is stranded with no one living in it: it comes
     /// down by hand, or to make room for a thing no open ground takes.
+    /// Never one the hub is run from, its settlers' post among them.
     fn derelict(&self, item: &Item) -> bool {
-        self.stranded(item) && item.lived() == 0
+        item.kind.what.zone() != Zone::Logistics && self.stranded(item) && item.lived() == 0
     }
 
     /// Those of `tiles` in the zone of `kind`.
@@ -1962,6 +1963,19 @@ mod tests {
             sound(&hub);
         }
         assert!(plan(&hub, hub.residents().saturating_sub(1)).is_none() || hub.residents() == 0);
+    }
+
+    /// A post outside its zone is not abandoned: an upgrade beside it
+    /// leaves the hub its post, and with it its settlers.
+    #[test]
+    fn a_post_outside_its_zone_is_not_taken_down_for_a_home() {
+        let mut hub = done(raise(&done(raise(&camp((0, 0)), What::Post)), What::Home));
+        let post = hub.items.iter().find(|item| item.kind.what == What::Post).unwrap().clone();
+        hub.zones.insert(Zone::Residential, post.tiles[0]);
+        assert!(hub.stranded(&post) && !hub.derelict(&post));
+        for id in homes(&hub) {
+            assert!(upgrade(&hub, id).is_none_or(|raised| raised.hub.items.iter().any(|item| item.kind.what == What::Post)));
+        }
     }
 
     /// Most of its players gone, a hub draws in round those left: no
