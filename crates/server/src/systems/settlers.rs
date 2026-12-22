@@ -899,79 +899,82 @@ fn park(site: &mut Site, camps: &mut Camps, hearth: (i32, i32)) {
 }
 
 /// Carries the wagon of the camp round `hearth` on through the daytime
-/// since its trip was last counted. Stopped by what stands in its way it
-/// waits, but on the ground of the hub it is bound for, where it finds
-/// its way anew; while it waits it is `stopped`, which those it matters
-/// to are told (`tell_stopped`). Its last leg out ends at the hub
+/// since its trip was last counted, all of it. Stopped by what stands in
+/// its way it waits, but on the ground of the hub it is bound for, where
+/// it finds its way anew; while it waits it is `stopped`, which those it
+/// matters to are told (`tell_stopped`). Its last leg out ends at the hub
 /// standing now where its map recorded one (`haul::hub_at`): come to it,
 /// the wagon leaves what it carried in that hub's storehouse, each
-/// loader's share its own there, and turns for home, and with no hub there it turns with its load. Come home, it
-/// stands in its camp again once the ground there is held, what it
-/// brought back is the camp's to load again, and its trip is over.
+/// loader's share its own there, and turns for home, and with no hub
+/// there it turns with its load. Come home, it stands in its camp again
+/// once the ground there is held, what it brought back is the camp's to
+/// load again, and its trip is over.
 fn haul(site: &mut Site, camps: &mut Camps, charts: &Charts, depots: &mut Depots, hearth: (i32, i32), when: When) {
     let Some(trip) = camps.camps.get_mut(&hearth).and_then(|camp| camp.trip.as_mut()) else { return };
     let mut gap = when.daytime_since(trip.counted);
-    (trip.counted, trip.stopped) = (when, false);
-    let step = Duration::from_secs_f32(1.0 / walked());
-    let last = if trip.back { usize::MAX } else { trip.way.len().saturating_sub(1) };
-    let hub = hub_at(&site.hubs, trip.to);
-    if trip.carry_to(charts.lies(), &mut gap, step, last) == Road::Stalled {
-        // Stopped on the ground of the hub it is bound for, out or home,
-        // it finds the rest of its way as that ground lies now: what a
-        // hub raises on its own ground is no blockade. Anywhere else it
-        // waits for the way its map held to open
-        let bound = if trip.back { site.hubs.of_hearth(hearth).and_then(|id| Some((id, site.hubs.hearth(id)?))) } else { hub };
-        let within = |tile: (i32, i32)| bound.is_some_and(|(id, _)| site.hubs.holding(tile) == Some(id));
-        let there = trip.leg().is_some_and(|leg| within(leg.from) || within(leg.to));
-        let stopped = trip.leg();
-        // No other way there yet, or none but the one stopped: it waits on
-        if !there || !trip.aim(charts.lies(), bound.map(|(_, hearth)| hearth)) || trip.leg() == stopped {
-            trip.stopped = true;
-            return;
-        }
-        info!("settlers: the wagon of {hearth:?} found its way round what its hub raised since its map was drawn");
-        camps.changed.push(hearth);
-        return;
-    }
-    if trip.nearly() {
-        let turned = hub.is_none();
-        if !trip.aim(charts.lies(), hub.map(|(_, hearth)| hearth)) {
-            trip.stopped = true;
-            return;
-        }
-        if turned {
-            info!("settlers: the wagon of {hearth:?} found no hub where its map held one at {:?}, and turned for home with its load", trip.to);
-            camps.changed.push(hearth);
-            return;
-        }
-    }
-    if trip.carry_to(charts.lies(), &mut gap, step, usize::MAX) != Road::Arrived {
-        return;
-    }
-    if trip.back {
-        if site.ground.lies(hearth.0, hearth.1).is_some() {
-            info!("settlers: the wagon of {hearth:?} is home");
-            let camp = camps.change(hearth).expect("its camp stands");
-            for owned in camp.trip.take().map_or(Vec::new(), |trip| trip.cargo) {
-                put(&mut camp.load, owned);
+    (trip.counted, trip.stopped) = (trip.counted.max(when), false);
+    let (lies, step) = (charts.lies(), Duration::from_secs_f32(1.0 / walked()));
+    loop {
+        let hub = hub_at(&site.hubs, trip.to);
+        if trip.nearly() {
+            if !trip.aim(lies, hub.map(|(_, hearth)| hearth)) {
+                trip.stopped = true;
+                return;
             }
-            park(site, camps, hearth);
+            if trip.back {
+                info!("settlers: the wagon of {hearth:?} found no hub where its map held one at {:?}, and turned for home with its load", trip.to);
+                camps.changed.push(hearth);
+                continue;
+            }
         }
-        return;
+        // Out, it stops at its last leg, whose end is found again there
+        let bound = if trip.back || trip.nearly() { usize::MAX } else { trip.way.len().saturating_sub(1) };
+        match trip.carry_to(lies, &mut gap, step, bound) {
+            Road::Going if gap.is_zero() => return,
+            Road::Going => {}
+            Road::Stalled => {
+                // Stopped on the ground of the hub it is bound for, out or home,
+                // it finds the rest of its way as that ground lies now: what a
+                // hub raises on its own ground is no blockade. Anywhere else it
+                // waits for the way its map held to open
+                let bound = if trip.back { site.hubs.of_hearth(hearth).and_then(|id| Some((id, site.hubs.hearth(id)?))) } else { hub };
+                let within = |tile: (i32, i32)| bound.is_some_and(|(id, _)| site.hubs.holding(tile) == Some(id));
+                let there = trip.leg().is_some_and(|leg| within(leg.from) || within(leg.to));
+                if !there || !trip.aim(lies, bound.map(|(_, hearth)| hearth)) {
+                    trip.stopped = true;
+                    return;
+                }
+                info!("settlers: the wagon of {hearth:?} found its way round what its hub raised since its map was drawn");
+                camps.changed.push(hearth);
+            }
+            Road::Arrived if trip.back => {
+                trip.spare += gap;
+                // It is parked and its horse tied where the ground is held
+                let held = |what| planned(&site.hubs, hearth, what).is_none_or(|(q, r)| site.ground.lies(q, r).is_some());
+                if held(What::Wagon) && held(What::Post) {
+                    info!("settlers: the wagon of {hearth:?} is home");
+                    let camp = camps.change(hearth).expect("its camp stands");
+                    for owned in camp.trip.take().map_or(Vec::new(), |trip| trip.cargo) {
+                        put(&mut camp.load, owned);
+                    }
+                    park(site, camps, hearth);
+                }
+                return;
+            }
+            Road::Arrived => {
+                let cargo = hub.map_or(Vec::new(), |_| std::mem::take(&mut trip.cargo));
+                trip.turned();
+                if let Some((common_bevy::hubs::HubId(q, r), _)) = hub {
+                    depots.leave((q, r), &cargo);
+                    for owned in cargo {
+                        site.moved.write(Moved::stack(owned.stack, Holder::Camp(hearth.0, hearth.1), Holder::Depot(q, r), Cause::Haul));
+                    }
+                    info!("settlers: the wagon of {hearth:?} left its load at the hub of {:?} and turned for home", (q, r));
+                }
+                camps.changed.push(hearth);
+            }
+        }
     }
-    let Some((common_bevy::hubs::HubId(q, r), _)) = hub else {
-        trip.turned();
-        camps.changed.push(hearth);
-        return;
-    };
-    let cargo = std::mem::take(&mut trip.cargo);
-    trip.turned();
-    depots.leave((q, r), &cargo);
-    for owned in cargo {
-        site.moved.write(Moved::stack(owned.stack, Holder::Camp(hearth.0, hearth.1), Holder::Depot(q, r), Cause::Haul));
-    }
-    camps.changed.push(hearth);
-    info!("settlers: the wagon of {hearth:?} left its load at the hub of {:?} and turned for home", (q, r));
 }
 
 /// Where one new to the hub of the camp round `hearth` comes into sight,
@@ -2074,11 +2077,10 @@ pub fn try_send(
         charts.spend(number);
         site.moved.write(Moved { what: Thing::Piece(map), count: 1, from: Holder::Character(who), to: Holder::World, cause: Cause::Haul });
         if stands.is_some() {
-            // What it carries goes on with it; sent to its own hub it is on its way home
-            let camp = camps.change(hearth).expect("its camp stands");
-            let cargo = camp.trip.take().map_or(Vec::new(), |trip| trip.cargo);
+            // What it carries goes on with it
             info!("settlers: the wagon of {hearth:?}, stopped at {stands:?}, goes on to the hub of {to:?} by map {number}, {} legs", way.len());
-            camp.trip = Some(Trip { back: homes(&site.hubs, hearth, to), ..Trip::begun(to, way, cargo, when) });
+            let home = homes(&site.hubs, hearth, to);
+            camps.change(hearth).and_then(|camp| camp.trip.as_mut()).expect("its wagon is stopped on the road").sent_on(to, way, home);
             site.writer.write(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Equipment(*worn) } });
             site.writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
             site.writer.write(Do { event: Event::Wants { ent, wants: None } });

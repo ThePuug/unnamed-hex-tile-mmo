@@ -43,7 +43,8 @@ pub struct Trip {
     pub way: Vec<Leg>,
     /// How many legs of the way are behind it.
     pub done: usize,
-    /// The daytime it has put into the leg it is on.
+    /// The daytime it has put into the leg it is on; its way behind it,
+    /// the daytime since it came home.
     pub spare: Duration,
     /// Whether it waits where it stands, for a leg to open or for a way
     /// to its hub's hearth: as `settlers::haul` last found it, never kept.
@@ -111,8 +112,9 @@ impl Trip {
     /// Ends a trip come to its last leg out ([`Trip::nearly`]) beside
     /// `hearth`, where its hub's hearth is laid now, by a way found on
     /// the ground as `lies` holds it; or turns it for home with its load
-    /// where no hub stands there any more. False where the ground gives
-    /// no way to the hearth yet, and the wagon waits.
+    /// where no hub stands there any more. True, and it goes on from
+    /// where it stands; false where the ground gives no way to the hearth
+    /// yet, and the wagon waits.
     pub fn aim(&mut self, lies: &Chart, hearth: Option<(i32, i32)>) -> bool {
         let leg = self.way[self.done];
         let Some(hearth) = hearth else {
@@ -123,13 +125,26 @@ impl Trip {
             return true;
         };
         let Some(goal) = lies.beside(hearth) else { return false };
-        if goal == leg.to {
+        if goal == leg.to && lies.open(leg) {
             return true;
         }
         let Some(last) = lies.way(leg.from, goal) else { return false };
         self.way.truncate(self.done);
         self.way.extend(last);
         true
+    }
+
+    /// Sends the wagon on from where it stands to `to`, by `way` from
+    /// there: to its own hub where `home`, or else to another, from which
+    /// it goes home by all the way it has come.
+    pub fn sent_on(&mut self, to: (i32, i32), way: Vec<Leg>, home: bool) {
+        let behind = match (home, self.back) {
+            (true, _) => Vec::new(),
+            (false, true) => reversed(&self.way[self.done..]),
+            (false, false) => self.way[..self.done].to_vec(),
+        };
+        (self.to, self.done, self.spare, self.stopped, self.back) = (to, behind.len(), Duration::ZERO, false, home);
+        self.way = behind.into_iter().chain(way).collect();
     }
 
     /// The tile the wagon has come to: where the leg it is on begins, or
@@ -440,6 +455,40 @@ mod tests {
         let mut waits = Trip::begun(recorded, way.clone(), Vec::new(), When(0));
         waits.carry_to(&open, &mut (STEP * 10_000), STEP, bound);
         assert!(!waits.aim(&walled, Some(moved)) && !waits.back, "walled in, the hub is waited for");
+        // Where its hub was recorded, and shut in there
+        let shut = charted(1, |q, r| qrz::hex_distance((q, r), recorded) == 1);
+        assert!(!waits.aim(&shut, Some(recorded)) && !waits.back, "and so is one its last leg no longer comes to");
+        assert!(waits.aim(&open, Some(recorded)));
+    }
+
+    /// A wagon sent on from the road goes home from its new hub by all the
+    /// way it has come, out or already on its way home; and one sent home
+    /// is on its way there.
+    #[test]
+    fn a_wagon_sent_on_comes_all_the_way_home() {
+        let open = charted(2, |_, _| false);
+        let (home, first, next) = (centre(-2, 0), centre(2, 0), centre(0, 2));
+        let begun = Trip::begun(first, open.way(home, first).unwrap(), Vec::new(), When(0));
+        let mut out = begun.clone();
+        out.carry_to(&open, &mut (STEP * 10_000), STEP, 2);
+        let mut back = begun;
+        assert_eq!(back.carry(&open, STEP * 10_000, STEP), Road::Arrived);
+        back.turned();
+        back.carry_to(&open, &mut (STEP * 10_000), STEP, 1);
+        for mut trip in [out, back] {
+            let stands = trip.at().unwrap();
+            assert!(stands != home && stands != first);
+            let mut homeward = trip.clone();
+            homeward.sent_on(home, open.way(stands, home).unwrap(), true);
+            assert!(homeward.back && homeward.at() == Some(stands));
+            trip.sent_on(next, open.way(stands, next).unwrap(), false);
+            assert!(!trip.back && trip.at() == Some(stands));
+            assert_eq!(trip.carry(&open, STEP * 10_000, STEP), Road::Arrived);
+            assert_eq!(trip.at(), Some(next));
+            trip.turned();
+            assert_eq!(trip.carry(&open, STEP * 10_000, STEP), Road::Arrived);
+            assert_eq!(trip.at(), Some(home));
+        }
     }
 
     /// A hub stands where a map recorded it while its ground holds that

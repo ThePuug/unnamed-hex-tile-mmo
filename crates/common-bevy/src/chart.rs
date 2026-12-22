@@ -329,15 +329,14 @@ pub struct Leg {
 /// `way` gone the other way, from its end to its start: a leg to each
 /// chunk still, each walked inside its chunk and then stepped out of.
 pub fn reversed(way: &[Leg]) -> Vec<Leg> {
-    let last = way.len().saturating_sub(1);
-    (0..way.len())
-        .rev()
-        .map(|k| {
-            let walked = way[k].steps - (k < last) as u32;
-            let to = if k > 0 { way[k - 1].by } else { way[k].from };
-            Leg { from: way[k].by, by: way[k].from, to, steps: walked + (k > 0) as u32 }
-        })
-        .collect()
+    // One whose last leg ends a step past its chunk begins with that step
+    let end = way.last().filter(|leg| leg.by != leg.to).map(|leg| Leg { from: leg.to, by: leg.to, to: leg.by, steps: 1 });
+    let legs = (0..way.len()).rev().map(|k| {
+        let (leg, to) = (way[k], if k > 0 { way[k - 1].by } else { way[k].from });
+        // A leg may end where it stands, with no step out to turn
+        Leg { from: leg.by, by: leg.from, to, steps: leg.steps - (leg.by != leg.to) as u32 + (to != leg.from) as u32 }
+    });
+    end.into_iter().chain(legs).collect()
 }
 
 /// The chunks a map holds, each as it was charted.
