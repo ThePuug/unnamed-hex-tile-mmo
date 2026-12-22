@@ -82,7 +82,8 @@
 //! deep that falls where the land does. Where no lower ground lies beside
 //! it the water stands, a lake as high as its brim, and runs on from
 //! there, as it does from wherever a river falls. The land is never cut
-//! for it ([`Island::flooded`]). A river crossing a way fords it.
+//! for it ([`Island::flooded`]). A way a river crosses comes down to a
+//! ford through its bed, a walk all the way.
 //!
 //! The sea is the ground below zero, with its surface at zero.
 
@@ -677,6 +678,8 @@ pub struct Island {
     burrows: HashMap<(i32, i32), Vec<[Site; 2]>>,
     /// The water over its tiles, by the tile.
     water: HashMap<(i32, i32), Over>,
+    /// The level of each tile of a way that comes down to a ford.
+    fords: HashMap<(i32, i32), i32>,
 }
 
 impl Cloud {
@@ -890,8 +893,9 @@ impl Island {
             }
         }
 
-        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new() };
+        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new() };
         island.water = island.flooded();
+        island.fords = island.forded();
         island
     }
 
@@ -1118,14 +1122,44 @@ impl Island {
         water
     }
 
+    /// The tiles of the ways that come down to their fords, and the level
+    /// each stands at. A river's bed is cut through a way it crosses, and
+    /// where the way climbs from the water the cut and the climb are more
+    /// than a walk: the way steps down to the bed a level a tile, from as
+    /// far up as it stands over that.
+    fn forded(&self) -> HashMap<(i32, i32), i32> {
+        let mut fords = HashMap::new();
+        let mut come: Vec<((i32, i32), i32)> = self.water.keys().map(|&tile| (tile, self.at(tile.0, tile.1).level)).filter(|&((q, r), bed)| bed < self.dry(q, r).level).collect();
+        while let Some(((q, r), level)) = come.pop() {
+            let here = self.dry(q, r);
+            if !here.road {
+                continue;
+            }
+            for side in DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr)) {
+                let way = self.dry(side.0, side.1);
+                let stands = fords.get(&side).copied().unwrap_or(way.level);
+                if way.road && !self.water.contains_key(&side) && walked(here.level, way.level) && stands > level + 1 {
+                    fords.insert(side, level + 1);
+                    come.push((side, level + 1));
+                }
+            }
+        }
+        fords
+    }
+
     /// The tile at (q, r) as it lies under its water. A river lies in a
     /// bed a level deep, its surface a little under the land it runs
-    /// over, a way it crosses too; a lake, or a river over rock too thin
-    /// for a bed, stands over its ground as that is. At the shore's own
-    /// level the sea comes up a river's bed.
+    /// over, a way it crosses too, which comes down to it; a lake, or a
+    /// river over rock too thin for a bed, stands over its ground as that
+    /// is. At the shore's own level the sea comes up a river's bed.
     pub fn at(&self, q: i32, r: i32) -> Spot {
         let dry = self.dry(q, r);
-        let Some(&Over { level, run }) = self.water.get(&(q, r)) else { return dry };
+        let Some(&Over { level, run }) = self.water.get(&(q, r)) else {
+            return match self.fords.get(&(q, r)) {
+                Some(&level) => Spot { level, surface: level as f64, ..dry },
+                None => dry,
+            };
+        };
         if dry.level < level {
             return Spot { water: Some((level, level as f64, run)), ..dry };
         }
@@ -1775,6 +1809,9 @@ mod tests {
                 continue;
             }
             rivers += 1;
+            let here = island.dry(q, r);
+            let on = |side: (i32, i32)| here.road && island.dry(side.0, side.1).road && common::grid::walked(here.level, island.dry(side.0, side.1).level);
+            assert!(beside((q, r)).iter().all(|&(side, up)| !on(side) || up.level <= spot.level + 1), "the way at ({q}, {r}) climbs from its ford by more than a walk");
             assert!(beside((q, r)).iter().all(|(_, side)| side.water.is_some() || side.sea() || side.level + 1 >= level), "the river at ({q}, {r}) falls from {level} to dry ground");
             assert!(runs_on.contains(&(q, r)), "the river at ({q}, {r}) runs nowhere");
             assert!(left.contains(&(q, r)), "no way out of the river at ({q}, {r}), its water at {level}");
