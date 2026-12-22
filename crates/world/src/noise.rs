@@ -1,7 +1,9 @@
 // ──── Deterministic Hashing ────
 
-/// Deterministic hash of two integer coordinates + seed: an FNV-1a variant
-/// with 3-round mixing.
+/// Deterministic hash of two integer coordinates and a seed: each folded in
+/// by a multiply and an add, between the shifts and multiplies of
+/// MurmurHash3's finalizer. Every place the world draws hangs on it: another
+/// hash is another world.
 pub(crate) fn hash_u64(a: i64, b: i64, seed: u64) -> u64 {
     let mut h = seed ^ 0x517cc1b727220a95;
     h = h.wrapping_mul(0x517cc1b727220a95).wrapping_add(a as u64);

@@ -26,7 +26,7 @@ The grid is flat-top: a flat edge faces north, vertices point east and west. `co
 
 `DIRECTIONS` runs round the tile NW, SW, S, SE, NE, N — `(-1,0), (-1,1), (0,1), (1,0), (1,-1), (0,-1)` — and `ring` and `circling` turn the same way.
 
-**Heading angles** (flat-top compass): N=0°, NE=60°, SE=120°, S=180°, SW=240°, NW=300°. `From<Heading> for Quat` converts to Y-rotation via `quat_angle = 2π - compass` (Y-rotation is CCW from above, compass is CW). Targeting's `to_angle()` uses the same table, and `angle_between_locs()` adds a +90° offset because `atan2` on flat-top Cartesian puts SE at 30°, not 120°.
+**Heading angles** (flat-top compass): N=0°, NE=60°, SE=120°, S=180°, SW=240°, NW=300°. `From<Heading> for Quat` converts to Y-rotation via `quat_angle = 2π - compass` (Y-rotation is CCW from above, compass is CW). `Heading::degrees` and `Heading::from_hex` use the same table, and targeting's `angle_between_locs()` adds a +90° offset because `atan2` on flat-top Cartesian puts SE at 30°, not 120°.
 
 > These heading/targeting facts live in `common-bevy` (`components/heading.rs`, `systems/targeting.rs`), not in `qrz` — they are the game layer's convention on top of the library. They are recorded here because they are the part people get wrong.
 
@@ -143,7 +143,7 @@ let dist_3d = a.distance(&b);    // Includes elevation
 - `common_bevy::resources::map::Map` holds the terrain and wraps a `qrz::Map` for its geometry
 - Physics, movement, pathfinding, chunking and summaries use hex distance
 - NNTree uses qrz for spatial queries
-- `common_bevy::sites` makes a hub's ground and wall from `outline::enclosed` round its build sites
+- `common_bevy::plan` makes a hub's ground from `outline::enclosed` round what it claims, and its wall from that ground's edge
 
 ## Testing
 

@@ -52,25 +52,24 @@ names another tile, with a `+` from the haven's too.
 
 | Drawn | Is |
 |-------|----|
-| a filled, outlined shape in a hub's hue | its core: the ground round each of its hearths, less the further the hearth stands from the centre |
+| a filled, outlined shape in a hub's hue | the ground it holds, the outline its wall |
 | a thin outline in the same hue | how far its influence reaches |
 | a white wash | every hub's influence together, whiter the stronger |
-| a dotted outline | the core a hearth would hold alone, so what a hub took in shows inside it |
-| a white dot, a line from it | a hearth, and the hub it is a home in |
-| a ringed dot | a hub's centre |
-| gold: a ringed dot, an outline, a thin outline | the haven, which is no hub: its point, the ground its guard keeps, and how far its influence reaches |
+| a white dot, a grey dot | a home a player lives in, and anything else that stands in it |
+| a ringed dot in its hue | its hearth |
+| gold: a ringed dot, an outline | the haven, which is no hub: its point, and the ground its guard keeps |
 
 `--steps` writes a picture for each hearth built, `<output>-00`, `-01`
-and on, so a hub is seen growing, taking another in and shedding its
-far side; the log says which hubs became one and which hearth a hub let
-go. Alone, with no other view under it, `hubs` reads no
+and on, so a hub is seen growing as players come to it and shrinking as
+they go; the log says how each hub stands at each, and which hearth was
+not built because a hub holds the ground it would. Alone, with no other view under it, `hubs` reads no
 world.
 
 ## 3D
 
 ```bash
 cargo run --bin world-viewer -- 3d
-cargo run --bin world-viewer -- 3d --centre 1060,9566 --radius 384 --level 9
+cargo run --bin world-viewer -- 3d --centre 1060,9566 --radius 384 --relief 0.002
 cargo run --bin world-viewer -- 3d --bearing 120 --pitch 40 --distance 200 --shot proofs/world-viewer/slope.png
 HAVEN=<q>,<r> cargo run --bin world-viewer -- 3d
 ```
@@ -79,14 +78,16 @@ The view centres on the haven, which `HAVEN` moves for the viewer as for
 the server; `--centre` names another tile.
 
 A live window on the world's ground round a tile, `--radius` tiles either
-way, each level of detail drawn as its own hex cells by the game's mesh
-builders: the corner rule, faces as walls, the ground dark under rock,
-rivers and lakes as the game draws them, the sea one plane. A level is built over the area the first time it is shown,
-and kept.
+way, drawn by the game's mesh builders: as the tiles, by the corner rule,
+faces as walls, the ground dark under rock, rivers and lakes as the game
+draws them; or as the far ground, one mesh thinned by its distance from
+the camera, `--relief` saying how much. The sea is one plane. The tiles are
+built the first time they are shown and kept; the far ground is built again
+from where the camera stands each time it is asked for.
 
 | Control | Does |
 |---------|------|
-| 1–5 | the level: tiles, 3, 9, 27, 81 |
+| 1, 0 | the tiles, the far ground |
 | X | the sea on or off |
 | C | faces highlighted red |
 | L | the islands' ways overlaid |

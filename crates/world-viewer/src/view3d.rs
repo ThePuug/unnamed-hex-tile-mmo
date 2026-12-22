@@ -38,22 +38,25 @@ struct Cli {
     /// How far the view reaches either way of its centre, in tiles.
     #[arg(long, default_value_t = 384)]
     radius: i32,
-    /// Water drawn, faces highlighted and lines overlaid from the start.
+    /// The sea hidden from the start.
     #[arg(long)]
     no_water: bool,
+    /// Faces highlighted from the start.
     #[arg(long)]
     faces: bool,
+    /// The islands' ways overlaid from the start.
     #[arg(long)]
     lines: bool,
-    /// The camera: the tile it looks at, as q,r (the centre by default),
-    /// its bearing in degrees clockwise from north, its pitch below the
-    /// horizon, and its distance in world units.
+    /// The tile the camera looks at, as q,r: the centre by default.
     #[arg(long, allow_hyphen_values = true)]
     look: Option<String>,
+    /// The way the camera looks, in degrees clockwise from north.
     #[arg(long, default_value_t = 90.0)]
     bearing: f32,
+    /// How far below the horizon it looks, in degrees.
     #[arg(long, default_value_t = 35.0)]
     pitch: f32,
+    /// How far it stands from what it looks at, in world units.
     #[arg(long, default_value_t = 260.0)]
     distance: f32,
     /// Take the first view to this PNG and exit.

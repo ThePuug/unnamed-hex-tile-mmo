@@ -216,7 +216,7 @@ fn main() {
         for count in from..=hearths.len() {
             let settled = hubs::settle((haven.q, haven.r), &hearths, count);
             let mut pixels = buf.clone();
-            hubs::draw(&mut hubs::Canvas { buf: &mut pixels, w, h, origin: (origin_x, origin_y), scale }, &settled, &hearths[..count]);
+            hubs::draw(&mut hubs::Canvas { buf: &mut pixels, w, h, origin: (origin_x, origin_y), scale }, &settled);
             log::info!("Hubs with {count} of {} hearths built:", hearths.len());
             hubs::report(&settled);
             if cli.steps {
@@ -225,7 +225,7 @@ fn main() {
                 buf = pixels;
             }
         }
-        log::info!("  legend: a hub's core filled and outlined in its hue; its reach outlined thin; influence a white wash; dotted, the core each hearth would hold alone; white dots hearths, a ringed dot each hub's own");
+        log::info!("  legend: a hub's ground filled and outlined in its hue; its reach outlined thin; influence a white wash; white dots the homes players live in, grey ones all else that stands, a ringed dot each hub's hearth; gold the haven and the ground it guards");
         if cli.steps {
             return;
         }

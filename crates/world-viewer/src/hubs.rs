@@ -145,11 +145,11 @@ struct Read {
 /// Draws `hubs` over `canvas`: every hub's influence as a wash, whiter
 /// the stronger, as it is once the country has given way to it; a hub's
 /// ground filled in its hue and outlined, which is its wall; its reach
-/// outlined thin; a dot at each of its sites, white for a home a player
-/// lives in, grey for any other, and a larger one in its hue at its
-/// hearth. The haven is gold: its guarded ground outlined, a ringed dot
+/// outlined thin; a dot on each tile what stands in it stands on, white for
+/// a home a player lives in, grey for any other, and a larger one in its
+/// hue at its hearth. The haven is gold: its guarded ground outlined, a ringed dot
 /// at its point.
-pub fn draw(canvas: &mut Canvas, hubs: &Hubs, _hearths: &[Hearth]) {
+pub fn draw(canvas: &mut Canvas, hubs: &Hubs) {
     let standing: Vec<(HubId, (i32, i32), u32)> = hubs.each().collect();
     let place = |id: HubId| standing.iter().position(|hub| hub.0 == id).unwrap_or(0);
     let read = |tile: (i32, i32)| Read {
