@@ -232,6 +232,7 @@ pub fn write_do(
                 | Event::Respawn { .. }
                 | Event::Teleport { .. }
                 | Event::Displace { .. }
+                | Event::MovementIntent { .. }
                 | Event::Incremental { .. }
                 | Event::Inventory { .. }
                 | Event::Loot { .. }
@@ -268,32 +269,6 @@ pub fn write_do(
         }
     }
 
-    // Listen for MovementIntent on Unreliable channel for bandwidth efficiency
-    // Unreliable channel is used for frequent, self-correcting messages (latest wins)
-    while let Some(serialized) = conn.receive_message(Channel::Unreliable) {
-        let (message, _) = bincode::serde::decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
-
-        // Track network metrics (received from server)
-        let message_type = get_message_type_name(&message);
-        network_metrics.record_received(message_type, serialized.len());
-        // One of a world left names an entity of it, which is no longer held
-        if !entered.0 {
-            continue;
-        }
-
-        match message {
-            // An intent for an entity not yet spawned is dropped: the next one repairs it.
-            Do { event: mut event @ Event::MovementIntent { .. } } => {
-                let Some(ent) = event.ent_mut() else { continue };
-                let Some(&local) = l2r.get_by_right(ent) else { continue };
-                *ent = local;
-                do_writer.write(Do { event });
-            }
-            _ => {
-                panic!("Unexpected message on Unreliable channel: {:?}", message);
-            }
-        }
-    }
 }
 
 /// Lays the ground on the map as the server streams it: each chunk, what

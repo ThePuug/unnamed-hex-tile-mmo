@@ -5,13 +5,11 @@
 
 pub const PROTOCOL_ID: u64 = 7;
 
-/// The channels a message crosses on, each by its id. What goes on a
-/// reliable one arrives in the order it was sent, and neither waits on
-/// the other: what must keep an order goes on one of them.
+/// The channels a message crosses on, each by its id. What goes on one
+/// arrives, in the order it was sent, and neither waits on the other:
+/// what must keep an order goes on one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// May be lost: what the next message repairs.
-    Unreliable = 0,
     /// The ground as it streams: chunks, what changes on them, their
     /// eviction, and the far ground's clouds.
     Stream = 1,

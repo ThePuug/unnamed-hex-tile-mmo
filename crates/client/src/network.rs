@@ -163,11 +163,6 @@ impl ClientNet {
         self.send(channel.into(), message);
     }
 
-    /// Send an unreliable message. Never budget-gated.
-    pub fn send_unreliable(&mut self, message: Vec<u8>) {
-        self.send(Channel::Unreliable.into(), message);
-    }
-
     fn send(&mut self, channel: u8, message: Vec<u8>) {
         if self.added.0.is_zero() && self.sending.is_empty() {
             self.client.send_message(channel, message);
@@ -224,7 +219,7 @@ impl ClientNet {
             return;
         }
         let now = self.opened.elapsed();
-        for channel in [Channel::Ordered, Channel::Stream, Channel::Unreliable].map(u8::from) {
+        for channel in [Channel::Ordered, Channel::Stream].map(u8::from) {
             while let Some(message) = self.client.receive_message(channel) {
                 self.arriving[lane(channel)].push(now, self.added.one_way(), message);
             }

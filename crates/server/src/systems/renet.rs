@@ -504,8 +504,7 @@ enum Route {
     /// and its eviction are laid on the client's map as they are sent, and
     /// one overtaking another would leave a hole or a stale cover there
     Streamed(Entity),
-    /// Every client that simulates the entity, unreliably: the latest
-    /// wins, and `Loc` repairs a loss
+    /// Every client that simulates the entity, in order
     Moving(Entity),
     /// Every client, in order: what is the same for the whole world
     Everyone,
@@ -587,7 +586,7 @@ pub fn send_do(
                 // a character's own client predicts it and wants none
                 let viewer = owner(ent).filter(|_| !characters.contains(ent));
                 let simulating = loaded.seers(ent).filter_map(|seer| lobby.get_by_right(&seer)).chain(viewer);
-                conn.send_each(simulating.copied(), Channel::Unreliable, message)
+                conn.send_each(simulating.copied(), Channel::Ordered, message)
             }
         };
         // The terrain's share of what is sent

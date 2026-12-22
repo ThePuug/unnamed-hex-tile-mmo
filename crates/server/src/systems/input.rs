@@ -310,7 +310,7 @@ pub fn apply(
 
 /// Tells every client that has an entity loaded what to simulate it from:
 /// sent when its heading, motion or airborne state changes and at every tile
-/// crossing while it moves, so a lost intent is repaired within a tile.
+/// crossing while it moves, which puts right how far the two have drifted.
 /// Motion is what physics produced this tick, so an input that moved nothing
 /// reports a stopped entity.
 pub fn broadcast_movement_intent(

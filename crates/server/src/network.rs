@@ -88,10 +88,9 @@ impl ServerNet {
 
     // ── Send ──
 
-    /// Sends `message` to `client_id` on `channel`, encoded for the wire.
-    /// On a reliable channel it is queued until the next send tick, under
-    /// the client's per-tick byte budget; on the unreliable one it goes at
-    /// once, never budget-gated.
+    /// Sends `message` to `client_id` on `channel`, encoded for the wire:
+    /// queued until the next send tick, under the client's per-tick byte
+    /// budget for the channel.
     pub fn send(&mut self, client_id: ClientId, channel: Channel, message: &Do) -> usize {
         let bytes = encode(message);
         let sent = bytes.len();
@@ -118,7 +117,6 @@ impl ServerNet {
         match channel {
             Channel::Ordered => state.ordered.queue.push(bytes),
             Channel::Stream => state.stream.queue.push(bytes),
-            Channel::Unreliable => self.server.send_message(client_id, channel, bytes),
         }
     }
 
@@ -159,7 +157,6 @@ impl ServerNet {
         let max_mem = match channel {
             Channel::Ordered => ORDERED_MAX_MEMORY,
             Channel::Stream => STREAM_MAX_MEMORY,
-            Channel::Unreliable => return 0.0,
         };
         let mut peak = 0.0f32;
         for &client_id in self.clients.keys() {
