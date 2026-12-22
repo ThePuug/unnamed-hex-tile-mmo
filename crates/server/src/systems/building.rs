@@ -560,6 +560,9 @@ pub fn try_use(mut reader: MessageReader<Try>, mut site: Site, mut commands: Com
         commands.entity(ent).insert(Lives(home));
         if let Some(hearth) = site.hubs.hearth(hub).filter(|_| building::fixture(cover).is_some()) {
             site.constructs.raise(hearth, Built { by: Owner::Camp(hub.0, hub.1) });
+            if let Some(ground) = site.ground.open(hearth.0, hearth.1) {
+                site.ground.altered(ground);
+            }
         }
         site.writer.write(Do { event: Event::Lives { ent, home: Some(home) } });
         info!("build: {ent} lives on {tile:?}, of {hub:?}");

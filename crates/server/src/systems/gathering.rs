@@ -366,9 +366,9 @@ impl Ground<'_, '_> {
         self.changed.write(TileChanged { tile });
     }
 
-    /// A change to what a pile on the tile at `tile` holds, which left
-    /// the tile's cover as it was.
-    fn piled(&mut self, tile: Qrz) {
+    /// A change on the tile at `tile` that left its cover as it was: to
+    /// what a pile there holds, or whose its construct is.
+    pub(crate) fn altered(&mut self, tile: Qrz) {
         self.changed.write(TileChanged { tile });
     }
 
@@ -534,7 +534,7 @@ impl Looters<'_, '_> {
             if let (Some(pile), Lot::Stack(stack)) = (self.piles.0.get_mut(&(tile, slot)), lot) {
                 pile.lot.grow(stack.count);
             }
-            self.ground.piled(tile);
+            self.ground.altered(tile);
         } else {
             self.piles.0.insert((tile, slot), Pile { lot, kept_for: None });
             self.ground.set_on(&mut self.writer, tile, lot.left(cover, slot));
@@ -766,7 +766,7 @@ pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut player
         if cover != before {
             looters.ground.set_on(&mut looters.writer, tile, cover);
         } else {
-            looters.ground.piled(tile);
+            looters.ground.altered(tile);
         }
         looters.writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
         looters.refresh(tile, None);
