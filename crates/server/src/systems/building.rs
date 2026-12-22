@@ -22,7 +22,7 @@ use common::{
 };
 use common_bevy::{
     components::{equipment::Inventory, heading::Heading, position::Position, Home, Lives, Loc},
-    hubs::Hubs,
+    hubs::{HubId, Hubs},
     plan::{self, What, Zone},
     message::{Do, Event, Outcome, Try},
     moment::Moment,
@@ -37,7 +37,7 @@ use crate::systems::{
     economy::{Cause, Holder, Moved},
     gathering::{Ground, Piles, Spilled, Stance, Working},
     haul::{totals, Depots},
-    settlers::{what_of, Camps, Settling},
+    settlers::{camp_of, carry, parked, survey, what_of, Camps, Settling},
 };
 
 /// Whose a construct is: the player's who built it, or its hub's,
@@ -174,12 +174,18 @@ fn stood(islands: &Islands, tile: (i32, i32)) -> Qrz {
 }
 
 impl Site<'_, '_> {
+    /// The hub a player standing at `loc` raises a fixture for when it
+    /// names `tile`: the one that holds that tile, or else its own ground.
+    fn raised_for(&self, loc: Qrz, tile: (i32, i32)) -> Option<HubId> {
+        self.hubs.holding(tile).or_else(|| self.hubs.holding((loc.q, loc.r)))
+    }
+
     /// Where a player standing at `loc` raises `fixture` when it names
     /// `tile`: the tile nearest that one, of those the hub holding either
     /// takes the fixture on, the ground takes it on, and the player
     /// reaches. None where there is none.
     fn snapped(&self, loc: Qrz, tile: (i32, i32), fixture: Fixture) -> Option<(i32, i32)> {
-        let hub = self.hubs.holding(tile).or_else(|| self.hubs.holding((loc.q, loc.r)))?;
+        let hub = self.raised_for(loc, tile)?;
         let takes = |at: (i32, i32)| qrz::hex_distance((loc.q, loc.r), at) <= RAISE_REACH && self.ground.cover(at.0, at.1).is_some_and(|cover| fixture.begun(cover).is_some());
         self.hubs.site(hub, what_of(fixture)?, tile, takes)
     }
@@ -194,7 +200,9 @@ impl Site<'_, '_> {
                 if qrz::hex_distance((loc.q, loc.r), tile) > RAISE_REACH {
                     return Err(Refusal::NoTile);
                 }
-                let (hub, what) = self.hubs.holding(tile).zip(what_of(fixture)).ok_or(Refusal::NoPlace)?;
+                // Any larger home is one a planner makes of a tent
+                let first = |what: &What| plan::Kind::first(*what).fixture() == Some(fixture);
+                let (hub, what) = self.hubs.holding(tile).zip(what_of(fixture).filter(first)).ok_or(Refusal::NoPlace)?;
                 // A hub's one post is a player's to raise, and its tents until a planner has them
                 let mine = match what {
                     What::Post => self.hubs.standing(hub, What::Post).next().is_none(),
@@ -273,8 +281,8 @@ pub fn try_build(
             continue;
         }
         // A fixture goes on the nearest tile its hub takes it on, as the ground lies now
-        if let (Job::Raise(_), Some(id)) = (job, site.hubs.holding((loc.q, loc.r))) {
-            crate::systems::settlers::survey(&mut site, id);
+        if let Some(id) = named.and_then(|tile| site.raised_for(**loc, tile)) {
+            survey(&mut site, id);
         }
         let (q, r) = match (job, named) {
             (Job::Raise(fixture), Some(tile)) => site.snapped(**loc, tile, fixture).unwrap_or(tile),
@@ -308,13 +316,13 @@ pub fn try_build(
         };
         // A fixture raised from further off: the player steps to the tile
         // beside it where its walk there ends, and turns to it, as one
-        // steps to what it gathers; with no walk there it raises it from
-        // where it stands
+        // steps to what it gathers; with no walk there as short as its
+        // reach it raises it from where it stands
         if let (Job::Raise(_), true) = (job, qrz::hex_distance((loc.q, loc.r), (q, r)) > 1) {
             let map = site.ground.map();
             let centre = |q: i32, r: i32| Vec2::from(common_bevy::geometry::flat_top_tile_center(q - position.tile.q, r - position.tile.r, 1.0));
             let way = map.stood(**loc).zip(site.ground.open(q, r)).and_then(|(from, fixture)| common_bevy::path::find(map, from, fixture, 1));
-            if let Some(&tile) = way.as_deref().and_then(<[Qrz]>::last) {
+            if let Some(&tile) = way.as_deref().filter(|way| way.len() <= RAISE_REACH as usize).and_then(<[Qrz]>::last) {
                 let stand = centre(tile.q, tile.r);
                 let facing = Heading::facing(stand, centre(q, r)).unwrap_or(*heading);
                 *position = common_bevy::systems::movement::stepped(*position, stand, map);
@@ -363,6 +371,9 @@ pub fn finish_building(
         }
         stop(ent, &mut commands);
         let tile = (work.q, work.r);
+        if let (Job::Raise(_), Some(id)) = (work.job, site.hubs.holding(tile)) {
+            survey(&mut site, id);
+        }
         let cover = match site.planned(who, **loc, tile, work.job, &bag) {
             Ok(cover) if matches!(work.job, Job::Raise(_)) || faced(**loc, *heading) == tile => cover,
             refused => {
@@ -394,20 +405,21 @@ pub fn finish_building(
             }
             Job::Raise(fixture) => {
                 let plan = site.hubs.holding(tile).zip(what_of(fixture)).and_then(|(hub, what)| Some((hub, what, site.hubs.raised_at(hub, what, tile)?)));
-                let Some(((hub, what, plan), spent)) = plan.zip(fixture.needs().taken(&bag.stock)) else { continue };
+                let camp = plan.as_ref().filter(|(.., plan)| parked(&camps, plan)).and_then(|&(hub, ..)| camp_of(&site.hubs, &camps, hub));
+                let Some((((hub, what, plan), camp), spent)) = plan.zip(camp).zip(fixture.needs().taken(&bag.stock)) else { continue };
                 for stack in spent {
                     bag.remove(stack.kind, stack.count);
                     site.moved.write(Moved::stack(stack, Holder::Character(who), Holder::World, Cause::Build));
                 }
                 site.writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
-                site.hubs.carry(&plan);
+                carry(&mut site, &mut camps, &mut depots, camp, &plan, runtime.when(&time), &homes, &mut commands);
                 site.constructs.raise(tile, Built { by: Owner::Camp(hub.0, hub.1) });
                 // It is turned to open where the hub's plan has its front
                 let turn = site.hubs.item_on(hub, tile).and_then(|item| fixture.lies(&item.tiles, item.front)).map_or(0, |(_, turn)| turn);
                 site.ground.set(&mut site.writer, tile.0, tile.1, building::turning(cover, turn));
                 info!("build: {ent} raised a {} on {tile:?} for {hub:?}", fixture.name());
                 if what == What::Post {
-                    camps.posted((hub.0, hub.1), runtime.when(&time) + settling.arrives);
+                    camps.posted(camp, runtime.when(&time) + settling.arrives);
                     info!("build: {hub:?} has a hitching post, and a settler is on its way");
                 }
                 report(&site.hubs);
@@ -470,8 +482,8 @@ pub fn try_site(mut reader: MessageReader<Try>, settings: Res<common_bevy::setti
         let (ent, fixture, named) = (*ent, *fixture, (*q, *r));
         let Ok((loc, bag, &Character(who))) = players.get(ent) else { continue };
         // Where it would stand is found on the ground as it lies now
-        if let Some(id) = site.hubs.holding(named).or_else(|| site.hubs.holding((loc.q, loc.r))) {
-            crate::systems::settlers::survey(&mut site, id);
+        if let Some(id) = site.raised_for(**loc, named) {
+            survey(&mut site, id);
         }
         let mut with = bag.clone();
         if crate::systems::settlers::provided(&settings) {

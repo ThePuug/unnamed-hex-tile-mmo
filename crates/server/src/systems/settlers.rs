@@ -537,7 +537,7 @@ fn raised(site: &Site, key: (i32, i32), what: What) -> Option<(i32, i32)> {
 
 /// What the camp of hub `id` is known by: the hub's own tile, or that of
 /// a hub it took in.
-fn camp_of(hubs: &Hubs, camps: &Camps, id: common_bevy::hubs::HubId) -> Option<(i32, i32)> {
+pub(crate) fn camp_of(hubs: &Hubs, camps: &Camps, id: common_bevy::hubs::HubId) -> Option<(i32, i32)> {
     let own = (id.0, id.1);
     let others = || camps.camps.keys().copied().filter(|&key| hubs.of_hearth(key) == Some(id)).min();
     camps.on(own).map(|_| own).or_else(others)
@@ -1925,6 +1925,76 @@ fn ordered(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Pl
     }
 }
 
+/// Whether the wagon of every hub `plan` takes in is home. One is not
+/// taken in while its wagon is on the road.
+pub(crate) fn parked(camps: &Camps, plan: &Plan) -> bool {
+    plan.taken.iter().all(|id| camps.on((id.0, id.1)).is_none_or(|camp| camp.trip.is_none()))
+}
+
+/// Carries out `plan`, made for the hub of the camp known by `key`: the
+/// hubs are as it leaves them. A hub taken in gives that camp all its own
+/// held and had begun, and its storehouse's all to the hub's, each stack
+/// still its player's; what the plan gives up is the camp's to take down;
+/// each hub parted off has a camp of its own ([`part`]); and every player
+/// lives and returns where its hub has it now. What the plan raises is
+/// raised by whoever carries it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn carry(
+    site: &mut Site,
+    camps: &mut Camps,
+    depots: &mut Depots,
+    key: (i32, i32),
+    plan: &Plan,
+    when: When,
+    homes: &Query<(Entity, &Character, Option<&common_bevy::components::Home>, Option<&common_bevy::components::Lives>)>,
+    commands: &mut Commands,
+) {
+    for taken in plan.taken.iter().map(|id| (id.0, id.1)) {
+        let (camp, settlers) = camps.gone(taken);
+        for settler in settlers {
+            commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
+        }
+        let Some(camp) = camp else { continue };
+        let ours = camps.change(key).expect("its camp stands");
+        ours.credit = ours.credit.plus(camp.credit);
+        ours.clearing.extend(camp.clearing);
+        for begun @ (step, at, _) in camp.rising {
+            match ours.rising_of(step.zone()) {
+                None => ours.rising.push(begun),
+                // Its zone's planner has one begun: this one comes down, to be raised again
+                Some(_) => ours.clearing.push(at),
+            }
+        }
+        for stack in camp.stock {
+            match ours.stock.iter_mut().find(|held| held.kind == stack.kind) {
+                Some(held) => held.count += stack.count,
+                None => ours.stock.push(stack),
+            }
+            site.moved.write(Moved::stack(stack, Holder::Camp(taken.0, taken.1), Holder::Camp(key.0, key.1), Cause::Give));
+        }
+        for owned in camp.load {
+            put(&mut ours.load, owned);
+            site.moved.write(Moved::stack(owned.stack, Holder::Camp(taken.0, taken.1), Holder::Camp(key.0, key.1), Cause::Give));
+        }
+    }
+    for taken in plan.taken.iter().map(|id| (id.0, id.1)) {
+        for owned in depots.join(taken, (plan.hub.0, plan.hub.1)) {
+            site.moved.write(Moved::stack(owned.stack, Holder::Depot(taken.0, taken.1), Holder::Depot(plan.hub.0, plan.hub.1), Cause::Give));
+        }
+    }
+    // What a planner had begun on a tile the plan gives up is begun no more, and comes down with the rest
+    let given: Vec<(i32, i32)> = plan.pulled.iter().copied().chain(plan.gone.iter().flat_map(|thing| thing.tiles.iter().copied())).collect();
+    if let Some(camp) = camps.change(key).filter(|camp| camp.rising.iter().any(|(_, at, _)| given.contains(at))) {
+        camp.rising.retain(|(_, at, _)| !given.contains(at));
+    }
+    camps.give_up(key, given.into_iter());
+    site.hubs.carry(plan);
+    for parted in plan.parted() {
+        part(site, camps, depots, key, parted, when);
+    }
+    crate::systems::building::rehouse(site, homes, commands);
+}
+
 /// Answers each player that asks the planners of the hub it stands in
 /// for a plan: what an order would do, and what the camp still lacks for
 /// it. A planner is hired on the asking, where the hub may hire one.
@@ -1972,10 +2042,9 @@ pub fn try_plan(
         let shut = |id, key| {
             asked_of(&site.hubs, id, order).is_some_and(|zone| camps.on(key).is_some_and(|camp| away(camp) == Some(zone) || carry && camp.rising_of(zone).is_some()))
         };
-        let home = |key: (i32, i32)| camps.on(key).is_none_or(|camp| camp.trip.is_none());
         let plan = hub.filter(|&(id, key)| !shut(id, key)).and_then(|(id, key)| {
             let plan = ordered(&site.hubs, id, order)?;
-            plan.taken.iter().all(|id| home((id.0, id.1))).then_some((key, plan))
+            parked(&camps, &plan).then_some((key, plan))
         });
         let Some((key, plan)) = plan else {
             site.writer.write(Do { event: Event::Planned { ent, plan: None } });
@@ -1994,53 +2063,10 @@ pub fn try_plan(
             site.writer.write(Do { event: Event::Planned { ent, plan: Some(said) } });
             continue;
         }
-        for taken in plan.taken.iter().map(|id| (id.0, id.1)) {
-            let (camp, settlers) = camps.gone(taken);
-            for settler in settlers {
-                commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
-            }
-            let Some(camp) = camp else { continue };
-            let ours = camps.change(key).expect("its camp stands");
-            ours.credit = ours.credit.plus(camp.credit);
-            ours.clearing.extend(camp.clearing);
-            for begun @ (step, at, _) in camp.rising {
-                match ours.rising_of(step.zone()) {
-                    None => ours.rising.push(begun),
-                    // Its zone's planner has one begun: this one comes down, to be raised again
-                    Some(_) => ours.clearing.push(at),
-                }
-            }
-            for stack in camp.stock {
-                match ours.stock.iter_mut().find(|held| held.kind == stack.kind) {
-                    Some(held) => held.count += stack.count,
-                    None => ours.stock.push(stack),
-                }
-                site.moved.write(Moved::stack(stack, Holder::Camp(taken.0, taken.1), Holder::Camp(key.0, key.1), Cause::Give));
-            }
-            for owned in camp.load {
-                put(&mut ours.load, owned);
-                site.moved.write(Moved::stack(owned.stack, Holder::Camp(taken.0, taken.1), Holder::Camp(key.0, key.1), Cause::Give));
-            }
-        }
-        for taken in plan.taken.iter().map(|id| (id.0, id.1)) {
-            for owned in depots.join(taken, (plan.hub.0, plan.hub.1)) {
-                site.moved.write(Moved::stack(owned.stack, Holder::Depot(taken.0, taken.1), Holder::Depot(plan.hub.0, plan.hub.1), Cause::Give));
-            }
-        }
-        // What a planner had begun on a tile the plan gives up is begun no more, and comes down with the rest
-        let given: Vec<(i32, i32)> = plan.pulled.iter().copied().chain(plan.gone.iter().flat_map(|thing| thing.tiles.iter().copied())).collect();
-        if let Some(camp) = camps.change(key).filter(|camp| camp.rising.iter().any(|(_, at, _)| given.contains(at))) {
-            camp.rising.retain(|(_, at, _)| !given.contains(at));
-        }
-        camps.give_up(key, given.into_iter());
-        site.hubs.carry(&plan);
-        for parted in plan.parted() {
-            part(&mut site, &mut camps, &mut depots, key, parted, when);
-        }
+        self::carry(&mut site, &mut camps, &mut depots, key, &plan, when, &homes, &mut commands);
         if provided(&settings) {
             grant(&mut site, &mut camps, key);
         }
-        crate::systems::building::rehouse(&site, &homes, &mut commands);
         info!("settlers: {ent} had the planners of {key:?} carry out {order:?}");
         site.writer.write(Do { event: Event::Planned { ent, plan: None } });
     }
