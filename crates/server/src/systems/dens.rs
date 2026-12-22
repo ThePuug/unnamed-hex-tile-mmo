@@ -552,7 +552,8 @@ pub fn tend_dens(
                         (Some(_), None) => Some(now + RESPAWN),
                         (Some(group), Some(due)) if now >= due => {
                             let post = post(map, site.tile, at, group, den.groups);
-                            match out.groups[group].filter(|&held| engagements.get(held).is_ok()) {
+                            // An engagement with no member left is on its way out
+                            match out.groups[group].filter(|&held| engagements.get(held).is_ok_and(|members| members.is_some())) {
                                 Some(held) => {
                                     combat::engagement::spawn_member(&tuning, held, post, living(Some(held)), den.archetype, Side::WILD, below, NOTICE, elevation(post), &mut commands, &time);
                                 }
