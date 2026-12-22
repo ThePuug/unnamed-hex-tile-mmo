@@ -12,7 +12,6 @@
 
 use bevy::{core_pipeline::prepass::DepthPrepass, pbr::{DistanceFog, FogFalloff}, prelude::*};
 use crate::plugins::water::SEA_LEVEL_Y;
-use common_bevy::surface::height_y;
 use crate::resources::RenderOrigin;
 use crate::systems::{closeup::CloseupCamera, ease, following_turn};
 use std::f32::consts::PI;
@@ -22,7 +21,7 @@ use crate::plugins::{diagnostics::DiagnosticsState, ink::Ink, vignette::Vignette
 use common_bevy::{
     components::{heading::{Heading, HEADING_SLOTS}, position::VisualPosition, status::Status, *},
     resources::map::Map,
-    systems::movement::{solid_extent, standing_y, surface_y_from},
+    systems::movement::{solid_extent, standing_y, surface_y_from, water_y_under},
 };
 
 /// Orbit stops: one per heading, so the camera can stand behind any.
@@ -271,8 +270,9 @@ pub struct CameraPose {
     raise: f32,
 }
 
-/// whether or not it is on the line: a boom drawn in among crowns would
-/// otherwise show their insides at the near plane.
+/// How near the camera what stands on the ground is faded away, in world
+/// units: a boom drawn in among crowns would otherwise show their insides
+/// at the near plane.
 pub const NEAR_FADE_RADIUS: f32 = 2.5;
 
 /// The yaw of the orbit stop behind `heading`, in radians: 0 behind a
@@ -363,24 +363,20 @@ pub fn grade() -> ColorGrading {
     }
 }
 
-/// The water's surface over a tile as it is drawn: the sea's where no
-/// river or lake stands higher.
-fn water_y(q: i32, r: i32, map: &Map) -> f32 {
-    map.water_at(q, r).map_or(SEA_LEVEL_Y, |w| height_y(w as f32 - 0.5).max(SEA_LEVEL_Y))
-}
-
 /// The height of what is seen at the tile whose ground is `floor`: its
 /// standing level, or the water over it where that lies higher. What the
 /// view is posed by, since a sea is looked at across its surface and
 /// never down at its bed.
 fn seen_y(floor: qrz::Qrz, map: &Map) -> f32 {
-    standing_y(floor, map).max(water_over_y(floor, map))
+    standing_y(floor, map).max(water_over_y(qrz::Qrz { z: 0, ..floor }, Vec2::ZERO, floor, map))
 }
 
-/// The height of the water over the tile at `floor`, none under rock:
-/// water lies on open ground only.
-fn water_over_y(floor: qrz::Qrz, map: &Map) -> f32 {
-    if map.open(floor) { water_y(floor.q, floor.r, map) } else { f32::MIN }
+/// The height of the water's surface over the tile at `floor`, at `xz` from
+/// the centre of `tile`, one at `z = 0`: as it is drawn and floats a body
+/// (`water_y_under`), the sea's where no river or lake stands higher, and
+/// none under rock, for water lies on open ground only.
+fn water_over_y(tile: qrz::Qrz, xz: Vec2, floor: qrz::Qrz, map: &Map) -> f32 {
+    if map.open(floor) { water_y_under(tile, xz, floor, map).unwrap_or(SEA_LEVEL_Y) } else { f32::MIN }
 }
 
 /// The height the rock over the tile at `floor` begins at, as it is
@@ -389,8 +385,8 @@ fn roof_y(floor: qrz::Qrz, map: &Map) -> f32 {
     map.roof_over(floor).map_or(f32::INFINITY, |roof| standing_y(qrz::Qrz { z: roof, ..floor }, map))
 }
 
-/// How far a ray is marched against the loaded tiles, in world units, and
-/// in how many steps: spaced as squares, dense near and sparse far.
+/// In how many steps a ray is marched against the loaded tiles: spaced as
+/// squares, dense near and sparse far.
 const MARCH_STEPS: u32 = 12;
 
 /// Where a ray from `from` along the unit `dir` first meets the terrain
@@ -643,7 +639,7 @@ fn heights_under(at: Vec3, map: &Map, origin: &RenderOrigin) -> Option<(f32, f32
     let tallest = (0..common::TILE_SLOTS as usize)
         .filter_map(|k| solid_extent(cover, here.q, here.r, k))
         .fold(0.0_f32, |top, (_, height)| top.max(height));
-    Some((ground, ground + tallest, water_over_y(floor, map), roof_y(floor, map)))
+    Some((ground, ground + tallest, water_over_y(origin.tile(), at.xz(), floor, map), roof_y(floor, map)))
 }
 
 /// Whether `at`, a rendered point, stands within `clearance` of the
@@ -970,7 +966,7 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common_bevy::systems::movement::surface_y;
+    use common_bevy::{surface::height_y, systems::movement::surface_y};
     use qrz::{Convert, Qrz};
 
     const WIDE: f32 = 2.0;
