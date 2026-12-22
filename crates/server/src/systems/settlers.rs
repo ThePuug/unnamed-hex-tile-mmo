@@ -627,12 +627,15 @@ fn zone_of(hubs: &Hubs, key: (i32, i32), place: u8) -> Option<Zone> {
     hubs.hired(hubs.of_hearth(key)?).nth(place as usize)
 }
 
-/// The zones whose steps the settler in `place` does, `bodies` of its
-/// hub's settlers in the world: its own, and for the first settler those
-/// of every planner that has no body.
-fn zones_of(hubs: &Hubs, key: (i32, i32), place: u8, bodies: u8) -> Vec<Zone> {
+/// The zones whose steps the settler in `place` does, of its hub's
+/// settlers at home in the world in the places `present`: its own, and
+/// for the first of them those of every planner not among them. A zone is
+/// one settler's, and that of the planner on the road, `away`, no one's.
+fn zones_of(hubs: &Hubs, key: (i32, i32), away: Option<Zone>, place: u8, present: &[u8]) -> Vec<Zone> {
     let Some(id) = hubs.of_hearth(key) else { return Vec::new() };
-    hubs.hired(id).enumerate().filter(|&(at, _)| at as u8 == place || place == 0 && at as u8 >= bodies).map(|(_, zone)| zone).collect()
+    let first = present.iter().min() == Some(&place);
+    let mine = |at: u8| at == place || first && !present.contains(&at);
+    hubs.hired(id).enumerate().filter(|&(at, zone)| Some(zone) != away && mine(at as u8)).map(|(_, zone)| zone).collect()
 }
 
 /// The zone whose planner `order` is asked of, where it is one zone's:
@@ -816,18 +819,18 @@ fn work_for(site: &Site, camps: &mut Camps, hearth: (i32, i32), zone: Zone, from
 }
 
 /// Gives the camp round `hearth` what its planners would have raised in
-/// `spare`, daytime not yet counted, each planner the whole of it: each
-/// thing next in its zone's line that the camp holds the materials for
-/// and it has a way to, a stage at a time, while the walk there and the
-/// work fit in what is left; what is left over comes off the stage it is
-/// on. Returns where the first settler ends, beside the last thing it
+/// daytime not yet counted, each planner the whole of its zone's `spare`:
+/// each thing next in its zone's line that the camp holds the materials
+/// for and it has a way to, a stage at a time, while the walk there and
+/// the work fit in what is left; what is left over comes off the stage it
+/// is on. Returns where the first settler ends, beside the last thing it
 /// worked on or at its hearth.
-fn catch_up(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i32, i32), spare: Duration) -> (i32, i32) {
+fn catch_up(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i32, i32), spare: impl Fn(Zone) -> Duration) -> (i32, i32) {
     let fire = hearth_of(&site.hubs, hearth);
     let zones: Vec<Zone> = site.hubs.of_hearth(hearth).map_or(Vec::new(), |id| site.hubs.hired(id).collect());
     let mut ends = fire;
     for (place, zone) in zones.into_iter().enumerate() {
-        let at = caught_up(site, camps, settling, hearth, zone, fire, spare);
+        let at = caught_up(site, camps, settling, hearth, zone, fire, spare(zone));
         if place == 0 {
             ends = at;
         }
@@ -908,8 +911,10 @@ fn park(site: &mut Site, camps: &mut Camps, hearth: (i32, i32)) {
 /// loader's share its own there, and turns for home, and with no hub
 /// there it turns with its load. Come home, it stands in its camp again
 /// once the ground there is held, what it brought back is the camp's to
-/// load again, and its trip is over.
-fn haul(site: &mut Site, camps: &mut Camps, charts: &Charts, depots: &mut Depots, hearth: (i32, i32), when: When) {
+/// load again, and its trip is over: the camp is given the work of the
+/// daytime until then ([`catch_up`]), its driver only what has passed
+/// since it came home.
+fn haul(site: &mut Site, camps: &mut Camps, settling: &Settling, charts: &Charts, depots: &mut Depots, hearth: (i32, i32), when: When) {
     let Some(trip) = camps.camps.get_mut(&hearth).and_then(|camp| camp.trip.as_mut()) else { return };
     let mut gap = when.daytime_since(trip.counted);
     (trip.counted, trip.stopped) = (trip.counted.max(when), false);
@@ -953,11 +958,15 @@ fn haul(site: &mut Site, camps: &mut Camps, charts: &Charts, depots: &mut Depots
                 let held = |what| planned(&site.hubs, hearth, what).is_none_or(|(q, r)| site.ground.lies(q, r).is_some());
                 if held(What::Wagon) && held(What::Post) {
                     info!("settlers: the wagon of {hearth:?} is home");
+                    let home = trip.spare;
                     let camp = camps.change(hearth).expect("its camp stands");
+                    let (owed, drove) = (when.daytime_since(camp.worked), away(camp));
+                    camp.worked = camp.worked.max(when);
                     for owned in camp.trip.take().map_or(Vec::new(), |trip| trip.cargo) {
                         put(&mut camp.load, owned);
                     }
                     park(site, camps, hearth);
+                    catch_up(site, camps, settling, hearth, |zone| if Some(zone) == drove { home.min(owed) } else { owed });
                 }
                 return;
             }
@@ -1034,7 +1043,7 @@ pub fn tend_camps(
     let nearest = |hearth: (i32, i32)| players.iter().map(|loc| distance((loc.q, loc.r), hearth)).min();
     let hearths: Vec<(i32, i32)> = camps.camps.keys().copied().collect();
     for hearth in hearths {
-        haul(&mut site, camps, &charts, &mut depots, hearth, when);
+        haul(&mut site, camps, &settling, &charts, &mut depots, hearth, when);
         let camp = &camps.camps[&hearth];
         // On the road its settler is where the trip has come to, and
         // sleeps on the ground there
@@ -1056,12 +1065,12 @@ pub fn tend_camps(
                 }
                 // Away long enough, it walked in unseen and worked on,
                 // through the days and never the nights
-                let away = when.daytime_since(camp.worked);
+                let owed = when.daytime_since(camp.worked);
                 let mut stands = post;
-                if !hauling && away >= AWAY {
+                if !hauling && owed >= AWAY {
                     let camp = camps.change(hearth).expect("its camp stands");
                     (camp.arrived, camp.worked) = (true, when);
-                    stands = catch_up(&mut site, camps, &settling, hearth, away);
+                    stands = catch_up(&mut site, camps, &settling, hearth, |_| owed);
                 }
                 let camp = &camps.camps[&hearth];
                 let (hubs, map) = (&site.hubs, site.ground.map());
@@ -1154,8 +1163,10 @@ pub fn settle(
     for (ent, mut settler, loc, mut body) in &mut settlers {
         let hearth = settler.hearth;
         let lead = settler.place == 0;
-        let bodies = 1 + camps.others.keys().filter(|(of, _)| *of == hearth).count() as u8;
-        let mine = zones_of(&site.hubs, hearth, settler.place, bodies);
+        let drives = camps.on(hearth).and_then(away);
+        let home = camps.settlers.contains_key(&hearth) && drives.is_none();
+        let present: Vec<u8> = home.then_some(0).into_iter().chain(camps.others.keys().filter(|(of, _)| *of == hearth).map(|&(_, place)| place)).collect();
+        let mine = zones_of(&site.hubs, hearth, drives, settler.place, &present);
         let Some(camp) = camps.camps.get_mut(&hearth) else {
             commands.write_message(Do { event: Event::Despawn { ent, died: false } });
             continue;
@@ -1174,7 +1185,6 @@ pub fn settle(
         // On the road the first settler walks the leg its wagon's trip is
         // on, which the calendar carries on whether or not it keeps up
         if let Some(leg) = camp.trip.as_ref().filter(|_| lead).map(Trip::leg) {
-            camp.worked = when;
             let Some((floor, _)) = site.ground.map().get_by_qr(loc.q, loc.r) else { continue };
             let here = (loc.q, loc.r);
             if !settler.hitched {
@@ -1219,19 +1229,30 @@ pub fn settle(
             show(ent, None, &mut commands);
             settler.hitched = false;
         }
-        // The daytime since its work was last counted: a step's worth,
-        // or all of a calendar moved on
-        let gap = *gaps.entry(hearth).or_insert_with(|| {
-            let gap = when.daytime_since(camp.worked);
-            camp.worked = when;
-            gap
-        });
-        if gap >= AWAY {
+        // The daytime since its camp's work was last counted: a step's
+        // worth, or all of a calendar moved on, or of the time no settler
+        // was at home in the world
+        let gap = match gaps.get(&hearth) {
+            Some(&gap) => gap,
+            None => {
+                let gap = when.daytime_since(camp.worked);
+                camp.worked = camp.worked.max(when);
+                if gap >= AWAY {
+                    catch_up(&mut site, camps, &settling, hearth, |zone| if Some(zone) == drives { Duration::ZERO } else { gap });
+                }
+                gaps.insert(hearth, gap);
+                gap
+            }
+        };
+        // A zone that is another's again is no more of its work
+        let given = match settler.errand {
+            Errand::Raising { zone, .. } => !mine.contains(&zone),
+            Errand::Going { goal: Goal::Site(step, _), .. } => !mine.contains(&step.zone()),
+            _ => false,
+        };
+        if gap >= AWAY || given {
             if matches!(settler.errand, Errand::Raising { .. }) {
                 show(ent, None, &mut commands);
-            }
-            if lead {
-                catch_up(&mut site, camps, &settling, hearth, gap);
             }
             settler.errand = Errand::Idle { think: now };
             continue;

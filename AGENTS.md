@@ -576,8 +576,9 @@ changed for another. What is
 raised for a hub is the hub's (`building::Owner::Camp`) and no player's
 to take down. A settler is in the world only by day and near a
 player; `settlers::catch_up` gives a camp found again the work of the
-daytime between, each planner the whole of it, through the same `begin` and `advance` the walked work
-goes by, so the two never differ. A thing being raised is its tile's
+daytime between, each planner the whole of it but what its wagon was on
+the road, through the same `begin` and `advance` the walked work goes by,
+so the two never differ. A thing being raised is its tile's
 cover (`Content::Raising`, a stage of `building::STAGES`), each stage a
 model of its own, `models/<stem>-raising-<stage>.glb`. It finds its way
 by `common_bevy::path`, A* over what `Map::neighbors` and fullness let a
