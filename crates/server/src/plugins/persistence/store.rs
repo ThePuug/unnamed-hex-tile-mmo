@@ -1093,6 +1093,31 @@ mod tests {
         });
     }
 
+    /// Moved back, the calendar stamps what comes after with earlier
+    /// moments: a rollback undoes the last changes made, and none from
+    /// under a later one that stays.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn a_rollback_undoes_the_last_changes_though_the_calendar_was_moved_back() {
+        scratch(async |store| {
+            let here = ChunkId(0, 0);
+            let epochs = store.recall(&[here]).await.unwrap().epochs;
+            let pile = |count: u32| vec![serde_json::json!({"material": 6, "count": count})];
+            let lay = |when, count| Batch { epochs: epochs.clone(), tiles: vec![(here, on(1, 1), pine())], piles: vec![(here, (on(1, 1), 1), pile(count))], when, ..Default::default() };
+            const DAY: i64 = 86_400_000;
+            store.write(lay(DAY, 1)).await.unwrap();
+            store.write(lay(DAY + 1_000, 2)).await.unwrap();
+            // The day is taken back, and play goes on
+            store.write(lay(5_000, 3)).await.unwrap();
+            store.write(lay(9_000, 4)).await.unwrap();
+            let lies = async || store.recall(&[here]).await.unwrap().piles;
+            assert!(store.roll_back(true, 2_000, 9_000, (0, None)).await.unwrap() > 0);
+            assert_eq!(lies().await, vec![((on(1, 1), 1), pile(3))], "the last change alone is undone");
+            assert!(store.roll_back(true, 4_000, 7_000, (-2_000, None)).await.unwrap() > 0);
+            assert!(lies().await.is_empty(), "the calendar read three seconds only before the first");
+        });
+    }
+
     #[test]
     #[ignore = "needs the PostgreSQL the server keeps to"]
     fn a_player_enters_as_its_character_was_written() {
