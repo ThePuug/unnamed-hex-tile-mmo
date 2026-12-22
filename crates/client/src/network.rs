@@ -103,13 +103,18 @@ impl Drop for ClientNet {
     }
 }
 
+/// What a file of this client's player is called in its data folder: `stem`,
+/// or `stem-<name>` where `IDENTITY` names another, so a second client on
+/// one machine is a second player.
+pub fn named(stem: &str) -> String {
+    std::env::var("IDENTITY").map_or(stem.to_owned(), |name| format!("{stem}-{name}"))
+}
+
 /// Who this client is to the server: the key it made on its first run and
-/// keeps in its data folder, in `identity`, or in `identity-<name>` where
-/// `IDENTITY` names another, so a second client on one machine is a second
-/// player. A key that cannot be kept lasts the run.
+/// keeps in its data folder, in `identity` ([`named`]). A key that cannot
+/// be kept lasts the run.
 fn identity() -> Identity {
-    let file = std::env::var("IDENTITY").map_or("identity".to_owned(), |name| format!("identity-{name}"));
-    let path = user_data::folder("client").map(|folder| folder.join(file));
+    let path = user_data::folder("client").map(|folder| folder.join(named("identity")));
     let kept = path.as_ref().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| <[u8; 16]>::try_from(bytes).ok());
     Identity::Key(kept.unwrap_or_else(|| {
         let key: [u8; 16] = rand::random();

@@ -213,9 +213,10 @@ pub fn part(_: On<crate::plugins::shell::Parted>, mut reading: ResMut<Reading>) 
     reading.close();
 }
 
-/// Where the window each map was last read through is kept between runs.
+/// Where the window this player last read each map through is kept between
+/// runs.
 fn windows_path() -> Option<std::path::PathBuf> {
-    user_data::folder("client").map(|folder| folder.join("maps.json"))
+    user_data::folder("client").map(|folder| folder.join(format!("{}.json", crate::network::named("maps"))))
 }
 
 /// Has each map read in an earlier run opened as it was left then.
@@ -424,12 +425,13 @@ pub struct Drawing {
     stale: bool,
 }
 
-/// The panel's root, its heading, the node its picture is drawn on, and
-/// the mark that stands where the player is.
+/// The panel's root, what shows only while a wagon's way is chosen on it,
+/// the node its picture is drawn on, and the mark that stands where the
+/// player is.
 #[derive(Component)]
 pub struct ChartPanel;
 #[derive(Component)]
-pub struct Heading;
+pub struct WhileSending;
 #[derive(Component)]
 pub struct Drawn;
 #[derive(Component)]
@@ -463,23 +465,22 @@ pub fn update(
     (reading, maps): (Res<Reading>, Res<Maps>),
     mut drawing: ResMut<Drawing>,
     mut images: ResMut<Assets<Image>>,
-    mut roots: Query<(Entity, &mut Node), (With<ChartPanel>, Without<HereMark>)>,
+    mut roots: Query<&mut Node, (With<ChartPanel>, Without<HereMark>, Without<WhileSending>)>,
+    mut sending: Query<&mut Node, (With<WhileSending>, Without<HereMark>)>,
     drawn: Query<Entity, With<Drawn>>,
     player: Query<&Position, With<Actor>>,
     mut here: Query<&mut Node, With<HereMark>>,
-    mut heading: Query<&mut Text, With<Heading>>,
+    asset_server: Res<AssetServer>,
 ) {
     if reading.is_changed() {
-        let says = if reading.sending.is_some() { "Map: where does the wagon go?" } else { "Map" };
-        if let Ok(mut heading) = heading.single_mut() {
-            if heading.0 != says {
-                heading.0 = says.to_owned();
-            }
-        }
+        let shown = |shows: bool| if shows { Display::Flex } else { Display::None };
         match roots.single_mut() {
-            Ok((_, mut node)) => node.display = if reading.open { Display::Flex } else { Display::None },
-            Err(_) if reading.open => spawn(&mut commands),
+            Ok(mut node) => node.display = shown(reading.open),
+            Err(_) if reading.open => spawn(&mut commands, &asset_server, shown(reading.sending.is_some())),
             Err(_) => {}
+        }
+        for mut node in &mut sending {
+            node.display = shown(reading.sending.is_some());
         }
     }
     if !reading.open {
@@ -533,11 +534,18 @@ pub fn update(
     }
 }
 
-/// Spawns the panel: the picture in the middle of the screen, and under
-/// it what its marks stand for and the keys that work it.
-fn spawn(commands: &mut Commands) {
-    use crate::systems::keycap::{hint_row, Hint};
-    let line = |text: &str| (Text::new(text), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(TEXT));
+/// The signs of the player, and of what a thing goes to.
+const YOU: &str = "\u{f007}";
+const GOES: &str = "\u{f061}";
+
+/// Spawns the panel: the picture in the middle of the screen, over it the
+/// wagon's sign while its way is chosen (`sending`), and under it what the
+/// marks stand for and the keys that work it.
+fn spawn(commands: &mut Commands, asset_server: &AssetServer, sending: Display) {
+    use crate::systems::{keycap::{hint_row, Hint}, planning::AWAY};
+    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
+    let sign = |sign: &str| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(TEXT));
+    let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
     commands
         .spawn((
             ChartPanel,
@@ -557,16 +565,29 @@ fn spawn(commands: &mut Commands) {
                 BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
             ))
             .with_children(|panel| {
-                panel.spawn((line("Map"), Heading));
+                panel.spawn((WhileSending, Node { display: sending, align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() })).with_children(|wagon| {
+                    wagon.spawn(icon("wagon"));
+                    wagon.spawn(sign(GOES));
+                    wagon.spawn(icon("hearth-sandstone"));
+                });
                 panel.spawn((Drawn, Node { width: Val::Vh(SIDE_VH), height: Val::Vh(SIDE_VH), overflow: Overflow::clip(), ..default() }, BackgroundColor(PAPER)));
                 panel.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }).with_children(|legend| {
-                    for (colour, round, stands) in [(HERE, true, "you"), (HEARTH, true, "a hub"), (Color::srgb_u8(WAY[0], WAY[1], WAY[2]), false, "a way between hubs")] {
+                    for (colour, round) in [(HERE, true), (HEARTH, true), (Color::srgb_u8(WAY[0], WAY[1], WAY[2]), false)] {
                         legend.spawn((
                             Node { width: Val::Px(12.), height: Val::Px(12.), border: UiRect::all(Val::Px(2.)), border_radius: if round { BorderRadius::MAX } else { BorderRadius::ZERO }, ..default() },
                             BackgroundColor(colour),
                             BorderColor::all(EDGE),
                         ));
-                        legend.spawn((line(stands), Node { margin: UiRect::right(Val::Px(10.)), ..default() }));
+                        let gap = Node { width: Val::Px(26.), height: Val::Px(24.), margin: UiRect::right(Val::Px(10.)), ..default() };
+                        legend.spawn(gap).with_children(|stands| {
+                            if colour == HERE {
+                                stands.spawn(sign(YOU));
+                            } else if colour == HEARTH {
+                                stands.spawn(icon("hearth-sandstone"));
+                            } else {
+                                stands.spawn(sign(AWAY));
+                            }
+                        });
                     }
                 });
                 // The compass keys as they lie on the numpad, beside what the rest do
@@ -581,9 +602,11 @@ fn spawn(commands: &mut Commands) {
                         }
                     });
                     keys.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.), ..default() }).with_children(|rest| {
-                        rest.spawn(line("move the map, north up; the middle key finds you"));
                         hint_row(rest, None, &[Hint::key(crate::cap!(KEYCODE_NEARER), "nearer"), Hint::key(crate::cap!(KEYCODE_FURTHER), "further"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")]);
-                        hint_row(rest, Some("sending a wagon"), &[Hint::key(crate::cap!(KEYCODE_NEXT), "next hub"), Hint::key(crate::cap!(KEYCODE_SEND), "send it to the hub picked")]);
+                        rest.spawn((WhileSending, Node { display: sending, align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() })).with_children(|wagon| {
+                            wagon.spawn(icon("wagon"));
+                            hint_row(wagon, None, &[Hint::key(crate::cap!(KEYCODE_NEXT), "next hub"), Hint::key(crate::cap!(KEYCODE_SEND), "send")]);
+                        });
                     });
                 });
             });

@@ -65,7 +65,7 @@ fn log_file(_app: &mut App) -> Option<bevy::log::BoxedLayer> {
     use bevy::log::tracing_subscriber::{self, Layer};
     let folder = user_data::folder("client")?;
     std::fs::create_dir_all(&folder).ok()?;
-    let stem = std::env::var("IDENTITY").map_or("client".to_owned(), |name| format!("client-{name}"));
+    let stem = network::named("client");
     let path = folder.join(format!("{stem}.log"));
     let _ = std::fs::rename(&path, folder.join(format!("{stem}.previous.log")));
     let file = std::fs::File::create(&path).ok()?;
