@@ -107,13 +107,13 @@ fn input_detail(ui: &mut egui::Ui, v: &View) {
         draw_section(&mut cols[0], "INPUT", |ui| {
             credit(ui, v);
             let violations = v.sum(&m::INPUT_VIOLATIONS);
-            let disconnects = v.latest(&m::INPUT_DISCONNECTS);
+            let disconnects = v.sum(&m::INPUT_DISCONNECTS);
             v.row(ui, |s| {
                 s.half("   VIOL", COLOR_DIM);
                 s.half(&format!("{:>5}  ", COUNT5.fmt(violations)), ANY.color(violations));
                 s.spark(&v.history(&m::INPUT_VIOLATIONS), SparkScale::Auto, &ANY);
                 s.half("   drop", COLOR_DIM);
-                s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::INPUT_DROPS))), COLOR_DIM);
+                s.half(&format!("{:>5}  ", COUNT5.fmt(v.sum(&m::INPUT_DROPS))), COLOR_DIM);
                 s.half("     dc", COLOR_DIM);
                 s.half(&format!("{:>5}  ", COUNT5.fmt(disconnects)), ANY.color(disconnects));
             });

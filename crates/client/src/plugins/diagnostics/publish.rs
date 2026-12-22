@@ -56,7 +56,7 @@ impl Publication {
 #[allow(clippy::too_many_arguments)]
 pub fn publish(
     mut publication: ResMut<Publication>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     diagnostics: Res<DiagnosticsStore>,
     network: Res<NetworkMetrics>,
     metrics: Res<crate::resources::Metrics>,

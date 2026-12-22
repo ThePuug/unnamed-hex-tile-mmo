@@ -21,7 +21,9 @@ const TICK_BUDGET_MS: f32 = 125.0;
 #[derive(Resource, Deref)]
 pub struct Metrics(Recorder);
 
-/// When the metrics were last published, on `Time`.
+/// When the metrics were last published, on the real clock: the server's
+/// own is held back in a slow frame, and what it counts would read as if it
+/// never fell behind.
 #[derive(Resource, Default)]
 struct Published(Duration);
 
@@ -41,11 +43,11 @@ impl Plugin for MetricsPlugin {
     }
 }
 
-fn due(published: Res<Published>, time: Res<Time>) -> bool {
+fn due(published: Res<Published>, time: Res<Time<Real>>) -> bool {
     time.elapsed().saturating_sub(published.0) >= INTERVAL
 }
 
-fn publish(metrics: Res<Metrics>, mut published: ResMut<Published>, time: Res<Time>) {
+fn publish(metrics: Res<Metrics>, mut published: ResMut<Published>, time: Res<Time<Real>>) {
     metrics.publish(time.elapsed().as_secs_f64());
     published.0 = time.elapsed();
 }
