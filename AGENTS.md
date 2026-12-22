@@ -717,9 +717,11 @@ the bed at any depth. Water at zero is never built: the sea is the client's one 
 channel or lake surface at zero is under it. The sea lies over the ground
 below zero round every island. Inland, water rises at an island's
 springs, points of its cloud, and the solver pours it over the solved
-tiles, lowest first, to the sea (`Island::flooded`): a river in a bed a
+tiles, lowest first, to the sea or into the mouth of a way under ground
+(`Island::flooded`): a river in a bed a
 level deep where the ground lets it down, a lake as high as its brim where
-it does not. The land is never cut for it. Water routed over anything but
+it does not. A mouth is a brim: a lake standing over one shuts a way that
+is often the only one there is. The land is never cut for it. Water routed over anything but
 the tiles themselves, the points or the plateaus, crosses ground it does
 not know of, and is buried by it or trenches it.
 
