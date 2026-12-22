@@ -20,6 +20,7 @@ use common::building::{Fixture, Laid, Layout, Needs, Order, Planned};
 use common_bevy::{
     components::{position::Position, Actor},
     message::{Do, Event, Try},
+    plan,
     resources::map::Map,
 };
 
@@ -136,15 +137,10 @@ fn home_on(layout: &Layout, tile: (i32, i32)) -> Option<Fixture> {
     }
 }
 
-/// How far apart two tiles are, in tiles.
-fn apart(a: (i32, i32), b: (i32, i32)) -> i32 {
-    let (q, r) = (a.0 - b.0, a.1 - b.1);
-    q.abs().max(r.abs()).max((q + r).abs())
-}
-
-/// The zone the ground on `tile` is of: the one whose centre is nearest.
+/// The zone the ground on `tile` is of, as its planners have it.
 fn zone_at(layout: &Layout, tile: (i32, i32)) -> u8 {
-    layout.zones.iter().min_by_key(|&&(zone, q, r)| (apart(tile, (q, r)), zone)).map_or(0, |&(zone, ..)| zone)
+    let zones = layout.zones.iter().filter_map(|&(zone, q, r)| Some((plan::Zone::kept_as(zone as u32)?, (q, r))));
+    plan::nearest(zones, tile).map_or(0, |zone| zone.id() as u8)
 }
 
 /// The planners that have a tab, by their zones' numbers, in order.
@@ -838,6 +834,9 @@ mod tests {
     fn the_hub_is_drawn_whole() {
         let hub = hub();
         assert_eq!((zone_at(&hub, (1, 0)), zone_at(&hub, (5, 4))), (1, 2));
+        // As many steps from both centres, and nearer the second over the ground
+        let near = Layout { zones: vec![(1, 2, 0), (2, 1, 1)], ..Layout::default() };
+        assert_eq!(zone_at(&near, (0, 0)), 2);
         let drawn = texels(&hub, None, (0, 1), (0, 0));
         assert_eq!(drawn.len(), (SIDE * SIDE * 4) as usize);
         assert!(drawn.chunks(4).any(|texel| texel[..3] == [255, 255, 255]), "the cursor is ringed");

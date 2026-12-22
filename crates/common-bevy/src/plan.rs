@@ -493,6 +493,20 @@ fn walled(claim: &[Tile]) -> (Vec<Tile>, Vec<Tile>, Field) {
     (ground, wall, field)
 }
 
+/// Of `zones`, each with its centre, in the order of [`Zone::ALL`], the
+/// one whose centre is nearest `tile`: the earlier where two are as near.
+pub fn nearest(zones: impl IntoIterator<Item = (Zone, Tile)>, tile: Tile) -> Option<Zone> {
+    let here = flat(tile);
+    let mut best: Option<(Zone, f64)> = None;
+    for (zone, centre) in zones {
+        let far = apart(here, flat(centre));
+        if best.is_none_or(|(_, near)| far < near - EPS) {
+            best = Some((zone, far));
+        }
+    }
+    best.map(|(zone, _)| zone)
+}
+
 impl Hub {
     /// The tiles it claims: every tile built on, and every one left open.
     pub fn claim(&self) -> BTreeSet<Tile> {
@@ -589,15 +603,7 @@ impl Hub {
     /// The zone `tile` is drawn as: that whose centre is nearest it, the
     /// earlier of [`Zone::ALL`] where two are as near.
     pub fn zone_at(&self, tile: Tile) -> Option<Zone> {
-        let here = flat(tile);
-        let mut best: Option<(Zone, f64)> = None;
-        for (&zone, &centre) in &self.zones {
-            let far = apart(here, flat(centre));
-            if best.is_none_or(|(_, near)| far < near - EPS) {
-                best = Some((zone, far));
-            }
-        }
-        best.map(|(zone, _)| zone)
+        nearest(self.zones.iter().map(|(&zone, &centre)| (zone, centre)), tile)
     }
 
     /// Whether `tile` lies in `zone`: no centre is nearer it than the
