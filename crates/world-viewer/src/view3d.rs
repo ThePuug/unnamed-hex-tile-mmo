@@ -570,14 +570,18 @@ fn inspect(
     info!("{}", view.inspect);
 }
 
-/// What the world holds at a tile: its ground, what is under it and what
-/// stands on it, and the island it is the ground of.
+/// What the world holds at a tile: its ground, what is under it, its water
+/// and what stands on it, and the island it is the ground of.
 fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
     let tile = world.tile(q, r);
     let island = world.cell_of(q, r).map_or("open sea".to_string(), |cell| format!("the island of cell ({}, {})", cell.0, cell.1));
     let mut out = format!("tile ({q}, {r}) on {island}\n  ground {} ({:+.2}){}{}\n", tile.ground.z, tile.ground.fine as f64 / common::grid::Ground::FINE, if tile.road { ", a way" } else { "" }, tile.rock.map_or(String::new(), |rock| format!(", {rock:?}")));
     for (floor, roof) in &tile.under {
         out.push_str(&format!("  under it a floor at {}, rock from {roof}\n", floor.z));
+    }
+    if let Some(water) = tile.water {
+        let runs = water.way().map_or("still".to_string(), |(x, z)| format!("running {:.0} degrees from north", x.atan2(-z).to_degrees().rem_euclid(360.0)));
+        out.push_str(&format!("  water at {} ({:+.2}), {runs}\n", water.surface.z, water.surface.fine as f64 / common::grid::Ground::FINE));
     }
     if !tile.cover.is_empty() {
         out.push_str(&format!("  cover {:?}\n", tile.cover));

@@ -105,9 +105,10 @@ struct WaterSurface;
 /// breakers, lit by the cel light as the ground is, so it holds its blue
 /// from every angle; and the same made solid for a fall's face, which is
 /// drawn whole and stands in the depth pass, so the lines are drawn round
-/// the fall and never round what stands behind it. The rivers and lakes
-/// past the tiles are drawn with the solid one too: no bed is drawn under
-/// them, and the tiles' water is solid where it meets them.
+/// the fall and never round what stands behind it, and is cut in both
+/// passes where its sides are torn (`shaders/falls.wesl`). The rivers and
+/// lakes past the tiles are drawn whole too: no bed is drawn under them,
+/// and the tiles' water is solid where it meets them.
 #[derive(Resource)]
 pub struct WaterMaterial(pub Handle<Water>, pub Handle<Water>);
 
@@ -667,6 +668,9 @@ impl MaterialExtension for Level {
     fn fragment_shader() -> ShaderRef {
         "shaders/water.wesl".into()
     }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "shaders/water_prepass.wesl".into()
+    }
     /// A vertex's place alone, in every pass: a level face has one normal.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
@@ -731,7 +735,9 @@ fn setup_water_surface(
     // A river is shallow from bank to bank, and breakers would cover it.
     let inland = materials.add(Water { base: clear, extension: Level::surfed(1.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
     let whole = StandardMaterial { base_color: Color::srgb(0.07, 0.26, 0.42), double_sided: true, cull_mode: None, ..default() };
-    let falls = materials.add(Water { base: whole.clone(), extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
+    // Masked, or the depth pass runs no fragment shader and cuts nothing.
+    let torn = StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), ..whole.clone() };
+    let falls = materials.add(Water { base: torn, extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
     commands.insert_resource(WaterMaterial(inland, falls));
     let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 1.0, shore, bed, horizon.clone()) });
 
