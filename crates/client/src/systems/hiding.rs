@@ -12,7 +12,7 @@ use bevy::{
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use common_bevy::components::{entity_type::EntityType, equipment::Item};
+use common_bevy::components::entity_type::EntityType;
 
 use crate::systems::{
     actor::actor_name,
@@ -86,10 +86,11 @@ pub struct Redress;
 #[derive(Component)]
 pub struct Shipped(Handle<Mesh>);
 
-/// Copies with faces hidden, by the shipped mesh and the items that hide
-/// them, shared by every actor wearing that combination.
+/// Copies with faces hidden, by the shipped mesh and the faces hidden,
+/// shared by every actor whose pieces cover those: few, whatever seeds and
+/// maps are worn.
 #[derive(Default, Resource)]
-pub struct HiddenMeshes(HashMap<(AssetId<Mesh>, Vec<Item>), Handle<Mesh>>);
+pub struct HiddenMeshes(HashMap<(AssetId<Mesh>, BTreeSet<u32>), Handle<Mesh>>);
 
 /// Reads what each newly spawned node declares: what of the body it
 /// covers, the socket it hangs from, and the loop a pull closes round it.
@@ -114,16 +115,16 @@ pub fn parse_extras(
 
 type Primitives<'w, 's> = Query<'w, 's, (&'static mut Mesh3d, &'static mut Visibility, Option<&'static Shipped>)>;
 
-/// Draws `primitive` from its shipped mesh, or from the copy `hidden` makes
-/// of it, cached under `key`. A primitive with nothing left to draw is
-/// hidden outright rather than drawn from an empty index buffer.
+/// Draws `primitive` from its shipped mesh, or from the copy of it without
+/// the `covered` faces. A primitive with nothing left to draw is hidden
+/// outright rather than drawn from an empty index buffer.
 fn redraw(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     cache: &mut HiddenMeshes,
     primitives: &mut Primitives,
     primitive: Entity,
-    hidden: Option<(&[Item], &dyn Fn(&Mesh) -> Option<Mesh>)>,
+    covered: &BTreeSet<u32>,
 ) {
     let Ok((mut mesh3d, mut visibility, shipped)) = primitives.get_mut(primitive) else { return };
     let shipped = match shipped {
@@ -133,16 +134,16 @@ fn redraw(
             mesh3d.0.clone()
         }
     };
-    let Some((by, hide)) = hidden else {
+    if covered.is_empty() {
         mesh3d.0 = shipped;
         *visibility = Visibility::Inherited;
         return;
-    };
-    let key = (shipped.id(), by.to_vec());
+    }
+    let key = (shipped.id(), covered.clone());
     let handle = match cache.0.get(&key) {
         Some(handle) => handle.clone(),
         None => {
-            let Some(copy) = meshes.get(&shipped).and_then(hide) else { return };
+            let Some(copy) = meshes.get(&shipped).and_then(|mesh| without_faces(mesh, covered)) else { return };
             let handle = meshes.add(copy);
             cache.0.insert(key, handle.clone());
             handle
@@ -184,10 +185,6 @@ pub fn hide_under(
             .filter_map(|n| covers.get(n).ok())
             .flat_map(|c| c.0.iter().copied())
             .collect();
-        let mut by: Vec<Item> = pieces.iter().map(|(_, w)| w.item).collect();
-        by.sort();
-        let hide = |m: &Mesh| without_faces(m, &covered);
-        let hidden = (!covered.is_empty()).then_some((by.as_slice(), &hide as &dyn Fn(&Mesh) -> Option<Mesh>));
         let body_mesh = format!("{body}-mesh");
         let body_nodes: Vec<Entity> = children
             .iter_descendants(rig)
@@ -195,7 +192,7 @@ pub fn hide_under(
             .collect();
         for node in body_nodes {
             for primitive in children.iter_descendants(node) {
-                redraw(&mut commands, &mut meshes, &mut cache, &mut primitives, primitive, hidden);
+                redraw(&mut commands, &mut meshes, &mut cache, &mut primitives, primitive, &covered);
             }
         }
     }
