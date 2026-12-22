@@ -21,7 +21,7 @@ use common_bevy::{
     },
     message::{Component, Event, *},
     moment::Moment,
-    resources::{map::Map, InputQueues},
+    resources::{map::Map, InputQueues, Queued},
     settings::Settings,
     systems::movement::{calculate_movement, press, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
 };
@@ -54,7 +54,7 @@ const LOC_SETTLE_SECS: f32 = 0.125;
 pub fn predict_local_player(
     fixed_time: Res<Time<Fixed>>,
     origin: Res<RenderOrigin>,
-    mut query: Query<(&Position, &Turn, &mut Heading, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>), Without<Displacing>>,
+    mut query: Query<(&Position, &Turn, &mut Heading, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&EntityType>), Without<Displacing>>,
     map: Res<Map>,
     buffers: Res<InputQueues>,
     settings: Res<Settings>,
@@ -63,10 +63,10 @@ pub fn predict_local_player(
 
     for (ent, buffer) in buffers.iter() {
         assert!(!buffer.queue.is_empty(), "Queue invariant violation: entity {ent} has empty queue");
-        let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, status, typ)) = query.get_mut(ent) else { continue; };
+        let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, typ)) = query.get_mut(ent) else { continue; };
         let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
 
-        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, status, typ, &map, &settings);
+        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, typ, &map, &settings);
         if *heading != out.heading { *heading = out.heading; }
         airtime.step = out.airtime;
         let predicted = origin.render(&map, &out.position);
@@ -75,24 +75,25 @@ pub fn predict_local_player(
 }
 
 /// The local player's state after every input of `queue`, oldest first,
-/// run from its confirmed `position`, `turn`, `air` and `status`, each
-/// input on what the one before it left. The position stays in the frame
-/// of the confirmed tile.
+/// run from its confirmed `position`, `turn` and `air`, each input on what
+/// the one before it left, and on the status it opened under where that had
+/// changed ([`Queued::under`]). The position stays in the frame of the
+/// confirmed tile.
 #[allow(clippy::too_many_arguments)]
 fn replayed(
-    queue: &std::collections::VecDeque<Event>,
+    queue: &std::collections::VecDeque<Queued>,
     position: Position,
     turn: Turn,
     air: Air,
     movement_speed: f32,
-    status: Option<&Status>,
     typ: Option<&EntityType>,
     map: &Map,
     settings: &Settings,
 ) -> MovementOutput {
-    let mut status = status.copied().unwrap_or_default();
+    let mut status = Status::default();
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
-    queue.iter().rev().fold(start, |at, input| {
+    queue.iter().rev().fold(start, |at, Queued { input, under }| {
+        status = under.unwrap_or(status);
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
         replay(input, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
     })
@@ -104,7 +105,7 @@ fn replayed(
 /// has yet to close.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Predicted<'w, 's> {
-    player: Query<'w, 's, (Entity, &'static Position, &'static Turn, &'static AirTime, Option<&'static ActorAttributes>, Option<&'static Status>, Option<&'static EntityType>), With<common_bevy::components::Actor>>,
+    player: Query<'w, 's, (Entity, &'static Position, &'static Turn, &'static AirTime, Option<&'static ActorAttributes>, Option<&'static EntityType>), With<common_bevy::components::Actor>>,
     buffers: Res<'w, InputQueues>,
     map: Res<'w, Map>,
     settings: Res<'w, Settings>,
@@ -114,10 +115,10 @@ impl Predicted<'_, '_> {
     /// The position, in the frame of the confirmed tile, or None where
     /// there is no local player.
     pub fn position(&self) -> Option<Position> {
-        let (ent, position, turn, airtime, attrs, status, typ) = self.player.single().ok()?;
+        let (ent, position, turn, airtime, attrs, typ) = self.player.single().ok()?;
         let Some(buffer) = self.buffers.get(&ent) else { return Some(*position) };
         let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, status, typ, &self.map, &self.settings).position)
+        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, typ, &self.map, &self.settings).position)
     }
 }
 
@@ -366,6 +367,29 @@ mod tests {
     use common_bevy::components::entity_type::decorator::Decorator;
     use qrz::Qrz;
 
+    fn input(seq: usize, key_bits: u8, dt: u16) -> Event {
+        Event::Input { ent: Entity::PLACEHOLDER, key_bits: KeyBits { key_bits, accumulator: 0 }, dt, seq: seq as u8 }
+    }
+
+    /// What lays hold of a player holds it from where it stood: the ground
+    /// it covered by the input before is as it covered it.
+    #[test]
+    fn a_stun_moves_nothing_walked_before_it() {
+        let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+        for (q, r) in (-20..=20).flat_map(|q| (-20..=20).map(move |r| (q, r))) {
+            map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+        }
+        let start = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
+        let run = |queue: Vec<Queued>| replayed(&queue.into(), start, Turn::default(), Air::Grounded, MOVEMENT_SPEED, None, &map, &Settings::default()).position;
+        let walked = Queued { input: input(0, KB_FORWARD, 900), under: Some(Status::default()) };
+        let mut stunned = Status::default();
+        stunned.hold(1.0);
+        let held = Queued { input: input(1, KB_FORWARD, 300), under: Some(stunned) };
+        let at = run(vec![walked.clone()]);
+        assert_ne!(at, start);
+        assert_eq!(run(vec![held, walked]), at);
+    }
+
     /// Each queued input is replayed on what the one before it left: a
     /// rider rides up to the press that opens its glider and is afoot from
     /// it on, through the glide and the fall after, before the server has
@@ -379,10 +403,9 @@ mod tests {
         let mut aloft = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
         aloft.offset.y = 40.0 * RISE;
         let run = |keys: &[u8], status: Option<&Status>| {
-            let queue = keys.iter().enumerate().rev().map(|(seq, &key_bits)| Event::Input {
-                ent: Entity::PLACEHOLDER, key_bits: KeyBits { key_bits, accumulator: 0 }, dt: 120, seq: seq as u8,
-            }).collect();
-            replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, status, None, &map, &Settings::default())
+            let mut queue: std::collections::VecDeque<Queued> = keys.iter().enumerate().rev().map(|(seq, &key_bits)| Queued::next(input(seq, key_bits, 120))).collect();
+            queue.back_mut().unwrap().under = status.copied();
+            replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, None, &map, &Settings::default())
         };
         let riding = Status { mounted: true, ..default() };
 

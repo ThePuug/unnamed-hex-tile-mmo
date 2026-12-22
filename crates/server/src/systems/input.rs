@@ -245,7 +245,7 @@ pub fn apply(
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
         let Some(buffer) = buffers.get_mut(&ent) else { continue };
         let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ)) = query.get_mut(ent) else { continue };
-        let Some(front) = buffer.queue.front_mut() else {
+        let Some(common_bevy::resources::Queued { input: front, .. }) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
         let Event::Input { seq: seq0, dt: dt0, .. } = front else { panic!("not input") };
@@ -501,7 +501,7 @@ mod tests {
         )).id();
         let key_bits = KeyBits { key_bits: keys, accumulator: 0 };
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
-            queue: [Event::Input { ent, key_bits, dt: 0, seq: 1 }].into(), ..default() }));
+            queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits, dt: 0, seq: 1 })].into(), ..default() }));
         app.world_mut().write_message(Do { event: Event::Input { ent, key_bits, dt, seq: 1 } });
         app.update();
         app.world().resource::<Steps>().0
@@ -536,7 +536,7 @@ mod tests {
         let falling = AirTime { state: common_bevy::components::Air::Falling(0), ..default() };
         let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { mounted: true, burden: true, ..default() })).id();
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
-            queue: [Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 }].into(), ..default() }));
+            queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
         let pressed = KeyBits { key_bits: KB_JUMP, accumulator: 0 };
         for dt in [0, 50, 50] {
             app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt, seq: 2 } });

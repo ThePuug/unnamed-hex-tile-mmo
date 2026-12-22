@@ -217,7 +217,7 @@ pub fn do_presence(
                 guards.enter(ent, identity, Moment::ZERO + real.elapsed());
                 // init input buffer for client
                 buffers.extend_one((ent, InputQueue {
-                    queue: [Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 }].into(), ..default() }));
+                    queue: [Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
 
                 // init client
                 let dt = runtime.now(&time);

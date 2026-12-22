@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
 
-use crate::message::Event;
+use crate::{components::status::Status, message::Event};
 
 #[derive(Clone, Default, Resource)]
 pub struct InputQueues {
@@ -49,9 +49,28 @@ impl InputQueues {
     }
 }
 
+/// An input held in a queue, and what it runs under.
+#[derive(Clone, Debug)]
+pub struct Queued {
+    /// The `Event::Input`
+    pub input: Event,
+    /// The status it opened under where that changed as it opened, and none
+    /// where it runs on what the one before it left: the client's, which
+    /// replays each on what its player moved under then.
+    pub under: Option<Status>,
+}
+
+impl Queued {
+    /// `input`, run on what the one before it leaves.
+    pub fn next(input: Event) -> Self {
+        Queued { input, under: None }
+    }
+}
+
 #[derive(Clone, Debug, Default, Resource)]
 pub struct InputQueue {
-    pub queue: VecDeque<Event>,
+    /// The newest at the front, the one still open.
+    pub queue: VecDeque<Queued>,
     /// Microseconds of fixed time not yet attributed to an input, so a
     /// 15.625 ms tick alternates 15 and 16 ms instead of losing the fraction.
     pub residual_us: u32,

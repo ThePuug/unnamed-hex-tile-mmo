@@ -61,14 +61,14 @@ pub fn update_keybits(
     menu: Res<crate::plugins::shell::menu::GameMenu>,
     focus: Res<crate::systems::focus::NumpadFocus>,
     panel: Res<crate::systems::character_panel::CharacterPanelState>,
-    mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>, Option<&common_bevy::components::activation::Activating>), With<Actor>>,
-    tuning: Res<common_bevy::tuning::Tuning>,
+    mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>, Option<&common_bevy::components::activation::Activating>, &Status), With<Actor>>,
+    (tuning, settings): (Res<common_bevy::tuning::Tuning>, Res<common_bevy::settings::Settings>),
     mut writer: MessageWriter<Try>,
     mut buffers: ResMut<InputQueues>,
     dt: Res<Time>,
     mut look: ResMut<crate::systems::camera::Look>,
     mut settling: ResMut<Settling>,
-    mut used: Local<Option<AbilityType>>,
+    (mut used, mut carried): (Local<Option<AbilityType>>, Local<Option<Carried>>),
     sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
 ) {
     // The menu and the console's world clock, whose arrows scrub the
@@ -80,7 +80,7 @@ pub fn update_keybits(
         || (console.visible && console.current_menu == crate::plugins::console::MenuPath::WorldClock)
         // The plan of a hub has the arrows for its cursor
         || focus.has(crate::systems::focus::Panel::Planning);
-    let Ok((ent, mut keybits0, target, held, attrs, activating)) = query.single_mut() else { return };
+    let Ok((ent, mut keybits0, target, held, attrs, activating, &status)) = query.single_mut() else { return };
     let attrs = attrs.copied().unwrap_or_default();
     let bar = held.copied().unwrap_or_default().0;
     let under_way = activating.and_then(|activating| activating.0).map(|activation| activation.ability);
@@ -150,22 +150,42 @@ pub fn update_keybits(
         }
     }
 
-    // A new input opens when the keys change, behind a press that settles,
-    // as a slide begins, since the one open began before it, or after
-    // INPUT_ROLL_MS so the server confirms at least that often.
-    let opens = std::mem::take(&mut settling.opens) || !sliding.is_empty();
+    // A new input opens when the keys change or what the player moves under
+    // does, behind a press that settles, as a slide begins, since the one
+    // open began before it, or after INPUT_ROLL_MS so the server confirms at
+    // least that often.
+    let now = Carried::by(ent, &status, &settings);
+    let under = (carried.replace(now) != Some(now)).then_some(status);
+    let opens = std::mem::take(&mut settling.opens) || !sliding.is_empty() || under.is_some();
     if opens || !keybits0.same_input(&keybits) || keybits0.accumulator >= INPUT_ROLL_MS * 1_000_000 {
         *keybits0 = keybits;
         let Some(buffer) = buffers.get_mut(&ent) else { return };
-        open_input(buffer, ent, keybits, &mut writer);
+        open_input(buffer, ent, keybits, under, &mut writer);
     }
 }
 
-/// Opens input `seq + 1` at the front of the queue and puts it on the wire,
-/// after flushing what the closing input has not sent yet, so the server
-/// sees the old input whole before the new one.
-fn open_input(buffer: &mut InputQueue, ent: Entity, key_bits: KeyBits, writer: &mut MessageWriter<Try>) {
-    let Some(Event::Input { key_bits: kb0, seq: seq0, .. }) = buffer.queue.front().cloned() else {
+/// What a status has an actor move under: what the physics reads of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carried {
+    ent: Entity,
+    held: bool,
+    pace: f32,
+    turn_pace: f32,
+    mounted: bool,
+}
+
+impl Carried {
+    fn by(ent: Entity, status: &Status, settings: &common_bevy::settings::Settings) -> Self {
+        Carried { ent, held: status.is_held(), pace: status.pace(settings), turn_pace: status.turn_pace(settings), mounted: status.mounted }
+    }
+}
+
+/// Opens input `seq + 1` at the front of the queue, `under` a status that
+/// has changed, and puts it on the wire, after flushing what the closing
+/// input has not sent yet, so the server sees the old input whole before
+/// the new one.
+fn open_input(buffer: &mut InputQueue, ent: Entity, key_bits: KeyBits, under: Option<Status>, writer: &mut MessageWriter<Try>) {
+    let Some(Queued { input: Event::Input { key_bits: kb0, seq: seq0, .. }, .. }) = buffer.queue.front().cloned() else {
         panic!("Queue invariant violation: entity {ent} has empty queue");
     };
     if buffer.unsent_ms > 0 {
@@ -173,7 +193,7 @@ fn open_input(buffer: &mut InputQueue, ent: Entity, key_bits: KeyBits, writer: &
         buffer.unsent_ms = 0;
     }
     let seq = seq0.wrapping_add(1);
-    buffer.queue.push_front(Event::Input { ent, key_bits, dt: 0, seq });
+    buffer.queue.push_front(Queued { input: Event::Input { ent, key_bits, dt: 0, seq }, under });
     writer.write(Try { event: Event::Input { ent, key_bits, dt: 0, seq }});
 }
 
@@ -194,7 +214,7 @@ pub fn tick(
         buffer.residual_us %= 1000;
         if dt == 0 { continue; }
 
-        let Some(Event::Input { key_bits, dt: dt0, seq, .. }) = buffer.queue.front_mut() else {
+        let Some(Queued { input: Event::Input { key_bits, dt: dt0, seq, .. }, .. }) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
         *dt0 = dt0.saturating_add(dt);
@@ -210,11 +230,12 @@ pub fn tick(
 
 /// Adopts the server's position and turn state for a closed input and drops
 /// it from the queue. Prediction then replays only what is still open, from
-/// exactly where the server left the entity.
+/// exactly where the server left the entity, on the status the closed input
+/// left it. A confirmation behind the client's own leaving is of no one here.
 pub fn do_confirm(
     mut reader: MessageReader<Do>,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Position, &mut AirTime, &mut Turn, Option<&ActorAttributes>, Option<&Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
+    mut query: Query<(&mut Position, &mut AirTime, &mut Turn, Option<&ActorAttributes>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
     settings: Res<common_bevy::settings::Settings>,
     mut corrections: ResMut<crate::systems::movement::Corrections>,
@@ -222,20 +243,20 @@ pub fn do_confirm(
     for message in reader.read() {
         let Do { event: Event::Confirm { ent, seq, position, airtime, turn } } = message else { continue };
         let (ent, seq) = (*ent, *seq);
-        let Some(buffer) = buffers.get_mut(&ent) else { panic!("no {ent} in buffers") };
+        let Some(buffer) = buffers.get_mut(&ent) else { continue };
 
         // Never remove the last input: the open one accumulates.
         if buffer.queue.len() <= 1 {
             panic!("Queue invariant violation: attempted to remove last input (seq {seq}). Queue must always have at least 1 input.");
         }
 
-        let removed = buffer.queue.pop_back().expect("queue should have at least 2 inputs");
+        let Queued { input: removed, under } = buffer.queue.pop_back().expect("queue should have at least 2 inputs");
         let Event::Input { seq: seq0, .. } = removed else { panic!("not input") };
         assert!(seq == seq0, "Seq mismatch: expected {seq0}, got {seq}");
 
-        if let Ok((mut pos, mut air, mut turn0, attrs, status, typ)) = query.get_mut(ent) {
+        let mut status = under.unwrap_or_default();
+        if let Ok((mut pos, mut air, mut turn0, attrs, typ)) = query.get_mut(ent) {
             let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-            let mut status = status.copied().unwrap_or_default();
             let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, &map, &settings).position;
             let off = map.convert(position.tile - predicted.tile) + position.offset - predicted.offset;
             corrections.furthest = corrections.furthest.max(off.length());
@@ -243,6 +264,8 @@ pub fn do_confirm(
             air.state = *airtime;
             *turn0 = *turn;
         }
+
+        buffer.queue.back_mut().expect("the open input").under.get_or_insert(status);
 
         if buffer.queue.len() > 5 {
             warn!("Input queue length: {} (confirmations lagging)", buffer.queue.len());

@@ -141,7 +141,8 @@ fn main() {
     app.add_systems(PreUpdate, input::update_keybits.run_if(playing));
 
     app.add_systems(FixedUpdate, (
-        input::tick,
+        // Loading, the character is not in play, and no time passes for it
+        input::tick.run_if(in_state(crate::plugins::shell::Stage::Playing)),
         input::do_confirm,
         movement::simulate_remote,
         common_bevy::components::status::tick_status,
