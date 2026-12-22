@@ -49,6 +49,8 @@ pub enum Cadence {
 pub struct MetricsPacket {
     pub group: Cow<'static, str>,
     pub cadence: Cadence,
+    /// The publisher's clock, in seconds since it started: read against
+    /// another of the same publisher's, never alone.
     pub timestamp_secs: f64,
     pub fields: Vec<(Cow<'static, str>, f32)>,
 }

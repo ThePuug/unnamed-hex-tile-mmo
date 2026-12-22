@@ -25,7 +25,7 @@ use common::{
 };
 use common_bevy::{components::Loc, resources::map::Map, summary::LOD_LEVELS};
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     components::Viewed,
@@ -33,13 +33,13 @@ use crate::{
     systems::relief::FarGround,
 };
 
-/// How soon after more ground has arrived it is read again, in seconds,
-/// and how often it is read again whatever has arrived. Reading the ground is
+/// How soon after more ground has arrived it is read again, and how often
+/// it is read again whatever has arrived. Reading the ground is
 /// the lesser part: the ground is looked over only where the reading
 /// finds it due (`common::horizon::due`), the blocks that changed and
 /// the blocks that read them.
-const EVERY: f32 = 4.0;
-const AT_LEAST_EVERY: f32 = 60.0;
+const EVERY: Duration = Duration::from_secs(4);
+const AT_LEAST_EVERY: Duration = Duration::from_secs(60);
 /// How far the player strays from the tile a level is centred on before
 /// it is read about them again, in the level's cells.
 const STRAY: i32 = 16;
@@ -96,9 +96,10 @@ struct Horizon {
     /// The bytes the texture holds, levels then placing.
     texels: Vec<u8>,
     reading: Option<Task<Read>>,
-    read: f32,
-    /// When the last reading landed, on the same clock.
-    landed: f32,
+    /// When the ground was last read and when the last reading landed, both
+    /// on the real clock.
+    read: Duration,
+    landed: Duration,
     /// How many tiles and far islands were held as the whole was last
     /// read.
     counted: (usize, usize),
@@ -183,10 +184,10 @@ fn read(
             }
         }
         horizon.held = Some((found.centres, found.lean, found.ground, found.found));
-        horizon.landed = time.elapsed_secs();
+        horizon.landed = time.elapsed();
         metrics.record(&m::HORIZON_LEVELS, found.texels.iter().filter(|texels| !texels.is_empty()).count() as u32);
     }
-    metrics.record(&m::HORIZON_AGE, if horizon.held.is_some() { time.elapsed_secs() - horizon.landed } else { 0.0 });
+    metrics.record(&m::HORIZON_AGE, if horizon.held.is_some() { (time.elapsed() - horizon.landed).as_secs_f32() } else { 0.0 });
     metrics.record(&m::HORIZON_READING, u8::from(horizon.reading.is_some()));
     metrics.record(&m::HORIZON_TEXTURE, TEXTURE_BYTES as f64 / 1_048_576.0);
 
@@ -213,7 +214,7 @@ fn read(
         return;
     }
     let Ok(loc) = player.single() else { return };
-    let now = time.elapsed_secs();
+    let now = time.elapsed();
     // A level that has not strayed keeps its centre, so its texels keep
     // their places; one that has is read about the player.
     let strayed: [bool; LEVELS] = std::array::from_fn(|k| {

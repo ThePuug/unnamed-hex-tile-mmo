@@ -8,7 +8,7 @@
 //! stand above it at a surface per tile, built with each mesh region by the
 //! terrain pipeline and drawn with the material this plugin owns.
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -282,14 +282,14 @@ const BED_GRAIN: i32 = 4;
 /// The depth the map's fullest texel tells, in world units: all the
 /// sea's colour changes by is shallower.
 const BED_DEEPEST: f32 = 48.0;
-/// How far the player strays from the map's centre before it is centred
-/// on them again, in tiles, and how often it is read, in seconds: ground
-/// arrives for minutes after a world is entered, and no one says when.
 /// The texels the map comes to its edge over, where it reads as the
 /// deepest.
 const BED_EDGE: f32 = 16.0;
+/// How far the player strays from the map's centre before it is centred
+/// on them again, in tiles, and how often it is read: ground arrives for
+/// minutes after a world is entered, and no one says when.
 const BED_STRAY: i32 = 96;
-const BED_EVERY: f32 = 2.0;
+const BED_EVERY: Duration = Duration::from_secs(2);
 
 /// How deep the sea stands over the ground round the player, straight
 /// down, a texel to `BED_GRAIN` tiles: what the sea's colour goes by. The
@@ -305,7 +305,8 @@ pub struct Bed {
     /// The texels the map holds, for [`Bed::deep`].
     texels: Vec<u8>,
     reading: Option<Task<((i32, i32), Vec<u8>)>>,
-    read: f32,
+    /// When it was last read, on the real clock.
+    read: Duration,
 }
 
 impl Bed {
@@ -373,7 +374,7 @@ fn read_bed(
         }
         return;
     }
-    let now = time.elapsed_secs();
+    let now = time.elapsed();
     if bed.centre.is_some() && now - bed.read < BED_EVERY {
         return;
     }
@@ -404,9 +405,8 @@ const SHORE_STRAY: i32 = 24;
 /// A level's side, in texels: the first reaches as far as the tiles are
 /// drawn however the player has strayed from its centre.
 const SHORE_SIDE: i32 = 2 * ((common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + SHORE_STRAY + 1);
-/// How long a level waits between readings while more ground arrives, in
-/// seconds.
-const SHORE_EVERY: f32 = 2.0;
+/// How long a level waits between readings while more ground arrives.
+const SHORE_EVERY: Duration = Duration::from_secs(2);
 /// How far inland and how far out to sea the map tells distance, in world
 /// units: past either it says only that the shore is far.
 const SHORE_LAND: f32 = 8.0;
@@ -446,7 +446,7 @@ pub struct Shore {
 struct ShoreLevel {
     centre: Option<(i32, i32)>,
     reading: Option<Task<((i32, i32), Vec<u8>)>>,
-    read: f32,
+    read: Duration,
     counted: (usize, usize),
 }
 
@@ -619,7 +619,7 @@ fn read_shore(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Water>>,
 ) {
-    let now = time.elapsed_secs();
+    let now = time.elapsed();
     let shore = &mut *shore;
     for (k, (level, &grain)) in shore.levels.iter_mut().zip(&SHORE_GRAINS).enumerate() {
         if let Some(task) = &mut level.reading {
@@ -716,7 +716,7 @@ fn setup_water_surface(
     let mut image = Image::new_fill(size, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
     image.sampler = ImageSampler::linear();
     let bed = images.add(image);
-    commands.insert_resource(Bed { map: bed.clone(), centre: None, texels: vec![255; (BED_TEXELS * BED_TEXELS) as usize], reading: None, read: 0.0 });
+    commands.insert_resource(Bed { map: bed.clone(), centre: None, texels: vec![255; (BED_TEXELS * BED_TEXELS) as usize], reading: None, read: Duration::ZERO });
     commands.insert_resource(Swell::about(TerrainOrigin::default()));
 
     // Narrow rings near, where the swell and the breakers are seen close.

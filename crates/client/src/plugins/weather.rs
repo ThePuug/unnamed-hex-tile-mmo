@@ -24,7 +24,7 @@ use bevy_light::{NotShadowCaster, NotShadowReceiver};
 use common::grid::RISE;
 use common_bevy::weather::{self, Forecast, Weather};
 
-use common_bevy::components::Loc;
+use common_bevy::{components::Loc, resources::map::Map};
 
 use crate::{
     components::Viewed,
@@ -254,9 +254,9 @@ const DROPS: u32 = 6_000;
 const RAIN_FALL: f32 = 14.0;
 const SNOW_FALL: f32 = 1.5;
 const STREAK: f32 = 0.9;
-/// The wind carries the drops this many boxes along x, and half that along
-/// z, each minute: a whole number, so the drift wraps without a seam. West-
-/// south-west, as the fronts go.
+/// How long the wind takes to carry the drops two boxes along x and one
+/// along z, whole boxes, so the drift wraps without a seam. West-south-west,
+/// as the fronts go.
 const DROP_DRIFT_MS: u128 = 60_000;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
@@ -406,7 +406,7 @@ fn read(
     time: Res<Time>,
     server: Res<Server>,
     diagnostics: Res<DiagnosticsState>,
-    origin: Res<RenderOrigin>,
+    (origin, tiles): (Res<RenderOrigin>, Res<Map>),
     camera: Query<&Transform, (With<Camera3d>, Without<CloseupCamera>)>,
     mut weather: ResMut<SkyWeather>,
     mut images: ResMut<Assets<Image>>,
@@ -414,8 +414,8 @@ fn read(
     let Ok(camera) = camera.single() else { return };
     let wall_ms = server.wall(server.now(time.elapsed().as_millis()));
     let (forecast, _) = forecast(diagnostics.weather, wall_ms);
-    let world = origin.world(camera.translation);
-    let (x, z) = (world.x as f64, world.z as f64);
+    let world = origin.world_exact(&tiles, camera.translation);
+    let (x, z) = (world.x, world.z);
 
     let target = forecast.over(x, z);
     let ease = 1.0 - (-time.delta_secs() / EASE_SECS).exp();
@@ -445,19 +445,20 @@ fn read(
         if let Some(mut image) = images.get_mut(&weather.map) {
             image.data = Some(texels);
         }
-        let corner_world = Vec3::new((i0 as f64 * MAP_CELL_WU) as f32, 0.0, (j0 as f64 * MAP_CELL_WU) as f32);
-        let corner = corner_world - origin.world_vec();
-        weather.frame = Vec4::new(corner.x, corner.z, MAP_CELLS as f32 * MAP_CELL_WU as f32, 0.0);
         weather.read = Some((wall_ms, centre, diagnostics.weather));
+    }
+
+    // The map lies on the world, so its corner is rendered from where the
+    // origin is now, whenever it was read.
+    let about = origin.world_exact(&tiles, Vec3::ZERO);
+    if let Some((_, (i, j), _)) = weather.read {
+        let corner = |cell: i64, from: f64| ((cell - MAP_CELLS as i64 / 2) as f64 * MAP_CELL_WU - from) as f32;
+        weather.frame = Vec4::new(corner(i, about.x), corner(j, about.z), MAP_CELLS as f32 * MAP_CELL_WU as f32, 0.0);
     }
 
     let (dx, dz) = weather::drift(wall_ms);
     let lattice = weather::WIND_LATTICE_WU;
-    let origin_world = origin.world_vec();
-    weather.drift = Vec2::new(
-        (origin_world.x as f64 - dx).rem_euclid(lattice) as f32,
-        (origin_world.z as f64 - dz).rem_euclid(lattice) as f32,
-    );
+    weather.drift = Vec2::new((about.x - dx).rem_euclid(lattice) as f32, (about.z - dz).rem_euclid(lattice) as f32);
 
     // Strikes: each bolt by its strokes' light, the nearest and brightest
     // drawn, and the flash every one in reach casts. The bolt flickers
@@ -546,7 +547,7 @@ fn fall(
     time: Res<Time>,
     server: Res<Server>,
     diagnostics: Res<DiagnosticsState>,
-    origin: Res<RenderOrigin>,
+    (origin, tiles): (Res<RenderOrigin>, Res<Map>),
     weather: Res<SkyWeather>,
     camera: Query<(&Transform, &DistanceFog), (With<Camera3d>, Without<CloseupCamera>)>,
     viewed: Query<&Loc, With<Viewed>>,
@@ -564,7 +565,7 @@ fn fall(
 
     let ahead = camera.forward().as_vec3().with_y(0.0).normalize_or_zero() * BOX_AHEAD;
     let corner = camera.translation + ahead - Vec3::new(BOX.x / 2.0, BOX_BELOW, BOX.z / 2.0);
-    let corner_world = origin.world(corner);
+    let corner_world = origin.world_exact(&tiles, corner);
     let speed = if snow { SNOW_FALL } else { RAIN_FALL };
     let fall_ms = (BOX.y / speed * 1_000.0) as u128;
     let fallen = (wall_ms % fall_ms) as f64 / fall_ms as f64 * BOX.y as f64;
@@ -573,9 +574,9 @@ fn fall(
     material.corner = corner.extend(0.0);
     material.size = BOX.extend(DROPS as f32);
     material.anchor = Vec4::new(
-        wrap(corner_world.x as f64 - 2.0 * drifted * BOX.x as f64, BOX.x),
-        wrap(corner_world.y as f64 + fallen, BOX.y),
-        wrap(corner_world.z as f64 - drifted * BOX.z as f64, BOX.z),
+        wrap(corner_world.x - 2.0 * drifted * BOX.x as f64, BOX.x),
+        wrap(corner_world.y + fallen, BOX.y),
+        wrap(corner_world.z - drifted * BOX.z as f64, BOX.z),
         0.0,
     );
     let wind = Vec3::new(2.0 * BOX.x, 0.0, BOX.z) / (DROP_DRIFT_MS as f32 / 1_000.0);

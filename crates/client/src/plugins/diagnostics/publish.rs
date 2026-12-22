@@ -28,7 +28,7 @@ const MB: f64 = 1_048_576.0;
 const EVERY: Duration = Duration::from_millis(500);
 
 /// The span the frame time's p95 is taken over.
-const FRAME_WINDOW_SECS: f64 = 2.0;
+const FRAME_WINDOW: Duration = Duration::from_secs(2);
 
 /// How long a diagnostic may go unmeasured and still be published: a pass
 /// that stopped running keeps its last value in the store, which would
@@ -40,9 +40,9 @@ const STALE: Duration = Duration::from_secs(1);
 #[derive(Resource, Default)]
 pub struct Publication {
     due: Duration,
-    /// Each frame's time and when it ended, for the last
-    /// `FRAME_WINDOW_SECS`.
-    frames: VecDeque<(f64, f64)>,
+    /// When each frame of the last `FRAME_WINDOW` ended, and its time in
+    /// milliseconds.
+    frames: VecDeque<(Duration, f64)>,
 }
 
 impl Publication {
@@ -70,11 +70,11 @@ pub fn publish(
     view: Query<&Transform, (With<Camera3d>, Without<crate::systems::closeup::CloseupCamera>)>,
     mut corrections: ResMut<crate::systems::movement::Corrections>,
 ) {
-    let now = time.elapsed_secs_f64();
+    let now = time.elapsed();
     if let Some(ms) = diagnostics.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME).and_then(|d| d.value()) {
         publication.frames.push_back((now, ms));
     }
-    while publication.frames.front().is_some_and(|&(at, _)| at < now - FRAME_WINDOW_SECS) {
+    while publication.frames.front().is_some_and(|&(at, _)| now - at > FRAME_WINDOW) {
         publication.frames.pop_front();
     }
     publication.due = publication.due.saturating_sub(time.delta());
@@ -170,5 +170,5 @@ pub fn publish(
     }
 
     drop(gathering);
-    metrics.publish(now);
+    metrics.publish(now.as_secs_f64());
 }

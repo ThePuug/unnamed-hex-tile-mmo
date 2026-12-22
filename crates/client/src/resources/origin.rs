@@ -8,7 +8,7 @@
 //! plane, so a rendered height is a world height: the terrain shader reads
 //! its elevation and the sea its level from the position as rendered.
 
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 use qrz::{Convert, Qrz};
 
 use common_bevy::components::position::{Position, VisualPosition};
@@ -60,6 +60,14 @@ impl RenderOrigin {
     /// out the world is.
     pub fn tile_at(&self, map: &Map, render: Vec3) -> Qrz {
         self.tile + map.convert(render)
+    }
+
+    /// The world vector of a rendered one, in doubles, whose steps far out
+    /// are finer than any seen: for what holds its place in the world and is
+    /// laid by where that comes in something that repeats.
+    pub fn world_exact(&self, map: &Map, render: Vec3) -> DVec3 {
+        let (q, r, radius) = (self.tile.q as f64, self.tile.r as f64, map.radius() as f64);
+        DVec3::new(1.5 * radius * q, 0.0, 3f64.sqrt() * radius * (r + q / 2.0)) + render.as_dvec3()
     }
 
     /// The world vector of a rendered one, for the map.
@@ -125,6 +133,20 @@ mod tests {
 
     fn map() -> Map {
         Map::new(qrz::Map::new(1.0, 0.8))
+    }
+
+    /// Far out, a step smaller than a float of the world holds is still one
+    /// step in doubles, and the two vectors are the same place.
+    #[test]
+    fn a_world_place_in_doubles_moves_with_every_step() {
+        let map = map();
+        let mut origin = RenderOrigin::default();
+        origin.rebase(&map, Qrz { q: 4_000_000, r: -9_000_000, z: 0 });
+        let (at, step) = (Vec3::new(3.0, 1.0, -2.0), Vec3::new(1e-3, 0.0, 0.0));
+        let moved = origin.world_exact(&map, at + step) - origin.world_exact(&map, at);
+        assert!((moved.x - 1e-3).abs() < 1e-6, "moved {moved}");
+        assert_eq!(origin.world(at + step), origin.world(at), "a float of the world is past telling it");
+        assert!((origin.world_exact(&map, at).as_vec3() - origin.world(at)).length() < 4.0);
     }
 
     /// The viewed actor far from the origin moves it: the world's roots and visuals
