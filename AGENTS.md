@@ -372,9 +372,12 @@ cargo. The server's environment and its output are the console's.
 
 **Columns.** A tile is a point, `(q, r, z)`, and a column `(q, r)` may
 hold several, one under another: the ground open to the sky, and under
-it the floors of what is hollow, each carrying the level the rock over
-it begins at (`Map::roof_over`), never nearer than
-`common::grid::HEADROOM`. The rock is what lies between, so its faces
+it the floors of what is hollow, each carrying where the rock over it
+begins (`Map::roof_over`), a level never nearer than
+`common::grid::HEADROOM` and the height it runs through. That rock is
+drawn from beneath, and stops the camera, through the height and the
+corner rule as ground is (`movement::roof_y_under`), and a roof's front
+ends on it. The rock is what lies between, so its faces
 are worked out from the tiles and nothing else is kept of it; the
 lowest tile of a column has rock under it without end and is drawn as
 a surface alone. Which of a column's tiles a thing at a height has to

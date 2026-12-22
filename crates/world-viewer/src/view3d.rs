@@ -584,7 +584,7 @@ fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
         format!("water at {} ({:+.2}), {runs}", water.surface.z, water.surface.fine as f64 / common::grid::Ground::FINE)
     };
     for floor in &tile.under {
-        out.push_str(&format!("  under it a floor at {}, rock from {}{}\n", floor.ground.z, floor.roof, floor.water.map_or(String::new(), |water| format!(", {}", wet(water)))));
+        out.push_str(&format!("  under it a floor at {}, rock from {}{}\n", floor.ground.z, floor.roof.z, floor.water.map_or(String::new(), |water| format!(", {}", wet(water)))));
     }
     if let Some(water) = tile.water {
         out.push_str(&format!("  {}\n", wet(water)));

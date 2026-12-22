@@ -21,7 +21,7 @@ use crate::plugins::{diagnostics::DiagnosticsState, ink::Ink, vignette::Vignette
 use common_bevy::{
     components::{heading::{Heading, HEADING_SLOTS}, position::VisualPosition, status::Status, *},
     resources::map::Map,
-    systems::movement::{solid_extent, standing_y, surface_y_from, water_y_under},
+    systems::movement::{roof_y_under, solid_extent, standing_y, surface_y_from, water_y_under},
 };
 
 /// Orbit stops: one per heading, so the camera can stand behind any.
@@ -385,10 +385,11 @@ fn water_over_y(tile: qrz::Qrz, xz: Vec2, floor: qrz::Qrz, map: &Map) -> f32 {
     water_y_under(tile, xz, floor, map).unwrap_or(SEA_LEVEL_Y)
 }
 
-/// The height the rock over the tile at `floor` begins at, as it is
-/// drawn: none over open ground.
-fn roof_y(floor: qrz::Qrz, map: &Map) -> f32 {
-    map.roof_over(floor).map_or(f32::INFINITY, |roof| standing_y(qrz::Qrz { z: roof, ..floor }, map))
+/// The height the rock over the tile at `floor` begins at, at `xz` from the
+/// centre of `tile`, one at `z = 0`, as it is drawn (`roof_y_under`): none
+/// over open ground.
+fn roof_y(tile: qrz::Qrz, xz: Vec2, floor: qrz::Qrz, map: &Map) -> f32 {
+    roof_y_under(tile, xz, floor, map).unwrap_or(f32::INFINITY)
 }
 
 /// In how many steps a ray is marched against the loaded tiles: spaced as
@@ -410,7 +411,7 @@ fn march(from: Vec3, dir: Vec3, reach: f32, map: &Map, origin: &RenderOrigin) ->
         let at = from + dir * t;
         let here = origin.tile_at(map, at);
         let Some(floor) = map.stood(here) else { return Err(()) };
-        if at.y <= seen_y(floor, map) || at.y >= roof_y(floor, map) {
+        if at.y <= seen_y(floor, map) || at.y >= roof_y(origin.tile(), at.xz(), floor, map) {
             return Ok(Some(t));
         }
     }
@@ -645,7 +646,7 @@ fn heights_under(at: Vec3, map: &Map, origin: &RenderOrigin) -> Option<(f32, f32
     let tallest = (0..common::TILE_SLOTS as usize)
         .filter_map(|k| solid_extent(cover, here.q, here.r, k))
         .fold(0.0_f32, |top, (_, height)| top.max(height));
-    Some((ground, ground + tallest, water_over_y(origin.tile(), at.xz(), floor, map), roof_y(floor, map)))
+    Some((ground, ground + tallest, water_over_y(origin.tile(), at.xz(), floor, map), roof_y(origin.tile(), at.xz(), floor, map)))
 }
 
 /// Whether `at`, a rendered point, stands within `clearance` of the
@@ -1092,7 +1093,7 @@ mod tests {
                 for r in -60..=60 {
                     map.insert(Qrz { q, r, z: if roofed { 60 } else { 0 } }, ground);
                     if roofed {
-                        map.insert_under(q, r, common::grid::Floor { ground: 0.into(), roof: 57, water: None }, ground);
+                        map.insert_under(q, r, common::grid::Floor { ground: 0.into(), roof: 57.into(), water: None }, ground);
                     }
                     map.set_water(Qrz { q, r, z: 0 }, Some(8));
                 }

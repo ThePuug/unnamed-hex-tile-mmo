@@ -159,7 +159,7 @@ impl World {
                 } else {
                     Tile {
                         ground,
-                        under: column.under.iter().map(|floor| (lies(&floor.spot), floor.roof)).map(|((ground, water), roof)| Floor { ground, roof, water }).collect(),
+                        under: column.under.iter().map(|floor| (lies(&floor.spot), through(floor.roof, floor.lid))).map(|((ground, water), roof)| Floor { ground, roof, water }).collect(),
                         water,
                         cover: island.cover_at(q, r, &column.top),
                         den: island.den_at(q, r),
@@ -299,5 +299,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x283cd49fdf0ca0c0), ((1, 2), 0xd01db111809a6842), ((-14, 3), 0x36f720429be17dd6)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x104444c012d9d9fd), ((1, 2), 0x0113fb8e4fdea90b), ((-14, 3), 0x16532782ed8f867f)];
 }

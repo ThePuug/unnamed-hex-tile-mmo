@@ -237,6 +237,17 @@ fn water_fan(tile: Qrz, floor: Qrz, map: &Map) -> Option<(f32, [f32; 6])> {
     Some((y(own), corners.map(|z| y(z.unwrap_or(own)))))
 }
 
+/// Where the rock over `floor` begins under a point given as `xz` from the
+/// centre of `tile`, as a height over the level of `tile`: the fan the
+/// mesh draws it by, its corners met with the rock over the tiles beside
+/// it by the corner rule. None where `floor` lies open to the sky.
+pub fn roof_y_under(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> Option<f32> {
+    let from = |g: common::grid::Ground| common::grid::Ground { z: g.z - tile.z, ..g };
+    let own = from(map.roof_over(floor)?);
+    let beside = |q: i32, r: i32| map.stood(Qrz { q, r, z: floor.z + 1 }).and_then(|tile| map.roof_over(tile)).map(from);
+    Some(under_fan(tile, xz, floor, crate::surface::surface_fan((floor.q, floor.r), own, beside), map))
+}
+
 /// The height an actor whose body floats at `draft` is held at over the
 /// level of `tile`, at `xz` from that tile's centre, over `floor`: the
 /// surface, or where the water stands more than its draft over it, the
@@ -1238,7 +1249,7 @@ mod tests {
         for q in -3..=3 {
             for r in -3..=3 {
                 map.insert(Qrz { q, r, z: 20 }, ground);
-                map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(0), roof: 17, water: None }, ground);
+                map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(0), roof: 17.into(), water: None }, ground);
             }
         }
         let below = calculate_movement(walking(Heading::NORTH, true), 400, &map);
@@ -2100,7 +2111,7 @@ mod tests {
                 let over = Qrz { q, r, z: 20 };
                 map.insert(over, ground);
                 map.set_water(over, Some(22));
-                map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(0), roof: 17, water: Some(3.into()) }, ground);
+                map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(0), roof: 17.into(), water: Some(3.into()) }, ground);
             }
         }
         let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });

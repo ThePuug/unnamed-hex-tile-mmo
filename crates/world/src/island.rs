@@ -470,8 +470,10 @@ pub struct Column {
 #[derive(Clone, Copy, Debug)]
 pub struct Floor {
     pub spot: Spot,
-    /// The level the rock over it begins at.
+    /// The level the rock over it begins at, and the height it runs
+    /// through before it is rounded.
     pub roof: i32,
+    pub lid: f64,
     /// Whether it is a way's through the rock, which no water runs into,
     /// and not land with the air under a brow or a span over it.
     pub bored: bool,
@@ -481,7 +483,7 @@ impl Column {
     /// Its tiles, highest first, as if the first had a roof no level
     /// comes to.
     fn tiles(&self) -> impl Iterator<Item = Floor> + '_ {
-        std::iter::once(Floor { spot: self.top, roof: i32::MAX, bored: false }).chain(self.under.iter().copied())
+        std::iter::once(Floor { spot: self.top, roof: i32::MAX, lid: f64::INFINITY, bored: false }).chain(self.under.iter().copied())
     }
 
     /// The level water runs over its tile `k` at, counted from the top:
@@ -1102,7 +1104,7 @@ impl Island {
                 let ways = Self::beside(&self.lanes, self.local(q, r), ROAD + SHOULDER);
                 let dry = self.dry(q, r);
                 let way = |spot: Spot| spot.road || ways.iter().any(|&(_, height)| (height - spot.surface).abs() < SPAN);
-                dry.tiles().enumerate().map(|(k, Floor { spot, roof, bored })| Lies { level: dry.runs_at(k), roof, way: way(spot), bored }).collect()
+                dry.tiles().enumerate().map(|(k, Floor { spot, roof, bored, .. })| Lies { level: dry.runs_at(k), roof, way: way(spot), bored }).collect()
             });
             column.get(k).copied()
         };
@@ -1316,33 +1318,35 @@ impl Island {
         if top.road {
             let land = land.map_or_else(Spot::bed, Spot::land);
             if (top.level - land.level.max(0)) as f64 >= SPAN {
-                under.push(Floor { spot: land, roof: top.level - THICK, bored: false });
+                under.push(Floor { spot: land, roof: top.level - THICK, lid: top.surface - THICK as f64, bored: false });
             }
         }
         // Under a brow the ground is the slab's, and what stood here lies
         // beneath it with the slab's foot for its roof.
         if let Some(slab) = slab.map(Spot::land).filter(|slab| under.is_empty() && (slab.level - top.level) as f64 >= SPAN) {
-            under.push(Floor { spot: top, roof: slab.level - THICK, bored: false });
+            under.push(Floor { spot: top, roof: slab.level - THICK, lid: slab.surface - THICK as f64, bored: false });
             top = slab;
         }
         let mut floors = Self::beside(&self.burrows, (x, y), ROAD);
         floors.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut over = under.last().map_or(top.level, |land| land.spot.level);
+        let mut over = under.last().map_or(top, |land| land.spot);
         let jutting = !under.is_empty();
         for (k, (off, floor)) in floors.into_iter().enumerate() {
             let floor = Spot::way(floor);
-            if over - floor.level > HEADROOM {
-                let arch = (ARCH * (1.0 - (off / ROAD) * (off / ROAD))).round() as i32;
-                under.push(Floor { spot: floor, roof: (floor.level + HEADROOM + arch).min(over - 1), bored: true });
-                over = floor.level;
+            if over.level - floor.level > HEADROOM {
+                let arch = ARCH * (1.0 - (off / ROAD) * (off / ROAD));
+                let roof = (floor.level + HEADROOM + arch.round() as i32).min(over.level - 1);
+                let lid = (floor.surface + HEADROOM as f64 + arch).min(over.surface - 1.0);
+                under.push(Floor { spot: floor, roof, lid, bored: true });
+                over = floor;
             } else if k == 0 && jutting {
                 // Open to the air under the brow: the way is the ground
                 // there.
                 under[0].spot = floor;
-                over = floor.level;
+                over = floor;
             } else if k == 0 && !top.road {
                 top = floor;
-                over = floor.level;
+                over = floor;
             }
         }
         Column { top, under }

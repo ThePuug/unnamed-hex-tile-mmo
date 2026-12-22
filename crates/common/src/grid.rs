@@ -150,12 +150,13 @@ impl Water {
     }
 }
 
-/// A tile under another in its column: its ground, the level the rock
-/// over it begins at, and the water over it, where any lies.
+/// A tile under another in its column: its ground, where the rock over it
+/// begins, the level and the height it runs through as ground's are, and
+/// the water over it, where any lies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Floor {
     pub ground: Ground,
-    pub roof: i32,
+    pub roof: Ground,
     pub water: Option<Water>,
 }
 

@@ -193,7 +193,7 @@ mod tests {
         let map = flat();
         for q in -12..=12 {
             for r in -12..=12 {
-                map.insert_under(q, r, Floor { ground: (-15).into(), roof: -8, water: None }, EntityType::Decorator(default()));
+                map.insert_under(q, r, Floor { ground: (-15).into(), roof: (-8).into(), water: None }, EntityType::Decorator(default()));
             }
         }
         let from = Qrz { q: 0, r: 0, z: -14 };

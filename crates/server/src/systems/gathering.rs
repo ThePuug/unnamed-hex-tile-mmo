@@ -977,7 +977,7 @@ mod tests {
         let bare = EntityType::Decorator(Decorator { cover: Cover::NONE, is_solid: true });
         for (q, r) in std::iter::once((0, 0)).chain(AROUND) {
             map.insert(Qrz { q, r, z: 20 }, bare);
-            map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(5), roof: 12, water: None }, bare);
+            map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(5), roof: 12.into(), water: None }, bare);
         }
         let mut world = World::new();
         world.insert_resource(map);

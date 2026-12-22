@@ -89,9 +89,9 @@ pub struct Map {
     /// How far each tile's surface runs from its level
     /// (`common::grid::Ground::fine`), where it is off it at all.
     fine: Arc<DashMap<(i32, i32, i32), i8>>,
-    /// The level the rock over a tile begins at, for each tile with
-    /// another over it in its column.
-    roofs: Arc<DashMap<(i32, i32, i32), i32>>,
+    /// Where the rock over a tile begins, for each tile with another over
+    /// it in its column.
+    roofs: Arc<DashMap<(i32, i32, i32), common::grid::Ground>>,
     /// Chunk-sharded storage for mesh generation and EntityType lookups.
     chunks: Arc<DashMap<ChunkId, HashMap<(i32, i32, i32), EntityType>>>,
     changed: Arc<AtomicBool>,
@@ -185,9 +185,10 @@ impl Map {
         self.flat.get(&(tile.q, tile.r)).is_some_and(|column| column.top == tile.z)
     }
 
-    /// The level the rock over the tile at `tile` begins at, none where
-    /// it is its column's open ground.
-    pub fn roof_over(&self, tile: Qrz) -> Option<i32> {
+    /// Where the rock over the tile at `tile` begins, its level and the
+    /// height it runs through, none where the tile is its column's open
+    /// ground.
+    pub fn roof_over(&self, tile: Qrz) -> Option<common::grid::Ground> {
         self.roofs.get(&(tile.q, tile.r, tile.z)).map(|roof| *roof).filter(|_| !self.open(tile))
     }
 
@@ -308,7 +309,7 @@ impl Map {
     /// it.
     pub fn stood(&self, at: Qrz) -> Option<Qrz> {
         let column = self.flat.get(&(at.q, at.r))?;
-        let roof = |level: i32| self.roofs.get(&(at.q, at.r, level)).map(|roof| *roof).filter(|_| level != column.top);
+        let roof = |level: i32| self.roofs.get(&(at.q, at.r, level)).map(|roof| roof.z).filter(|_| level != column.top);
         common::grid::stood(column.levels().map(|level| (level, roof(level))), at.z - 1).map(|z| Qrz { z, ..at })
     }
 
@@ -551,10 +552,10 @@ mod tests {
         let map = make_flat_map();
         let (roof, cave) = (Qrz { q: 1, r: 0, z: 20 }, Qrz { q: 1, r: 0, z: 0 });
         map.insert(roof, EntityType::Decorator(default()));
-        map.insert_under(cave.q, cave.r, Floor { ground: common::grid::Ground::level(cave.z), roof: common::grid::HEADROOM, water: None }, EntityType::Decorator(default()));
+        map.insert_under(cave.q, cave.r, Floor { ground: common::grid::Ground::level(cave.z), roof: common::grid::HEADROOM.into(), water: None }, EntityType::Decorator(default()));
         assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(roof));
         assert!(map.open(roof) && !map.open(cave));
-        assert_eq!((map.roof_over(roof), map.roof_over(cave)), (None, Some(common::grid::HEADROOM)));
+        assert_eq!((map.roof_over(roof), map.roof_over(cave)), (None, Some(common::grid::HEADROOM.into())));
         // Feet on the cave's floor, on the roof, and in the rock between.
         assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 1 }), Some(cave));
         assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 21 }), Some(roof));
@@ -572,7 +573,7 @@ mod tests {
     fn water_lies_over_one_tile_of_its_column() {
         let map = make_flat_map();
         let (roof, cave) = (Qrz { q: 1, r: 0, z: 20 }, Qrz { q: 1, r: 0, z: 0 });
-        let floor = Floor { ground: common::grid::Ground::level(0), roof: 17, water: Some(3.into()) };
+        let floor = Floor { ground: common::grid::Ground::level(0), roof: 17.into(), water: Some(3.into()) };
         map.insert(roof, EntityType::Decorator(default()));
         map.insert_under(1, 0, floor, EntityType::Decorator(default()));
         assert_eq!((map.water_over(cave).map(|w| w.z), map.water_over(roof), map.water_at(1, 0)), (Some(3), None, None));
