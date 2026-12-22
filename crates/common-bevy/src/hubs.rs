@@ -269,6 +269,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Every tile claimed by the hubs it changes or makes, as it leaves
+    /// them.
+    pub fn claims(&self) -> impl Iterator<Item = Tile> + '_ {
+        self.after.iter().flat_map(|after| after.hub.claim())
+    }
+
     /// The hubs the plan parts off.
     pub fn parted(&self) -> impl Iterator<Item = HubId> + '_ {
         self.after.iter().map(|after| after.id).filter(move |id| *id != self.hub)

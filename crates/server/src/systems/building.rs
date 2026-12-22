@@ -295,7 +295,7 @@ pub fn try_build(
         }
         // A fixture goes on the nearest tile its hub takes it on, as the ground lies now
         if let Some(id) = named.and_then(|tile| site.raised_for(**loc, tile)) {
-            survey(&mut site, id);
+            survey(&mut site, id, 0);
         }
         let (q, r) = match (job, named) {
             (Job::Raise(fixture), Some(tile)) => site.snapped(**loc, tile, fixture).unwrap_or(tile),
@@ -384,7 +384,7 @@ pub fn finish_building(
         stop(ent, &mut commands);
         let tile = (work.q, work.r);
         if let (Job::Raise(_), Some(id)) = (work.job, site.hubs.holding(tile)) {
-            survey(&mut site, id);
+            survey(&mut site, id, 0);
         }
         let cover = match site.planned(who, **loc, tile, work.job, &bag) {
             Ok(cover) if matches!(work.job, Job::Raise(_)) || faced(**loc, *heading) == tile => cover,
@@ -495,7 +495,7 @@ pub fn try_site(mut reader: MessageReader<Try>, settings: Res<common_bevy::setti
         let Ok((loc, bag, &Character(who))) = players.get(ent) else { continue };
         // Where it would stand is found on the ground as it lies now
         if let Some(id) = site.raised_for(**loc, named) {
-            survey(&mut site, id);
+            survey(&mut site, id, 0);
         }
         let mut with = bag.clone();
         if crate::systems::settlers::provided(&settings) {

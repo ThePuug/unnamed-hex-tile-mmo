@@ -1844,18 +1844,19 @@ fn lacking(site: &Site, camps: &Camps, key: (i32, i32), plan: &Plan) -> Needs {
 /// a plan for more would claim.
 const SURVEYED: i32 = 12;
 
-/// Tells hub `id` how its ground lies, out to [`SURVEYED`] past it
+/// Tells hub `id` how its ground lies, out to [`SURVEYED`] past it and at
+/// least `out` tiles from its hearth
 /// (`Hubs::survey`): nothing is planned on a tile that holds a tree, a
 /// stump, a boulder, reeds, a player's blockade or water, nor on both of
 /// two tiles side by side whose levels a walker does not step between,
 /// and its wall's way in is placed by the level of each tile looked at.
 /// A tile the map does not hold yet is none of them. Looked at anew before
 /// anything is planned, since trees are felled and blockades built.
-pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId) {
+pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId, out: i32) {
     use common::cover::Content;
     use std::collections::BTreeSet;
     let (Some(hearth), Some(ground)) = (site.hubs.hearth(id), site.hubs.ground(id)) else { return };
-    let reach = ground.tiles.iter().map(|&tile| qrz::hex_distance(tile, hearth)).max().unwrap_or(0) + SURVEYED;
+    let reach = ground.tiles.iter().map(|&tile| qrz::hex_distance(tile, hearth)).max().unwrap_or(0).max(out) + SURVEYED;
     let (mut barred, mut cliffs, mut levels) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
     for q in -reach..=reach {
         for r in (-reach).max(-q - reach)..=reach.min(-q + reach) {
@@ -1898,7 +1899,7 @@ pub fn try_layout(mut reader: MessageReader<Try>, mut site: Site, camps: Res<Cam
         };
         let held = site.hubs.holding((loc.q, loc.r));
         if let Some(id) = held {
-            survey(&mut site, id);
+            survey(&mut site, id, 0);
         }
         let layout = held.and_then(|id| laid_out(&site, &camps, id, runtime.when(&time)));
         site.writer.write(Do { event: Event::Layout { ent: *ent, layout } });
@@ -1970,6 +1971,24 @@ fn ordered(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Pl
             if up { hubs.upgraded(id, (q, r)) } else { hubs.downgraded(id, (q, r)) }
         }
         Order::Hire(_) => None,
+    }
+}
+
+/// What `order` would do to hub `id`, the ground looked at before it is
+/// planned on: as far as the plan claims, which is known once it is
+/// made, so one that comes further than was looked at is made again.
+fn planned_on(site: &mut Site, id: common_bevy::hubs::HubId, order: Order) -> Option<Plan> {
+    let mut out = 0;
+    loop {
+        survey(site, id, out);
+        let plan = ordered(&site.hubs, id, order)?;
+        let (hearth, ground) = (site.hubs.hearth(id)?, site.hubs.ground(id)?);
+        let far = |tiles: &mut dyn Iterator<Item = (i32, i32)>| tiles.map(|tile| distance(tile, hearth)).max().unwrap_or(0);
+        let claimed = far(&mut plan.claims());
+        if claimed <= out.max(far(&mut ground.tiles.iter().copied())) + SURVEYED / 2 {
+            return Some(plan);
+        }
+        out = claimed;
     }
 }
 
@@ -2076,10 +2095,6 @@ pub fn try_plan(
         let Ok((loc, mut bag, &Character(who))) = players.get_mut(ent) else { continue };
         let when = runtime.when(&time);
         let hub = site.hubs.holding((loc.q, loc.r)).filter(|_| !when.is_night()).and_then(|id| Some((id, camp_of(&site.hubs, &camps, id)?)));
-        // The ground is looked at before anything is planned on it
-        if let Some((id, _)) = hub {
-            survey(&mut site, id);
-        }
         if let (Order::Hire(zone), Some((id, _)), true) = (order, hub, carry) {
             let hired = Zone::kept_as(zone).or_else(|| Zone::ALL.into_iter().find(|&zone| site.hubs.hires(id, zone))).is_some_and(|zone| site.hubs.hire(id, zone));
             info!("settlers: {ent} asked {id:?} to hire a planner for zone {zone}: {}", if hired { "hired" } else { "refused" });
@@ -2090,10 +2105,8 @@ pub fn try_plan(
         let shut = |id, key| {
             asked_of(&site.hubs, id, order).is_some_and(|zone| camps.on(key).is_some_and(|camp| away(camp) == Some(zone) || carry && camp.rising_of(zone).is_some()))
         };
-        let plan = hub.filter(|&(id, key)| !shut(id, key)).and_then(|(id, key)| {
-            let plan = ordered(&site.hubs, id, order)?;
-            parked(&camps, &plan).then_some((key, plan))
-        });
+        let asked = hub.filter(|&(id, key)| !shut(id, key));
+        let plan = asked.and_then(|(id, key)| Some((key, planned_on(&mut site, id, order)?))).filter(|(_, plan)| parked(&camps, plan));
         let Some((key, plan)) = plan else {
             site.writer.write(Do { event: Event::Planned { ent, plan: None } });
             continue;
