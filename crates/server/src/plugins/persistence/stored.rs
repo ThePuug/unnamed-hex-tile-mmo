@@ -136,6 +136,7 @@ pub fn bar(kept: &Value) -> Loadout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common_bevy::{archetype::EnemyArchetype, plan::{What, Zone}};
 
     /// Two things under one number would each be kept as the other.
     #[test]
@@ -149,6 +150,9 @@ mod tests {
         assert!(distinct(Piece::all().map(Piece::id).collect()));
         assert!(distinct(Material::ALL.map(Material::id).to_vec()));
         assert!(distinct(AbilityType::ALL.map(AbilityType::id).to_vec()));
+        assert!(distinct(EnemyArchetype::ALL.map(EnemyArchetype::id).to_vec()));
+        assert!(distinct(Zone::ALL.map(Zone::id).to_vec()));
+        assert!(distinct(What::ALL.map(What::id).to_vec()));
     }
 
     #[test]

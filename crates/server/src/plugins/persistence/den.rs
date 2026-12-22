@@ -11,7 +11,7 @@ use crate::systems::dens::{Den, GROUPS};
 #[derive(Serialize, Deserialize)]
 struct State {
     archetype: u32,
-    /// Kept as `size` while a den's pack was one group.
+    /// Older rows name it `size`.
     #[serde(alias = "size")]
     groups: u8,
     at: Qrz,

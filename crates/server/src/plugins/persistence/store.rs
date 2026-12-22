@@ -90,8 +90,8 @@ pub struct Batch {
     /// The economy interactions that made the holders written what they
     /// are, in the order they happened: appended with them or not at all.
     pub ledger: Vec<Entry>,
-    /// Whether an item appeared, was consumed or changed holder in what
-    /// the batch carries: the write then waits on the disk.
+    /// Whether a tile or a bag changed or an item moved in what the batch
+    /// carries: the write then waits on the disk.
     pub economy: bool,
     /// The calendar's moment as the batch was made, in its milliseconds:
     /// when each character written was last in the world.
@@ -340,8 +340,8 @@ impl Store {
 
     /// Every hub kept, and every player whose character was in the world
     /// in the week before the calendar's moment `when`, with its home. A
-    /// hub kept as its hearths, before hubs had sites, is a camp round
-    /// the first.
+    /// row with no `sites` holds its hub's hearths alone, and is read as a
+    /// camp round the first.
     pub async fn settled(&self, when: i64) -> Result<Settled, sqlx::Error> {
         let hubs = sqlx::query!(r#"SELECT hearths AS "hearths?: Json<Vec<(i32, i32)>>", sites AS "sites?: Json<Kept>" FROM hub ORDER BY id"#)
             .fetch_all(&self.pool)

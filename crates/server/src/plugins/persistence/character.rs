@@ -24,8 +24,7 @@ struct State {
     at: Qrz,
     heading: Heading,
     /// Where it stands at the home it lives in; none where it lives in
-    /// none. A character kept before it could live apart from where it
-    /// returns has its hearth here, and no `returns`.
+    /// none. A row with no `returns` holds its hearth here.
     #[serde(default)]
     home: Option<Qrz>,
     /// Where it stands at the hearth it returns to; none where that is

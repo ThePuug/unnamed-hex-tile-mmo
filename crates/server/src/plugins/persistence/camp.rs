@@ -37,7 +37,8 @@ struct State {
     /// How many of its other settlers have walked in.
     #[serde(default)]
     joined: u8,
-    /// The tiles a camp kept before hubs had sites stood its things on.
+    /// The tiles an older row stood its things on, off any site: they are
+    /// recalled as tiles to clear.
     #[serde(default, skip_serializing)]
     post: Option<(i32, i32)>,
     #[serde(default, skip_serializing)]
@@ -46,7 +47,7 @@ struct State {
     spare: Option<(i32, i32)>,
     #[serde(default, skip_serializing)]
     wagon: Option<(i32, i32)>,
-    /// Kept only by a camp of before hubs had sites.
+    /// In older rows alone, whose `rising` stands off any site.
     #[serde(default, skip_serializing)]
     claimed: Option<bool>,
     /// What it has of the things it took down: hide, wood, stone.
@@ -56,13 +57,12 @@ struct State {
     clearing: Vec<(i32, i32)>,
     stock: Vec<Value>,
     worked: When,
-    /// What it has begun and not yet raised: the step of its line, by its
-    /// number, the tile, and the milliseconds of work its stage still
-    /// wants.
+    /// The one thing an older row has begun, as one of `risings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rising: Option<(u32, (i32, i32), u64)>,
     /// What its planners have begun and not yet raised, one thing to a
-    /// zone, each as `rising` kept the one thing a camp had begun.
+    /// zone: the step, by its number, the tile, and the milliseconds of
+    /// work its stage still wants.
     #[serde(default)]
     risings: Vec<(u32, (i32, i32), u64)>,
     /// What is loaded on its wagon.
@@ -124,9 +124,9 @@ pub fn kept(camp: &Camp, dormant: &Dormant) -> String {
 }
 
 /// The camp `state` keeps, and what it holds that this build cannot
-/// play. None where it cannot be read. One kept before hubs had sites is
-/// to take down what it stood off them and what it had begun there, and
-/// build with that again.
+/// play. None where it cannot be read. One of an older row is to take
+/// down what it stood off any site and what it had begun there, and build
+/// with that again.
 pub fn recalled(state: Value) -> Option<(Camp, Dormant)> {
     let state: State = serde_json::from_value(state).ok()?;
     let mut dormant = Dormant::default();
@@ -138,7 +138,7 @@ pub fn recalled(state: Value) -> Option<(Camp, Dormant)> {
         dormant.cargo = lost;
         Trip { to: road.to, way: road.way, done: road.done, spare: Duration::from_millis(road.spare), stopped: false, back: road.back, counted: road.counted, cargo }
     });
-    // What a camp of before hubs had sites had begun stands off them too
+    // What a row with `claimed` had begun stands off any site too
     let (old, begun) = (state.claimed.is_some(), state.rising.map(|(_, at, _)| at));
     let camp = Camp {
         arrives: state.arrives,

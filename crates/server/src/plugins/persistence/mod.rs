@@ -12,11 +12,9 @@
 //! since raised is refused whole. A box of tiles read for a summary claims
 //! nothing.
 //!
-//! A write is due the frame an item appears, is consumed or changes
-//! holder, and waits on the disk; anything else waits for [`FLUSH`]. Every
-//! change a player makes to a tile today moves an item, a gather's yield or
-//! a pile's contents, so every [`TileChanged`] is such a change, as is
-//! every change to a bag. Each such move the game announces ([`Moved`]) is
+//! A write is due the frame a tile changes ([`TileChanged`]), a bag
+//! changes or an item moves, and waits on the disk; anything else waits
+//! for [`FLUSH`]. Each move of an item the game announces ([`Moved`]) is
 //! appended to the ledger in the write that carries its holders.
 //!
 //! Everything kept is known by a number given it once ([`stored`]), so a
@@ -88,8 +86,8 @@ use crate::{
 use character::Dormant;
 use store::{Batch, Entered, PileKey, Recalled, Refused, Store};
 
-/// How often what players changed is written where no item moved. A crash
-/// loses at most this much of it.
+/// How often what changed is written where no tile, bag or item did. A
+/// crash loses at most this much of it.
 const FLUSH: Duration = Duration::from_secs(5);
 
 use common::settings::{store_url as url, LOCAL_STORE as LOCAL};
@@ -223,7 +221,8 @@ struct Keeper {
     lying: HashMap<PileKey, Vec<serde_json::Value>>,
     /// The economy interactions since the last write, oldest first.
     moved: Vec<Moved>,
-    /// Whether an item moved since the last write: the next goes now.
+    /// Whether a tile or a bag changed or an item moved since the last
+    /// write: the next goes now.
     due: bool,
     recalls: Vec<(Vec<ChunkId>, Task<Result<Recalled, sqlx::Error>>)>,
     reads: Vec<(((i32, i32), (i32, i32)), Task<Result<Vec<(Qrz, common::Cover)>, sqlx::Error>>)>,
