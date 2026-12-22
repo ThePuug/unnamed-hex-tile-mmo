@@ -299,5 +299,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x104444c012d9d9fd), ((1, 2), 0x0113fb8e4fdea90b), ((-14, 3), 0x16532782ed8f867f)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x369e0ebd83acdc09), ((1, 2), 0x6e25f3f34b79b303), ((-14, 3), 0x190d5d090799d042)];
 }

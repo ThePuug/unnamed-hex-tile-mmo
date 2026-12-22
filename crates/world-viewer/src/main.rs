@@ -10,6 +10,7 @@
 use std::time::Instant;
 
 use clap::Parser;
+use common::Content;
 use rapid_qoi::{Colors, Qoi};
 use rayon::prelude::*;
 use world::island::Kind;
@@ -21,7 +22,8 @@ mod view3d;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layer {
     /// The ground: its height on a ramp, lit from the north-west, the sea
-    /// by its depth, and rivers and lakes blue.
+    /// by its depth, rivers and lakes blue, and a tile a tree stands on
+    /// dark.
     Ground,
     /// The islands' clouds over whatever is drawn beneath: each way a
     /// line, each point a dot, a peak white, a landing yellow, a den red,
@@ -144,18 +146,23 @@ fn main() {
     let mut buf = vec![0u8; w * h * 3];
     if layers.contains(&Layer::Ground) {
         let lap = Instant::now();
-        let read: Vec<(f64, bool)> = (0..w * h)
+        let read: Vec<(f64, bool, bool)> = (0..w * h)
             .into_par_iter()
             .map(|i| {
                 let (q, r) = world::world_to_hex(origin_x + (i % w) as f64 * scale, origin_y + (i / w) as f64 * scale);
                 let tile = world.tile(q, r);
-                (tile.ground.z as f64, tile.water.is_some() && tile.ground.z > 0)
+                let trees = tile.cover.filled().any(|(_, growth)| growth != Content::Brush);
+                (tile.ground.z as f64, tile.water.is_some() && tile.ground.z > 0, trees)
             })
             .collect();
-        let heights: Vec<f64> = read.iter().map(|&(z, _)| z).collect();
+        let heights: Vec<f64> = read.iter().map(|&(z, ..)| z).collect();
         buf.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
             let lit = 0.55 + 0.6 * hillshade(&heights, w, h, i % w, i / w, scale);
-            let (r, g, b) = if read[i].1 { (0.16, 0.42, 0.86) } else { ramp(heights[i]) };
+            let (r, g, b) = match read[i] {
+                (_, true, _) => (0.16, 0.42, 0.86),
+                (_, _, true) => (0.11, 0.30, 0.14),
+                (z, ..) => ramp(z),
+            };
             let lit = if heights[i] < 0.0 { 1.0 } else { lit };
             px.copy_from_slice(&[(r * lit).clamp(0.0, 1.0), (g * lit).clamp(0.0, 1.0), (b * lit).clamp(0.0, 1.0)].map(|c| (c * 255.0) as u8));
         });

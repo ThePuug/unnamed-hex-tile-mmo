@@ -89,16 +89,24 @@
 //! for it ([`Island::flooded`]). A way a river crosses comes down to a
 //! ford through its bed, a walk all the way.
 //!
+//! **Woods.** The land of some points is wooded: a wood spreads from the
+//! point over the ground as far as was drawn for it, and stops at a
+//! cliff, at water and at the sand ([`Island::wooded`]). Nothing says why
+//! one point's land is wooded and the next one's open. Ways and flats
+//! are clear of trees, so a flat in a wood is a clearing, and open ground
+//! holds a tree here and there.
+//!
 //! The sea is the ground below zero, with its surface at zero.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
+use std::sync::OnceLock;
 
 use common::den::{Habitat, Site as Den};
 use common::grid::{walked, HEADROOM, JUMP};
-use common::{Cover, HexLattice, Rock, TILE_SLOTS};
+use common::{Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
 
 use crate::exact::Exact;
 use crate::noise::{hash_channel_f64, simplex_2d};
@@ -292,6 +300,32 @@ const SCATTER: f64 = 0.08;
 const RANGE: f64 = 70.0;
 const WATERSIDE: f64 = 16.0;
 
+/// The share of landings, dens and crags whose land is wooded; how far a
+/// wood spreads from its point at the least and the most, in tiles; and
+/// the share of that over which it thins to nothing at its edge.
+const WOODED: f64 = 0.2;
+const WOOD: [f64; 2] = [35.0, 90.0];
+const THINS: f64 = 0.25;
+
+/// How much longer or shorter than itself a step is to a wood spreading,
+/// at the most, by a noise that turns over so many tiles, and the
+/// shortest one is: so the edge nothing stops is ragged.
+const RAGGED: (f64, f64) = (1.1, 26.0);
+const SPRY: f64 = 0.35;
+
+/// The share of a tile's sites something grows at where a wood is whole,
+/// and the share of what grows that is trees, the rest brush: three trees
+/// to five tiles, their crowns nearly closing, and a tile in ten too full
+/// to enter. How thick a wood the open ground is as good as.
+const GROWN: f64 = 0.4;
+const TREES: f64 = 0.5;
+const OPEN: f64 = 0.025;
+
+/// The lowest level anything grows at, over the sand, and the levels
+/// between which the trees turn from deciduous to pine.
+const SOIL: i32 = 5;
+const PINES: [f64; 2] = [20.0, 50.0];
+
 /// How many springs an island has, fewest and most, how high one rises,
 /// lowest and highest, in levels, and how wide the level ground about it
 /// is, in tiles.
@@ -328,13 +362,16 @@ mod draw {
     pub const BAY_DEEP: u64 = 10;
     pub const BAY_BEARS: u64 = 20;
     pub const POINTS: u64 = 1000;
+    /// How far the wood of each point spreads, by the point's place.
+    pub const WOODS: u64 = 10_000;
     pub const BOULDERS: u64 = 0x626f_756c;
+    pub const GROWTH: u64 = 0x6772_6f77;
 }
 
 /// What an island's seed is turned by for each noise of its land: the
 /// roll of its ground, the edge of its flats, the country that slopes,
 /// the wander of its treads, long and short, its brows, where a tread's edge
-/// strays to along x and y, and how a river winds.
+/// strays to along x and y, how a river winds, and a wood's ragged edge.
 mod noise {
     pub const ROLL: u64 = 5;
     pub const EDGE: u64 = 6;
@@ -343,6 +380,7 @@ mod noise {
     pub const BROWS: u64 = 11;
     pub const STRAY: [u64; 2] = [12, 13];
     pub const WINDS: u64 = 14;
+    pub const RAGGED: u64 = 15;
 }
 
 /// What a point of the cloud is.
@@ -363,7 +401,8 @@ pub enum Kind {
 }
 
 /// A point of the cloud: a place in the island, in tiles from its seat,
-/// its height, and how far about it the ground is level, in tiles.
+/// its height, how far about it the ground is level, and how far a wood
+/// spreads from it, nought where its land is open, in tiles.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Point {
     pub x: f64,
@@ -371,6 +410,7 @@ pub struct Point {
     pub z: f64,
     pub kind: Kind,
     pub wide: f64,
+    pub wood: f64,
 }
 
 /// What an island is solved from, and all it is solved from: the cell it
@@ -746,6 +786,10 @@ pub struct Island {
     water: HashMap<Place, Over>,
     /// The level of each tile of a way that comes down to a ford.
     fords: HashMap<Place, i32>,
+    /// How thick a wood stands over its tiles ([`Island::wooded`]), found
+    /// when what grows there is first asked: an island drawn from afar is
+    /// asked for its ground alone.
+    woods: OnceLock<HashMap<(i32, i32), f64>>,
 }
 
 impl Cloud {
@@ -967,7 +1011,7 @@ impl Island {
             }
         }
 
-        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new() };
+        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() };
         island.water = island.flooded();
         island.fords = island.forded();
         island
@@ -1370,10 +1414,49 @@ impl Island {
         }
     }
 
+    /// How thick a wood stands over each tile a wood comes to, whole at
+    /// one. It spreads from each point whose land is wooded, step by step
+    /// over the open ground to the lowest cost, no further than the point
+    /// was drawn, up or down a ledge and no cliff, and into no water nor
+    /// down to the sand.
+    fn wooded(&self) -> HashMap<(i32, i32), f64> {
+        let mut woods: HashMap<(i32, i32), f64> = HashMap::new();
+        // The level of each tile come to, none where nothing grows.
+        let mut soil: HashMap<(i32, i32), Option<i32>> = HashMap::new();
+        for point in self.cloud.points.iter().filter(|p| p.wood > 0.0) {
+            let reach = STEP * point.wood;
+            let source = self.tile_at(point.x, point.y);
+            let mut ahead = BinaryHeap::from([Reverse((0, source, self.at(source.0, source.1).top.level))]);
+            let mut seen = HashSet::new();
+            while let Some(Reverse((far, tile, level))) = ahead.pop() {
+                if !seen.insert(tile) {
+                    continue;
+                }
+                let thick = woods.entry(tile).or_insert(0.0);
+                *thick = thick.max(((1.0 - far as f64 / reach) / THINS).min(1.0));
+                for side in DIRECTIONS.map(|(dq, dr)| (tile.0 + dq, tile.1 + dr)).into_iter().filter(|side| !seen.contains(side)) {
+                    let (x, y) = self.local(side.0, side.1);
+                    let step = (1.0 + RAGGED.0 * simplex_2d(x / RAGGED.1, y / RAGGED.1, self.seed ^ noise::RAGGED)).max(SPRY);
+                    let far = far + (STEP * step) as i64;
+                    if far as f64 >= reach {
+                        continue;
+                    }
+                    let grows = || Some(self.at(side.0, side.1).top).filter(|top| top.water.is_none() && top.level >= SOIL).map(|top| top.level);
+                    if let Some(up) = soil.entry(side).or_insert_with(grows).filter(|up| (up - level).abs() <= JUMP as i32) {
+                        ahead.push(Reverse((far, side, up)));
+                    }
+                }
+            }
+        }
+        woods
+    }
+
     /// What stands in the slots of the tile at (q, r), which is `spot`:
     /// a crag's boulders, every slot at its core and thinning to none at
-    /// its edge, each slot by its own hash. A way is kept clear, and
-    /// water holds none.
+    /// its edge, and the trees and brush of the wood over it, or of open
+    /// ground, at the sites the boulders leave, each by its own hash. A
+    /// way is kept clear, water holds nothing, and nothing grows on a
+    /// flat or on the sand.
     pub fn cover_at(&self, q: i32, r: i32, spot: &Spot) -> Cover {
         if spot.road || spot.sea() || spot.water.is_some() {
             return Cover::NONE;
@@ -1384,7 +1467,25 @@ impl Island {
         let share = smoothstep((near - SCATTER) / (CRAG_CORE - SCATTER));
         let slots = (0..TILE_SLOTS as usize).filter(|&k| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::BOULDERS, k as u64) < share);
         let cover = slots.fold(Cover::NONE, |cover, k| cover.with_boulder(k));
-        if cover.is_empty() { cover } else { cover.with_rock(self.rock_at(spot.level)) }
+        let cover = if cover.is_empty() { cover } else { cover.with_rock(self.rock_at(spot.level)) };
+        if spot.level < SOIL || self.flat((x, y)).is_some() {
+            return cover;
+        }
+        let thick = self.woods.get_or_init(|| self.wooded()).get(&(q, r)).map_or(OPEN, |thick| thick.max(OPEN));
+        let pines = (spot.level as f64 - PINES[0]) / (PINES[1] - PINES[0]);
+        (0..SITES.len()).fold(cover, |cover, k| {
+            let draw = |of: u64| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::GROWTH, 3 * k as u64 + of);
+            let growth = if draw(0) >= GROWN * thick {
+                return cover;
+            } else if draw(1) >= TREES {
+                Content::Brush
+            } else if draw(2) < pines {
+                Content::Pine
+            } else {
+                Content::Deciduous
+            };
+            if cover.has_room(k, growth) { cover.with(k, growth) } else { cover }
+        })
     }
 
     /// The den site the tile at (q, r) is, where it is one: the tile a
@@ -1712,6 +1813,7 @@ fn compose(h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (
         h(channel)
     };
     let within = |low: f64, high: f64, share: f64| low + (high - low) * share;
+    let point = |x: f64, y: f64, z: f64, kind: Kind, wide: f64| Point { x, y, z, kind, wide, wood: 0.0 };
 
     let shore = (0..SHORE)
         .map(|k| {
@@ -1728,10 +1830,10 @@ fn compose(h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (
             let (x, y) = (0.92 * out * reach(angle) * angle.cosine(), 0.92 * out * reach(angle) * angle.sine());
             let (high, broad, wide) = (draw(), draw(), draw());
             if k < peaks {
-                Point { x, y, z: within(PEAK_HIGH[0], PEAK_HIGH[1], high), kind: Kind::Peak, wide: SUMMIT }
+                point(x, y, within(PEAK_HIGH[0], PEAK_HIGH[1], high), Kind::Peak, SUMMIT)
             } else {
                 let wide = if broad < BROAD { within(WIDE[2], WIDE[3], wide) } else { within(WIDE[0], WIDE[1], wide) };
-                Point { x, y, z: within(LANDING_HIGH[0], LANDING_HIGH[1], lowly(high)), kind: Kind::Landing, wide }
+                point(x, y, within(LANDING_HIGH[0], LANDING_HIGH[1], lowly(high)), Kind::Landing, wide)
             }
         })
         .collect::<Vec<Point>>();
@@ -1744,9 +1846,9 @@ fn compose(h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (
         let (x, y) = (0.92 * out * reach(angle) * angle.cosine(), 0.92 * out * reach(angle) * angle.sine());
         let (z, wide) = (within(LANDING_HIGH[0], LANDING_HIGH[1], lowly(draw())), draw());
         if k < dens {
-            Point { x, y, z, kind: Kind::Den, wide: within(DEN_WIDE[0], DEN_WIDE[1], wide) }
+            point(x, y, z, Kind::Den, within(DEN_WIDE[0], DEN_WIDE[1], wide))
         } else {
-            Point { x, y, z, kind: Kind::Crag, wide: within(CRAG_WIDE[0], CRAG_WIDE[1], wide) }
+            point(x, y, z, Kind::Crag, within(CRAG_WIDE[0], CRAG_WIDE[1], wide))
         }
     });
     let mut points: Vec<Point> = points.into_iter().chain(more.collect::<Vec<_>>()).collect();
@@ -1755,7 +1857,13 @@ fn compose(h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (
     for _ in 0..springs {
         let (angle, out) = (2.0 * PI * draw(), draw().sqrt());
         let (x, y) = (0.92 * out * reach(angle) * angle.cosine(), 0.92 * out * reach(angle) * angle.sine());
-        points.push(Point { x, y, z: within(SPRING_HIGH[0], SPRING_HIGH[1], draw()), kind: Kind::Spring, wide: within(SPRING_WIDE[0], SPRING_WIDE[1], draw()) });
+        points.push(point(x, y, within(SPRING_HIGH[0], SPRING_HIGH[1], draw()), Kind::Spring, within(SPRING_WIDE[0], SPRING_WIDE[1], draw())));
+    }
+    for (k, point) in points.iter_mut().enumerate().filter(|(_, p)| !matches!(p.kind, Kind::Peak | Kind::Spring)) {
+        let share = h(draw::WOODS + k as u64) / WOODED;
+        if share < 1.0 {
+            point.wood = within(WOOD[0], WOOD[1], share);
+        }
     }
     (points, shore)
 }
@@ -1870,6 +1978,40 @@ mod tests {
             }
         }
         assert!(hollow > 0 && mouths > 0, "{hollow} tiles over a way and {mouths} of them at its mouth");
+    }
+
+    /// The land of some points is wooded and of more is open, a peak's
+    /// and a spring's always. What grows stands on open ground over the
+    /// sand, clear of ways, water and flats; and trees stand thicker where
+    /// a wood does than in the open, where some do too.
+    #[test]
+    fn a_wood_stands_clear_of_ways_water_and_flats() {
+        let (mut wooded, mut open) = (0, 0);
+        let (mut trees, mut tiles) = ([0; 2], [0; 2]);
+        for island in islands() {
+            for p in &island.cloud.points {
+                assert!(p.wood == 0.0 || !matches!(p.kind, Kind::Peak | Kind::Spring), "a {:?} is wooded", p.kind);
+                *if p.wood > 0.0 { &mut wooded } else { &mut open } += 1;
+            }
+            let woods = island.wooded();
+            for q in (-300..300).step_by(3) {
+                for r in (-300..300).step_by(3) {
+                    let (q, r) = (island.centre.0 + q, island.centre.1 + r);
+                    let top = island.at(q, r).top;
+                    let bare = top.road || top.water.is_some() || top.level < SOIL || island.flat(island.local(q, r)).is_some();
+                    let grown = island.cover_at(q, r, &top).filled().collect::<Vec<_>>();
+                    assert!(!bare || grown.is_empty(), "{grown:?} at ({q}, {r}) on {top:?}");
+                    if !bare {
+                        let whole = usize::from(woods.get(&(q, r)).is_some_and(|&thick| thick == 1.0));
+                        tiles[whole] += 1;
+                        trees[whole] += grown.iter().filter(|(_, growth)| *growth != Content::Brush).count();
+                    }
+                }
+            }
+        }
+        assert!(0 < wooded && wooded < open, "{wooded} points wooded and {open} open");
+        let [open, wood] = [0, 1].map(|of| trees[of] as f64 / tiles[of] as f64);
+        assert!(0.0 < open && open < wood, "{open} trees to a tile in the open and {wood} in a wood");
     }
 
     /// The level one stands at over a tile: its ground, or afloat a level

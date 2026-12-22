@@ -395,12 +395,13 @@ stand on open ground alone and are named by their column.
 
 **The world.** The world is islands, one to a cell of a hex lattice,
 each solved from a cloud of points drawn from the world's seed and its
-cell's hash (`world::island`): a point is a place, a height, a width and
-a kind. The solver resolves a cloud into ground, ways, what stands on it
+cell's hash (`world::island`): a point is a place, a height, a width, a
+kind and how far a wood spreads from it. The solver resolves a cloud into ground, ways, what stands on it
 and its dens, knowing only the cloud and where the seats beside it
 stand, and the same cloud solves to the same island. A feature of the
-world is a kind of point, never a layer over the solved ground: a den, a
-crag. A drawn point is never moved or changed; how many are drawn and
+world is a kind of point, a den, a crag, or what the solver makes of one,
+a river of a spring, a wood of a wooded point (`Island::wooded`), never a
+layer over the solved ground, and no climate decides it. A drawn point is never moved or changed; how many are drawn and
 how their heights spread are the composer's. `design/islands.md` in the
 internal repo is the spec.
 
