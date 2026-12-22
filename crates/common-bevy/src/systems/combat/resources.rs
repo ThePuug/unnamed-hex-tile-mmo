@@ -81,6 +81,12 @@ pub fn regenerate_resources(
     }
 }
 
+/// Where a player who died stands again: at its `home`, or at
+/// `spawn_point` where it has none.
+pub fn stands_again(spawn_point: &SpawnPoint, home: Option<&crate::components::Home>, map: Option<&crate::resources::map::Map>) -> qrz::Qrz {
+    home.map_or(spawn_point.0, |home| map.and_then(|map| beside(map, home.0)).unwrap_or(home.0))
+}
+
 /// Where an actor at home on `home` stands: there, or on the first tile
 /// round it a walker may enter where what stands on `home` fills it. None
 /// where the map does not hold `home` or no tile round it is open.
@@ -139,7 +145,7 @@ pub fn process_respawn(
     let Some(spawn_point) = spawn_point else { return };
     for (ent, timer, mut health, endurance, mut loc, mut position, player_controlled, home) in &mut query {
         if timer.should_respawn(Moment::ZERO + time.elapsed()) {
-            let spawn_qrz = home.map_or(spawn_point.0, |home| map.as_deref().and_then(|map| beside(map, home.0)).unwrap_or(home.0));
+            let spawn_qrz = stands_again(&spawn_point, home, map.as_deref());
             *loc = Loc::new(spawn_qrz);
 
             // Reset position to snap to new location

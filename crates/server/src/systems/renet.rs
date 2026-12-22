@@ -144,7 +144,7 @@ pub fn do_presence(
     mut loaded: ResMut<crate::systems::aoi::Loaded>,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
-    (runtime, settings, arriving, islands, real): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>, Res<crate::resources::islands::Islands>, Res<Time<Real>>),
+    (runtime, settings, arriving, islands, real, map): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>, Res<crate::resources::islands::Islands>, Res<Time<Real>>, Res<common_bevy::resources::map::Map>),
     spawn_point: Option<Res<common_bevy::components::resources::SpawnPoint>>,
     mut admission: ResMut<Admission>,
     characters: Query<(), With<PlayerControlled>>,
@@ -274,7 +274,7 @@ pub fn do_presence(
                     // client drops it unread
                     conn.drop_queued(client_id);
                     info!("Player {} left the world", client_id);
-                    remember(ent, &playing, &mut known);
+                    remember(ent, &playing, spawn_point.as_deref(), &map, &mut known);
                     if let Ok((&Character(identity), ..)) = playing.get(ent) {
                         guards.leave(ent, identity, Moment::ZERO + real.elapsed());
                     }
@@ -296,7 +296,7 @@ pub fn do_presence(
                 let Ok((&typ, &loc, attrs)) = actors.get(viewed) else { return };
                 let Some((_, ent)) = lobby.remove_by_left(&client_id) else { return };
                 info!("Client {} views {}", client_id, viewed);
-                remember(ent, &playing, &mut known);
+                remember(ent, &playing, spawn_point.as_deref(), &map, &mut known);
                 if let Ok((&Character(identity), ..)) = playing.get(ent) {
                     guards.leave(ent, identity, Moment::ZERO + real.elapsed());
                 }
@@ -340,14 +340,16 @@ type Playing = (
     &'static common_bevy::components::heading::Heading,
     Option<&'static common_bevy::components::Home>,
     Option<&'static common_bevy::components::Lives>,
+    Has<RespawnTimer>,
 );
 
 /// Keeps `ent` as it stands, where it is a character, for when its player
-/// next enters.
-fn remember(ent: Entity, playing: &Query<Playing>, known: &mut Characters) {
-    let Ok((&Character(identity), equipment, inventory, attrs, loadout, loc, heading, home, lives)) = playing.get(ent) else { return };
+/// next enters; one that lies dead, as it would have stood again.
+fn remember(ent: Entity, playing: &Query<Playing>, spawn_point: Option<&SpawnPoint>, map: &common_bevy::resources::map::Map, known: &mut Characters) {
+    let Ok((&Character(identity), equipment, inventory, attrs, loadout, loc, heading, home, lives, dead)) = playing.get(ent) else { return };
+    let at = spawn_point.filter(|_| dead).map_or(**loc, |spawn_point| common_bevy::systems::combat::resources::stands_again(spawn_point, home, Some(map)));
     let (home, lives) = (home.map(|home| home.0), lives.map(|lives| lives.0));
-    known.leave(identity, Kept { equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, at: **loc, heading: *heading, home, lives });
+    known.leave(identity, Kept { equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, at, heading: *heading, home, lives });
 }
 
 /// Takes `ent`, a lobby entry its client just left, out of the client's
