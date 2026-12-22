@@ -337,14 +337,28 @@ fn levels(here_floor: Option<Qrz>, next_floor: Option<Qrz>, draft: f32, map: &Ma
     Some((standing_level(here_floor?, draft, map), standing_level(next_floor?, draft, map)))
 }
 
-/// Whether `next` takes no walker whatever its height: a solid decorator
-/// with no floor, a tile at its entity capacity, or trees in every slot.
-fn barred(next: Qrz, next_floor: Option<Qrz>, map: &Map, nntree: &NNTree) -> bool {
+/// Whether what stands in `next` keeps out feet `y` over the level of
+/// `tile`: a solid decorator with no floor, a tile at its entity capacity,
+/// or a full tile that is [`closed`] to them.
+fn barred(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, next_floor: Option<Qrz>, y: f32, map: &Map, nntree: &NNTree) -> bool {
     let solid = match map.get(next) {
         Some(EntityType::Decorator(Decorator { is_solid, .. })) => is_solid,
         _ => nntree.locate_all_at_point(&Loc::new(next)).count() >= MAX_ENTITIES_PER_TILE,
     };
-    (solid && next_floor.is_none()) || next_floor.is_some_and(|floor| is_full(map, floor))
+    (solid && next_floor.is_none()) || next_floor.is_some_and(|floor| is_full(map, floor) && closed(tile, here_floor, floor, y, map))
+}
+
+/// Whether the full tile at `floor` is closed to feet `y` over the level of
+/// `tile`, come from `from`: while anything in it stands higher than they
+/// are. What is built closes it at any height. One already in a full tile,
+/// come down into it from above, is kept from the next only by what it
+/// meets there, or it could never leave.
+fn closed(tile: Qrz, from: Option<Qrz>, floor: Qrz, y: f32, map: &Map) -> bool {
+    let cover = map.cover_on(floor);
+    let within = from.is_some_and(|from| is_full(map, from));
+    (0..common::TILE_SLOTS as usize)
+        .filter(|&k| cover.content(k).is_solid() && cover.content(k) != common::Content::Spanned)
+        .any(|k| Footprint::of(tile, floor, k, map).is_none_or(|stands| !within && stands.top(tile, map) > y + FOOTING))
 }
 
 /// Whether a step from the tile over `here_floor` may land in `next`, for an
@@ -367,7 +381,7 @@ pub fn is_tile_blocked(
 ) -> bool {
     let next_floor = map.stood(next);
     let cliff = levels(here_floor, next_floor, draft, map).is_some_and(|(here, there)| !walked(here, there, 1) && there > here && y < (there + 1 - tile.z) as f32 * map.rise());
-    cliff || barred(next, next_floor, map, nntree)
+    cliff || barred(tile, here_floor, next, next_floor, y, map, nntree)
 }
 
 /// How far short of a refused face a walk stops, in world units: a hair, so
@@ -412,7 +426,9 @@ struct Walked {
 ///
 /// A grounded walk leaves the ground where it first passes down an edge
 /// that is no walk ([`walked`]), each tile's level the one it stands at
-/// there. The walk carries on past it.
+/// there. The walk carries on past it. `about` is what stands about `here`
+/// for a walker that `collides`. One standing on top of something
+/// leaves the ground where it walks off its edge instead.
 #[allow(clippy::too_many_arguments)]
 fn walk(
     tile: Qrz,
@@ -424,6 +440,7 @@ fn walk(
     y: f32,
     airtime: Air,
     collides: bool,
+    mut about: Vec<Footprint>,
     draft: f32,
     map: &Map,
     nntree: &NNTree,
@@ -448,7 +465,7 @@ fn walk(
             (mid - at).dot(normal) < PINCH && is_tile_blocked(tile, next_floor, beside, y, draft, map, nntree)
         })
     };
-    let mut leaves = None;
+    let mut leaves: Option<(f32, f32)> = None;
     let mut pos = from;
     let mut left = reach;
     let mut dir = heading;
@@ -456,9 +473,24 @@ fn walk(
     // while sliding, so a slide spends `left` faster than it covers ground.
     let mut rate = 1.0;
     let mut pace_here = pace_of(floor);
-    let mut about = footprints(here);
+    // What it stands on top of, by its circle.
+    let mut perch = airtime
+        .grounded()
+        .then(|| footing(tile, pos, floor, y, draft, &about, map).1)
+        .flatten();
+    // Where along `dir`, within `s` of `at`, it walks off its perch onto
+    // lower ground.
+    let off = |perch: Option<(Vec2, f32)>, at: Vec2, dir: Vec2, floor: Option<Qrz>, s: f32| {
+        let (centre, radius) = perch?;
+        let edge = way_out(at, dir, centre, radius);
+        let lower = || floor.is_none_or(|floor| support_y_from(tile, at + dir * edge, floor, draft, map) < y - FOOTING);
+        (edge <= s && lower()).then_some(edge)
+    };
     // The normal of the refused face the walk slides along.
     let mut slid: Option<Vec2> = None;
+    // The footprint a round ended against, and whether it got anywhere.
+    let mut against: Option<Footprint> = None;
+    let mut stalled = false;
     for _ in 0..FACES_PER_WALK {
         let (to_face, next) = map.exit(pos, dir, here - tile);
         let next = next + tile;
@@ -467,19 +499,43 @@ fn walk(
 
         // The first footprint the run meets before the face: the walker goes
         // round it on its circle while the heading presses into it.
-        let met = about
-            .iter()
-            .filter_map(|&(centre, radius)| contact(pos, dir, centre, radius).map(|s| (s, centre, radius)))
-            .filter(|&(s, ..)| s <= run.min(to_face))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((s, centre, radius)) = met {
+        let bars = |stands: &Footprint| stands.top(tile, map) > y + FOOTING;
+        let met = against.take().map(|stands| (0.0, stands)).or_else(|| {
+            about
+                .iter()
+                .filter_map(|stands| contact(pos, dir, stands.centre, stands.radius).map(|s| (s, *stands)))
+                .filter(|(s, stands)| *s <= run.min(to_face) && bars(stands))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        });
+        if let Some((s, met)) = met {
+            if let Some(edge) = off(perch, pos, dir, floor, s) {
+                leaves = leaves.or(Some((reach - left + edge / speed, y)));
+                perch = None;
+            }
             pos += dir * s;
             left -= s / speed;
             // Met while sliding along a refused face, it stands in the corner.
             if slid.is_some() {
                 break;
             }
-            let (to, spent, clear) = round(pos, centre, radius, heading, pace_here, left);
+            let (to, spent, clear) = round(pos, met.centre, met.radius, heading, pace_here, left);
+            // Another standing in the round's way ends it there.
+            let next = about
+                .iter()
+                .filter(|stands| stands.centre != met.centre)
+                .filter_map(|stands| crossed(pos, to, met.centre, met.radius, stands.centre, stands.radius).map(|(swept, at)| (swept, at, *stands)))
+                .filter(|(.., stands)| bars(stands))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let (to, spent, clear) = match next {
+                Some((_, at, _)) => (at, rounding(pos, at, met.centre, met.radius, heading, pace_here).min(spent), true),
+                None => (to, spent, clear),
+            };
+            // Where the round passes off a perch is not solved for: it leaves
+            // as the round ends.
+            if perch.is_some_and(|(centre, radius)| to.distance(centre) >= radius) {
+                leaves = leaves.or(Some((reach - left + spent, y)));
+                perch = None;
+            }
             let rel = map.convert(Vec3::new(to.x, 0.0, to.y));
             let at = Qrz { q: tile.q + rel.q, r: tile.r + rel.r, z: here.z };
             if (at.q, at.r) != (here.q, here.r) {
@@ -490,7 +546,7 @@ fn walk(
                 // Where the round passes the face is not solved for, so a
                 // round over a drop leaves the ground at the contact.
                 let at_floor = map.stood(at);
-                if airtime.grounded() && leaves.is_none() && drops(floor, at_floor) {
+                if airtime.grounded() && perch.is_none() && leaves.is_none() && drops(floor, at_floor) {
                     leaves = floor.map(|floor| (reach - left, support_y_from(tile, pos, floor, draft, map)));
                 }
                 here = at;
@@ -500,6 +556,18 @@ fn walk(
             }
             pos = to;
             left -= spent;
+            if let Some((swept, _, stands)) = next {
+                // It goes on round the next while the heading presses into
+                // that too, and stands in the corner where neither gives way.
+                let corner = stalled && swept <= 0.0;
+                if corner || (stands.centre - pos).dot(heading) <= 0.0 {
+                    break;
+                }
+                stalled = swept <= 0.0;
+                against = Some(stands);
+            } else {
+                stalled = false;
+            }
             if !clear {
                 break;
             }
@@ -516,6 +584,10 @@ fn walk(
         let short = (to_face - FACE_MARGIN / dir.dot(normal)).max(0.0);
         let held = run >= short - FACE_MARGIN * 1e-2
             && (is_tile_blocked(tile, floor, next, y, draft, map, nntree) || pinched(pos + dir * to_face, here, next, y));
+        if let Some(edge) = off(perch, pos, dir, floor, if held { short } else { run.min(to_face) }) {
+            leaves = leaves.or(Some((reach - left + edge / speed, y)));
+            perch = None;
+        }
         if !held && run <= to_face {
             pos += dir * run;
             break;
@@ -538,7 +610,7 @@ fn walk(
             pos += dir * to_face;
             left -= to_face / speed;
             let next_floor = map.stood(next);
-            if airtime.grounded() && leaves.is_none() && drops(floor, next_floor) {
+            if airtime.grounded() && perch.is_none() && leaves.is_none() && drops(floor, next_floor) {
                 leaves = floor.map(|floor| (reach - left, support_y_from(tile, pos, floor, draft, map)));
             }
             here = next;
@@ -556,7 +628,7 @@ fn walk(
 pub const WALKER_RADIUS: f32 = 0.3;
 
 /// How high a walker's waist stands, in world units: what stands lower is
-/// stepped over and has no footprint.
+/// stepped over, and has no footprint and no top.
 pub const WAIST: f32 = 0.72;
 
 /// How wide and how tall the solid object in slot `k` of tile `(q, r)`
@@ -582,34 +654,85 @@ pub fn solid_extent(cover: common::Cover, q: i32, r: i32, k: usize) -> Option<(f
     }
 }
 
-/// The footprints a walker goes round in `about` and the six tiles around
-/// it: each solid object taller than the waist, its centre from the centre
-/// of `tile` and the radius the walker keeps from it, as wide as it is
-/// drawn and the walker's own half-width more; and each den's circle
-/// taller than the waist that a walker in `about` may meet. What stands
-/// is on the tile the walker has to do with in each column
+/// How far feet may be under a top and still be on it, in world units: more
+/// than a height rounds by between one tile's frame and the next's.
+const FOOTING: f32 = 0.01;
+
+/// Something solid standing on the ground: a circle, wall from the side to
+/// feet under its top and ground to feet that come down on it.
+#[derive(Clone, Copy, Debug)]
+struct Footprint {
+    /// Its centre, from the centre of the tile it was read from.
+    centre: Vec2,
+    /// How far from the centre a walker keeps: as wide as it is drawn and
+    /// the walker's own half-width more.
+    radius: f32,
+    /// The tile it stands on at its centre.
+    floor: Qrz,
+    height: f32,
+}
+
+impl Footprint {
+    /// What stands in slot `k` of the tile at `floor`, read from `tile`:
+    /// none where [`solid_extent`] names nothing.
+    fn of(tile: Qrz, floor: Qrz, k: usize, map: &Map) -> Option<Footprint> {
+        let cover = map.cover_on(floor);
+        let (radius, height) = solid_extent(cover, floor.q, floor.r, k)?;
+        let (x, z) = crate::geometry::slot_point(cover, (floor.q, floor.r), k, (tile.q, tile.r));
+        Some(Footprint { centre: Vec2::new(x, z), radius: radius + WALKER_RADIUS, floor, height })
+    }
+
+    /// How high it stands over the level of `tile`, the tile it was read
+    /// from.
+    fn top(&self, tile: Qrz, map: &Map) -> f32 {
+        surface_y_from(tile, self.centre, self.floor, map) + self.height
+    }
+}
+
+/// How many rings of tiles round a walker's own hold what it may meet: the
+/// largest boulder, on the far side of a tile between, still reaches it.
+const FOOTPRINT_RINGS: u32 = 2;
+
+/// The footprints a walker in `about` may meet, read from `tile`: each
+/// solid object taller than the waist in `about` and [`FOOTPRINT_RINGS`]
+/// round it, and each den's circle taller than the waist that reaches it.
+/// What stands is on the tile the walker has to do with in each column
 /// ([`Map::stood`]), and a den on the open ground.
-fn footprints(tile: Qrz, about: Qrz, map: &Map) -> Vec<(Vec2, f32)> {
+fn footprints(tile: Qrz, about: Qrz, map: &Map) -> Vec<Footprint> {
     let mut out = Vec::new();
     let open = map.stood(about).is_some_and(|floor| map.open(floor));
     for solid in map.solids_at(about.q, about.r).into_iter().filter(|s| open && s.height > WAIST) {
         let anchor = Qrz { q: solid.anchor.0, r: solid.anchor.1, z: 0 };
-        let home = map.convert(anchor - Qrz { q: tile.q, r: tile.r, z: 0 }).xz();
-        out.push((home + solid.offset, solid.radius + WALKER_RADIUS));
+        let centre = map.convert(anchor - Qrz { q: tile.q, r: tile.r, z: 0 }).xz() + solid.offset;
+        let under: Qrz = map.convert(Vec3::new(centre.x, 0.0, centre.y));
+        let Some(floor) = map.stood(Qrz { q: tile.q + under.q, r: tile.r + under.r, z: about.z }) else { continue };
+        out.push(Footprint { centre, radius: solid.radius + WALKER_RADIUS, floor, height: solid.height });
     }
-    for offset in std::iter::once(Qrz::default()).chain(qrz::DIRECTIONS) {
-        let (q, r) = (about.q + offset.q, about.r + offset.r);
-        let cover = map.stood(Qrz { q, r, z: about.z }).map_or(common::Cover::NONE, |floor| map.cover_on(floor));
-        if cover.is_empty() {
+    for at in (0..=FOOTPRINT_RINGS).flat_map(|n| about.ring(n)) {
+        let Some(floor) = map.stood(at) else { continue };
+        if map.cover_on(floor).is_empty() {
             continue;
         }
-        for k in 0..common::TILE_SLOTS as usize {
-            let Some((radius, _)) = solid_extent(cover, q, r, k).filter(|&(_, height)| height > WAIST) else { continue };
-            let (x, z) = crate::geometry::slot_point(cover, (q, r), k, (tile.q, tile.r));
-            out.push((Vec2::new(x, z), radius + WALKER_RADIUS));
-        }
+        out.extend((0..common::TILE_SLOTS as usize).filter_map(|k| Footprint::of(tile, floor, k, map)).filter(|stands| stands.height > WAIST));
     }
     out
+}
+
+/// What holds up feet `y` over the level of `tile`, at `xz` from its centre
+/// over `floor`: the ground or the water ([`support_y_from`]), or the
+/// highest top of `about` they are over, with its circle.
+fn footing(tile: Qrz, xz: Vec2, floor: Option<Qrz>, y: f32, draft: f32, about: &[Footprint], map: &Map) -> (Option<f32>, Option<(Vec2, f32)>) {
+    let ground = floor.map(|floor| support_y_from(tile, xz, floor, draft, map));
+    let top = about
+        .iter()
+        .filter(|stands| stands.centre.distance(xz) < stands.radius)
+        .map(|stands| (stands.top(tile, map), stands))
+        .filter(|&(top, _)| top <= y + FOOTING && ground.is_none_or(|ground| top > ground))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    match top {
+        Some((top, stands)) => (Some(top), Some((stands.centre, stands.radius))),
+        None => (ground, None),
+    }
 }
 
 /// Where a player at `from`, in the frame of `tile`, turned to `heading`,
@@ -650,8 +773,8 @@ pub fn stand_point(
         }
     }
     let start = from.xz();
-    let blocked = footprints(tile, here, map).into_iter().chain(footprints(tile, at, map)).any(|(centre, radius)| {
-        centre.distance(target) > 1e-4 && segment_distance(start, stand, centre) < radius - 1e-4
+    let blocked = footprints(tile, here, map).into_iter().chain(footprints(tile, at, map)).any(|stands| {
+        stands.centre.distance(target) > 1e-4 && segment_distance(start, stand, stands.centre) < stands.radius - 1e-4
     });
     (!blocked).then_some(stand)
 }
@@ -694,6 +817,14 @@ fn contact(pos: Vec2, dir: Vec2, centre: Vec2, radius: f32) -> Option<f32> {
     Some((-b - disc.sqrt()).max(0.0))
 }
 
+/// How far along the unit `dir` a walker at `pos`, in the circle of `radius`
+/// about `centre`, comes out of it.
+fn way_out(pos: Vec2, dir: Vec2, centre: Vec2, radius: f32) -> f32 {
+    let m = pos - centre;
+    let b = m.dot(dir);
+    ((b * b - m.length_squared() + radius * radius).max(0.0).sqrt() - b).max(0.0)
+}
+
 /// A walker at `pos` on the circle of `radius` about `centre`, pressed into
 /// it along the unit `heading`, goes round it with the heading's part along
 /// the circle, at `pace`, for `left` of its reach. Returns where it ends,
@@ -725,6 +856,35 @@ fn round(pos: Vec2, centre: Vec2, radius: f32, heading: Vec2, pace: f32, left: f
         return (at(alpha - beta), left, false);
     }
     (at(alpha - FRAC_PI_2 * beta0.signum()), to_clear, true)
+}
+
+/// Where a round from `pos` to `to` on the circle of `radius` about
+/// `centre` first comes into the circle of `other_radius` about `other`:
+/// the angle swept to there and the point. At once where it is in it
+/// already and going further in, none where it keeps clear or comes out.
+fn crossed(pos: Vec2, to: Vec2, centre: Vec2, radius: f32, other: Vec2, other_radius: f32) -> Option<(f32, Vec2)> {
+    let apart = other - centre;
+    let d = apart.length();
+    if d >= radius + other_radius || d <= (radius - other_radius).abs() {
+        return None;
+    }
+    // Half the arc of this circle that lies in the other.
+    let half = ((d * d + radius * radius - other_radius * other_radius) / (2.0 * d * radius)).clamp(-1.0, 1.0).acos();
+    let sweep = (pos - centre).angle_to(to - centre);
+    // How far round the walker stands past the other's bearing, the way it goes.
+    let past = apart.angle_to(pos - centre) * sweep.signum();
+    let swept = if past >= 0.0 { std::f32::consts::TAU - half - past } else { (-half - past).max(0.0) };
+    (swept < sweep.abs()).then(|| {
+        let at = if swept > 0.0 { centre + Vec2::from_angle(swept * sweep.signum()).rotate(pos - centre).normalize() * radius } else { pos };
+        (swept, at)
+    })
+}
+
+/// The reach [`round`] spends from `pos` to `at` on the same circle, by the
+/// same solution.
+fn rounding(pos: Vec2, at: Vec2, centre: Vec2, radius: f32, heading: Vec2, pace: f32) -> f32 {
+    let half = |p: Vec2| ((p - centre).angle_to(heading) / 2.0).tan().abs();
+    ((half(pos) / half(at)).ln() * radius / pace).max(0.0)
 }
 
 /// Advance `input` by `dt0` milliseconds in sub-steps of at most
@@ -769,9 +929,17 @@ pub fn calculate_movement(
         // the tile's level: on a slope the surface stands well above it in
         // the uphill part of a tile, and a level test read there falls
         // every few ticks.
-        let support = |floor: Qrz, offset: Vec3| support_y_from(tile, offset.xz(), floor, input.draft, map);
+        let support = |floor: Option<Qrz>, offset: Vec3, about: &dyn Fn() -> Vec<Footprint>| {
+            let ground = floor.map(|floor| support_y_from(tile, offset.xz(), floor, input.draft, map));
+            // Feet no higher than the ground are on top of nothing.
+            if !input.collides || ground.is_some_and(|ground| offset.y <= ground + FOOTING) {
+                return ground;
+            }
+            footing(tile, offset.xz(), floor, offset.y, input.draft, &about(), map).0
+        };
+        let about = std::cell::LazyCell::new(|| if input.collides { footprints(tile, here, map) } else { Vec::new() });
         if airtime.grounded() {
-            match floor.map(|floor| support(floor, offset)) {
+            match support(floor, offset, &|| about.clone()) {
                 None => airtime = Air::Falling(0),
                 Some(ground) if offset.y > ground + map.rise() => airtime = Air::Falling(0),
                 Some(ground) => offset.y = ground,
@@ -798,7 +966,7 @@ pub fn calculate_movement(
             Air::Gliding => Some((GLIDE_SINK * dt as f32, Air::Gliding)),
         };
         if let Some((drop, next)) = sunk {
-            match floor.map(|floor| support(floor, offset)) {
+            match support(floor, offset, &|| about.clone()) {
                 Some(ground) if offset.y - drop <= ground => {
                     offset.y = ground;
                     airtime = Air::Grounded;
@@ -819,7 +987,7 @@ pub fn calculate_movement(
         let dir = dir.to_world_dir();
         if input.moving || airtime == Air::Gliding {
             let per_ms = input.movement_speed * pace;
-            let step = |dt: i16| walk(tile, offset.xz(), dir, per_ms * dt as f32, here, floor, offset.y, airtime, input.collides, input.draft, map, nntree);
+            let step = |dt: i16| walk(tile, offset.xz(), dir, per_ms * dt as f32, here, floor, offset.y, airtime, input.collides, about.clone(), input.draft, map, nntree);
             let mut walked = step(dt);
             if let Some((spent, edge)) = walked.leaves {
                 // Split at the first whole millisecond past the edge, so the
@@ -841,8 +1009,13 @@ pub fn calculate_movement(
         since_step_ms = since_step_ms.saturating_add(dt as u16).min(TURN_RESTED_MS);
 
         let here: Qrz = tile + map.convert(offset);
-        if let Some(floor) = map.stood(here) {
-            let ground = support(floor, offset);
+        let floor = map.stood(here);
+        // In the air nothing it is over holds it up until it comes down.
+        let ground = match airtime.grounded() {
+            true => support(floor, offset, &|| footprints(tile, here, map)),
+            false => floor.map(|floor| support_y_from(tile, offset.xz(), floor, input.draft, map)),
+        };
+        if let Some(ground) = ground {
             offset.y = if airtime.grounded() { ground } else { offset.y.max(ground) };
         }
     }
@@ -1980,5 +2153,159 @@ mod tests {
         let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map, &nntree), calculate_movement(let_go, 16, &map, &nntree));
         let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
         assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
+    }
+    /// Ground with one tall circle standing in the way north, its centre
+    /// and its top over the level a walker there is measured from.
+    fn pillar() -> (Map, NNTree, Vec2, f32) {
+        let map = create_test_map();
+        flat_ground(&map, 12);
+        let centre = Vec2::new(0.0, -3.0);
+        map.set_solids((0, 0), &[(centre, 0.8, 2.0)]);
+        (map, create_test_nntree(), centre, 2.0)
+    }
+
+    /// Nothing past the rings read reaches a walker, or it would stand
+    /// inside what it had not met the moment it changed tiles.
+    #[test]
+    fn nothing_past_the_rings_read_reaches_a_walker() {
+        let spacing = 3f32.sqrt() * common::grid::HEX_RADIUS;
+        let share = common::SLOT_SHARE as f32 + common::SLOT_JITTER as f32;
+        let out = Vec2::new(share, common::SLOT_JITTER as f32).length() * spacing;
+        let trunks = common::cover::PINE_FORMS.iter().chain(&common::cover::DECIDUOUS_FORMS).map(|form| form.trunk * common::cover::tree_scale(form.height, 1.0));
+        let widest = trunks.fold(common::cover::BOULDER_RADIUS * common::cover::BOULDER_LARGE, f32::max);
+        let map = create_test_map();
+        let nearest = Qrz::default().ring(FOOTPRINT_RINGS + 1).into_iter().map(|at| map.convert(at).xz().length()).fold(f32::INFINITY, f32::min);
+        assert!(out + widest + WALKER_RADIUS + common::grid::HEX_RADIUS < nearest);
+    }
+
+    /// What stands is gone round by feet under its top and passed over by
+    /// feet above it.
+    #[test]
+    fn a_glide_passes_over_what_it_is_above_and_goes_round_what_it_is_not() {
+        let site = common::SITE_SLOTS[0][0];
+        let cover = common::Cover::NONE.with(0, common::Content::Pine);
+        let (map, nntree, trunk) = wood(cover, site);
+        let height = solid_extent(cover, 0, -1, site).unwrap().1;
+        let past = |y: f32| {
+            let mut input = MovementInput { airtime: Air::Gliding, ..walking_from(trunk + Vec2::new(0.1, 1.5)) };
+            input.position.offset.y = y;
+            run(input, 320, 16, &map, &nntree).position.offset.xz()
+        };
+        let over = past(height + 2.0);
+        assert!((over.x - trunk.x - 0.1).abs() < 1e-4 && over.y < trunk.y, "turned aside over the tree: {over:?} against {trunk:?}");
+        let under = past(height * 0.5);
+        assert!(under.distance(trunk) >= trunk_keep(cover) - 1e-3, "through the trunk: {under:?} against {trunk:?}");
+    }
+
+    /// A full tile keeps out feet under what stands in it, lets over feet
+    /// above it, and one that is built on is closed at any height.
+    #[test]
+    fn a_full_tile_is_passed_over_from_above_unless_it_is_built_on() {
+        let nntree = create_test_nntree();
+        let map = create_test_map();
+        flat_ground(&map, 3);
+        let (floor, next) = (Some(Qrz { q: 0, r: 0, z: 0 }), Qrz { q: 1, r: 0, z: 1 });
+        let refused = |y: f32| is_tile_blocked(Qrz { q: 0, r: 0, z: 1 }, floor, next, y, f32::INFINITY, &map, &nntree);
+        wooded(&map, 1, 0, 2);
+        assert!(refused(0.0) && refused(1.0) && !refused(100.0));
+        let built = common::building::annexed(common::Cover::NONE).unwrap();
+        map.insert(Qrz { q: 1, r: 0, z: 0 }, EntityType::Decorator(Decorator { cover: built, is_solid: false }));
+        assert!(refused(0.0) && refused(100.0), "over a building");
+        // Come down in a wood, one walks out of it
+        wooded(&map, 0, 0, 2);
+        assert!(refused(0.0));
+        wooded(&map, 1, 0, 2);
+        assert!(!refused(0.0), "shut in the wood");
+    }
+
+    /// A glide that comes down on something lands on its top and stands
+    /// there; walking off its edge is a fall to the ground, on the same
+    /// moment however the time is sliced.
+    #[test]
+    fn coming_down_on_something_lands_on_its_top_and_walking_off_falls() {
+        let (map, nntree, centre, top) = pillar();
+        let mut input = MovementInput { airtime: Air::Falling(0), ..walking_from(centre) };
+        input.moving = false;
+        input.position.offset.y = top + 2.0;
+        let stood = run(input, 2000, 16, &map, &nntree);
+        assert_eq!(stood.airtime, Air::Grounded);
+        assert!((stood.position.offset.y - top).abs() < 1e-3, "stood at {} on a top at {top}", stood.position.offset.y);
+        assert_eq!(stood.position.offset.xz(), centre, "it was put aside");
+
+        let off = MovementInput { moving: true, ..stood };
+        let whole = run(off, 400, 400, &map, &nntree);
+        assert!(matches!(whole.airtime, Air::Falling(_)), "never left the top: {:?}", whole.airtime);
+        for slice in [8, 10, 16, 25, 40, 50, 80] {
+            let sliced = run(off, 400, slice, &map, &nntree);
+            assert_eq!(sliced.airtime, whole.airtime, "{slice} ms slices");
+            assert!(sliced.position.offset.distance(whole.position.offset) < 1e-3, "{slice} ms slices: {:?} against {:?}", sliced.position.offset, whole.position.offset);
+        }
+        let down = run(whole, 1008, 16, &map, &nntree);
+        assert_eq!((down.airtime, down.position.offset.y), (Air::Grounded, 0.0));
+    }
+
+    /// Over a crag, every tile of it full: a glide comes down on the rock
+    /// wherever it meets it, and nothing there throws the body aside, sinks
+    /// it in the rock or shuts it in.
+    #[test]
+    fn a_crag_is_come_down_on_and_walked_off() {
+        let nntree = create_test_nntree();
+        let map = create_test_map();
+        flat_ground(&map, 16);
+        let rock = (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |cover, k| cover.with_boulder(k)).with_rock(common::Rock::Shale);
+        for q in -3i32..=3 {
+            for r in -3i32..=3 {
+                if (q + r).abs() <= 3 {
+                    map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: rock, is_solid: false }));
+                }
+            }
+        }
+        for n in 0..96 {
+            let heading = Heading::from_slot(n % 24);
+            let mut input = MovementInput { heading, airtime: Air::Gliding, ..walking(heading, true) };
+            input.position.offset = Vec3::new((n % 7) as f32 * 0.5 - 1.5, 2.0 + (n % 5) as f32 * 0.4, (n % 11) as f32 * 0.3 - 1.5);
+            let farthest = MOVEMENT_SPEED * GLIDE_PACE * 16.0 + 1e-3;
+            for tick in 0..500 {
+                // Now and again it jumps, as one held against a taller rock does
+                if tick % 60 == 59 && input.airtime == Air::Grounded {
+                    input.airtime = press(input.airtime, None);
+                }
+                let next = run(input, 16, 16, &map, &nntree);
+                let moved = next.position.offset.xz().distance(input.position.offset.xz());
+                assert!(moved <= farthest, "start {n}, tick {tick}: thrown {moved} from {:?} to {:?}", input.position.offset, next.position.offset);
+                input = next;
+                if input.position.offset.xz().length() > 10.0 {
+                    break;
+                }
+            }
+            assert!(input.position.offset.xz().length() > 10.0, "start {n} never left the crag: {:?}", input.position.offset);
+            let stood = run(MovementInput { moving: false, airtime: Air::Falling(0), ..input }, 1600, 16, &map, &nntree);
+            assert_eq!((stood.airtime, stood.position.offset.y), (Air::Grounded, 0.0), "start {n}");
+        }
+    }
+    /// Pressed in between two circles that overlap, a walker stands in the
+    /// corner between them or goes round the one it is not held by, never
+    /// into either, the same however the time is sliced.
+    #[test]
+    fn a_walk_between_two_circles_is_never_carried_into_one() {
+        let map = create_test_map();
+        flat_ground(&map, 8);
+        let nntree = create_test_nntree();
+        let keeps = [(Vec2::new(-0.7, -3.0), 0.8 + WALKER_RADIUS), (Vec2::new(0.6, -3.3), 0.6 + WALKER_RADIUS)];
+        map.set_solids((0, 0), &keeps.map(|(centre, keep)| (centre, keep - WALKER_RADIUS, 2.0)));
+        for slot in [21, 22, 23, 0, 1, 2, 3] {
+            for x in -8..=8 {
+                let mut input = MovementInput { heading: Heading::from_slot(slot), ..walking_from(Vec2::new(x as f32 * 0.25, 0.0)) };
+                let whole = run(input, 1600, 1600, &map, &nntree);
+                for tick in 0..100 {
+                    let next = run(input, 16, 16, &map, &nntree);
+                    let (from, to) = (input.position.offset.xz(), next.position.offset.xz());
+                    assert!(from.distance(to) <= MOVEMENT_SPEED * 16.0 + 1e-3, "slot {slot}, x {x}, tick {tick}: thrown from {from:?} to {to:?}");
+                    assert!(keeps.iter().all(|(centre, keep)| to.distance(*centre) >= keep - 1e-3), "slot {slot}, x {x}, tick {tick}: in it at {to:?}");
+                    input = next;
+                }
+                assert!(input.position.offset.distance(whole.position.offset) < 5e-3, "slot {slot}, x {x}: {:?} sliced against {:?}", input.position.offset, whole.position.offset);
+            }
+        }
     }
 }

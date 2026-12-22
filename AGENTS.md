@@ -252,10 +252,15 @@ keys and never a heading. The result must not depend on how dt is
 partitioned — no per-call smoothing, no per-step constant unscaled by dt —
 because the client replays in different slices what the server applied.
 Inside a tile it may enter, a player's pill goes round the footprint of
-each solid object above its waist, each as wide as it is drawn from the
-shared forms (`movement::footprints`, `common::cover::TreeForm`), and
-anything else walks through: the slide on the circle is solved in closed
-form (`movement::round`), never stepped, so it holds to the same rule.
+each solid object above its waist, each as wide and as tall as it is
+drawn from the shared forms (`movement::footprints`,
+`common::cover::TreeForm`), while its feet are under the object's top;
+over it, it passes, and comes down on the top as on ground
+(`movement::footing`). A full tile keeps out feet by the same tops, and
+one that is built on keeps them out at any height. Anything else walks
+through. The slide on the circle is solved in closed form
+(`movement::round`), never stepped, and ends where it meets the next
+circle, so it holds to the same rule.
 What an actor is doing off the ground is one state, `Air`: grounded,
 rising, falling by its age, or gliding, which sinks at one rate and
 carries it ahead whatever it holds. The jump key is a press, and a press
