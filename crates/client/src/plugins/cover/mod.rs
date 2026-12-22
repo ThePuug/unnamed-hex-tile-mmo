@@ -1,7 +1,8 @@
 //! The cover drawn: each tile's trees, bushes and stumps at its sites,
 //! and its boulders and piles in its slots, as instances of a kind's
 //! model. A mesh region says what it stands, as its [`draw::RegionCover`],
-//! in its own frame, and each stand — one entity of its own for each
+//! in its own frame; an island of the far ground says its trees the same
+//! way, as cards ([`cards`]). Each stand — one entity of its own for each
 //! model — gathers every region's instances into one instance buffer
 //! (`draw`), so a region going or re-basing takes its instances with it
 //! and the stand stays. A kind's GLB carries its variations as its
@@ -591,6 +592,13 @@ pub struct Stood {
     pub variation: u32,
 }
 
+impl Stood {
+    /// It standing upright with its foot at height `y`.
+    pub fn upright(self, y: f32) -> CoverInstance {
+        CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation }
+    }
+}
+
 /// Everything the tile `(q, r)` with `cover` stands, each handed to
 /// `stand` with its place measured from the centre of tile `from`: what
 /// grows at each site and each stump, each pile and boulder in its slot,
@@ -635,91 +643,65 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
     }
 }
 
-/// The cover of a mesh region at level `radius`, from the map's covers:
-/// one instance per filled site, stump, pile and boulder slot of every
-/// tile the region's cells cover, standing on the level's drawn surface
-/// at its slot, from the region's origin tile; and among the tiles
-/// themselves, what lies on a tile under the ground, on that tile's own
-/// floor. The same covers at every level the map reaches, so a tree is
-/// the same tree on both sides of a band edge and the edge hands one
-/// drawing of the cover to the other. Reads the map's covers and the
-/// level's heights and nothing else, so it runs where the ground is
-/// built; a tile not yet streamed in stands nothing, and a tree at the
-/// rim, where a corner's cell is not there yet, stands at its cell's
-/// own height.
+/// The cover of a mesh region, from the map's covers: one instance per
+/// filled site, stump, pile and boulder slot of every tile of the region,
+/// standing on the drawn surface at its slot, from the region's origin
+/// tile; and what lies on a tile under the ground, on that tile's own
+/// floor. Reads the map's covers and the ground's heights and nothing
+/// else, so it runs where the ground is built; a tile not yet streamed in
+/// stands nothing, and a tree at the rim, where a tile beside its own is
+/// not there yet, stands at its tile's own height.
 pub fn place_cover(
-    radius: u32,
     region_key: MeshRegionKey,
     map: &common_bevy::resources::map::Map,
     height: &dyn Fn(i32, i32) -> Option<common::grid::Ground>,
 ) -> Vec<CoverInstance> {
-    let lattice = common_bevy::summary::summary_lattice(radius);
-    let region_lat = common_bevy::summary::mesh_region_lattice();
     let origin = region_key.origin();
-    let mut surface = common_bevy::summary_mesh::LevelSurface::new(radius, origin, height);
+    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height);
     let mut out = Vec::new();
-    for cell in region_lat.tiles_in_cell((region_key.mn, region_key.mm)) {
-        let Some(cell_z) = height(cell.0, cell.1) else { continue };
-        for (q, r) in lattice.tiles_covered(cell) {
-            let mut stand = |stood: Stood, y: f32| {
-                out.push(CoverInstance {
-                    translation: Vec3::new(stood.at.x, y, stood.at.y),
-                    yaw: stood.yaw,
-                    tilt: Quat::IDENTITY,
-                    growth: stood.growth,
-                    kind: stood.kind,
-                    variation: stood.variation,
-                });
-            };
-            let cover = map.cover_at(q, r);
-            if !cover.is_empty() {
-                standing_on(cover, (q, r), (origin.q, origin.r), |stood| {
-                    let y = surface.at(stood.at).map_or(height_y(cell_z.above(0)), |(y, _)| y);
-                    stand(stood, y);
-                });
-            }
-            if radius > 0 {
-                continue;
-            }
-            // What lies under rock stands at its floor's own height: the
-            // surface here is the open ground's.
-            for floor in map.column(q, r).into_iter().skip(1) {
-                let y = height_y(map.ground_of(floor).above(0));
-                standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| stand(stood, y));
-            }
+    for (q, r) in common_bevy::summary::mesh_region_lattice().tiles_in_cell((region_key.mn, region_key.mm)) {
+        let Some(ground) = height(q, r) else { continue };
+        let cover = map.cover_at(q, r);
+        if !cover.is_empty() {
+            standing_on(cover, (q, r), (origin.q, origin.r), |stood| {
+                let y = surface.at(stood.at).map_or(height_y(ground.above(0)), |(y, _)| y);
+                out.push(stood.upright(y));
+            });
+        }
+        // What lies under rock stands at its floor's own height: the
+        // surface here is the open ground's.
+        for floor in map.column(q, r).into_iter().skip(1) {
+            let y = height_y(map.ground_of(floor).above(0));
+            standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| out.push(stood.upright(y)));
         }
     }
     out
 }
 
-/// The dens a mesh region at level `radius` stands: each piece whose origin
-/// lies in a tile the region's cells cover, on the level's drawn surface at
-/// its origin, from the region's origin tile, turned with its den; a lying piece
+/// The dens a mesh region stands: each piece whose origin lies in a tile of
+/// the region, on the drawn surface at its origin, from the region's origin tile, turned with its den; a lying piece
 /// tipped onto that surface's slope there, a standing one upright. A piece
 /// whose ground is not there yet stands nowhere.
 pub fn place_dens(
-    radius: u32,
     region_key: MeshRegionKey,
     dens: &HashMap<qrz::Qrz, common_bevy::den::DenLook>,
     map: &common_bevy::resources::map::Map,
     height: &dyn Fn(i32, i32) -> Option<common::grid::Ground>,
 ) -> Vec<CoverInstance> {
     use qrz::Convert;
-    let lattice = common_bevy::summary::summary_lattice(radius);
     let origin = region_key.origin();
-    let mut surface = common_bevy::summary_mesh::LevelSurface::new(radius, origin, height);
+    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height);
     let mut out = Vec::new();
     for (&at, look) in dens {
         let Some(model) = common::den::MODELS.iter().position(|m| m.stem == look.archetype.den_model()) else { continue };
         let kind = Kind::Den(model as u8, look.cleared);
         let centre = map.convert(qrz::Qrz { z: 0, ..at } - origin).xz();
         for (piece, about, tile) in crate::systems::den::standing(at, *look, map) {
-            if crate::systems::den::region_of(radius, tile) != region_key {
+            if crate::systems::den::region_of(tile) != region_key {
                 continue;
             }
-            let cell = lattice.cell_id(tile.0, tile.1);
             let stands = centre + about;
-            let Some((y, normal)) = surface.at(stands).or_else(|| height(cell.0, cell.1).map(|z| (height_y(z.above(0)), Vec3::Y))) else { continue };
+            let Some((y, normal)) = surface.at(stands).or_else(|| height(tile.0, tile.1).map(|z| (height_y(z.above(0)), Vec3::Y))) else { continue };
             out.push(CoverInstance {
                 translation: Vec3::new(stands.x, y, stands.y),
                 // The models' turn runs the other way about the vertical
@@ -736,10 +718,9 @@ pub fn place_dens(
 }
 
 /// A region's cover as models: one part per variation present, each the
-/// variation's mesh and every instance drawn with it, in the band of the
-/// level `band` counts from the tiles; and the furthest any stands up or
-/// out from its foot.
-fn model_parts<'a>(cover: impl Iterator<Item = &'a CoverInstance>, kit: &CoverKit, band: u32) -> (Vec<draw::CoverPart>, f32) {
+/// variation's mesh and every instance drawn with it; and the furthest any
+/// stands up or out from its foot.
+fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> (Vec<draw::CoverPart>, f32) {
     let mut parts: HashMap<(Kind, usize), Vec<draw::Instance>> = HashMap::new();
     let mut reach = 0.0f32;
     for t in cover {
@@ -751,7 +732,7 @@ fn model_parts<'a>(cover: impl Iterator<Item = &'a CoverInstance>, kit: &CoverKi
         let v = &all[k];
         let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
         reach = reach.max(v.height.max(v.width) * scale);
-        parts.entry((t.kind, k)).or_default().push(draw::Instance::model(t.translation, t.yaw, t.tilt, scale, band));
+        parts.entry((t.kind, k)).or_default().push(draw::Instance::model(t.translation, t.yaw, t.tilt, scale));
     }
     let parts = parts
         .into_iter()
@@ -765,24 +746,24 @@ fn model_parts<'a>(cover: impl Iterator<Item = &'a CoverInstance>, kit: &CoverKi
     (parts, reach)
 }
 
-/// A region's cover as cards: one part per model whose cards stand here,
-/// each the shared quad and every instance drawn from that model's
+/// What a far island stands, as cards: one part per model whose cards stand
+/// there, each the shared quad and every instance drawn from that model's
 /// pictures. A model's variations differ only by which layer of its
 /// texture an instance names, so they go in together. The cards stand past
 /// the ring, far enough that their overlaps do not show, so they keep the
-/// quad's own depth.
-fn card_parts(cover: &[CoverInstance], kit: &CoverKit) -> (Vec<draw::CoverPart>, f32) {
+/// quad's own depth. None where nothing of it has a card.
+pub fn cards(cover: impl Iterator<Item = CoverInstance>, kit: &Kit, island: world::CellId) -> Option<draw::RegionCover> {
     let mut parts: HashMap<AssetId<Image>, (Arc<draw::Cards>, Vec<draw::Instance>)> = HashMap::new();
     let mut reach = 0.0f32;
     for t in cover {
-        let all = kit.kit.of(t.kind);
+        let all = kit.of(t.kind);
         if all.is_empty() {
             continue;
         }
         let k = t.variation as usize % all.len();
         let v = &all[k];
         let Some(cards) = &v.cards else { continue };
-        let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
+        let scale = kit.drawn_scale(t.kind, k, t.growth);
         reach = reach.max(cards.side.height.max(cards.side.width) * scale);
         parts
             .entry(cards.texture.id())
@@ -790,21 +771,23 @@ fn card_parts(cover: &[CoverInstance], kit: &CoverKit) -> (Vec<draw::CoverPart>,
             .1
             .push(draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale));
     }
-    let parts = parts
+    let parts: Vec<draw::CoverPart> = parts
         .into_iter()
         .map(|(texture, (cards, instances))| draw::CoverPart {
-            key: draw::StandKey::Cards(texture),
-            mesh: kit.kit.quad.clone(),
+            key: draw::StandKey::Cards(texture, island),
+            mesh: kit.quad.clone(),
             cards: Some(cards),
             instances,
         })
         .collect();
-    (parts, reach)
+    (!parts.is_empty()).then(|| draw::RegionCover::new(parts, reach))
 }
 
-/// Stand `parts` on a region, in place of whatever it stood: a region
-/// left standing nothing takes down what it stood.
-fn stand(commands: &mut Commands, entity: Entity, parts: Vec<draw::CoverPart>, reach: f32) {
+/// Stand a region of tiles' cover as models, in place of whatever it stood:
+/// one left standing nothing takes down what it stood. None casts a shadow:
+/// the cascades would draw every tree four times over for it.
+pub fn spawn_models(commands: &mut Commands, entity: Entity, cover: &[CoverInstance], kit: &CoverKit) {
+    let (parts, reach) = model_parts(cover, kit);
     if parts.is_empty() {
         commands.entity(entity).remove::<draw::RegionCover>();
     } else {
@@ -812,28 +795,10 @@ fn stand(commands: &mut Commands, entity: Entity, parts: Vec<draw::CoverPart>, r
     }
 }
 
-/// Stand a region of tiles' cover as models. None casts a shadow: the
-/// cascades would draw every tree four times over for it.
-pub fn spawn_models(commands: &mut Commands, entity: Entity, cover: &[CoverInstance], kit: &CoverKit) {
-    let (parts, reach) = model_parts(cover.iter(), kit, 0);
-    stand(commands, entity, parts, reach);
-}
-
-/// Stand a summary level's cover as cards, and the dens it stands as
-/// models in the band of the `band`th level from the tiles, since a den
-/// ships no cards and is a landmark seen whole.
-pub fn spawn_cards(commands: &mut Commands, entity: Entity, cover: &[CoverInstance], kit: &CoverKit, band: u32) {
-    let (mut parts, reach) = card_parts(cover, kit);
-    let (dens, den_reach) = model_parts(cover.iter().filter(|t| matches!(t.kind, Kind::Den(..))), kit, band);
-    parts.extend(dens);
-    stand(commands, entity, parts, reach.max(den_reach));
-}
-
-/// Stand the cover of every region within reach of the camera as models
-/// and those beyond the keep as cards, and take each down where the
-/// other's ground begins: the region's origin is its measure, and a
-/// region built before the kit loaded gets its cover here too.
-#[allow(clippy::too_many_arguments)]
+/// Stand the cover of every region of tiles while it can reach the ring,
+/// past which the far ground stands the trees as cards, and take it down
+/// beyond: the region's origin is its measure, and a region built before
+/// the kit loaded gets its cover here too.
 fn update_cover(
     mut commands: Commands,
     kit: Res<CoverKit>,
@@ -849,24 +814,13 @@ fn update_cover(
 
     for (key, state) in summary_meshes.states.iter_mut() {
         let Some(entity) = state.entity else { continue };
-        // The tiles' cover is models and the summaries' is cards; the
-        // ring between the two levels is where one leaves and the
-        // other comes in, which is the shaders' to do. A region of tiles keeps
-        // its models while it can reach the ring, and a summary's cards
-        // stand from the moment its ground does.
-        if key.r == 0 {
-            let d = origin.render_tile(&map, key.origin()).xz().distance(player.xz());
-            if !state.models_spawned && d <= ring + RING_MARGIN {
-                spawn_models(&mut commands, entity, &state.cover, &kit);
-                state.models_spawned = true;
-            } else if state.models_spawned && d > ring + 2.0 * RING_MARGIN {
-                commands.entity(entity).remove::<draw::RegionCover>();
-                state.models_spawned = false;
-            }
-        } else if !state.cards_spawned {
-            let band = crate::systems::den::DRAWN_AT.iter().position(|&r| r == key.r).unwrap_or(0) as u32;
-            spawn_cards(&mut commands, entity, &state.cover, &kit, band);
-            state.cards_spawned = true;
+        let d = origin.render_tile(&map, key.origin()).xz().distance(player.xz());
+        if !state.models_spawned && d <= ring + RING_MARGIN {
+            spawn_models(&mut commands, entity, &state.cover, &kit);
+            state.models_spawned = true;
+        } else if state.models_spawned && d > ring + 2.0 * RING_MARGIN {
+            commands.entity(entity).remove::<draw::RegionCover>();
+            state.models_spawned = false;
         }
     }
 }
@@ -929,7 +883,7 @@ mod tests {
         let (oq, or) = lattice.cell_center(region_lat.cell_center((0, 0)));
         let (ox, oz) = flat_top_tile_center(oq, or, 1.0);
         let origin = Vec3::new(ox, 0.0, oz);
-        let placed = place_cover(0, key, &map, &|q, r| map.ground_at(q, r));
+        let placed = place_cover(key, &map, &|q, r| map.ground_at(q, r));
         assert_eq!(placed.len(), expected);
         for t in &placed {
             assert!((t.translation.y - height_y(0.0)).abs() < 1e-4, "a tree off the ground at {:?}", t.translation);
@@ -950,7 +904,7 @@ mod tests {
             let map = Map::new(qrz::Map::new(1.0, 0.8));
             map.insert(Qrz { q: 0, r: 0, z: 0 }, EntityType::Decorator(Decorator { cover, is_solid: true }));
             let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
-            place_cover(0, key, &map, &|q, r| map.ground_at(q, r))
+            place_cover(key, &map, &|q, r| map.ground_at(q, r))
         };
         let wood = Cover::NONE.with(0, Content::Pine).with(1, Content::Deciduous);
         let felled = common::gathering::harvest(wood, common::SITE_SLOTS[0][0]).unwrap().cover;
@@ -970,7 +924,7 @@ mod tests {
             let map = Map::new(qrz::Map::new(1.0, 0.8));
             map.insert(Qrz { q: 0, r: 0, z: 0 }, EntityType::Decorator(Decorator { cover, is_solid: true }));
             let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
-            place_cover(0, key, &map, &|q, r| map.ground_at(q, r))
+            place_cover(key, &map, &|q, r| map.ground_at(q, r))
         };
         let crag = Cover::NONE.with_boulder(3).with_boulder(4).with_rock(common::Rock::Limestone);
         let mined = common::gathering::harvest(crag, 4).unwrap();

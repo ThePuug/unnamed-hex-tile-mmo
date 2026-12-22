@@ -75,9 +75,8 @@ const DEPTH_ENTRY: &str = "prepass_fragment";
 const COLOUR_ENTRY: &str = "fragment";
 
 /// One instance as the shader reads it: its place in its region's frame and
-/// its scale, then the cosine and sine of its turn and the band of the
-/// level it stands in, counted from the tiles; for a card, the first of its
-/// layers in the card texture, its mirror, one or minus one, and the
+/// its scale, then the cosine and sine of its turn; for a card, the first
+/// of its layers in the card texture, its mirror, one or minus one, and the
 /// model's height in world units. The last component of the second is the
 /// slot of its region's frame, which the stand writes. The third is the
 /// quaternion that tips a model, once turned, onto the ground.
@@ -90,11 +89,10 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// A model standing in the band of the `band`th level from the tiles.
-    pub fn model(translation: Vec3, yaw: f32, tilt: Quat, scale: f32, band: u32) -> Self {
+    pub fn model(translation: Vec3, yaw: f32, tilt: Quat, scale: f32) -> Self {
         Instance {
             pos_scale: [translation.x, translation.y, translation.z, scale],
-            turn: [yaw.cos(), yaw.sin(), band as f32, 0.0],
+            turn: [yaw.cos(), yaw.sin(), 0.0, 0.0],
             tilt: tilt.to_array(),
         }
     }
@@ -124,11 +122,13 @@ impl Instance {
 }
 
 /// Which stand an instance is drawn in: one variation's model, or one kind's
-/// cards, whose variations differ only by the layers their instances name.
+/// cards on one island, whose variations differ only by the layers their
+/// instances name. An island stands thousands and changes them alone, so
+/// its cards are gathered with no other's.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum StandKey {
     Model(Kind, usize),
-    Cards(AssetId<Image>),
+    Cards(AssetId<Image>, world::CellId),
 }
 
 /// One stand's share of a region: the mesh the stand draws, the kind's
@@ -311,7 +311,8 @@ impl Stands {
 /// changes takes a slot and marks its stands, one that goes gives its slot
 /// back and marks its stands, and each marked stand gathers its model's
 /// instances from every region again. A stand is spawned the first time a
-/// region stands its model and kept after, empty or not.
+/// region stands its model and kept after, empty or not; an island's cards
+/// go with the island.
 #[allow(clippy::too_many_arguments)]
 pub fn update_stands(
     mut commands: Commands,
@@ -388,6 +389,11 @@ pub fn update_stands(
         if !model_stands.contains(stand.entity) && !card_stands.contains(stand.entity) {
             continue;
         }
+        if instances.is_empty() && matches!(key, StandKey::Cards(..)) {
+            commands.entity(stand.entity).despawn();
+            stands.stands.remove(&key);
+            continue;
+        }
         stand.stale = false;
         let buffer = (!instances.is_empty()).then(|| {
             render_device.create_buffer_with_data(&BufferInitDescriptor {
@@ -447,16 +453,12 @@ impl Plugin for CoverDrawPlugin {
 }
 
 /// What every drawing of the cover reads alike: the ring where the models
-/// hand over to the cards — its centre, radius and overlap — the edge the
-/// cards dissolve out across, the edges the models past the tiles are
-/// banded by, each alike, the foot of what G will act on with w 1 while there
-/// is one, and the radius about the camera inside which everything fades.
+/// hand over to the cards — its centre, radius and overlap — the foot of
+/// what G will act on with w 1 while there is one, and the radius about the
+/// camera inside which everything fades.
 #[derive(Clone, Copy, Default, ShaderType)]
 struct CoverUniform {
     band: Vec4,
-    dissolve: Vec4,
-    far_in: Vec4,
-    far_out: Vec4,
     marked: Vec4,
     near_fade: f32,
 }
@@ -800,11 +802,9 @@ fn prepare_cover_buffers(
 ) {
     let _t = timers.time(&common::metrics::client::REGIONS);
     let buffers = buffers.into_inner();
-    let (ring, dissolve, far_in, far_out) = band.map_or((Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO), |b| {
-        (Vec4::new(b.center.x, b.center.y, b.inner, b.overlap), b.dissolve, b.far_in, b.far_out)
-    });
+    let ring = band.map_or(Vec4::ZERO, |b| Vec4::new(b.center.x, b.center.y, b.inner, b.overlap));
     let marked = marked.and_then(|m| m.0).map_or(Vec4::ZERO, |mark| mark.foot.extend(1.0));
-    buffers.cover.set(CoverUniform { band: ring, dissolve, far_in, far_out, marked, near_fade: NEAR_FADE_RADIUS });
+    buffers.cover.set(CoverUniform { band: ring, marked, near_fade: NEAR_FADE_RADIUS });
     buffers.cover.write_buffer(&render_device, &render_queue);
     buffers.frames.set(table.frames.clone());
     buffers.frames.write_buffer(&render_device, &render_queue);

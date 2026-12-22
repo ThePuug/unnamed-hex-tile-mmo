@@ -1,6 +1,6 @@
-//! Dens as the server tells of them: each stood with the cover of every
-//! level that draws one (`cover::place_dens`), and its pieces' circles
-//! stood on the map, so prediction goes round them as the server does.
+//! Dens as the server tells of them: each stood with the cover of the
+//! tiles (`cover::place_dens`), and its pieces' circles stood on the map,
+//! so prediction goes round them as the server does.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,16 +11,12 @@ use common_bevy::{
     den::DenLook,
     message::{Do, Event},
     resources::map::Map,
-    summary::{mesh_region_lattice, summary_lattice, LOD_LEVELS},
+    summary::mesh_region_lattice,
     summary_mesh::MeshRegionKey,
 };
 use qrz::{Convert, Qrz};
 
 use crate::resources::SummaryMeshes;
-
-/// The levels a den is drawn at: the tiles, the first summary level, and
-/// the next, where it stands past the tiles.
-pub const DRAWN_AT: [u32; 3] = [LOD_LEVELS[0], LOD_LEVELS[1], LOD_LEVELS[2]];
 
 /// Every den the server has told of, by the tile its pack stands on. A
 /// snapshot goes to each region built, so a build reads the dens as they
@@ -41,17 +37,15 @@ pub fn standing(at: Qrz, look: DenLook, map: &Map) -> impl Iterator<Item = (&'st
     })
 }
 
-/// The mesh region of level `radius` a piece standing in tile `(q, r)` is
-/// drawn with.
-pub fn region_of(radius: u32, (q, r): (i32, i32)) -> MeshRegionKey {
-    let cell = summary_lattice(radius).cell_id(q, r);
-    let (mn, mm) = mesh_region_lattice().cell_id(cell.0, cell.1);
-    MeshRegionKey { r: radius, mn, mm }
+/// The mesh region a piece standing in tile `(q, r)` is drawn with.
+pub fn region_of((q, r): (i32, i32)) -> MeshRegionKey {
+    let (mn, mm) = mesh_region_lattice().cell_id(q, r);
+    MeshRegionKey { r: 0, mn, mm }
 }
 
 /// Takes each den the server tells of: keeps it, stands its circles on the
 /// map, and has every region its pieces stood in or now stand in built
-/// again at each level a den is drawn at, as a change to the map does.
+/// again, as a change to the map does.
 pub fn apply(mut reader: MessageReader<Do>, map: Res<Map>, mut dens: ResMut<Dens>, mut meshes: ResMut<SummaryMeshes>) {
     for message in reader.read() {
         let Do { event: Event::Den { at, den, .. } } = message else { continue };
@@ -70,10 +64,8 @@ pub fn apply(mut reader: MessageReader<Do>, map: Res<Map>, mut dens: ResMut<Dens
         map.set_solids((at.q, at.r), &den.map_or(Vec::new(), |look| look.circles()));
         for look in [was, den].iter().flatten() {
             for (_, _, tile) in standing(at, *look, &map) {
-                for radius in DRAWN_AT {
-                    if let Some(state) = meshes.states.get_mut(&region_of(radius, tile)) {
-                        state.stale = true;
-                    }
+                if let Some(state) = meshes.states.get_mut(&region_of(tile)) {
+                    state.stale = true;
                 }
             }
         }

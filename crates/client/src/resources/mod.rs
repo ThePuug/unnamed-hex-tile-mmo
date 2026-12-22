@@ -71,25 +71,17 @@ impl TerrainCut {
 #[derive(Resource, Default)]
 pub struct EdgeCenters(pub HashMap<u32, Vec2>);
 
-/// Where the tiles' models hand over to the summaries' cards, as the
-/// shaders see it: the ring at the first summary level's edge, its
-/// centre and radius, the width of the overlap inside it over which the
-/// models leave and the cards come in, at its middle; the edge the cards
-/// end across, the first summary level's outer edge with the outer half
-/// of that level's band as its overlap, at whose middle they give way to
-/// the ground that wears their colour. And the edges the models of what
-/// stands past the tiles are banded by, each as its centre, radius and
-/// overlap. Rendered coordinates, as the regions' transforms are; an
-/// unset ring shows the models and hides the cards.
+/// Where the tiles' models hand over to the far ground's cards, as the
+/// shaders see it: the ring at the tiles' edge, its centre and radius, and
+/// the width of the overlap inside it, at whose middle a tree's model
+/// leaves and its card comes in. Rendered coordinates, as the regions'
+/// transforms are; an unset ring shows the models and hides the cards.
 #[derive(Resource, Clone, Copy, Default, PartialEq, bevy::render::extract_resource::ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct CardBand {
     pub center: Vec2,
     pub inner: f32,
     pub overlap: f32,
-    pub dissolve: Vec4,
-    pub far_in: Vec4,
-    pub far_out: Vec4,
 }
 
 /// The coarser level's surface at a terrain vertex: normal xyz, height w in
@@ -498,8 +490,6 @@ pub struct SummaryMeshState {
     /// they are spawned within the models' reach, cleared as they are taken
     /// down beyond it and whenever the entity or its children go.
     pub models_spawned: bool,
-    /// The same for its cover as cards, past the models' keep.
-    pub cards_spawned: bool,
     /// The last build yielded nothing — a cell or ring cell had no data
     /// yet. Retried once data has arrived since `epoch`, not on every run:
     /// retrying every frame would take the build slots from regions that

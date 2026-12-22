@@ -497,7 +497,7 @@ fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32
     let read = started.elapsed().as_secs_f64();
     let ranked = common_bevy::relief::rank(radius, |q, r| grounds.get(&(centre.0 + q, centre.1 + r)).copied());
     let ranking = started.elapsed().as_secs_f64() - read;
-    let relief = ranked.mesh(eye, slope, (0.0, 0.0));
+    let relief = ranked.mesh(eye, slope, (0.0, 0.0), &[]);
     let meshing = started.elapsed().as_secs_f64() - read - ranking;
     let heights: HashMap<(i32, i32), i32> = grounds.iter().map(|(&tile, (ground, _))| (tile, ground.z)).collect();
     let whole = |surface: common_bevy::relief::Surface| (surface.positions, surface.normals, [surface.indices, surface.faces].concat());

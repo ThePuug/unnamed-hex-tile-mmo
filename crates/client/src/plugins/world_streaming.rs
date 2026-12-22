@@ -27,7 +27,7 @@ impl Plugin for WorldStreamingPlugin {
             crate::systems::gathering::apply,
             crate::systems::den::apply,
             crate::systems::far::take,
-            crate::systems::relief::draw.after(crate::systems::far::take),
+            crate::systems::relief::draw.after(crate::systems::far::take).run_if(resource_exists::<crate::plugins::cover::CoverKit>),
             world::dispatch_summary_tasks,
             world::poll_summary_meshes.after(world::dispatch_summary_tasks),
             world::update_terrain_cut,

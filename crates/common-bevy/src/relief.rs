@@ -176,13 +176,16 @@ pub struct Surface {
     pub faces: Vec<u32>,
 }
 
-/// The far ground drawn for an eye: its ground, its rivers and lakes, and
-/// how many regions the two draw.
+/// The far ground drawn for an eye: its ground, its rivers and lakes, how
+/// many regions the two draw, and how far over its own height the ground of
+/// each tile asked of is drawn, in world units: nothing wherever the tile
+/// is drawn as itself.
 #[derive(Default)]
 pub struct Relief {
     pub ground: Surface,
     pub water: Surface,
     pub regions: usize,
+    pub raised: Vec<f32>,
 }
 
 fn hex_distance(q: i32, r: i32) -> i32 {
@@ -193,7 +196,7 @@ fn hex_distance(q: i32, r: i32) -> i32 {
 /// their place from it, into regions, and ranks every region by merging
 /// them, the least costly first. A tile is its ground and the water over
 /// it; one `tile_at` has none for is sea.
-pub fn rank(radius: i32, tile_at: impl Fn(i32, i32) -> Option<(Ground, Option<Ground>)>) -> Ranked {
+pub fn rank(radius: i32, mut tile_at: impl FnMut(i32, i32) -> Option<(Ground, Option<Ground>)>) -> Ranked {
     let side = (2 * radius + 1) as usize;
     let index = |q: i32, r: i32| (q + radius) as usize * side + (r + radius) as usize;
     let inside = |q: i32, r: i32| hex_distance(q, r) <= radius;
@@ -383,8 +386,10 @@ impl Ranked {
     /// before this is drawn again, each tile is drawn as the tile mesh
     /// draws it; and past that nothing smaller than `slope` times its
     /// distance beyond is kept. The sea's bed is not drawn, nor the
-    /// ground under a river or a lake.
-    pub fn mesh(&self, eye: Vec2, slope: f32, tiles: (f32, f32)) -> Relief {
+    /// ground under a river or a lake. `standing` are the tiles of the
+    /// island something stands on, which are told how their ground is
+    /// drawn ([`Relief::raised`]).
+    pub fn mesh(&self, eye: Vec2, slope: f32, tiles: (f32, f32), standing: &[(i32, i32)]) -> Relief {
         let count = self.level.len();
         let past = |p: Vec2| (eye.distance(p) - tiles.1).max(0.0);
         // The region each is drawn as: itself where its rank stands over
@@ -553,7 +558,11 @@ impl Ranked {
         // The tile of a region at a corner of its outline.
         let of = |corner: Corner, region: u32| about(corner).into_iter().find(|&(q, r)| at(q, r) == region).expect("a region's corner is one of its tiles'");
 
-        let mut out = Relief { regions: bounds.len(), ..Default::default() };
+        let raised = standing.iter().map(|&(q, r)| {
+            let height = |ground: Option<Ground>| height_y(ground.expect("a tile of the island").above(0));
+            height(ground_of(q, r)) - height(self.ground_at(q, r))
+        });
+        let mut out = Relief { regions: bounds.len(), raised: raised.collect(), ..Default::default() };
         let tolerance = |p: Vec2| slope * past(p);
         for (&own, edges) in &mut bounds {
             let into = if self.wet[own as usize] { &mut out.water } else { &mut out.ground };
@@ -777,7 +786,7 @@ mod tests {
     #[test]
     fn a_plateau_is_a_level_top_within_its_outline() {
         let ranked = rank(24, |q, r| (hex_distance(q, r) <= 12).then_some((Ground::level(5), None)));
-        let (near, far) = (ranked.mesh(Vec2::ZERO, 0.0, (0.0, 0.0)).ground, ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0)).ground);
+        let (near, far) = (ranked.mesh(Vec2::ZERO, 0.0, (0.0, 0.0), &[]).ground, ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0), &[]).ground);
         for ground in [&near, &far] {
             assert!(tops(ground).iter().all(|p| (p.y - height_y(5.0)).abs() < 1e-3 || p.y < height_y(1.0)), "a top off its level");
             assert!(!ground.faces.is_empty(), "no wall stands round it");
@@ -788,6 +797,25 @@ mod tests {
         assert!((reach(&near) - reach(&far)).abs() < 0.002 * 4000.0, "the far outline stands off the tiles' by more than its tolerance");
     }
 
+    /// What stands on a tile goes with the ground drawn there: where a
+    /// plateau and the knoll on it are one top from afar, all that stands on
+    /// either stands on that, and drawn as themselves each stands at its own
+    /// height.
+    #[test]
+    fn what_stands_on_a_tile_goes_with_its_ground() {
+        let level = |q: i32, r: i32| if hex_distance(q, r) <= 1 { 7 } else { 5 };
+        let ranked = rank(24, |q, r| (hex_distance(q, r) <= 12).then_some((Ground::level(level(q, r)), None)));
+        let standing = [(0, 0), (6, 0)];
+        assert_eq!(ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0), &standing).raised, [0.0, 0.0]);
+        let far = ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0), &standing);
+        let drawn: Vec<f32> = tops(&far.ground).iter().map(|p| p.y).filter(|&y| y > height_y(1.0)).collect();
+        for (&(q, r), raised) in standing.iter().zip(&far.raised) {
+            let foot = height_y(level(q, r) as f32) + raised;
+            assert!(!drawn.is_empty() && drawn.iter().all(|y| (y - foot).abs() < 1e-3), "({q}, {r}) stands at {foot} on ground drawn at {drawn:?}");
+        }
+        assert_ne!(far.raised, [0.0, 0.0], "the knoll is still drawn from afar");
+    }
+
     /// A ramp climbing a level a tile is one slope from afar: its treads
     /// go into each other, no wall stands between them, and its top still
     /// runs from its foot to its head.
@@ -795,7 +823,7 @@ mod tests {
     fn a_ramp_far_off_is_one_slope() {
         let ramp = |q: i32, r: i32| ((0..=20).contains(&q) && r.abs() <= 3).then_some((Ground::level(q + 1), None));
         let ranked = rank(40, ramp);
-        let relief = ranked.mesh(Vec2::new(900.0, 0.0), 0.002, (0.0, 0.0));
+        let relief = ranked.mesh(Vec2::new(900.0, 0.0), 0.002, (0.0, 0.0), &[]);
         assert_eq!(relief.regions, 2, "the ramp and the sea");
         let heights: Vec<f32> = tops(&relief.ground).iter().map(|p| p.y).collect();
         let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(low, high), &y| (low.min(y), high.max(y)));
@@ -823,7 +851,7 @@ mod tests {
     fn a_river_is_water_at_its_surface_however_far() {
         let ranked = rank(24, river);
         for eye in [Vec2::ZERO, Vec2::new(3000.0, 0.0)] {
-            let relief = ranked.mesh(eye, 0.002, (0.0, 0.0));
+            let relief = ranked.mesh(eye, 0.002, (0.0, 0.0), &[]);
             let (upper, lower) = (height_y(7.5), height_y(2.5));
             let surface = tops(&relief.water);
             assert!(!surface.is_empty() && surface.iter().all(|p| (p.y - upper).abs() < 1e-3 || (p.y - lower).abs() < 1e-3), "water off its surface from {eye}");
@@ -832,7 +860,7 @@ mod tests {
             assert!((fall - (upper - lower)).abs() < 1e-3, "the fall stands {fall} from {eye}");
         }
         // Seen close, the land's tops lie wholly off the river's row.
-        let near = ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0)).ground;
+        let near = ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0), &[]).ground;
         let over = near.indices.chunks_exact(3).filter(|t| {
             let middle = t.iter().map(|&i| Vec3::from_array(near.positions[i as usize])).sum::<Vec3>() / 3.0;
             (-8..=8).any(|q| spot(q, 0).distance(middle.xz()) < 0.4)
@@ -851,7 +879,7 @@ mod tests {
         };
         let ranked = rank(26, land);
         let (from, to) = (9.0, 15.0);
-        let relief = ranked.mesh(Vec2::ZERO, 0.002, (from, to));
+        let relief = ranked.mesh(Vec2::ZERO, 0.002, (from, to), &[]);
         let lattice = summary_lattice(0);
         let ground = |q: i32, r: i32| Some(land(q, r).map_or(Ground::level(SEABED), |(ground, _)| ground));
         let (mut fanned, mut wet) = (0, 0);

@@ -1190,7 +1190,6 @@ pub fn dispatch_summary_tasks(
                     asked: std::time::Instant::now(),
                     cover: Vec::new(),
                     models_spawned: false,
-                    cards_spawned: false,
                     waiting: false,
                     tiles_loaded,
                     stale: false,
@@ -1297,8 +1296,7 @@ pub fn update_terrain_cut(
             }
         }
         // The ring is the tiles' own outer edge, with their ground's
-        // overlap; the cards dissolve out across the outer half of the
-        // first summary level's band, never narrower than its morph.
+        // overlap.
         if r == 0 {
             // The tiles' water goes solid as their ground lands.
             let seam = if cut.fade > 0.0 { cut.outer_center.extend(cut.outer - cut.fade).extend(cut.outer - cut.settle) } else { Vec4::ZERO };
@@ -1310,13 +1308,6 @@ pub fn update_terrain_cut(
             band.center = cut.outer_center;
             band.inner = if cut.fade > 0.0 { cut.outer } else { 0.0 };
             band.overlap = cut.fade;
-        }
-        if r == common_bevy::summary::LOD_LEVELS[1] {
-            band.dissolve = cut.outer_center.extend(cut.outer).extend(((cut.outer - cut.inner) / 2.0).max(cut.fade));
-            band.far_in = cut.outer_center.extend(cut.outer).extend(cut.fade);
-        }
-        if r == common_bevy::summary::LOD_LEVELS[2] {
-            band.far_out = cut.outer_center.extend(cut.outer).extend(cut.fade);
         }
     }
     card_band.set_if_neq(band);
@@ -1501,8 +1492,8 @@ fn collect_and_build_summary_mesh(
     let mut result = smr_to_result(ground);
     let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height, Some(&hollow));
     result.water = crate::resources::WaterGeometry { positions: w.positions, normals: w.normals, falls: w.falls, courses: w.courses, indices: w.indices, fall_indices: w.fall_indices };
-    result.cover = crate::plugins::cover::place_cover(0, region_key, map, &height);
-    result.cover.extend(crate::plugins::cover::place_dens(0, region_key, dens, map, &height));
+    result.cover = crate::plugins::cover::place_cover(region_key, map, &height);
+    result.cover.extend(crate::plugins::cover::place_dens(region_key, dens, map, &height));
     result
 }
 
@@ -1618,7 +1609,6 @@ pub fn poll_summary_meshes(
             }
         };
         state.models_spawned = false;
-        state.cards_spawned = false;
         commands.entity(entity).insert(bevy::mesh::MeshTag::new(crate::plugins::canopy::NO_LAYER));
 
         if !build.water.indices.is_empty() {
@@ -1904,7 +1894,6 @@ mod tests {
                         asked: std::time::Instant::now(),
                         cover: Vec::new(),
                         models_spawned: false,
-                        cards_spawned: false,
                         waiting: false,
                         tiles_loaded: true,
                         stale: false,
@@ -1950,7 +1939,6 @@ mod tests {
             asked: std::time::Instant::now(),
             cover: Vec::new(),
             models_spawned: false,
-            cards_spawned: false,
             waiting: true,
             tiles_loaded: true,
             stale: false,
