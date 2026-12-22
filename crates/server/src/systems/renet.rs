@@ -357,6 +357,11 @@ fn leave(
     commands.entity(ent).despawn();
 }
 
+/// The `Try` in `bytes`, which a client sent and may be anything.
+fn read(bytes: &[u8]) -> Result<Try, bincode::error::DecodeError> {
+    bincode::serde::borrow_decode_from_slice(bytes, bincode::config::legacy()).map(|(asked, _)| asked)
+}
+
 /// Reads what each client asks for onto the message bus.
 ///
 /// What a client asks of its character is asked for the character the
@@ -376,7 +381,16 @@ pub fn write_try(
         // What the client controls: its character, never an actor it views
         let character = lobby.get_by_left(&client_id).copied().filter(|&ent| characters.contains(ent));
         while let Some(serialized) = conn.receive_message(client_id, DefaultChannel::ReliableOrdered) {
-            let (Try { mut event }, _): (Try, _) = bincode::serde::borrow_decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
+            // Nothing past a message that does not read can be trusted to:
+            // its sender is of another build, or no client at all
+            let mut event = match read(&serialized) {
+                Ok(Try { event }) => event,
+                Err(e) => {
+                    warn!("Client {client_id} sent a message that does not read, and is disconnected: {e}");
+                    conn.disconnect(client_id);
+                    break;
+                }
+            };
             match event {
                 Event::Ping => {
                     let dt = runtime.now(&time);
@@ -562,6 +576,15 @@ mod tests {
     fn the_worlds_calendar_goes_to_everyone() {
         let calendar = common_bevy::systems::Calendar::running(1_000);
         assert_eq!(route(&Event::Calendar { calendar }), Some(Route::Everyone));
+    }
+
+    #[test]
+    fn a_message_that_is_no_try_is_refused() {
+        let asked = bincode::serde::encode_to_vec(Try { event: Event::Ping }, bincode::config::legacy()).unwrap();
+        assert!(matches!(read(&asked), Ok(Try { event: Event::Ping })));
+        assert!(read(&[0xFF; 4]).is_err(), "an event that does not exist");
+        assert!(read(&asked[..asked.len() - 1]).is_err(), "one cut short");
+        assert!(read(&[]).is_err());
     }
 
     #[test]
