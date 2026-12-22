@@ -40,11 +40,11 @@
 //! and rock where it has not.
 //!
 //! A point is a **flat**: the ground about it stands level at its height
-//! as far as it is wide, its edge wandering, and is one piece. What a
-//! point is says what stands there: a nest at a den's middle, the island
-//! its colony ([`Island::den_at`]); a crag's boulders, every slot rock at
-//! its core and thinning to scattered stones at its edge
-//! ([`Island::cover_at`]).
+//! as far as it is wide, its edge wandering, or to where another point is
+//! nearer, and is one piece. What a point is says what stands there: a
+//! nest at a den's middle, the island its colony ([`Island::den_at`]); a
+//! crag's boulders, every slot rock at its core and thinning to scattered
+//! stones at its edge ([`Island::cover_at`]).
 //! So whatever the world holds is a point the solver resolved, walked
 //! to by a way like any other, and nothing is laid over the solved
 //! ground.
@@ -930,21 +930,19 @@ impl Island {
     }
 
     /// The height a point's flat holds a place at, where one does: the
-    /// nearest point it lies in the width of. The flat lies level at the
-    /// point's height as far as it is wide, whatever plateau a way's
-    /// stride would stand there.
+    /// nearest point's, as far as it is wide. The flat lies level at the
+    /// point's height whatever plateau a way's stride would stand there,
+    /// and stops where another point is nearer: past one it would be a
+    /// hole in the ground about it.
     fn flat(&self, (x, y): (f64, f64)) -> Option<f64> {
-        let flats = self.cloud.points.iter().map(|p| ((p.x - x).span(p.y - y), p));
+        let (far, p) = self.cloud.points.iter().map(|p| ((p.x - x).span(p.y - y), p)).min_by(|a, b| a.0.total_cmp(&b.0))?;
         // Its edge wanders in and out of its width by which way from the
         // point it lies, and never by how far: a piece of a flat apart
         // from it is a hole in the ground it lies in.
-        let edge = |far: f64, p: &Point| {
-            let out = p.wide / far.max(1e-9);
-            let wander = simplex_2d((p.x + (x - p.x) * out) / 9.0, (p.y + (y - p.y) * out) / 9.0, self.seed ^ noise::EDGE);
-            (EDGE[0] + EDGE[1]) / 2.0 + (EDGE[1] - EDGE[0]) / 2.0 * wander
-        };
-        let own = flats.filter(|&(far, p)| far <= p.wide * EDGE[1] && far <= p.wide * edge(far, p));
-        own.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p.z)
+        let out = p.wide / far.max(1e-9);
+        let wander = simplex_2d((p.x + (x - p.x) * out) / 9.0, (p.y + (y - p.y) * out) / 9.0, self.seed ^ noise::EDGE);
+        let edge = (EDGE[0] + EDGE[1]) / 2.0 + (EDGE[1] - EDGE[0]) / 2.0 * wander;
+        (far <= p.wide * edge).then_some(p.z)
     }
 
     /// How far the ground rolls off its resolved height at a place.
