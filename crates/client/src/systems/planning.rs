@@ -706,21 +706,22 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
 /// The signs the panel says things by, from the glyph font: people, a
 /// wall, yes and no, the cursor, what waits on work, sleep for a hub
 /// by night and a road for a planner off it, what cannot be, what a plan
-/// adds and removes, and what the keys do.
-const PEOPLE: &str = "\u{f0c0}";
-const WALL: &str = "\u{f132}";
-const NO: &str = "\u{f00d}";
-const CURSOR: &str = "\u{f05b}";
-const WAITS: &str = "\u{f252}";
-const ASLEEP: &str = "\u{f04b2}";
-const AWAY: &str = "\u{f018}";
-const BARRED: &str = "\u{f05e}";
-const ADDS: &str = "\u{f067}";
-const REMOVES: &str = "\u{f068}";
+/// adds and removes, and what the keys do. A settler hailed says what it
+/// has to by the same.
+pub(crate) const PEOPLE: &str = "\u{f0c0}";
+pub(crate) const WALL: &str = "\u{f132}";
+pub(crate) const NO: &str = "\u{f00d}";
+pub(crate) const CURSOR: &str = "\u{f05b}";
+pub(crate) const WAITS: &str = "\u{f252}";
+pub(crate) const ASLEEP: &str = "\u{f04b2}";
+pub(crate) const AWAY: &str = "\u{f018}";
+pub(crate) const BARRED: &str = "\u{f05e}";
+pub(crate) const ADDS: &str = "\u{f067}";
+pub(crate) const REMOVES: &str = "\u{f068}";
 
 /// A zone's sign: a cart for logistics, a home, a market's basket, a
 /// workshop's wrench, a farm's leaf, a plaza's flag.
-fn zone_sign(zone: u8) -> &'static str {
+pub(crate) fn zone_sign(zone: u8) -> &'static str {
     match zone {
         1 => "\u{f0d1}",
         2 => "\u{f015}",
@@ -749,7 +750,7 @@ fn order_sign(order: Order) -> String {
 }
 
 /// A zone's name, the one word a row or the cursor says of it.
-fn zone_name(zone: u8) -> &'static str {
+pub(crate) fn zone_name(zone: u8) -> &'static str {
     match zone {
         1 => "Logistics",
         2 => "Residential",

@@ -278,71 +278,10 @@ fn hires(id: u32) -> &'static str {
     }
 }
 
-/// The name of the zone kept by `id`.
-fn zone(id: u32) -> &'static str {
-    match id {
-        LOGISTICS => "logistics",
-        RESIDENTIAL => "residential",
-        MARKET => "market",
-        CRAFTING => "crafting",
-        FARMING => "farming",
-        PLAZA => "plaza",
-        _ => "another",
-    }
-}
-
-/// `needs` as a settler names it, or none where it lacks nothing.
-fn lacking(needs: Needs) -> Option<String> {
-    let Needs { hide, wood, stone } = needs;
-    let lacking: Vec<String> = [(hide, "hide"), (wood, "wood"), (stone, "stone")].into_iter().filter(|&(count, _)| count > 0).map(|(count, name)| format!("{count} {name}")).collect();
-    (!lacking.is_empty()).then(|| lacking.join(", "))
-}
-
-/// What a wagon with `load` on it holds, in a line.
-pub fn holds(load: &[common::Stack]) -> String {
-    let load: Vec<String> = load.iter().map(|stack| format!("{} {}", stack.count, stack.kind.name().to_lowercase())).collect();
-    if load.is_empty() { "Wagon: empty".to_owned() } else { format!("Wagon: {}", load.join(", ")) }
-}
-
 /// Whether `wagon` can be sent now: the map in hand holds a hub to send
 /// it to, and it is loaded, or stopped on the road with or without a load.
 pub fn sends(wagon: &Wagon) -> bool {
     (wagon.away || !wagon.load.is_empty()) && !wagon.hubs.is_empty()
-}
-
-/// What a settler says of its `wagon`, a line to each thing said.
-pub fn carts(wagon: &Wagon) -> Vec<String> {
-    let mut said = vec![holds(&wagon.load)];
-    if wagon.away {
-        said.push("The way is shut".to_owned());
-        said.push(if wagon.hubs.is_empty() { "Hold a map showing a way from here to send it on" } else { "Your map shows a way on" }.to_owned());
-    } else if wagon.hubs.is_empty() {
-        said.push("Hold a map showing another hub to send it".to_owned());
-    } else if wagon.load.is_empty() {
-        said.push("Load the wagon to send it".to_owned());
-    } else {
-        said.push(format!("Your map shows {} it can go to", if wagon.hubs.len() == 1 { "1 hub".to_owned() } else { format!("{} hubs", wagon.hubs.len()) }));
-    }
-    said
-}
-
-/// What a settler says of `wants`, a line to each thing said.
-pub fn says(wants: Wants) -> Vec<String> {
-    let Some(task) = wants.task else { return vec!["Nothing to do".to_owned()] };
-    if wants.busy {
-        let at = match task {
-            Task::Raise(fixture) => format!("building the {}", fixture.name().to_lowercase()),
-            Task::Hearth => "laying the hearth".to_owned(),
-            Task::Clear => "clearing old buildings".to_owned(),
-        };
-        return vec![format!("Busy: {at}")];
-    }
-    let next = match task {
-        Task::Raise(fixture) => format!("Next: {}", fixture.name().to_lowercase()),
-        Task::Hearth => "Next: hearth".to_owned(),
-        Task::Clear => return vec!["Next: clearing old buildings".to_owned()],
-    };
-    vec![next, lacking(wants.needs).map_or("Materials ready".to_owned(), |lacking| format!("Needs {lacking}"))]
 }
 
 /// Hails on T, lets the settler be on T again, on the close key or when
@@ -617,7 +556,6 @@ pub fn update_wagon(
         frame = Some(screen.spawn((panel, BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)))).id());
     });
     let Some(root) = frame else { return };
-    let line = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(Color::srgb(0.85, 0.85, 0.85)));
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};
         let bagged: Vec<common::Stack> = bag.single().map_or(Vec::new(), |bag| bag.stock.clone());
@@ -627,12 +565,6 @@ pub fn update_wagon(
             Kept::Wagon => [("Wagon", looked.held.as_slice(), looked.stored), ("Bag", bagged.as_slice(), !looked.stored)],
             Kept::Store => [("Storehouse", looked.held.as_slice(), looked.stored), (if wagon { "Wagon" } else { "Bag" }, looked.beside(&bagged), !looked.stored)],
         };
-        let says = match looked.what {
-            Kept::Wagon if looked.stored => "Unload: wagon to bag",
-            Kept::Wagon => "Load: bag to wagon",
-            Kept::Store => looked.stowing().says(),
-        };
-        list.spawn(line(says.to_owned()));
         // Two panes of cells, as the bag draws its stacks, the one picked from lit; between them, which way a pick goes
         list.spawn(Node { column_gap: Val::Px(10.), justify_content: JustifyContent::Center, ..default() }).with_children(|panes| {
             for (at, (title, stacks, picked)) in sides.into_iter().enumerate() {
@@ -666,18 +598,16 @@ pub fn update_wagon(
                 });
             }
         });
-        // Two lines under the panes whatever is shown, so the panel keeps its height. While a count is chosen the numpad is its box's
+        // Two rows under the panes whatever is shown, so the panel keeps its height. While a count is chosen the numpad is its box's
         if let Some(choosing) = looked.choosing {
             // The one count box every panel that asks how many draws
-            crate::systems::drop_panel::spawn_entry(list, choosing.count, &format!("move this many {}", choosing.kind.name().to_lowercase()));
+            crate::systems::drop_panel::spawn_entry(list, choosing.count, "Move");
             return;
         }
         hint_row(list, None, &[Hint::key(crate::cap!(KEYCODE_SIDE), "other side"), Hint::key(crate::cap!(KEYCODE_PAGE), "next page"), Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "move all"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")]);
-        match looked.what {
-            Kept::Wagon => drop(list.spawn(line("A settler sends it using a map".to_owned()))),
-            Kept::Store if looked.cart.is_none() => drop(list.spawn(line("No wagon here to load".to_owned()))),
-            Kept::Store => hint_row(list, None, &[Hint::key(crate::cap!(KEYCODE_BESIDE), "bag or wagon")]),
-        }
+        // At a storehouse the wagon may stand beside it in the bag's place, where it is at home
+        let beside = Hint::key(crate::cap!(KEYCODE_BESIDE), "bag or wagon");
+        list.spawn(Node { min_height: Val::Px(22.), ..default() }).with_children(|last| hint_row(last, None, if looked.cart.is_some() { std::slice::from_ref(&beside) } else { &[] }));
     });
 }
 
@@ -712,9 +642,13 @@ pub fn do_wants(
 #[derive(Component)]
 pub struct SettlerRows;
 
-/// Shows the panel while a settler is hailed and lays its lines out again
-/// whenever what it said changes.
-pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, mut rows: Query<(Entity, &mut Node), With<SettlerRows>>) {
+/// Shows the panel while a settler is hailed and lays its rows out again
+/// whenever what it said changes: who it is; what it does next, or is at,
+/// and what it lacks for that; how many its hub is planned for and
+/// whether its wall is to stand; and of its wagon, what is on it and how
+/// many hubs the map in hand would send it to. A driver on the road
+/// speaks of its wagon alone.
+pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, mut rows: Query<(Entity, &mut Node), With<SettlerRows>>, asset_server: Res<AssetServer>) {
     if !hailed.is_changed() && !carted.is_changed() {
         return;
     }
@@ -735,32 +669,84 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
             .id(),
     };
     let Some((wants, _)) = hailed.said else { return };
-    let text = |text: String, size: f32, shade: f32| (Text::new(text), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgb(shade, shade, shade)));
+    use crate::systems::planning::{zone_name, zone_sign, ADDS, AWAY, BARRED, PEOPLE, REMOVES, WAITS, WALL};
+    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
+    let sign = |sign: String| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(Color::srgb(0.9, 0.9, 0.9)));
+    let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
+    let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), min_height: Val::Px(24.), ..default() };
+    let away = carted.0.as_ref().is_some_and(|wagon| wagon.away);
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};
-        // Who it is, and in a line each what it is at and how its hub stands
-        // A driver on the road speaks of its wagon alone
-        if carted.0.as_ref().is_some_and(|wagon| wagon.away) {
-            list.spawn(text("Wagon driver".to_owned(), 16.0, 0.95));
-        } else {
-            list.spawn(text(if wants.zone == 0 { "Settler".to_owned() } else { format!("{} planner", zone(wants.zone as u32)) }, 16.0, 0.95));
-            list.spawn(text(says(wants).join(". "), 13.0, 0.6));
-            list.spawn(text(format!("Planned for {}{}", wants.planned, if wants.walled { ", walled" } else { "" }), 13.0, 0.6));
+        list.spawn(row.clone()).with_children(|who| {
+            if away {
+                who.spawn(icon("wagon"));
+                who.spawn(sign(format!("{AWAY} {BARRED}")));
+            } else if wants.zone == 0 {
+                who.spawn(sign("Settler".to_owned()));
+            } else {
+                who.spawn(sign(zone_sign(wants.zone).to_owned()));
+                who.spawn(sign(zone_name(wants.zone).to_owned()));
+            }
+        });
+        if !away {
+            list.spawn(row.clone()).with_children(|next| {
+                let Some(task) = wants.task else {
+                    next.spawn(sign(DONE.to_owned()));
+                    return;
+                };
+                next.spawn(sign(if wants.busy { WAITS } else if task == Task::Clear { REMOVES } else { ADDS }.to_owned()));
+                match task {
+                    Task::Raise(fixture) => drop(next.spawn(icon(fixture.stem()))),
+                    Task::Hearth => drop(next.spawn(icon("hearth-sandstone"))),
+                    Task::Clear if wants.busy => drop(next.spawn(sign(REMOVES.to_owned()))),
+                    Task::Clear => {}
+                }
+                let Needs { hide, wood, stone } = if wants.busy { Needs::default() } else { wants.needs };
+                for (material, count) in [(common::Material::Hide, hide), (common::Material::Softwood, wood), (common::Material::Sandstone, stone)] {
+                    if count > 0 {
+                        next.spawn(icon(material.stem()));
+                        next.spawn(sign(count.to_string()));
+                    }
+                }
+            });
+            list.spawn(row.clone()).with_children(|hub| {
+                hub.spawn(sign(format!("{PEOPLE} {}", wants.planned)));
+                if wants.walled {
+                    hub.spawn(sign(WALL.to_owned()));
+                }
+            });
         }
         if let Some(wagon) = &carted.0 {
-            list.spawn(text(carts(wagon).join(". "), 13.0, 0.6));
+            list.spawn(row.clone()).with_children(|cart| {
+                if !away {
+                    cart.spawn(icon("wagon"));
+                }
+                for stack in &wagon.load {
+                    let common::Stackable::Material(material) = stack.kind;
+                    cart.spawn(icon(material.stem()));
+                    cart.spawn(sign(stack.count.to_string()));
+                }
+                if wagon.load.is_empty() {
+                    cart.spawn(sign("0".to_owned()));
+                }
+                cart.spawn(sign(format!("{MAP} {}", wagon.hubs.len())));
+            });
         }
         let mut hints = Vec::new();
         if !wants.needs.is_none() {
-            hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "hand over what it lacks"));
+            hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "hand over"));
         } else if carted.0.as_ref().is_some_and(sends) {
-            hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "send the wagon by your map"));
+            hints.push(Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "send"));
         }
         hints.push(Hint::key(crate::cap!(crate::systems::planning::KEYCODE_PLAN), "plan"));
         hints.push(Hint::key(crate::cap!(KEYCODE_CLOSE), "close"));
         hint_row(list, None, &hints);
     });
 }
+
+/// The signs of a hub with nothing left to do, and of a map.
+const DONE: &str = "\u{f00c}";
+const MAP: &str = "\u{f279}";
 
 /// How wide the settler's panel is.
 const PLANNER: f32 = 440.0;

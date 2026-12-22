@@ -140,16 +140,6 @@ impl Stowing {
             (false, true) => Stowing::Unload,
         }
     }
-
-    /// What it does, said as the panel's heading.
-    pub fn says(self) -> &'static str {
-        match self {
-            Stowing::Leave => "Deposit: bag to storehouse",
-            Stowing::Take => "Withdraw: storehouse to bag",
-            Stowing::Load => "Load: storehouse to wagon",
-            Stowing::Unload => "Unload: wagon to storehouse",
-        }
-    }
 }
 
 /// What a blank map is drawn on, and a copy of one: so much fibre.
