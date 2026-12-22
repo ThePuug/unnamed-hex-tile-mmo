@@ -561,6 +561,10 @@ impl Looters<'_, '_> {
                 other != slot && self.piles.0.get(&(tile, other)).is_some_and(|pile| pile.lot.joins(stack.into()) && pile.kept_for.is_none())
             });
             let Some(other) = joins else { continue };
+        if air.state == common_bevy::components::Air::Gliding {
+            info!("gather: {ent} asked gliding");
+            continue;
+        }
             if let Some(pile) = self.piles.0.get_mut(&(tile, other)) {
                 pile.lot.grow(stack.count);
                 self.piles.0.remove(&(tile, slot));
@@ -616,7 +620,7 @@ impl Looters<'_, '_> {
 }
 
 /// Answers each gather a player asks for: the slot must lie in its reach,
-/// and the player be on its feet, not swimming.
+/// and the player be on its feet, not swimming and not gliding.
 /// A pile there opens the player's window on its tile at once, where the
 /// tile holds something it may take. Something gatherable there sets the
 /// player to work on it, unless it is at work already.
@@ -625,13 +629,13 @@ pub fn try_gather(
     mut looters: Looters,
     time: Res<Time>,
     nntree: Res<common_bevy::plugins::nntree::NNTree>,
-    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, Has<Working>, Option<&EntityType>, Option<&common_bevy::components::status::Status>)>,
+    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, Has<Working>, Option<&EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
 ) {
     let now = Moment::ZERO + time.elapsed();
     for message in reader.read() {
         let Try { event: Event::Gather { ent, q, r, slot } } = message else { continue };
         let (ent, q, r, slot) = (*ent, *q, *r, *slot as usize);
-        let Ok((loc, heading, _, position, working, typ, status)) = players.get(ent) else {
+        let Ok((loc, heading, _, position, working, typ, status, air)) = players.get(ent) else {
             warn!("gather: {ent} is not a player");
             continue;
         };

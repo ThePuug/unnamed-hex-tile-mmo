@@ -10,6 +10,7 @@
 
 use bevy::{gltf::GltfMaterialName, mesh::skinning::SkinnedMesh, prelude::*};
 use std::collections::{HashMap, HashSet};
+use common_bevy::components::{Air, AirTime};
 
 use common_bevy::{
     components::{
@@ -39,8 +40,9 @@ pub struct Worn {
 #[derive(Component)]
 pub struct SocketAnchor(pub String);
 
-/// A tool's scene in the hand of an actor at a gather's work, a child of
-/// the actor, its nodes moved onto the rig's socket once bound.
+/// A tool's scene in the hand of an actor at a gather's work, or the
+/// glider it hangs under, a child of the actor, its nodes moved onto the
+/// rig's socket once bound.
 #[derive(Component)]
 pub struct Held {
     tool: &'static str,
@@ -56,6 +58,15 @@ fn tool_of(activity: common::gathering::Activity) -> Option<&'static str> {
         common::gathering::Activity::Work(common::gathering::Work::Mine) => Some("pick"),
         common::gathering::Activity::Work(common::gathering::Work::Build) | common::gathering::Activity::Pickup | common::gathering::Activity::Sleep | common::gathering::Activity::Haul => None,
     }
+}
+
+/// What an actor has in hand that it does not wear: the glider it is
+/// drawn hanging under, or the tool of its work.
+fn in_hand(gathering: Option<&crate::systems::gathering::Gathering>, air: &AirTime) -> Option<&'static str> {
+    if air.step == Air::Gliding {
+        return Some("glider");
+    }
+    gathering.and_then(|g| tool_of(g.0))
 }
 
 /// Moves each node under `piece` that names a socket onto the rig's socket
@@ -264,18 +275,18 @@ pub fn bind_worn(
     }
 }
 
-/// Puts the tool of its work in the hand of each actor at a gather's work,
-/// and takes it away when the work stops or turns to another.
+/// Puts what each actor has in hand there (`in_hand`), and takes it away
+/// when that stops or turns to another.
 pub fn hold(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    actors: Query<(Entity, &EntityType, Option<&crate::systems::gathering::Gathering>)>,
+    actors: Query<(Entity, &EntityType, Option<&crate::systems::gathering::Gathering>, &AirTime)>,
     held: Query<(Entity, &ChildOf, &Held)>,
 ) {
     let mut holding = HashSet::new();
     for (piece, child_of, h) in &held {
         let actor = child_of.parent();
-        let wanted = actors.get(actor).ok().and_then(|(_, _, gathering)| gathering).and_then(|g| tool_of(g.0));
+        let wanted = actors.get(actor).ok().and_then(|(_, _, gathering, air)| in_hand(gathering, air));
         if wanted == Some(h.tool) {
             holding.insert(actor);
             continue;
@@ -285,8 +296,8 @@ pub fn hold(
         }
         commands.entity(piece).despawn();
     }
-    for (actor, typ, gathering) in &actors {
-        let Some(tool) = gathering.filter(|_| !holding.contains(&actor)).and_then(|g| tool_of(g.0)) else { continue };
+    for (actor, typ, gathering, air) in &actors {
+        let Some(tool) = in_hand(gathering, air).filter(|_| !holding.contains(&actor)) else { continue };
         let path = format!("models/{tool}-{}.glb", actor_name(*typ));
         commands.spawn((
             Held { tool, bound: false, moved: Vec::new() },
@@ -298,15 +309,20 @@ pub fn hold(
 }
 
 /// Puts away what an actor holds in its main hand while it is at a
-/// gather, at work or stooped to its pile, and brings it back when it
-/// stops.
+/// gather, at work or stooped to its pile, and in both hands while it
+/// glides, whose bar takes both; and brings it back when it stops.
 pub fn stow(
-    gathering: Query<(), With<crate::systems::gathering::Gathering>>,
+    actors: Query<(Has<crate::systems::gathering::Gathering>, &AirTime)>,
     worn: Query<(&ChildOf, &Worn)>,
     mut visibility: Query<&mut Visibility>,
 ) {
-    for (child_of, piece) in worn.iter().filter(|(_, piece)| piece.item.piece.slot() == Slot::MainHand) {
-        let wanted = if gathering.contains(child_of.parent()) { Visibility::Hidden } else { Visibility::Inherited };
+    for (child_of, piece) in &worn {
+        let slot = piece.item.piece.slot();
+        if slot != Slot::MainHand && slot != Slot::OffHand {
+            continue;
+        }
+        let stowed = actors.get(child_of.parent()).is_ok_and(|(gathering, air)| air.step == Air::Gliding || (gathering && slot == Slot::MainHand));
+        let wanted = if stowed { Visibility::Hidden } else { Visibility::Inherited };
         for &node in &piece.moved {
             if let Ok(mut shown) = visibility.get_mut(node) {
                 shown.set_if_neq(wanted);

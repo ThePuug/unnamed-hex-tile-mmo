@@ -225,7 +225,7 @@ pub fn do_spawn(
                 if entities.contains(ent) && existing_actors.get(ent).is_err() {
                     commands.entity(ent).insert((
                         Actor,
-                        AirTime { state: Some(movement::JUMP_DURATION_MS), step: None },
+                        AirTime { state: Air::Rising(movement::JUMP_DURATION_MS), step: Air::Grounded },
                         Heading::default(),
                         Turn::default(),
                         Position::at_tile(qrz),

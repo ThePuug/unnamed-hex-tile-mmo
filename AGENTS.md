@@ -271,6 +271,13 @@ wire are world. Cross at the read with `origin.render*` and `origin.world`, as
 actor's `Transform` for the map has the origin to add.
 
 **Client-side prediction.** `InputQueue` distinguishes local from remote
+What an actor is doing off the ground is one state, `Air`: grounded,
+rising, falling by its age, or gliding, which sinks at one rate and
+carries it ahead whatever it holds. The jump key is a press, and a press
+acts once, as the input carrying it opens (`movement::press`), on the
+server and in the client's replay alike: a jump from the ground, a
+glider opened or let go in the air. A press applied per message toggles
+a glide as many times as its input has messages.
 players. `input::update_keybits` pushes a new `seq` at the front on any key
 change, `input::tick` attributes the fixed tick to the front and puts it on
 the wire, the server's `input::apply` runs exactly that dt and answers
@@ -374,7 +381,8 @@ squared distance: `locate_within_distance(loc, 100)` searches radius 10, not
 
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
-`mounted`, the rider sitting its horse, and
+`mounted`, the rider sitting its horse, `glide`, hung from its glider's
+bar, and
 the three a skill plays of its own, `frenzy`, `parry` and `disengage`
 for a Leap, whichever way it goes, and for a Graze as it springs clear — and
 `client::systems::animator::Clips` finds each by name from

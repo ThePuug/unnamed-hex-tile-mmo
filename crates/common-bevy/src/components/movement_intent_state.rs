@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use qrz::Qrz;
 
-use crate::components::{heading::Heading, position::Position};
+use crate::components::{heading::Heading, position::Position, Air};
 
 /// What the last movement intent told other clients, and the position at the
 /// previous tick so motion since then can be detected. Server only.
@@ -12,6 +12,7 @@ pub struct MovementIntentState {
     pub sent_moving: bool,
     pub sent_back: bool,
     pub sent_tile: Qrz,
-    pub sent_airborne: bool,
+    /// Compared by kind: a fall's age moves every tick.
+    pub sent_air: Air,
     pub sent_burdened: bool,
 }

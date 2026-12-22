@@ -236,6 +236,7 @@ pub struct Stands {
     attrs: Option<&'static ActorAttributes>,
     position: Option<&'static common_bevy::components::position::Position>,
     typ: Option<&'static common_bevy::components::entity_type::EntityType>,
+    air: Option<&'static common_bevy::components::AirTime>,
     /// The client's own character, who picks its targets here; another
     /// actor viewed has targets only the server knows
     controlled: Has<Actor>,
@@ -269,6 +270,7 @@ impl StandsItem<'_, '_> {
         let standing = Standing {
             held: status.is_held(),
             swimming,
+            gliding: self.air.is_some_and(|air| air.step == common_bevy::components::Air::Gliding),
             pinned: status.is_pinned(),
             activating: self.activating.and_then(|activating| activating.0).is_some_and(|activation| {
                 activation.ability != ability && now.until(activation.ends()).as_secs_f32() > attrs.queue_window(tuning)

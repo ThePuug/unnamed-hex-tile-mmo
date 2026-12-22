@@ -19,6 +19,8 @@ pub enum AbilityFailReason {
     /// The caster is swimming, held up by the water: no skill or swing
     /// is used afloat
     Swimming,
+    /// The caster hangs under a glider, both hands on its bar
+    Gliding,
     /// The caster is activating a skill
     Activating,
     /// The skill is recharging
@@ -43,6 +45,8 @@ pub struct Standing {
     pub held: bool,
     /// Held up by the water (`movement::swimming`)
     pub swimming: bool,
+    /// Under a glider (`Air::Gliding`)
+    pub gliding: bool,
     pub pinned: bool,
     pub activating: bool,
     /// The skill asked for is recharged
@@ -53,7 +57,7 @@ pub struct Standing {
 }
 
 /// What the gate asks of `ability` before it does anything, in order: its
-/// caster unheld and not swimming, activating nothing unless the skill is
+/// caster unheld, not swimming and not gliding, activating nothing unless the skill is
 /// a stance, or an auto-attack of one that swings through its activations
 /// (`ActorAttributes::swings_through`), the
 /// skill recharged and its endurance held (`standing`); for one that is
@@ -67,6 +71,9 @@ pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, attrs:
     }
     if standing.swimming {
         return Err(AbilityFailReason::Swimming);
+    }
+    if standing.gliding {
+        return Err(AbilityFailReason::Gliding);
     }
     let through = ability == AbilityType::AutoAttack && attrs.swings_through();
     if standing.activating && ability.kind() != SkillKind::Stance && !through {
@@ -97,7 +104,7 @@ pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, attrs:
 mod tests {
     use super::*;
 
-    const FREE: Standing = Standing { held: false, swimming: false, pinned: false, activating: false, recharged: true, endurance: f32::INFINITY };
+    const FREE: Standing = Standing { held: false, swimming: false, gliding: false, pinned: false, activating: false, recharged: true, endurance: f32::INFINITY };
 
     fn asked(ability: AbilityType, standing: Standing, foe: Option<(i32, bool)>) -> Result<(), AbilityFailReason> {
         admits(&Tuning::DEFAULT, ability, &standing, &ActorAttributes::default(), 2, foe)
@@ -115,10 +122,11 @@ mod tests {
     fn it_asks_of_the_caster_before_the_skill_and_of_the_skill_before_its_target() {
         let near = Some((1, true));
         assert_eq!(asked(AbilityType::Frenzy, FREE, near), Ok(()));
-        let all = Standing { held: true, swimming: true, pinned: true, activating: true, recharged: false, endurance: 0.0 };
+        let all = Standing { held: true, swimming: true, gliding: true, pinned: true, activating: true, recharged: false, endurance: 0.0 };
         assert_eq!(asked(AbilityType::Frenzy, all, None), Err(AbilityFailReason::Held));
         assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, ..all }, None), Err(AbilityFailReason::Swimming));
-        assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, ..all }, None), Err(AbilityFailReason::Activating));
+        assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, ..all }, None), Err(AbilityFailReason::Gliding));
+        assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, gliding: false, ..all }, None), Err(AbilityFailReason::Activating));
         assert_eq!(asked(AbilityType::AutoAttack, Standing { swimming: true, ..FREE }, near), Err(AbilityFailReason::Swimming), "nor a swing");
         assert_eq!(asked(AbilityType::Frenzy, Standing { recharged: false, ..FREE }, None), Err(AbilityFailReason::Recharging));
         assert_eq!(asked(AbilityType::Frenzy, FREE, None), Err(AbilityFailReason::NoTargets));

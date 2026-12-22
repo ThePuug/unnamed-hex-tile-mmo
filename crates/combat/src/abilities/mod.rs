@@ -154,6 +154,7 @@ pub struct Abilities<'w, 's> {
     pub engagements: Query<'w, 's, &'static Engagement>,
     pub loadouts: Query<'w, 's, &'static common_bevy::components::loadout::Loadout>,
     pub positions: Query<'w, 's, &'static common_bevy::components::position::Position>,
+    pub airs: Query<'w, 's, &'static common_bevy::components::AirTime>,
     /// Who each actor is, which with what it rides says how deep water
     /// floats it
     pub bodies: Query<'w, 's, &'static EntityType>,
@@ -390,6 +391,7 @@ impl Abilities<'_, '_> {
         Standing {
             held: status.is_held(),
             swimming: self.swims(ent, status),
+            gliding: self.airs.get(ent).is_ok_and(|air| air.state == common_bevy::components::Air::Gliding),
             pinned: status.is_pinned(),
             activating,
             recharged,

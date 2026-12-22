@@ -58,7 +58,7 @@ pub enum Event {
     Input { ent: Entity, key_bits: KeyBits, dt: u16, seq: u8 },
     /// Server → Client: input `seq` closed with the entity here. The client
     /// adopts the position and replays only the inputs still open.
-    Confirm { ent: Entity, seq: u8, position: Position, airtime: Option<i16>, turn: Turn },
+    Confirm { ent: Entity, seq: u8, position: Position, airtime: Air, turn: Turn },
     Incremental { ent: Entity, component: Component },
     Spawn { ent: Entity, typ: EntityType, qrz: Qrz, attrs: Option<ActorAttributes> },
     /// Client → Server: `ent` asks to use `ability` on `target`, a player's
@@ -85,7 +85,7 @@ pub enum Event {
     Pong { dt: Moment },
     /// Server → Client: the state a remote entity is simulated from. Sent
     /// when any of it changes and at every tile crossing while moving.
-    MovementIntent { ent: Entity, position: Position, heading: Heading, moving: bool, back: bool, airtime: Option<i16>, burdened: bool },
+    MovementIntent { ent: Entity, position: Position, heading: Heading, moving: bool, back: bool, airtime: Air, burdened: bool },
     /// Server → Client: the entity slides to a standing-height tile under an
     /// ability (lunge, knockback), arriving after `duration_ms`; round the
     /// tile `around` on its ring when given (a flank), else the straight way.

@@ -118,7 +118,7 @@ pub fn update_keybits(
             }
         }
 
-        keybits.set_pressed([KB_JUMP], focus.is_empty() && keys.pressed(KEYCODE_JUMP, "Jump"));
+        keybits.set_pressed([KB_JUMP], focus.is_empty() && keys.pressed(KEYCODE_JUMP, "Jump; in the air, open the glider or let it go"));
         if keys.held(KEYCODE_LOOK, "Hold to look around: the arrows look instead of moving") {
             let right = keys.held(KEYCODE_RIGHT, "Look right") as i32 - keys.held(KEYCODE_LEFT, "Look left") as i32;
             let up = keys.held(KEYCODE_UP, "Look up") as i32 - keys.held(KEYCODE_DOWN, "Look down") as i32;

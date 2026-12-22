@@ -309,6 +309,7 @@ const USABLE: Considered = step("usable", |view| {
     let standing = Standing {
         held: view.status.is_held(),
         swimming: view.swimming,
+        gliding: false,
         pinned: view.status.is_pinned(),
         activating: view.activating,
         recharged: view.recharges.is_ready(view.ability, view.now),

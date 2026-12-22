@@ -163,7 +163,7 @@ pub fn do_spawn(
                             scale: Vec3::ONE * map.radius(),
                             ..default()},
                         GlobalTransform::default(),
-                        AirTime { state: Some(0), step: None },
+                        AirTime { state: Air::Falling(0), step: Air::Grounded },
                         NearestNeighbor::new(ent, loc),
                         Heading::default(),
                         Turn::default(),

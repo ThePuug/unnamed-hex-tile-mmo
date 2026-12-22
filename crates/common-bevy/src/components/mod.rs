@@ -79,10 +79,42 @@ mod loc_tests {
     }
 }
 
+/// Whether an actor stands on what holds it up, and what it is doing if
+/// not. A glide is a kind of being in the air, so landing ends one with
+/// nothing to clear.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Air {
+    #[default]
+    Grounded,
+    /// A jump's ascent, with the milliseconds of it left.
+    Rising(i16),
+    /// A fall, with its age in milliseconds, which its speed is read from.
+    Falling(i16),
+    /// Under a glider: sinking at one rate and carried ahead.
+    Gliding,
+}
+
+impl Air {
+    pub fn grounded(self) -> bool {
+        self == Air::Grounded
+    }
+
+    pub fn airborne(self) -> bool {
+        self != Air::Grounded
+    }
+
+    /// Whether `other` is the same kind of state, whatever its clock reads.
+    pub fn same_kind(self, other: Air) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+}
+
+/// An actor's air state: `state` the authority's, `step` what is drawn,
+/// which for the local player has its open inputs played.
 #[derive(Clone, Component, Copy, Debug, Default)]
 pub struct AirTime {
-    pub state: Option<i16>,
-    pub step: Option<i16>,
+    pub state: Air,
+    pub step: Air,
 }
 
 /// A player's turn state, confirmed with the position: the heading and the

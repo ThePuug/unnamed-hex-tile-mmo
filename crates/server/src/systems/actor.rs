@@ -456,7 +456,7 @@ pub fn try_teleport(
         let Ok((mut loc, mut position, mut airtime)) = query.get_mut(ent) else { continue };
         *loc = Loc::new(qrz);
         *position = Position::at_tile(qrz);
-        airtime.state = None;
+        airtime.state = Air::Grounded;
         info!("teleport: {ent} to {qrz:?}");
         writer.write(Do { event: Event::Incremental { ent, component: Component::Loc(*loc) } });
         writer.write(Do { event: Event::Teleport { ent, qrz } });

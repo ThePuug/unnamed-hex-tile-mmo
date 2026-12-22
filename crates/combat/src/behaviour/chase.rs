@@ -225,7 +225,7 @@ pub fn chase(
             match floor.and_then(|floor| Some((floor, stroll(&map, &nntree, floor, spot(&dice, npc, *home, now))?))) {
                 Some((floor, next)) => body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree),
                 // Standing, it still comes down from a step it was on
-                None if body.airtime.state.is_some() => {
+                None if body.airtime.state.airborne() => {
                     let facing = *body.heading;
                     body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &nntree);
                 }

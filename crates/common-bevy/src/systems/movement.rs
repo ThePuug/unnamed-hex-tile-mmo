@@ -17,7 +17,7 @@ use crate::{
         entity_type::{decorator::*, EntityType},
         heading::Heading,
         position::Position,
-        Loc,
+        Air, Loc,
     },
     components::status::Status,
     plugins::nntree::NNTree,
@@ -44,6 +44,36 @@ pub const JUMP_ASCENT: f32 = 0.025;
 
 /// Jump duration in milliseconds
 pub const JUMP_DURATION_MS: i16 = 125;
+
+/// How fast a glide sinks, in world units per millisecond: one rate, so a
+/// glide sliced any way sinks the same.
+pub const GLIDE_SINK: f32 = 0.0015 * RISE;
+
+/// The share of its own speed a glide carries an actor ahead at, whatever
+/// its keys and whatever slows it on the ground.
+pub const GLIDE_PACE: f32 = 1.5;
+
+/// The share of its turn a glider keeps: it steers a wider circle than
+/// its bearer walks.
+pub const GLIDE_TURN: f32 = 0.6;
+
+/// The age a fall begins at as a glider is let go: where gravity has
+/// gathered the glide's sink, so the drop carries on from the speed it had.
+pub const GLIDE_RELEASE_MS: i16 = (GLIDE_SINK / GRAVITY) as i16;
+
+/// What a press of the jump key makes of `air`, once, as the input that
+/// carries it opens: a jump from the ground, and in the air a glider
+/// opened, a jump's ascent ending there, or let go for a fall. A rider
+/// opens none.
+pub fn press(air: Air, status: Option<&Status>) -> Air {
+    let glides = !status.is_some_and(|status| status.mounted);
+    match air {
+        Air::Grounded => Air::Rising(JUMP_DURATION_MS),
+        Air::Rising(_) | Air::Falling(_) if glides => Air::Gliding,
+        Air::Gliding => Air::Falling(GLIDE_RELEASE_MS),
+        air => air,
+    }
+}
 
 /// Longest sub-step in milliseconds. Bounds how far a step can carry
 /// before blocking and landing are checked again.
@@ -272,8 +302,7 @@ pub struct MovementInput {
     /// the first turn after a rest at least the interval at its pace
     /// ([`turn_interval_ms`]) steps at once.
     pub since_step_ms: u16,
-    /// Some(positive) = ascending, Some(negative or zero) = falling, None = grounded
-    pub airtime: Option<i16>,
+    pub airtime: Air,
     /// Its own speed, in world units per millisecond, before its pace
     pub movement_speed: f32,
     /// The share of its speed its status effects leave it
@@ -298,7 +327,7 @@ pub struct MovementOutput {
     pub position: Position,
     pub heading: Heading,
     pub since_step_ms: u16,
-    pub airtime: Option<i16>,
+    pub airtime: Air,
 }
 
 /// The levels a step from over `here_floor` onto `next_floor` passes
@@ -393,7 +422,7 @@ fn walk(
     mut here: Qrz,
     mut floor: Option<Qrz>,
     y: f32,
-    airtime: Option<i16>,
+    airtime: Air,
     collides: bool,
     draft: f32,
     map: &Map,
@@ -404,7 +433,11 @@ fn walk(
         Some((from, to)) => to < from && !walked(from, to, 1),
         None => from.is_some(),
     };
-    let pace_of = |floor: Option<Qrz>| floor.map_or(1.0, |floor| pace(map.cover_on(floor).fullness()) * wading(floor, draft, map));
+    // A glide passes over what would slow a walk through it.
+    let pace_of = |floor: Option<Qrz>| match (airtime, floor) {
+        (Air::Gliding, _) | (_, None) => 1.0,
+        (_, Some(floor)) => pace(map.cover_on(floor).fullness()) * wading(floor, draft, map),
+    };
     // Whether crossing from `here` into `next` at `at` comes out on a face
     // of `next` it is refused at: a point there is either tile's, and the
     // walk would stand on the refused one. Met only through a corner.
@@ -457,7 +490,7 @@ fn walk(
                 // Where the round passes the face is not solved for, so a
                 // round over a drop leaves the ground at the contact.
                 let at_floor = map.stood(at);
-                if airtime.is_none() && leaves.is_none() && drops(floor, at_floor) {
+                if airtime.grounded() && leaves.is_none() && drops(floor, at_floor) {
                     leaves = floor.map(|floor| (reach - left, support_y_from(tile, pos, floor, draft, map)));
                 }
                 here = at;
@@ -505,7 +538,7 @@ fn walk(
             pos += dir * to_face;
             left -= to_face / speed;
             let next_floor = map.stood(next);
-            if airtime.is_none() && leaves.is_none() && drops(floor, next_floor) {
+            if airtime.grounded() && leaves.is_none() && drops(floor, next_floor) {
                 leaves = floor.map(|floor| (reach - left, support_y_from(tile, pos, floor, draft, map)));
             }
             here = next;
@@ -715,10 +748,11 @@ pub fn calculate_movement(
     let mut airtime = input.airtime;
     let mut heading = input.heading;
     let mut since_step_ms = input.since_step_ms;
-    let interval = turn_interval_ms(input.turn_pace);
 
     while dt0 > 0 {
         let mut dt = dt0.min(PHYSICS_TIMESTEP_MS);
+        let gliding = airtime == Air::Gliding;
+        let interval = turn_interval_ms(input.turn_pace * if gliding { GLIDE_TURN } else { 1.0 });
         if let (true, Some(interval)) = (input.turn != 0, interval) {
             if since_step_ms >= interval {
                 heading = heading.turned(input.turn as i32);
@@ -727,9 +761,6 @@ pub fn calculate_movement(
             dt = dt.min((interval - since_step_ms) as i16);
         }
         dt0 -= dt;
-        let (dir, pace) = if input.back { (heading.reversed(), BACK_PACE) } else { (heading, 1.0) };
-        let dir = dir.to_world_dir();
-
         let here: Qrz = tile + map.convert(offset);
         let floor = map.stood(here);
 
@@ -739,42 +770,55 @@ pub fn calculate_movement(
         // the uphill part of a tile, and a level test read there falls
         // every few ticks.
         let support = |floor: Qrz, offset: Vec3| support_y_from(tile, offset.xz(), floor, input.draft, map);
-        if airtime.is_none() {
+        if airtime.grounded() {
             match floor.map(|floor| support(floor, offset)) {
-                None => airtime = Some(0),
-                Some(ground) if offset.y > ground + map.rise() => airtime = Some(0),
+                None => airtime = Air::Falling(0),
+                Some(ground) if offset.y > ground + map.rise() => airtime = Air::Falling(0),
                 Some(ground) => offset.y = ground,
             }
         }
 
-        if let Some(mut air) = airtime {
-            if air > 0 {
-                // Ascending: split the sub-step at the apex so the descent
-                // starts on the exact millisecond whatever the partition.
-                if air < dt {
-                    dt0 += dt - air;
-                    dt = air;
+        // What a sub-step of the air drops it, and the state it is in
+        // after if nothing holds it up.
+        let sunk = match airtime {
+            Air::Grounded => None,
+            Air::Rising(mut left) => {
+                // Split the sub-step at the apex so the descent starts on
+                // the exact millisecond whatever the partition.
+                if left < dt {
+                    dt0 += dt - left;
+                    dt = left;
                 }
-                air -= dt;
-                airtime = Some(air);
+                left -= dt;
+                airtime = if left > 0 { Air::Rising(left) } else { Air::Falling(0) };
                 offset.y += dt as f32 * JUMP_ASCENT;
-            } else {
-                // Falling: `air` counts the fall's age below zero.
-                let dy = -fall(-(air as i32) as f32, dt as f32);
-                air = air.saturating_sub(dt);
-                airtime = Some(air);
-                match floor.map(|floor| support(floor, offset)) {
-                    Some(ground) if offset.y + dy <= ground => {
-                        offset.y = ground;
-                        airtime = None;
-                    }
-                    _ => offset.y += dy,
+                None
+            }
+            Air::Falling(age) => Some((fall(age as f32, dt as f32), Air::Falling(age.saturating_add(dt)))),
+            Air::Gliding => Some((GLIDE_SINK * dt as f32, Air::Gliding)),
+        };
+        if let Some((drop, next)) = sunk {
+            match floor.map(|floor| support(floor, offset)) {
+                Some(ground) if offset.y - drop <= ground => {
+                    offset.y = ground;
+                    airtime = Air::Grounded;
+                }
+                _ => {
+                    offset.y -= drop;
+                    airtime = next;
                 }
             }
         }
 
-        if input.moving {
-            let per_ms = input.movement_speed * input.pace * pace;
+        // A glide carries its bearer ahead, whatever it holds.
+        let (dir, pace) = match (airtime == Air::Gliding, input.back) {
+            (true, _) => (heading, GLIDE_PACE),
+            (false, true) => (heading.reversed(), input.pace * BACK_PACE),
+            (false, false) => (heading, input.pace),
+        };
+        let dir = dir.to_world_dir();
+        if input.moving || airtime == Air::Gliding {
+            let per_ms = input.movement_speed * pace;
             let step = |dt: i16| walk(tile, offset.xz(), dir, per_ms * dt as f32, here, floor, offset.y, airtime, input.collides, input.draft, map, nntree);
             let mut walked = step(dt);
             if let Some((spent, edge)) = walked.leaves {
@@ -787,7 +831,7 @@ pub fn calculate_movement(
                     walked = step(dt);
                 }
                 offset.y = edge;
-                airtime = Some(0);
+                airtime = Air::Falling(0);
             }
             offset.x += walked.moved.x;
             offset.z += walked.moved.y;
@@ -799,10 +843,7 @@ pub fn calculate_movement(
         let here: Qrz = tile + map.convert(offset);
         if let Some(floor) = map.stood(here) {
             let ground = support(floor, offset);
-            match airtime {
-                None => offset.y = ground,
-                Some(_) => offset.y = offset.y.max(ground),
-            }
+            offset.y = if airtime.grounded() { ground } else { offset.y.max(ground) };
         }
     }
 
@@ -844,7 +885,7 @@ mod tests {
             back: false,
             turn: 0,
             since_step_ms: TURN_RESTED_MS,
-            airtime: None,
+            airtime: Air::Grounded,
             movement_speed: MOVEMENT_SPEED,
             pace: 1.0,
             turn_pace: 1.0,
@@ -869,11 +910,11 @@ mod tests {
         }
         let nntree = create_test_nntree();
         let below = calculate_movement(walking(Heading::NORTH, true), 400, &map, &nntree);
-        assert_eq!(below.airtime, None);
+        assert_eq!(below.airtime, Air::Grounded);
         assert!(below.position.offset.y.abs() < 1e-4, "left the floor: {:?}", below.position);
         let above = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 21 }), ..walking(Heading::NORTH, true) };
         let above = calculate_movement(above, 400, &map, &nntree);
-        assert_eq!(above.airtime, None);
+        assert_eq!(above.airtime, Air::Grounded);
         assert!(above.position.offset.y.abs() < 1e-4, "left the roof: {:?}", above.position);
         assert!((above.position.offset.xz() - below.position.offset.xz()).length() < 1e-4);
 
@@ -885,7 +926,7 @@ mod tests {
         let over = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 21 }), ..walking(Heading::NORTH, true) };
         let over = calculate_movement(over, 400, &map, &nntree);
         let reached: Qrz = map.convert(over.position.offset);
-        assert!(reached.r < 0 && over.airtime.is_none(), "stopped on the roof: {:?}", over.position);
+        assert!(reached.r < 0 && over.airtime.grounded(), "stopped on the roof: {:?}", over.position);
     }
 
     /// A burden slows a walk and never stops it or turns it.
@@ -1311,7 +1352,7 @@ mod tests {
         let map = create_test_map();
         flat_ground(&map, 3);
         let nntree = create_test_nntree();
-        let input = MovementInput { airtime: Some(JUMP_DURATION_MS), ..walking(Heading::NORTH, false) };
+        let input = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..walking(Heading::NORTH, false) };
 
         let whole = calculate_movement(input, 500, &map, &nntree);
         let mut sliced = input;
@@ -1337,13 +1378,13 @@ mod tests {
             }
         }
         let nntree = create_test_nntree();
-        let mut input = MovementInput { airtime: Some(JUMP_DURATION_MS), ..walking(Heading::from_degrees(90.0), true) };
+        let mut input = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..walking(Heading::from_degrees(90.0), true) };
         let mut landed_at = None;
         for step in 1..=40 {
             let out = calculate_movement(input, 50, &map, &nntree);
             input.position = out.position;
             input.airtime = out.airtime;
-            if out.airtime.is_none() {
+            if out.airtime.grounded() {
                 landed_at = Some(step * 50);
                 break;
             }
@@ -1364,7 +1405,7 @@ mod tests {
         let (mut airborne, mut y) = (0, input.position.offset.y);
         for tick in 0..80 {
             let out = calculate_movement(input, 16, &map, &nntree);
-            if out.airtime.is_some() {
+            if out.airtime.airborne() {
                 airborne += 1;
             }
             assert!(y - out.position.offset.y < RISE, "dropped more than a level in one tick at tick {tick}");
@@ -1373,7 +1414,7 @@ mod tests {
             input.airtime = out.airtime;
         }
         assert!(airborne > 10, "stepped down four levels in {airborne} ticks of air");
-        assert_eq!(input.airtime, None, "still falling: {:?}", input.position);
+        assert_eq!(input.airtime, Air::Grounded, "still falling: {:?}", input.position);
         assert!((input.position.offset.y + 4.0 * RISE).abs() < 1e-3, "never reached the foot: {:?}", input.position);
     }
 
@@ -1392,7 +1433,7 @@ mod tests {
             (input.position.offset, input.airtime)
         };
         let whole = at(400);
-        assert!(whole.1.is_some_and(|air| air < 0), "mid-fall at 400 ms: {whole:?}");
+        assert!(matches!(whole.1, Air::Falling(age) if age > 0), "mid-fall at 400 ms: {whole:?}");
         for slice in [8, 16, 25, 50, 100] {
             let sliced = at(slice);
             assert!((whole.0 - sliced.0).length() < 1e-3, "{slice} ms slices: {sliced:?}, whole: {whole:?}");
@@ -1457,10 +1498,10 @@ mod tests {
         let settled = calculate_movement(input, CLIENT_TICK_MS, &map, &nntree);
         input.position = settled.position;
         input.airtime = settled.airtime;
-        assert_eq!(settled.airtime, None, "on the ground once the feet find the surface");
+        assert_eq!(settled.airtime, Air::Grounded, "on the ground once the feet find the surface");
         for tick in 0..60 {
             let out = calculate_movement(input, CLIENT_TICK_MS, &map, &nntree);
-            assert_eq!(out.airtime, None, "fell at tick {tick}");
+            assert_eq!(out.airtime, Air::Grounded, "fell at tick {tick}");
             assert!((out.position.offset.y - settled.position.offset.y).abs() < 1e-5, "moved at tick {tick}: {} from {}", out.position.offset.y, settled.position.offset.y);
             input.position = out.position;
             input.airtime = out.airtime;
@@ -1498,7 +1539,7 @@ mod tests {
             };
             let mut trace = Vec::new();
             for tick in 0..120 {
-                if tick == 60 { input.airtime = Some(JUMP_DURATION_MS); }
+                if tick == 60 { input.airtime = Air::Rising(JUMP_DURATION_MS); }
                 let out = calculate_movement(input, 16, &map, &nntree);
                 input.position = out.position;
                 input.heading = out.heading;
@@ -1511,7 +1552,7 @@ mod tests {
         let near = run(Qrz { q: 0, r: 0, z: 0 });
         let far = run(Qrz { q: -1_600_000, r: 2_400_000, z: 5 });
         assert!(near.iter().any(|(o, _, _)| o.xz().length() > 2.0), "the walk crossed faces: {:?}", near.last());
-        assert!(near.iter().any(|(_, air, _)| air.is_some()) && near.last().unwrap().1.is_none(), "it jumped and landed");
+        assert!(near.iter().any(|(_, air, _)| air.airborne()) && near.last().unwrap().1.grounded(), "it jumped and landed");
         for (tick, (n, f)) in near.iter().zip(&far).enumerate() {
             assert_eq!(n, f, "tick {tick}: near {n:?}, far {f:?}");
         }
@@ -1578,15 +1619,15 @@ mod tests {
                 let mut input = MovementInput { position: Position::at_tile(at), turn: 1, ..walking(Heading::from_slot(slot), true) };
                 let mut stood = (at, level(at.q, at.r));
                 for tick in 0..1500 {
-                    if tick % 40 == 0 && input.airtime.is_none() {
-                        input.airtime = Some(JUMP_DURATION_MS);
+                    if tick % 40 == 0 && input.airtime.grounded() {
+                        input.airtime = Air::Rising(JUMP_DURATION_MS);
                     }
                     let out = calculate_movement(input, 8, &map, &nntree);
                     let now: Qrz = out.position.tile + map.convert(out.position.offset);
                     if now.flat_distance(&Qrz { q: 0, r: 0, z: 0 }) >= R {
                         break;
                     }
-                    if out.airtime.is_none() && (now.q, now.r) != (stood.0.q, stood.0.r) {
+                    if out.airtime.grounded() && (now.q, now.r) != (stood.0.q, stood.0.r) {
                         let up = level(now.q, now.r) - stood.1;
                         assert!(up <= common::grid::JUMP as i32 + 1, "went up {up} levels from {:?} to {now:?}", stood.0);
                         crossed += 1;
@@ -1650,7 +1691,7 @@ mod tests {
         let out = calculate_movement(input, 16, &map, &nntree);
         let water = water_y_from(input.position.tile, map.get_by_qr(0, 0).unwrap().0, &map).unwrap();
         assert!((out.position.offset.y - (water - DRAFT)).abs() < 1e-5, "held at {}, the water at {water}", out.position.offset.y);
-        assert_eq!(out.airtime, None, "the water holds it up");
+        assert_eq!(out.airtime, Air::Grounded, "the water holds it up");
         assert!(swimming(out.position, DRAFT, &map));
 
         let (map, nntree, input) = lake(1, 6);
@@ -1708,11 +1749,11 @@ mod tests {
     fn a_jump_from_the_water_lands_back_on_it() {
         let (map, nntree, input) = lake(3, 6);
         let floating = calculate_movement(input, 16, &map, &nntree);
-        let input = MovementInput { airtime: Some(JUMP_DURATION_MS), ..carried(input, &floating) };
+        let input = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..carried(input, &floating) };
         let up = calculate_movement(input, JUMP_DURATION_MS, &map, &nntree);
         assert!(up.position.offset.y > floating.position.offset.y + 1.0, "rose to {}", up.position.offset.y);
         let down = run(MovementInput { airtime: up.airtime, ..carried(input, &up) }, 2000, 16, &map, &nntree);
-        assert_eq!(down.airtime, None, "still in the air");
+        assert_eq!(down.airtime, Air::Grounded, "still in the air");
         assert!((down.position.offset.y - floating.position.offset.y).abs() < 1e-5, "came down to {}", down.position.offset.y);
     }
 
@@ -1730,7 +1771,7 @@ mod tests {
         let out = run(input, 2000, 16, &map, &nntree);
         let here: Qrz = out.position.tile + map.convert(out.position.offset);
         let water = water_y_from(out.position.tile, map.get_by_qr(here.q, here.r).unwrap().0, &map).expect("in the water");
-        assert_eq!(out.airtime, None);
+        assert_eq!(out.airtime, Air::Grounded);
         assert!((out.position.offset.y - (water - DRAFT)).abs() < 1e-5, "landed at {}, the water at {water}", out.position.offset.y);
     }
 
@@ -1750,8 +1791,8 @@ mod tests {
             // Floating near the bank, so a jump meets it high.
             let near = east.to_world_dir() * 0.55;
             let input = MovementInput { position: Position::new(input.position.tile, Vec3::new(near.x, 0.0, near.y)), ..input };
-            let input = MovementInput { airtime: None, ..carried(input, &calculate_movement(input, 16, &map, &nntree)) };
-            let input = MovementInput { heading: east, moving: true, airtime: jump.then_some(JUMP_DURATION_MS), ..input };
+            let input = MovementInput { airtime: Air::Grounded, ..carried(input, &calculate_movement(input, 16, &map, &nntree)) };
+            let input = MovementInput { heading: east, moving: true, airtime: if jump { Air::Rising(JUMP_DURATION_MS) } else { Air::Grounded }, ..input };
             let out = run(input, 400, 16, &map, &nntree);
             let here: Qrz = out.position.tile + map.convert(out.position.offset);
             here.q
@@ -1871,5 +1912,73 @@ mod tests {
         let ended: Qrz = map.convert(centre + more.position.offset);
         assert_eq!((ended.q, ended.r), (0, 0), "held in the corner: {:?}", more.position.offset);
         assert!(more.position.offset.xz().abs_diff_eq(first.position.offset.xz(), 1e-4), "no progress once held");
+    }
+
+    /// High over flat ground, facing north.
+    fn aloft(air: Air) -> MovementInput {
+        let mut input = walking(Heading::NORTH, false);
+        input.position.offset.y = 40.0 * RISE;
+        MovementInput { airtime: air, ..input }
+    }
+
+    /// A press jumps from the ground, opens a glider in the air and lets
+    /// it go again, and a rider's opens none.
+    #[test]
+    fn a_press_jumps_then_opens_a_glider_then_lets_it_go() {
+        let jumped = press(Air::Grounded, None);
+        assert!(matches!(jumped, Air::Rising(_)));
+        assert_eq!(press(jumped, None), Air::Gliding, "a press through the ascent opens it");
+        assert_eq!(press(Air::Falling(300), None), Air::Gliding);
+        assert!(matches!(press(Air::Gliding, None), Air::Falling(_)));
+        let riding = Status { mounted: true, ..default() };
+        assert_eq!(press(Air::Falling(300), Some(&riding)), Air::Falling(300));
+        assert!(matches!(press(Air::Grounded, Some(&riding)), Air::Rising(_)), "its horse still jumps");
+    }
+
+    /// A glide sinks slower than a fall, carries its bearer ahead with no
+    /// key held, and comes out the same however the time is sliced.
+    #[test]
+    fn a_glide_sinks_slowly_and_carries_ahead_whatever_the_partition() {
+        let map = create_test_map();
+        flat_ground(&map, 12);
+        let nntree = create_test_nntree();
+        let at = |air: Air, slice: i16| {
+            let mut input = aloft(air);
+            for _ in 0..1000 / slice {
+                let out = calculate_movement(input, slice, &map, &nntree);
+                input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+            }
+            input
+        };
+        let (glided, fell) = (at(Air::Gliding, 1000), at(Air::Falling(0), 1000));
+        assert_eq!(glided.airtime, Air::Gliding);
+        assert!(glided.position.offset.y > fell.position.offset.y, "it sank no slower than it falls");
+        assert!(glided.position.offset.y < aloft(Air::Gliding).position.offset.y, "it never sank");
+        assert!(glided.position.offset.z < -1.0, "it was not carried north: {:?}", glided.position.offset);
+        assert_eq!(fell.position.offset.xz(), Vec2::ZERO, "a fall with no key held goes nowhere");
+        for slice in [8, 25, 40, 50, 125] {
+            let sliced = at(Air::Gliding, slice);
+            assert!((glided.position.offset - sliced.position.offset).length() < 1e-3, "{slice} ms slices: {:?} against {:?}", sliced.position, glided.position);
+        }
+    }
+
+    /// The ground ends a glide, and a glider let go falls on from the
+    /// glide's own speed.
+    #[test]
+    fn landing_ends_a_glide_and_letting_go_falls_on_at_its_speed() {
+        let map = create_test_map();
+        flat_ground(&map, 40);
+        let nntree = create_test_nntree();
+        let mut input = aloft(Air::Gliding);
+        input.position.offset.y = 2.0 * RISE;
+        let landed = run(input, 4000, 16, &map, &nntree);
+        assert_eq!(landed.airtime, Air::Grounded);
+        let still = run(landed, 500, 16, &map, &nntree);
+        assert_eq!(still.position.offset.xz(), landed.position.offset.xz(), "it glided on along the ground");
+
+        let let_go = MovementInput { airtime: press(Air::Gliding, None), ..aloft(Air::Gliding) };
+        let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map, &nntree), calculate_movement(let_go, 16, &map, &nntree));
+        let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
+        assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
     }
 }

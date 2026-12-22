@@ -15,7 +15,7 @@ use common_bevy::{
     message::{Event, *},
     plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
-    systems::movement::{calculate_movement, MovementInput, JUMP_DURATION_MS, MOVEMENT_SPEED},
+    systems::movement::{calculate_movement, press, MovementInput, MOVEMENT_SPEED},
 };
 use crate::{network::ServerNet, *};
 use common_bevy::tuning::Tuning;
@@ -214,7 +214,8 @@ pub fn apply(
         };
         let Event::Input { seq: seq0, dt: dt0, .. } = front else { panic!("not input") };
 
-        if seq == seq0.wrapping_add(1) {
+        let opens = seq == seq0.wrapping_add(1);
+        if opens {
             // Through commands: a reader and a writer of `Do` in one system is a
             // conflicting access (B0002).
             commands.write_message(Do { event: Event::Confirm { ent, seq: *seq0, position: *position, airtime: airtime.state, turn: *turn } });
@@ -231,8 +232,10 @@ pub fn apply(
 
         // A held player's keys do nothing; the client predicts it the same way
         let key_bits = if common_bevy::components::status::Status::holds(status) { KeyBits::default() } else { key_bits };
-        if key_bits.is_pressed(KB_JUMP) && airtime.state.is_none() {
-            airtime.state = Some(JUMP_DURATION_MS);
+        // A press acts once, as its input opens: the messages that add
+        // to an input carry the bit again.
+        if opens && key_bits.is_pressed(KB_JUMP) {
+            airtime.state = press(airtime.state, status);
         }
         let out = calculate_movement(MovementInput {
             position: *position,
@@ -292,13 +295,12 @@ pub fn broadcast_movement_intent(
         // A walk keeps a non-negative component along its direction, a slide
         // included, so the sign against the heading says which way it went.
         let back = moving && step.dot(heading.to_world_dir()) < 0.0;
-        let airborne = airtime.state.is_some();
         state.last_tick = *position;
 
         let changed = moving != state.sent_moving
             || back != state.sent_back
             || *heading != state.sent_heading
-            || airborne != state.sent_airborne
+            || !airtime.state.same_kind(state.sent_air)
             || burdened != state.sent_burdened
             || (moving && **loc != state.sent_tile);
         if !changed {
@@ -307,7 +309,7 @@ pub fn broadcast_movement_intent(
         state.sent_moving = moving;
         state.sent_back = back;
         state.sent_heading = *heading;
-        state.sent_airborne = airborne;
+        state.sent_air = airtime.state;
         state.sent_burdened = burdened;
         state.sent_tile = **loc;
 
@@ -470,6 +472,35 @@ mod tests {
         assert_eq!(stepped_by(KB_RIGHT, 200), 0, "nor through a turn");
         assert_eq!(stepped_by(KB_FORWARD, 200), 1, "a step is");
         assert_eq!(stepped_by(KB_FORWARD, 0), 0, "keys held for no time move nothing");
+    }
+
+    /// A press acts as its input opens and never again, however many
+    /// messages add time to that input with the bit still on them.
+    #[test]
+    fn a_press_acts_once_for_its_input() {
+        let mut app = App::new();
+        app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
+        app.add_message::<Do>();
+        app.init_resource::<InputQueues>();
+        app.init_resource::<combat::RunTime>();
+        app.init_resource::<Time>();
+        app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
+        app.add_systems(Update, apply);
+
+        // Falling, over nothing
+        let falling = AirTime { state: common_bevy::components::Air::Falling(0), ..default() };
+        let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling)).id();
+        app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
+            queue: [Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 }].into(), ..default() }));
+        let pressed = KeyBits { key_bits: KB_JUMP, accumulator: 0 };
+        for dt in [0, 50, 50] {
+            app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt, seq: 2 } });
+            app.update();
+            assert_eq!(app.world().get::<AirTime>(ent).unwrap().state, common_bevy::components::Air::Gliding, "after {dt} ms more");
+        }
+        app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt: 0, seq: 3 } });
+        app.update();
+        assert!(matches!(app.world().get::<AirTime>(ent).unwrap().state, common_bevy::components::Air::Falling(_)), "a second press lets it go");
     }
 
     fn moving() -> KeyBits {

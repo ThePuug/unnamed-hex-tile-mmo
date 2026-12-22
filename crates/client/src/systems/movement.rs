@@ -17,13 +17,13 @@ use common_bevy::{
         heading::Heading,
         keybits::*,
         position::{Position, VisualPosition},
-        ActorAttributes, AirTime, Loc, Turn,
+        ActorAttributes, Air, AirTime, Loc, Turn,
     },
     message::{Component, Event, *},
     moment::Moment,
     plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
-    systems::movement::{calculate_movement, MovementInput, MovementOutput, JUMP_DURATION_MS, MOVEMENT_SPEED, TURN_REPEAT_MS},
+    systems::movement::{calculate_movement, press, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -82,7 +82,7 @@ fn replayed(
     queue: &std::collections::VecDeque<Event>,
     position: Position,
     turn: Turn,
-    air: Option<i16>,
+    air: Air,
     movement_speed: f32,
     status: Option<&Status>,
     typ: Option<&EntityType>,
@@ -126,7 +126,7 @@ pub fn replay(
     input: &Event,
     position: Position,
     turn: Turn,
-    mut air: Option<i16>,
+    mut air: Air,
     movement_speed: f32,
     status: Option<&Status>,
     typ: Option<&EntityType>,
@@ -136,7 +136,7 @@ pub fn replay(
     let Event::Input { key_bits, dt, .. } = input else { unreachable!() };
     // A held player's keys do nothing, as on the server
     let key_bits = if Status::holds(status) { KeyBits::default() } else { *key_bits };
-    if key_bits.is_pressed(KB_JUMP) && air.is_none() { air = Some(JUMP_DURATION_MS); }
+    if key_bits.is_pressed(KB_JUMP) { air = press(air, status); }
     calculate_movement(MovementInput {
         position,
         heading: turn.heading,

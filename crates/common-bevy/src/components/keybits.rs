@@ -14,8 +14,10 @@ pub const KB_BACK: u8 = 1 << 1;
 pub const KB_LEFT: u8 = 1 << 2;
 /// Turn the heading clockwise, one bearing per repeat interval.
 pub const KB_RIGHT: u8 = 1 << 3;
-/// Start a jump. Set for one input only: the server arms a jump on every
-/// message that carries it, so a held bit would re-arm on landing.
+/// A press of the jump key, which acts once, as the input carrying it
+/// opens (`movement::press`): a jump from the ground, a glider opened or
+/// let go in the air. Set for the one input the press opens, so a held
+/// key presses once.
 pub const KB_JUMP: u8 = 1 << 4;
 
 #[derive(Clone, Component, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]

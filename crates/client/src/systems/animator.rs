@@ -49,13 +49,15 @@ pub enum Clip {
     /// Asleep on the ground.
     Sleep,
     Mounted,
+    /// Hanging under a glider.
+    Glide,
 }
 
 impl Clip {
-    pub const ALL: [Clip; 19] = [
+    pub const ALL: [Clip; 20] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread, Clip::Jump, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage,
-        Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Mounted,
+        Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Mounted, Clip::Glide,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
@@ -90,6 +92,7 @@ impl Clip {
             Clip::Work => "work",
             Clip::Sleep => "sleep",
             Clip::Mounted => "mounted",
+            Clip::Glide => "glide",
         }
     }
 
@@ -659,18 +662,31 @@ pub fn update(
         // freeze while the physics carries the actor, let reach for the
         // ground as the fall ends, and played out once the ground comes.
         // Anything else playing over it — an ability — ends it.
-        let airborne = airtime.step.is_some();
+        let airborne = airtime.step.airborne();
+        let rising = matches!(airtime.step, Air::Rising(_));
+        // Under a glider it hangs from the bar for as long as it glides,
+        // where its asset has the clip; one without holds its jump's air.
+        if let Some(node) = clips.node(Clip::Glide).filter(|_| airtime.step == Air::Gliding) {
+            if jumping.is_some() {
+                commands.entity(entity).remove::<Jumping>();
+            }
+            if main != Some(node) {
+                transitions.play(&mut player, node, BLEND).set_speed(1.).repeat();
+            }
+            continue;
+        }
         let jump = clips.jump();
         match (jump, jumping) {
             (Some((node, moments)), Some(mut jumping)) if main == Some(node) => {
                 if airborne && jumping.0 == Phase::Landed {
                     let anim = transitions.play(&mut player, node, BLEND);
-                    *jumping = Jumping::start(anim, moments, airtime.step.is_some_and(|ms| ms > 0));
+                    *jumping = Jumping::start(anim, moments, rising);
                     continue;
                 }
-                // Falling, the airtime counts the fall's age below zero.
-                let to_land = airtime.step.filter(|&ms| ms <= 0)
-                    .and_then(|ms| time_to_land(vis_pos.current(), -(ms as i32) as f32, draft, &map, &origin));
+                let to_land = match airtime.step {
+                    Air::Falling(age) => time_to_land(vis_pos.current(), age as f32, draft, &map, &origin),
+                    _ => None,
+                };
                 let Some(anim) = player.animation_mut(node) else { continue };
                 if jumping.advance(anim, moments, airborne, to_land) {
                     commands.entity(entity).remove::<Jumping>();
@@ -680,7 +696,7 @@ pub fn update(
             }
             (Some((node, moments)), None) if airborne => {
                 let anim = transitions.play(&mut player, node, BLEND);
-                commands.entity(entity).insert(Jumping::start(anim, moments, airtime.step.is_some_and(|ms| ms > 0)));
+                commands.entity(entity).insert(Jumping::start(anim, moments, rising));
                 continue;
             }
             (_, Some(_)) => {
