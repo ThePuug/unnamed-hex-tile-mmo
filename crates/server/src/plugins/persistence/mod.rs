@@ -131,8 +131,9 @@ impl Plugin for PersistencePlugin {
             .insert_resource(Heard(std::sync::Mutex::new(rx), hearing))
             .insert_resource(Keeper::new(store))
             .add_systems(Startup, keep.after(crate::systems::world::setup))
-            .add_systems(Update, (heed, roll_back, note, ask, receive, flush).chain())
-            .add_systems(Last, flush_at_exit);
+            .add_systems(Update, (heed, roll_back, ask, receive).chain())
+            // Once the frame has made every change it makes
+            .add_systems(Last, (note, flush, flush_at_exit).chain());
     }
 }
 
@@ -628,6 +629,8 @@ fn roll_back(mut reader: MessageReader<common_bevy::message::Try>, mut known: Re
     }
 }
 
+/// Marks what the frame changed to be written, and when the next write is
+/// due.
 fn note(
     mut reader: MessageReader<TileChanged>,
     mut moved: MessageReader<Moved>,
@@ -867,7 +870,7 @@ fn flush(
 /// every character in the world with it.
 fn flush_at_exit(
     mut exit: MessageReader<AppExit>,
-    mut taking: ParamSet<(World, (ResMut<Dens>, ResMut<Hubs>, ResMut<Camps>, ResMut<Charts>, ResMut<Depots>))>,
+    world: World,
     playing: Query<Playing>,
     mut known: ResMut<Characters>,
     mut keeper: ResMut<Keeper>,
@@ -876,23 +879,13 @@ fn flush_at_exit(
         return;
     }
     let began = std::time::Instant::now();
-    let (mut dens, mut hubs, mut camps, mut charts, mut depots) = taking.p1();
-    keeper.changed_depots.extend(depots.take_changed());
-    keeper.changed_dens.extend(dens.take_changed());
-    keeper.changed_colonies.extend(dens.take_changed_colonies());
-    keeper.changed_camps.extend(camps.take_changed());
-    keeper.changed_hubs |= hubs.take_changed();
-    let (charted, spent) = charts.take_changed();
-    keeper.charted.extend(charted);
-    keeper.spent.extend(spent);
     if let Some((carried, task)) = keeper.write.take() {
         let result = block_on(task);
         keeper.wrote(carried, result, &mut known);
     }
     let waited = began.elapsed();
-    keeper.changed.extend(known.take_left());
     keeper.due = true;
-    let (carried, batch) = keeper.batch(&taking.p0(), &playing, &known, true);
+    let (carried, batch) = keeper.batch(&world, &playing, &known, true);
     let gathered = began.elapsed() - waited;
     if carried.is_empty() {
         info!("store: nothing left to write as the server stopped: {waited:.1?} on the write in flight, {gathered:.1?} gathering");
