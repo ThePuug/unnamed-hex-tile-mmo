@@ -214,7 +214,11 @@ impl Abilities<'_, '_> {
         // the gate takes another behind it
         let queues = effort.queued.is_none() && under_way.is_some_and(|activation| now.until(activation.ends()).as_secs_f32() <= attrs.queue_window(&tuning));
         let activating = under_way.is_some() && !queues;
-        let strengths = self.bar(ent).into_iter().map(|ability| (ability, self.prospect(ent, ability, target, under_way, &effort, queues))).collect();
+        let bar = self.bar(ent);
+        let no_room = bar.iter().copied()
+            .filter(|&ability| self.caster(ent, ability, target).is_some_and(|cast| self.room(&cast).is_err()))
+            .collect();
+        let strengths = bar.into_iter().map(|ability| (ability, self.prospect(ent, ability, target, under_way, &effort, queues))).collect();
         let lands_in = foe.and_then(|foe| foe.activation)
             .map(|activation| now.until(skill.judged(&self.dice, ent, &activation)).as_secs_f32());
         let status = self.statuses.get(ent).ok().copied().unwrap_or_default();
@@ -230,6 +234,7 @@ impl Abilities<'_, '_> {
             now,
             activating,
             strengths,
+            no_room,
             recharges,
             swimming: self.swims(ent, &status),
             status,

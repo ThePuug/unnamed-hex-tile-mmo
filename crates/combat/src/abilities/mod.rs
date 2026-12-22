@@ -1456,6 +1456,36 @@ mod tests {
     }
 
     #[test]
+    fn an_npc_asks_for_no_rune_where_the_tile_ahead_takes_none() {
+        use common_bevy::{archetype::EnemyArchetype, components::entity_type::actor::{ActorIdentity, ActorImpl, Origin}};
+        let asked = |held: bool| {
+            let mut app = arena();
+            app.init_resource::<crate::behaviour::Decisions>();
+            let ahead = Tuning::DEFAULT.drag_distance.round() as i32;
+            let juggernaut = npc(&mut app, 0);
+            let foe = actor(&mut app, Side::PLAYERS, ahead);
+            if held {
+                // Another's rune on the tile its own would land on
+                let other = actor(&mut app, Side::WILD, 0);
+                app.update();
+                used(&mut app, other, AbilityType::Drag, None);
+            }
+            let profile = EnemyArchetype::Juggernaut.profile();
+            app.world_mut().entity_mut(juggernaut).insert((
+                EntityType::Actor(ActorImpl { origin: Origin::Evolved, approach: profile.approach, resilience: profile.resilience, identity: ActorIdentity::Npc(EnemyArchetype::Juggernaut) }),
+                crate::behaviour::Bar(vec![AbilityType::Drag]),
+                Target { entity: Some(foe), last_target: Some(foe) },
+            ));
+            for _ in 0..4 {
+                frame(&mut app);
+            }
+            !app.world().resource::<crate::behaviour::Decisions>().0.is_empty()
+        };
+        assert!(asked(false), "it cuts one where it would catch its foe");
+        assert!(!asked(true), "and asks for none on a tile that holds one");
+    }
+
+    #[test]
     fn a_blow_on_a_rune_strikes_it_down_as_it_lands() {
         let mut app = arena();
         let ahead = Tuning::DEFAULT.drag_distance.round() as i32;

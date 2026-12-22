@@ -58,6 +58,10 @@ pub struct View {
     /// How much of its own numbers each skill on its bar would land with
     /// now, as its commitments make it (`Abilities::strength`)
     pub strengths: Vec<(AbilityType, f32)>,
+    /// The skills on its bar with nowhere to go now, by the gate's own
+    /// check (`Abilities::room`): a move with no landing, a rune whose tile
+    /// ahead takes none
+    pub no_room: Vec<AbilityType>,
     /// Its skills' recharges
     pub recharges: Recharges,
     /// Its own timed effects
@@ -304,8 +308,8 @@ fn incoming(view: &View) -> f32 {
 // --- Any skill ---
 
 /// The gate would let the skill through on its foe now: it unheld, not
-/// swimming and activating nothing, the skill recharged and paid for, its foe within
-/// its reach and arc for one with a reach
+/// swimming and activating nothing, the skill recharged and paid for, with
+/// somewhere to go, and its foe within its reach and arc for one with a reach
 const USABLE: Considered = step("usable", |view| {
     let standing = Standing {
         held: view.status.is_held(),
@@ -317,7 +321,7 @@ const USABLE: Considered = step("usable", |view| {
         endurance: view.funds,
     };
     let foe = view.foe.map(|foe| (foe.distance, foe.in_arc));
-    flag(admits(&view.tuning, view.ability, &standing, &view.attrs, view.reach, foe).is_ok())
+    flag(!view.no_room.contains(&view.ability) && admits(&view.tuning, view.ability, &standing, &view.attrs, view.reach, foe).is_ok())
 });
 
 /// The share of its pool it would have left once the skill is paid for:
@@ -487,6 +491,7 @@ mod tests {
             now: NOW,
             activating: false,
             strengths: Vec::new(),
+            no_room: Vec::new(),
             recharges: Recharges::default(),
             status: Status::default(),
             swimming: false,
