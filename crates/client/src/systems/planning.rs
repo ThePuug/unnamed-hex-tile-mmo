@@ -253,7 +253,10 @@ pub fn request(
         let more = keys.take(KEYCODE_NEXT, "Plan for one more") as u32;
         let fewer = keys.take(KEYCODE_BEFORE, "Plan for one fewer") as u32;
         let now = (target + more).saturating_sub(fewer).clamp(1, common_bevy::plan::MOST);
-        planning.counting = Some(now);
+        // Written only as it changes: a write has the panel drawn anew
+        if now != target {
+            planning.counting = Some(now);
+        }
         if keys.take(KEYCODE_TAKE_ALL, "Show what this occupancy would change") {
             (planning.counting, planning.occupancy, planning.answer) = (None, (now != layout.wants).then_some(now), None);
             if let Some(count) = planning.occupancy {
