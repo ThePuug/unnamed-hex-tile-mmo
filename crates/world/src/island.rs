@@ -71,7 +71,8 @@
 //! beneath the one above, with its headroom and an arch of rock over it.
 //! Where such a way comes out from under, the land stands open over it.
 //! And where the land lies a span's height under a stride ([`SPAN`]),
-//! the way stands over it as a span of rock with the land open beneath.
+//! the way stands over it as a span of rock with the land open beneath,
+//! or a strand where that is the sea.
 //! The ground within a way's width is level across and its tiles are
 //! kept clear.
 //!
@@ -1171,8 +1172,11 @@ impl Island {
             (None, Err(surface)) => return Spot { level: ((surface - 1.5).round() as i32).max(-DEPTH as i32), surface, road: false, under: Vec::new(), water: None },
         };
         // A way that stands a span's height over the land is a span of
-        // rock, and the land lies beneath it.
-        if let (true, Ok(land)) = (top.road, land) {
+        // rock, and the land lies beneath it: over the sea a strand, as
+        // no tile holds water under a roof, and a span solid to the sea
+        // would dam the bay it crosses.
+        if top.road {
+            let land = land.unwrap_or(STRAND);
             if top.level as f64 - open(land).level as f64 >= SPAN {
                 top.under = vec![(land, top.level - THICK)];
             }
