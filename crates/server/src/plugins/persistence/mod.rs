@@ -213,6 +213,11 @@ struct Keeper {
     /// Characters to write whenever the next write goes: one whose bag
     /// changed, one that left the world.
     changed: HashSet<Identity>,
+    /// Characters that left the world and are held until written.
+    leaving: HashSet<Identity>,
+    /// Players whose account another server claimed while they played
+    /// here.
+    claimed: Vec<Identity>,
     /// Each character's state as the store holds it.
     written: HashMap<Identity, String>,
     /// What each character holds that this build cannot play.
@@ -263,6 +268,8 @@ impl Keeper {
             changed_calendar: false,
             rolled: false,
             changed: HashSet::new(),
+            leaving: HashSet::new(),
+            claimed: Vec::new(),
             written: HashMap::new(),
             dormant: HashMap::new(),
             lying: HashMap::new(),
@@ -444,10 +451,8 @@ impl Keeper {
                 for account in refused.accounts {
                     let Some((&identity, _)) = self.accounts.iter().find(|(_, held)| held.account == account) else { continue };
                     error!("store: account {account} was claimed by another server; what its character did here since is lost");
-                    self.accounts.remove(&identity);
-                    self.written.remove(&identity);
-                    self.dormant.remove(&identity);
-                    known.forget(identity);
+                    self.forget(identity, known);
+                    self.claimed.push(identity);
                 }
                 // Nothing of the batch was written: the rest goes again
                 self.rewrite(carried);
@@ -456,6 +461,32 @@ impl Keeper {
                 warn!("store: writing {} tiles and {} characters failed, writing them again: {e}", carried.tiles.len(), carried.characters.len());
                 self.rewrite(carried);
             }
+        }
+    }
+
+    /// Lets `identity`'s account go, and its character with it.
+    fn forget(&mut self, identity: Identity, known: &mut Characters) {
+        self.accounts.remove(&identity);
+        self.written.remove(&identity);
+        self.dormant.remove(&identity);
+        self.leaving.remove(&identity);
+        known.forget(identity);
+    }
+
+    /// Forgets each character that left and is kept as it left: its player
+    /// may play it from another server next, so it is asked after again,
+    /// and its account claimed, before it enters here.
+    fn let_go(&mut self, playing: &Query<Playing>, known: &mut Characters) {
+        if self.leaving.is_empty() {
+            return;
+        }
+        for (character, ..) in playing {
+            self.leaving.remove(&character.0);
+        }
+        let writing = |identity: &Identity| self.changed.contains(identity) || self.write.iter().any(|(carried, _)| carried.characters.iter().any(|(writing, _)| writing == identity));
+        let kept: Vec<Identity> = self.leaving.iter().filter(|identity| !writing(identity)).copied().collect();
+        for identity in kept {
+            self.forget(identity, known);
         }
     }
 
@@ -667,7 +698,9 @@ fn note(
     keeper.due |= keeper.dirty.len() + keeper.changed.len() + keeper.moved.len() > before;
     // A character that left and a den that changed are written before
     // long, though no item moved
-    keeper.changed.extend(known.take_left());
+    let left = known.take_left();
+    keeper.changed.extend(&left);
+    keeper.leaving.extend(left);
     keeper.changed_dens.extend(dens.take_changed());
     keeper.changed_colonies.extend(dens.take_changed_colonies());
     keeper.changed_camps.extend(camps.take_changed());
@@ -692,6 +725,7 @@ fn ask(mut changes: ResMut<WorldChanges>, mut known: ResMut<Characters>, mut kee
 /// player's character, its account then held.
 #[allow(clippy::too_many_arguments)]
 fn receive(
+    mut commands: Commands,
     mut changes: ResMut<WorldChanges>,
     mut piles: ResMut<Piles>,
     mut dens: ResMut<Dens>,
@@ -823,6 +857,9 @@ fn receive(
             Some(result) => keeper.wrote(carried, result, &mut known),
         }
     }
+    for identity in std::mem::take(&mut keeper.claimed) {
+        commands.trigger(crate::systems::renet::Presence::Elsewhere { identity });
+    }
 }
 
 /// Writes what players changed: at once where an item moved, and every
@@ -833,9 +870,10 @@ fn flush(
     time: Res<Time<Real>>,
     world: World,
     playing: Query<Playing>,
-    known: Res<Characters>,
+    mut known: ResMut<Characters>,
     mut keeper: ResMut<Keeper>,
 ) {
+    keeper.let_go(&playing, &mut known);
     let now = Moment::ZERO + time.elapsed();
     let interval = now >= keeper.next_flush;
     if interval {

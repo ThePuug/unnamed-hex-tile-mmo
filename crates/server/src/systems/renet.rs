@@ -46,6 +46,9 @@ pub enum Presence {
     Arrive { client_id: ::renet::ClientId },
     Leave { client_id: ::renet::ClientId },
     View { client_id: ::renet::ClientId, ent: Entity },
+    /// The player plays from elsewhere, another client or another server:
+    /// its character leaves the world, and its client here is let go.
+    Elsewhere { identity: common::network::Identity },
 }
 
 /// A character whose client is still loading the world: it is spawned,
@@ -169,11 +172,8 @@ pub fn do_presence(
                 };
                 // A player in the world from another connection leaves it
                 // there, and enters here as it left
-                let elsewhere = lobby.iter().find(|&(&other, &ent)| playing.get(ent).is_ok_and(|p| p.0 .0 == identity) && other != client_id).map(|(&other, _)| other);
-                if let Some(other) = elsewhere {
-                    info!("Client {} takes its player over from client {}", client_id, other);
-                    commands.trigger(Presence::Leave { client_id: other });
-                    conn.disconnect(other);
+                if playing.iter().any(|playing| playing.0 .0 == identity) {
+                    commands.trigger(Presence::Elsewhere { identity });
                     return wait();
                 }
                 let (Some(spawn_point), true) = (spawn_point, known.knows(identity)) else { return wait() };
@@ -257,6 +257,13 @@ pub fn do_presence(
                 writer.write(Do { event: Event::Spawn { ent, typ, qrz, attrs: Some(attrs) } });
 
                 lobby.insert(client_id, ent);
+            }
+            Presence::Elsewhere { identity } => {
+                let here = lobby.iter().find(|&(_, &ent)| playing.get(ent).is_ok_and(|playing| playing.0 .0 == *identity)).map(|(&client_id, _)| client_id);
+                let Some(client_id) = here else { return };
+                info!("The player of client {} plays from elsewhere", client_id);
+                commands.trigger(Presence::Leave { client_id });
+                conn.disconnect(client_id);
             }
             // Into the tree, and its place told anew, so those near it
             // and it are shown each other

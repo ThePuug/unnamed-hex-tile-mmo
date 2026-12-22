@@ -2,7 +2,7 @@
 //! left it. A character that leaves is kept here and enters again as it
 //! left. How they are kept past the server is not this module's to know:
 //! it asks after a player it does not know, and whatever keeps them
-//! recalls it.
+//! recalls it, and forgets it here once it is kept as it left.
 
 use std::collections::HashMap;
 
@@ -84,9 +84,11 @@ impl Characters {
         self.known.get(&identity)?.as_ref()
     }
 
-    /// `identity`'s character left the world as `kept`.
+    /// `identity`'s character left the world as `kept`. Nothing is kept of
+    /// one that is no longer this server's to know ([`Self::forget`]).
     pub fn leave(&mut self, identity: Identity, kept: Kept) {
-        self.known.insert(identity, Some(kept));
+        let Some(known) = self.known.get_mut(&identity) else { return };
+        *known = Some(kept);
         self.left.push(identity);
     }
 
@@ -131,6 +133,10 @@ mod tests {
         let back = characters.as_left(WHO).expect("it left");
         assert_eq!((back.at, &back.inventory), (kept.at, &kept.inventory));
         assert_eq!(characters.take_left(), vec![WHO]);
+        // Another server's now, it leaves nothing here
+        characters.forget(WHO);
+        characters.leave(WHO, kept);
+        assert!(!characters.knows(WHO) && characters.take_left().is_empty());
     }
 
     #[test]
