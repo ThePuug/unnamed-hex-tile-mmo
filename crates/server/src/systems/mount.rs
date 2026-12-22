@@ -11,7 +11,7 @@ use common_bevy::{
     message::{Component, Event, *},
 };
 
-use crate::systems::gathering::Working;
+use crate::systems::gathering::Hands;
 
 /// Gets a player on its horse or off it as its client asks: on only out of
 /// combat, away from work and not under a glider.
@@ -20,13 +20,13 @@ pub fn try_mount(
     mut writer: MessageWriter<Do>,
     mut commands: Commands,
     mut statuses: Query<&mut Status>,
-    riders: Query<(Option<&CombatState>, Has<Working>, Option<&AirTime>)>,
+    riders: Query<(Option<&CombatState>, Option<&Hands>, Option<&AirTime>)>,
 ) {
     for message in reader.read() {
         let Try { event: Event::Mount { ent, on } } = message else { continue };
         let (ent, on) = (*ent, *on);
-        let Ok((combat, working, air)) = riders.get(ent) else { continue };
-        if on && (combat.is_some_and(|c| c.in_combat) || working || air.is_some_and(|air| air.state == Air::Gliding)) {
+        let Ok((combat, hands, air)) = riders.get(ent) else { continue };
+        if on && (combat.is_some_and(|c| c.in_combat) || hands.is_some_and(|hands| hands.work.is_some()) || air.is_some_and(|air| air.state == Air::Gliding)) {
             info!("mount: {ent} refused, in combat, at work or gliding");
             continue;
         }

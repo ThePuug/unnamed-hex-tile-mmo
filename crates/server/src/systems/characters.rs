@@ -18,6 +18,7 @@ use qrz::Qrz;
 
 /// Whose character an actor in the world is.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[require(crate::systems::gathering::Hands)]
 pub struct Character(pub Identity);
 
 /// A character out of the world, as it left: what it owns and wears, its

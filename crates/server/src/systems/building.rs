@@ -24,7 +24,7 @@ use common_bevy::{
     components::{equipment::Inventory, heading::Heading, position::Position, Home, Lives, Loc},
     hubs::{HubId, Hubs},
     plan::{self, What, Zone},
-    message::{Do, Event, Outcome, Try},
+    message::{Do, Event, Try},
     moment::Moment,
     plugins::nntree::NNTree,
 };
@@ -35,7 +35,7 @@ use crate::systems::{
     characters::Character,
     dens::Dens,
     economy::{Cause, Holder, Moved},
-    gathering::{Ground, Piles, Spilled, Stance, Working},
+    gathering::{Ground, Hands, Piles, Spilled, Task, Working},
     haul::{totals, Depots},
     settlers::{camp_of, carry, parked, survey, what_of, Camps, Settling},
 };
@@ -98,16 +98,6 @@ pub enum Job {
     TakeDown,
     /// A fixture raised for the hub that holds the tile.
     Raise(Fixture),
-}
-
-/// The work a player is at: `job` on tile `(q, r)`, done at `until`.
-/// Leaving its [`Stance`] breaks it off with nothing spent.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Building {
-    pub q: i32,
-    pub r: i32,
-    pub job: Job,
-    pub until: Moment,
 }
 
 /// Why a job cannot be done.
@@ -276,8 +266,7 @@ pub fn try_build(
     settings: Res<common_bevy::settings::Settings>,
     mut site: Site,
     time: Res<Time>,
-    mut commands: Commands,
-    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, &mut Inventory, &Character, Has<Working>, Has<Building>, Option<&common_bevy::components::entity_type::EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
+    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, &mut Inventory, &Character, &mut Hands, Option<&common_bevy::components::entity_type::EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
 ) {
     for message in reader.read() {
         let (ent, job, named) = match message {
@@ -285,12 +274,12 @@ pub fn try_build(
             Try { event: Event::Raise { ent, fixture, q, r } } => (*ent, Job::Raise(*fixture), Some((*q, *r))),
             _ => continue,
         };
-        let Ok((loc, mut heading, mut turn, mut position, mut held, &Character(who), working, building, typ, status, air)) = players.get_mut(ent) else {
+        let Ok((loc, mut heading, mut turn, mut position, mut held, &Character(who), mut hands, typ, status, air)) = players.get_mut(ent) else {
             warn!("build: {ent} is not a player");
             continue;
         };
         let draft = common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status);
-        if working || building || air.state == common_bevy::components::Air::Gliding || common_bevy::systems::movement::swimming(*position, draft, site.ground.map()) {
+        if hands.work.is_some() || air.state == common_bevy::components::Air::Gliding || common_bevy::systems::movement::swimming(*position, draft, site.ground.map()) {
             continue;
         }
         // A fixture goes on the nearest tile its hub takes it on, as the ground lies now
@@ -322,7 +311,7 @@ pub fn try_build(
                 continue;
             }
         };
-        let work = match job {
+        let shows = match job {
             Job::Build(construct) => construct.work(),
             Job::Raise(_) => common::gathering::Work::Build,
             Job::TakeDown => building::standing(cover).map_or(common::gathering::Work::Chop, Construct::work),
@@ -344,20 +333,12 @@ pub fn try_build(
         }
         let now = Moment::ZERO + time.elapsed();
         let until = now + settings.lasts(common_bevy::settings::Setting::WorkTime);
-        commands.entity(ent).insert((Building { q, r, job, until }, Stance::new(*position, *heading, now)));
-        crate::systems::gathering::show(ent, Some(common::gathering::Activity::Work(work)), &mut commands);
+        hands.take_up(Working { task: Task::Build { q, r, job }, shows, until }, *position, *heading, now);
     }
 }
 
-/// Stops `ent`'s work on a construct.
-fn stop(ent: Entity, commands: &mut Commands) {
-    commands.entity(ent).remove::<Building>();
-    crate::systems::gathering::show(ent, None, commands);
-}
-
-/// Ends each player's work on a construct: broken off where it has left
-/// its stance; done when its time is up, if the tile and
-/// the bag still allow it. Building spends the materials and stands the
+/// Ends each player's work on a construct as its time is up: done, if the
+/// tile and the bag still allow it. Building spends the materials and stands the
 /// construct, a hearth as a home in a hub; taking down lays the materials
 /// as a pile, and a hearth's players are at home at the haven.
 #[allow(clippy::too_many_arguments)]
@@ -369,31 +350,25 @@ pub fn finish_building(
     time: Res<Time>,
     runtime: Res<combat::RunTime>,
     mut commands: Commands,
-    mut players: Query<(Entity, &Loc, &Heading, &Position, &mut Inventory, &Character, &Building, &mut Stance)>,
+    mut players: Query<(Entity, &Loc, &Heading, &mut Inventory, &Character, &mut Hands)>,
     homes: Query<(Entity, &Character, Option<&Home>, Option<&Lives>)>,
 ) {
     let now = Moment::ZERO + time.elapsed();
-    for (ent, loc, heading, position, mut bag, &Character(who), work, mut stance) in &mut players {
-        if !stance.kept(*position, *heading, now) {
-            stop(ent, &mut commands);
-            continue;
-        }
-        if now < work.until {
-            continue;
-        }
-        stop(ent, &mut commands);
-        let tile = (work.q, work.r);
-        if let (Job::Raise(_), Some(id)) = (work.job, site.hubs.holding(tile)) {
+    for (ent, loc, heading, mut bag, &Character(who), mut hands) in &mut players {
+        let Some(Working { task: Task::Build { q, r, job }, .. }) = hands.work.filter(|work| now >= work.until) else { continue };
+        hands.work = None;
+        let tile = (q, r);
+        if let (Job::Raise(_), Some(id)) = (job, site.hubs.holding(tile)) {
             survey(&mut site, id, 0);
         }
-        let cover = match site.planned(who, **loc, tile, work.job, &bag) {
-            Ok(cover) if matches!(work.job, Job::Raise(_)) || faced(**loc, *heading) == tile => cover,
+        let cover = match site.planned(who, **loc, tile, job, &bag) {
+            Ok(cover) if matches!(job, Job::Raise(_)) || faced(**loc, *heading) == tile => cover,
             refused => {
-                info!("build: {ent} finished {:?} on {tile:?}, which it can no longer do: {refused:?}", work.job);
+                info!("build: {ent} finished {:?} on {tile:?}, which it can no longer do: {refused:?}", job);
                 continue;
             }
         };
-        match work.job {
+        match job {
             Job::Build(construct) => {
                 let cost = construct.cost();
                 bag.remove(cost.kind, cost.count);
@@ -535,16 +510,6 @@ pub fn rehouse(site: &Site, homes: &Query<(Entity, &Character, Option<&Home>, Op
                 };
                 commands.write_message(Do { event: Event::Lives { ent, home } });
             }
-        }
-    }
-}
-
-/// Breaks off the building of each player something lands on.
-pub fn interrupt_building(mut commands: Commands, mut reader: MessageReader<Do>, building: Query<(), With<Building>>) {
-    for message in reader.read() {
-        let Do { event: Event::Resolved { target: Some(struck), outcome: Outcome::Landed, .. } } = message else { continue };
-        if building.contains(*struck) {
-            stop(*struck, &mut commands);
         }
     }
 }

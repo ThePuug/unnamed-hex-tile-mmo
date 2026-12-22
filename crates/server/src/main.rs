@@ -97,6 +97,7 @@ fn main() {
 
     app.add_observer(renet::do_manage_connections);
     app.add_observer(renet::do_presence);
+    app.add_observer(crate::systems::gathering::let_go);
 
     app.add_systems(FixedUpdate, (
         input::apply,
@@ -132,13 +133,12 @@ fn main() {
         crate::systems::gathering::try_take,
         crate::systems::gathering::finish_work,
         crate::systems::gathering::interrupt_work,
-        crate::systems::gathering::close_windows,
+        (crate::systems::gathering::leave_off, crate::systems::gathering::show_hands),
         (
             crate::systems::gathering::try_drop,
             crate::systems::building::try_build,
             crate::systems::building::try_site,
             (crate::systems::building::finish_building, crate::systems::gathering::spill).chain(),
-            crate::systems::building::interrupt_building,
             crate::systems::building::try_use,
             crate::systems::building::house,
             crate::systems::building::shelter.run_if(on_timer(Duration::from_millis(500))),

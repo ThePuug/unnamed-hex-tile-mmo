@@ -12,6 +12,7 @@ use std::{
 };
 
 use bevy::{ecs::system::SystemParam, prelude::*};
+use common::gathering::{Activity, Work};
 use common_bevy::{
     chunk::{loc_to_chunk, ChunkId},
     components::{
@@ -31,6 +32,7 @@ use qrz::Qrz;
 
 use crate::systems::{
     actor::VisibleChunkCache,
+    building::Job,
     characters::Character,
     economy::{Cause, Holder, Moved},
 };
@@ -184,7 +186,8 @@ pub(crate) fn roll(q: i32, r: i32, k: usize) -> f64 {
 }
 
 /// A pile: the stack or the piece lying in one slot of a tile, and the
-/// player it is kept for, who gathered it and has not yet let go of it.
+/// player it is kept for, who gathered it and has its loot window open on
+/// the tile still.
 #[derive(Clone, Copy, Debug)]
 struct Pile {
     lot: Lot,
@@ -229,17 +232,14 @@ impl Piles {
     }
 
     /// What `ent` may take at `key`, or anyone may where it is none: the
-    /// pile there, unless it is kept for another player who has not let
-    /// go of it.
-    fn open_to(&self, key: PileKey, ent: Option<Entity>, windows: &Windows) -> Option<Lot> {
-        let pile = self.0.get(&key)?;
-        let kept = pile.kept_for.is_some_and(|other| Some(other) != ent && windows.keeps(other, key.0));
-        (!kept).then_some(pile.lot)
+    /// pile there, unless it is kept for another player.
+    fn open_to(&self, key: PileKey, ent: Option<Entity>) -> Option<Lot> {
+        self.0.get(&key).filter(|pile| pile.kept_for.is_none_or(|keeper| Some(keeper) == ent)).map(|pile| pile.lot)
     }
 
     /// What `ent`'s window on the tile at `tile` shows.
-    fn cells(&self, tile: Qrz, ent: Entity, windows: &Windows) -> Cells {
-        std::array::from_fn(|slot| self.open_to((tile, slot), Some(ent), windows))
+    fn cells(&self, tile: Qrz, ent: Entity) -> Cells {
+        std::array::from_fn(|slot| self.open_to((tile, slot), Some(ent)))
     }
 }
 
@@ -250,64 +250,75 @@ pub struct TileChanged {
     pub tile: Qrz,
 }
 
-/// The tile a player has its loot window open on. The window shows the
-/// tile's piles, to any number of players at once, and closes the moment
-/// its player leaves its [`Stance`].
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Looting {
-    pub tile: Qrz,
+/// What a player is at: a work, and a loot window open on a tile. Both
+/// are taken up where it stands and given up as it leaves there
+/// ([`leave_off`]). It is changed in place and never put on or taken off,
+/// so whatever asks in a frame hears what was last taken up in it.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct Hands {
+    pub work: Option<Working>,
+    /// The tile its loot window is open on. The window shows the tile's
+    /// piles, to any number of players at once.
+    window: Option<Qrz>,
+    /// How it stood as it last took up either.
+    stance: Option<Stance>,
+}
+
+impl Hands {
+    /// Sets a player standing at `at` and `facing` to `work`.
+    pub fn take_up(&mut self, work: Working, at: Position, facing: Heading, now: Moment) {
+        self.work = Some(work);
+        self.stance = Some(Stance { at, facing, began: now });
+    }
+
+    /// What it is seen at: its work, or stooped to the pile its window is
+    /// open on.
+    fn shows(&self) -> Option<Activity> {
+        self.work.map(|work| Activity::Work(work.shows)).or(self.window.map(|_| Activity::Pickup))
+    }
+
+    /// Whether its window is open on another tile than its work is on.
+    fn turned_away(&self) -> bool {
+        self.work.zip(self.window).is_some_and(|(work, window)| !matches!(work.task, Task::Gather { tile, .. } if tile == window))
+    }
+}
+
+/// The work a player is at, done at `until`. Leaving its [`Stance`] or
+/// being struck breaks it off with nothing done.
+#[derive(Clone, Copy, Debug)]
+pub struct Working {
+    pub task: Task,
+    pub shows: Work,
+    pub until: Moment,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Task {
+    /// Gathering slot `slot` of the tile at `tile`.
+    Gather { tile: Qrz, slot: usize },
+    /// `job` on column `(q, r)`.
+    Build { q: i32, r: i32, job: Job },
 }
 
 /// Where a player stood and faced as it last began a work or opened its
 /// loot window, which moving from there or turning from that facing
 /// breaks off. While it settles (`activation::SETTLE`) the stance follows
 /// it instead: the walk under way at the press is still arriving then.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Stance {
+#[derive(Clone, Copy, Debug)]
+struct Stance {
     at: Position,
     facing: Heading,
     began: Moment,
 }
 
 impl Stance {
-    pub fn new(at: Position, facing: Heading, began: Moment) -> Self {
-        Self { at, facing, began }
-    }
-
     /// Whether a player at `position` facing `heading` at `now` has kept
     /// it.
-    pub fn kept(&mut self, position: Position, heading: Heading, now: Moment) -> bool {
+    fn kept(&mut self, position: Position, heading: Heading, now: Moment) -> bool {
         if now.since(self.began) < common_bevy::components::activation::SETTLE {
             (self.at, self.facing) = (position, heading);
         }
         self.at == position && self.facing == heading
-    }
-}
-
-/// Every open loot window, and who is in the world to have one.
-#[derive(SystemParam)]
-pub struct Windows<'w, 's> {
-    open: Query<'w, 's, (Entity, &'static Looting, Has<Working>)>,
-    actors: Query<'w, 's, (), With<Loc>>,
-}
-
-impl Windows<'_, '_> {
-    /// The tile `ent`'s window is open on.
-    fn of(&self, ent: Entity) -> Option<Qrz> {
-        self.open.get(ent).ok().map(|(_, looting, _)| looting.tile)
-    }
-
-    /// Whether `ent` still keeps what it gathered on `tile`: it is in the
-    /// world and has no window open elsewhere. Closing its window lets go
-    /// of it outright ([`release`]).
-    fn keeps(&self, ent: Entity, tile: Qrz) -> bool {
-        self.actors.contains(ent) && self.of(ent).is_none_or(|open| open == tile)
-    }
-
-    /// Every player with a window open on `tile`, and whether it is at
-    /// work.
-    fn on(&self, tile: Qrz) -> impl Iterator<Item = (Entity, bool)> + '_ {
-        self.open.iter().filter(move |(_, looting, _)| looting.tile == tile).map(|(ent, _, working)| (ent, working))
     }
 }
 
@@ -407,15 +418,6 @@ impl Ground<'_, '_> {
     }
 }
 
-/// The work a player is at: gathering slot `slot` of the tile at `tile`,
-/// done at `until`. Leaving its [`Stance`] or being struck breaks it off.
-#[derive(Component, Clone, Copy, Debug)]
-pub struct Working {
-    pub tile: Qrz,
-    pub slot: usize,
-    pub until: Moment,
-}
-
 /// What an actor is seen doing, as those who saw it begin were told; one
 /// who meets it later is sent it with the rest of the actor (`world::Synced`).
 #[derive(Component, Clone, Copy, Debug)]
@@ -432,21 +434,13 @@ pub fn show(ent: Entity, activity: Option<common::gathering::Activity>, commands
     commands.write_message(Do { event: Event::Activity { ent, activity } });
 }
 
-/// Stops `ent`'s work: it is seen stooped to its pile where its loot
-/// window is open, doing nothing otherwise.
-fn stop(ent: Entity, looting: bool, commands: &mut Commands) {
-    commands.entity(ent).remove::<Working>();
-    show(ent, looting.then_some(common::gathering::Activity::Pickup), commands);
-}
-
 /// What players do to the piles and each other's windows on them.
 #[derive(SystemParam)]
 pub struct Looters<'w, 's> {
-    commands: Commands<'w, 's>,
     writer: MessageWriter<'w, Do>,
     piles: ResMut<'w, Piles>,
     ground: Ground<'w, 's>,
-    windows: Windows<'w, 's>,
+    hands: Query<'w, 's, (Entity, &'static mut Hands)>,
     moved: MessageWriter<'w, Moved>,
     settings: Res<'w, Settings>,
 }
@@ -456,31 +450,38 @@ impl Looters<'_, '_> {
     /// has. A window it had open elsewhere closes, and what it kept there
     /// is let go.
     fn open(&mut self, ent: Entity, tile: Qrz) {
-        if let Some(was) = self.windows.of(ent).filter(|&was| was != tile) {
+        let Ok((_, mut hands)) = self.hands.get_mut(ent) else { return };
+        if let Some(was) = hands.window.replace(tile).filter(|&was| was != tile) {
             self.release(ent, was);
         }
-        let cells = self.piles.cells(tile, ent, &self.windows);
-        self.commands.entity(ent).insert(Looting { tile });
+        self.join(tile);
+        let cells = self.piles.cells(tile, ent);
         self.writer.write(Do { event: Event::Loot { ent, cells: Some(cells) } });
     }
 
-    /// Closes `ent`'s window, which shows it nothing more.
-    fn close(&mut self, ent: Entity, working: bool) {
-        self.commands.entity(ent).remove::<Looting>();
+    /// Shuts `ent`'s window, where it has one open, which shows it nothing
+    /// more: the tile it was open on, where what it kept is still its own.
+    fn shut(&mut self, ent: Entity) -> Option<Qrz> {
+        let tile = self.hands.get_mut(ent).ok()?.1.window.take()?;
         self.writer.write(Do { event: Event::Loot { ent, cells: None } });
-        if !working {
-            show(ent, None, &mut self.commands);
+        Some(tile)
+    }
+
+    /// Shuts `ent`'s window and lets go of what it kept there.
+    fn close(&mut self, ent: Entity) {
+        if let Some(tile) = self.shut(ent) {
+            self.release(ent, tile);
         }
     }
 
     /// Tells each player with a window on `tile`, but `skip`, what it now
     /// shows, and closes one it shows nothing.
     fn refresh(&mut self, tile: Qrz, skip: Option<Entity>) {
-        let open: Vec<(Entity, bool)> = self.windows.on(tile).filter(|(ent, _)| Some(*ent) != skip).collect();
-        for (ent, working) in open {
-            let cells = self.piles.cells(tile, ent, &self.windows);
+        let open: Vec<Entity> = self.hands.iter().filter(|(ent, hands)| hands.window == Some(tile) && Some(*ent) != skip).map(|(ent, _)| ent).collect();
+        for ent in open {
+            let cells = self.piles.cells(tile, ent);
             if cells.iter().all(Option::is_none) {
-                self.close(ent, working);
+                self.shut(ent);
             } else {
                 self.writer.write(Do { event: Event::Loot { ent, cells: Some(cells) } });
             }
@@ -491,27 +492,33 @@ impl Looters<'_, '_> {
     /// and joins the tile's pile of its kind where one lies. Everyone
     /// else with a window there sees them.
     fn release(&mut self, ent: Entity, tile: Qrz) {
+        for slot in 0..common::TILE_SLOTS as usize {
+            if let Some(pile) = self.piles.0.get_mut(&(tile, slot)).filter(|pile| pile.kept_for == Some(ent)) {
+                pile.kept_for = None;
+            }
+        }
+        self.join(tile);
+        self.refresh(tile, Some(ent));
+    }
+
+    /// Joins each pile on `tile` that is anyone's to the first of its kind
+    /// there.
+    fn join(&mut self, tile: Qrz) {
         let Some(before) = self.ground.on(tile) else { return };
         let mut cover = before;
-        for slot in 0..common::TILE_SLOTS as usize {
-            let Some(pile) = self.piles.0.get_mut(&(tile, slot)).filter(|pile| pile.kept_for == Some(ent)) else { continue };
-            pile.kept_for = None;
-            let Lot::Stack(stack) = pile.lot else { continue };
-            let joins = (0..common::TILE_SLOTS as usize).find(|&other| {
-                other != slot && self.piles.0.get(&(tile, other)).is_some_and(|pile| pile.lot.joins(stack.into()) && pile.kept_for.is_none())
-            });
-            let Some(other) = joins else { continue };
-            if let Some(pile) = self.piles.0.get_mut(&(tile, other)) {
+        for slot in 1..common::TILE_SLOTS as usize {
+            let Some(Lot::Stack(stack)) = self.piles.open_to((tile, slot), None) else { continue };
+            let Some(onto) = (0..slot).find(|&onto| self.piles.open_to((tile, onto), None).is_some_and(|lot| lot.joins(stack.into()))) else { continue };
+            self.piles.0.remove(&(tile, slot));
+            if let Some(pile) = self.piles.0.get_mut(&(tile, onto)) {
                 pile.lot.grow(stack.count);
-                self.piles.0.remove(&(tile, slot));
-                cover = common::gathering::emptied(cover, slot);
-                self.moved.write(Moved::stack(stack, Holder::Pile(tile, slot), Holder::Pile(tile, other), Cause::LetGo));
             }
+            cover = common::gathering::emptied(cover, slot);
+            self.moved.write(Moved::stack(stack, Holder::Pile(tile, slot), Holder::Pile(tile, onto), Cause::LetGo));
         }
         if cover != before {
             self.ground.set_on(&mut self.writer, tile, cover);
         }
-        self.refresh(tile, Some(ent));
     }
 
     /// Lays `lot` down by one standing at `at`, at `from`, xz from the
@@ -534,7 +541,7 @@ impl Looters<'_, '_> {
                 (common::grid::walked(tile.z, here.z)).then_some((tile, self.ground.on(tile)?))
             })
             .collect();
-        let joins = |key| self.piles.open_to(key, taker, &self.windows).is_some_and(|lying| lying.joins(lot));
+        let joins = |key| self.piles.open_to(key, taker).is_some_and(|lying| lying.joins(lot));
         let (tile, cover, slot, onto) = landing(&[(here, cover)], joins, frame, from).or_else(|| landing(&round, joins, frame, from))?;
         if onto {
             if let (Some(pile), Lot::Stack(stack)) = (self.piles.0.get_mut(&(tile, slot)), lot) {
@@ -590,13 +597,13 @@ pub fn try_gather(
     mut looters: Looters,
     time: Res<Time>,
     nntree: Res<common_bevy::plugins::nntree::NNTree>,
-    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, Has<Working>, Option<&EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
+    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, Option<&EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
 ) {
     let now = Moment::ZERO + time.elapsed();
     for message in reader.read() {
         let Try { event: Event::Gather { ent, q, r, slot } } = message else { continue };
         let (ent, q, r, slot) = (*ent, *q, *r, *slot as usize);
-        let Ok((loc, heading, _, position, working, typ, status, air)) = players.get(ent) else {
+        let Ok(((loc, heading, _, position, typ, status, air), working)) = players.get(ent).and_then(|player| Ok((player, looters.hands.get(ent)?.1.work.is_some()))) else {
             warn!("gather: {ent} is not a player");
             continue;
         };
@@ -627,38 +634,37 @@ pub fn try_gather(
         let (x, z) = common_bevy::geometry::slot_point(cover, (q, r), slot, (position.tile.q, position.tile.r));
         let facing = Heading::facing(position.offset.xz(), Vec2::new(x, z)).unwrap_or(heading);
         let activity = if cover.content(slot).is_pile() {
-            Some(common::gathering::Activity::Pickup)
+            Some(Activity::Pickup)
         } else {
-            common::gathering::work(cover, slot).map(common::gathering::Activity::Work)
+            common::gathering::work(cover, slot).map(Activity::Work)
         };
         let position = activity
             .filter(|_| !working)
             .and_then(|activity| stand_point(position.tile, position.offset, facing, (q, r), slot, activity, &looters.ground.map, &nntree))
             .map_or(position, |stand| stepped(position, stand, &looters.ground.map));
         if cover.content(slot).is_pile() {
-            if looters.piles.cells(tile, ent, &looters.windows).iter().all(Option::is_none) {
+            if looters.piles.cells(tile, ent).iter().all(Option::is_none) {
                 info!("gather: {ent} asked for the piles on {tile:?}, which holds none it may take");
                 continue;
             }
             looters.open(ent, tile);
-            if !working {
-                show(ent, Some(common::gathering::Activity::Pickup), &mut looters.commands);
-            } else if facing != heading {
+            if let Ok((_, mut hands)) = looters.hands.get_mut(ent) {
                 // Turning to the pile leaves the work
-                stop(ent, true, &mut looters.commands);
+                hands.work = hands.work.filter(|_| facing == heading);
+                hands.stance = Some(Stance { at: position, facing, began: now });
             }
-        } else if let Some(work) = common::gathering::work(cover, slot) {
+        } else if let Some(shows) = common::gathering::work(cover, slot) {
             if working {
                 continue;
             }
             let until = now + looters.settings.lasts(Setting::WorkTime);
-            looters.commands.entity(ent).insert(Working { tile, slot, until });
-            show(ent, Some(common::gathering::Activity::Work(work)), &mut looters.commands);
+            if let Ok((_, mut hands)) = looters.hands.get_mut(ent) {
+                hands.take_up(Working { task: Task::Gather { tile, slot }, shows, until }, position, facing, now);
+            }
         } else {
             info!("gather: {ent} asked for slot {slot} of {tile:?}, which holds nothing gatherable");
             continue;
         }
-        looters.commands.entity(ent).insert(Stance::new(position, facing, now));
         if let Ok((_, mut heading, mut turn, mut at, ..)) = players.get_mut(ent) {
             turn.heading = facing;
             *heading = facing;
@@ -667,31 +673,31 @@ pub fn try_gather(
     }
 }
 
-/// Ends each player's work: broken off where it has left its stance; done
-/// when its time is up, when what it worked on is gathered,
-/// if it is still there and in reach. Its yield lies at once, kept for
+/// Ends each player's gather as its time is up: what it worked on is
+/// gathered, if it is still there and in reach. Its yield lies at once, kept for
 /// it: on the pile of its kind it keeps there already, or as a new one in
 /// the slot the gather freed; and its window opens on the tile.
 pub fn finish_work(
     mut looters: Looters,
     time: Res<Time>,
-    mut players: Query<(Entity, &Loc, &Heading, &Position, &Working, &mut Stance, Has<Looting>)>,
+    players: Query<(&Loc, &Heading)>,
 ) {
     let now = Moment::ZERO + time.elapsed();
-    for (ent, loc, heading, position, working, mut stance, looting) in &mut players {
-        if !stance.kept(*position, *heading, now) {
-            stop(ent, looting, &mut looters.commands);
-            continue;
-        }
-        if now < working.until {
-            continue;
-        }
-        let Working { tile, slot, .. } = *working;
+    let done: Vec<(Entity, Qrz, usize)> = looters
+        .hands
+        .iter_mut()
+        .filter_map(|(ent, mut hands)| {
+            let Some(Working { task: Task::Gather { tile, slot }, until, .. }) = hands.work else { return None };
+            (now >= until).then(|| hands.work = None)?;
+            Some((ent, tile, slot))
+        })
+        .collect();
+    for (ent, tile, slot) in done {
+        let Ok((loc, heading)) = players.get(ent) else { continue };
         let (q, r) = (tile.q, tile.r);
         let harvest = looters.ground.on(tile).and_then(|cover| common::gathering::harvest(cover, slot));
         let Some(harvest) = harvest.filter(|_| in_reach(**loc, *heading, q, r)) else {
             info!("gather: {ent} finished on slot {slot} of {tile:?}, which it can no longer gather");
-            stop(ent, looting, &mut looters.commands);
             continue;
         };
         let stack = harvest.stack(looters.settings.get(harvest.amount) as u32);
@@ -709,17 +715,16 @@ pub fn finish_work(
             }
         }
         looters.moved(stack, Holder::World, Holder::Pile(tile, own.unwrap_or(harvest.freed)), Cause::Gather);
-        stop(ent, true, &mut looters.commands);
         looters.open(ent, tile);
     }
 }
 
 /// Breaks off the work of each player something lands on.
-pub fn interrupt_work(mut commands: Commands, mut reader: MessageReader<Do>, working: Query<Has<Looting>, With<Working>>) {
+pub fn interrupt_work(mut reader: MessageReader<Do>, mut players: Query<&mut Hands>) {
     for message in reader.read() {
         let Do { event: Event::Resolved { target: Some(struck), outcome: Outcome::Landed, .. } } = message else { continue };
-        if let Ok(looting) = working.get(*struck) {
-            stop(*struck, looting, &mut commands);
+        if let Ok(mut hands) = players.get_mut(*struck) {
+            hands.work = None;
         }
     }
 }
@@ -728,13 +733,13 @@ pub fn interrupt_work(mut commands: Commands, mut reader: MessageReader<Do>, wor
 /// in one slot or every pile it may take, a stack as far as the bag has
 /// room and weight for, a piece where it has both. A pile emptied frees its slot, and every window on the
 /// tile shows what is left.
-pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut players: Query<(&Equipment, &mut Inventory, &Looting, &Character)>) {
+pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut players: Query<(&Equipment, &mut Inventory, &Character)>) {
     for message in reader.read() {
         let Try { event: Event::Take { ent, slot } } = message else { continue };
         let (ent, slot) = (*ent, *slot);
-        let Ok((worn, mut bag, looting, &Character(who))) = players.get_mut(ent) else { continue };
-        let tile = looting.tile;
-        let cells = looters.piles.cells(tile, ent, &looters.windows);
+        let Ok((worn, mut bag, &Character(who))) = players.get_mut(ent) else { continue };
+        let Some(tile) = looters.hands.get(ent).ok().and_then(|(_, hands)| hands.window) else { continue };
+        let cells = looters.piles.cells(tile, ent);
         let chosen: Vec<usize> = match slot {
             Some(slot) if (slot as usize) < cells.len() => vec![slot as usize],
             Some(_) => continue,
@@ -784,28 +789,47 @@ pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut player
     }
 }
 
-/// Closes each window its player asks to close, or whose player has left
-/// its stance, and lets go of what it kept there.
-pub fn close_windows(
-    mut reader: MessageReader<Try>,
-    mut looters: Looters,
-    time: Res<Time>,
-    mut players: Query<(Entity, &Position, &Heading, &Looting, &mut Stance, Has<Working>)>,
-) {
+/// Breaks off what each player is at as it leaves its stance, its work and
+/// its loot window. A window closes too as its player asks, and as it
+/// takes up a work elsewhere.
+pub fn leave_off(mut reader: MessageReader<Try>, mut looters: Looters, time: Res<Time>, players: Query<(&Position, &Heading)>) {
     let now = Moment::ZERO + time.elapsed();
-    let asked: Vec<Entity> = reader
+    let mut closing: Vec<Entity> = reader
         .read()
         .filter_map(|m| match m.event {
             Event::CloseLoot { ent } => Some(ent),
             _ => None,
         })
         .collect();
-    for (ent, position, heading, looting, mut stance, working) in &mut players {
-        if stance.kept(*position, *heading, now) && !asked.contains(&ent) {
-            continue;
+    for (ent, mut hands) in &mut looters.hands {
+        let Ok((position, heading)) = players.get(ent) else { continue };
+        let left = hands.stance.as_mut().is_some_and(|stance| !stance.kept(*position, *heading, now));
+        if left {
+            (hands.work, hands.stance) = (None, None);
         }
-        looters.release(ent, looting.tile);
-        looters.close(ent, working);
+        if left || hands.turned_away() {
+            closing.push(ent);
+        }
+    }
+    for ent in closing {
+        looters.close(ent);
+    }
+}
+
+/// Lets go of what a player leaving the world kept where its window is
+/// open.
+pub fn let_go(gone: On<Remove<Hands>>, mut looters: Looters) {
+    if let Some(tile) = looters.hands.get(gone.entity).ok().and_then(|(_, hands)| hands.window) {
+        looters.release(gone.entity, tile);
+    }
+}
+
+/// Has each player seen at what it is at.
+pub fn show_hands(mut commands: Commands, players: Query<(Entity, &Hands, Option<&Doing>)>) {
+    for (ent, hands, doing) in &players {
+        if hands.shows() != doing.map(|doing| doing.0) {
+            show(ent, hands.shows(), &mut commands);
+        }
     }
 }
 
@@ -974,6 +998,73 @@ mod tests {
         assert_eq!(piles.0.len(), 2, "one pile on each tile");
         let changes = world.resource::<WorldChanges>();
         assert!(changes.get(floor).is_some() && changes.get(ground).is_some());
+    }
+
+    /// What a player is at ends together as it leaves its stance: its
+    /// window closes, what it kept is anyone's and joins the pile of its
+    /// kind, and it is seen at nothing. A window closes too as its player
+    /// works elsewhere, and what it kept is let go as it leaves the world.
+    #[test]
+    fn what_a_player_is_at_goes_as_it_leaves_its_stance() {
+        use bevy::ecs::system::RunSystemOnce;
+        let wood = common::Stackable::Material(common::Material::Softwood);
+        let tile = Qrz { q: 1, r: 0, z: 0 };
+        let world = || {
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            let piled = common::gathering::left(common::gathering::left(Cover::NONE, 2, common::Material::Softwood), 5, common::Material::Softwood);
+            map.insert(tile, EntityType::Decorator(Decorator { cover: piled, is_solid: true }));
+            let mut world = World::new();
+            world.insert_resource(map);
+            world.insert_resource(Time::<()>::default());
+            world.init_resource::<WorldChanges>();
+            world.init_resource::<Settings>();
+            world.init_resource::<Messages<Try>>();
+            world.init_resource::<Messages<Do>>();
+            world.init_resource::<Messages<TileChanged>>();
+            world.init_resource::<Messages<Moved>>();
+            world.add_observer(let_go);
+            let mut piles = Piles::default();
+            piles.0.insert((tile, 2), lying(wood, 4));
+            let player = world.spawn((Position::at_tile(Qrz { q: 0, r: 0, z: 1 }), Heading::default(), Hands::default())).id();
+            piles.0.insert((tile, 5), Pile { kept_for: Some(player), ..lying(wood, 3) });
+            world.insert_resource(piles);
+            let stance = Stance { at: Position::at_tile(Qrz { q: 0, r: 0, z: 1 }), facing: Heading::default(), began: Moment::ZERO };
+            *world.get_mut::<Hands>(player).unwrap() = Hands { work: None, window: Some(tile), stance: Some(stance) };
+            (world, player)
+        };
+        let run = |world: &mut World| {
+            world.run_system_once(leave_off).unwrap();
+            world.run_system_once(show_hands).unwrap();
+        };
+        let held = |world: &World| [2, 5].map(|slot| world.resource::<Piles>().0.get(&(tile, slot)).map(|pile| (pile.lot, pile.kept_for)));
+        let one = Some((common::Stack { kind: wood, count: 7 }.into(), None));
+        let later = |world: &mut World| world.resource_mut::<Time>().advance_by(common_bevy::components::activation::SETTLE * 2);
+        let working = |at: Qrz| Working { task: Task::Gather { tile: at, slot: 1 }, shows: Work::Chop, until: Moment::ZERO };
+
+        let (mut world_, player) = world();
+        run(&mut world_);
+        assert_eq!(world_.get::<Doing>(player).unwrap().0, Activity::Pickup);
+        world_.get_mut::<Hands>(player).unwrap().work = Some(working(tile));
+        run(&mut world_);
+        assert_eq!(world_.get::<Doing>(player).unwrap().0, Activity::Work(Work::Chop));
+        assert_eq!(world_.get::<Hands>(player).unwrap().window, Some(tile), "at work on the tile, its window there stays");
+        later(&mut world_);
+        world_.get_mut::<Position>(player).unwrap().offset.x += 1.0;
+        run(&mut world_);
+        let hands = *world_.get::<Hands>(player).unwrap();
+        assert!(hands.work.is_none() && hands.window.is_none() && world_.get::<Doing>(player).is_none());
+        assert_eq!(held(&world_), [one, None]);
+
+        let (mut world_, player) = world();
+        world_.get_mut::<Hands>(player).unwrap().work = Some(working(Qrz { q: 0, r: 1, z: 0 }));
+        run(&mut world_);
+        let hands = *world_.get::<Hands>(player).unwrap();
+        assert!(hands.work.is_some() && hands.window.is_none(), "at work elsewhere, its window closes");
+        assert_eq!(held(&world_), [one, None]);
+
+        let (mut world_, player) = world();
+        world_.despawn(player);
+        assert_eq!(held(&world_), [one, None], "gone from the world, it keeps nothing");
     }
 
     fn lying(kind: common::Stackable, count: u32) -> Pile {
