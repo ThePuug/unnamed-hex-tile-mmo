@@ -55,6 +55,8 @@
 //! two ends are far enough apart for their heights, in legs across the
 //! line between them where they are not, and where neither runs clear,
 //! wound inside the rock under the higher end, each lap under the last.
+//! With every point joined, one more way comes down to the shore, so the
+//! whole island is walked to from the sea.
 //! A way runs clear of the ways laid before it, but where one passes a
 //! headroom and more over the other ([`APART`]), and of every flat but
 //! the one it ends on, but where it passes that far under.
@@ -142,7 +144,8 @@ const SLACK: f64 = 1.03;
 const DEPTH: f64 = 12.0;
 const SHELF: f64 = 26.0;
 
-/// How high the ground stands at the shore, clear of the sea.
+/// How high the ground stands at the shore: clear of the sea, and no
+/// more than a jump over whoever swims in it.
 const STRAND: f64 = 1.6;
 
 /// How far out toward the shore a way may turn, as a share of the way
@@ -742,8 +745,8 @@ impl Island {
             }
         }
 
-        // The tree of ways through the points that asks the least way
-        // made.
+        // The tree of ways through the points and down to the shore that
+        // asks the least way made.
         let spot = |p: &Point| (p.x, p.y, p.z);
         // A way turns well inside the shore: the ground past it is the
         // sea's.
@@ -760,18 +763,20 @@ impl Island {
         // Whether the land stands a roof and more over a place at a
         // height, so a way there runs under it.
         let deep = |(x, y, z): (f64, f64, f64)| bare.at(x, y) - z > APART;
-        // How long the way between two points must be. Two the triangles
+        // How long the way between two places must be.
+        let asks = |a: (f64, f64, f64), b: (f64, f64, f64)| (a.0 - b.0).span(a.1 - b.1).max((a.2 - b.2).abs() / GRADE);
+        // And between two points. Two the triangles
         // do not join are joined straight and under the land, most of
         // the way, or after every other.
         let apart = |&(i, j): &(usize, usize)| {
-            let (a, b) = (&cloud.points[i], &cloud.points[j]);
-            let (far, need) = ((a.x - b.x).span(a.y - b.y), (a.z - b.z).abs() / GRADE);
+            let (a, b) = (spot(&cloud.points[i]), spot(&cloud.points[j]));
             if sides.contains(&(i, j)) {
-                return far.max(need);
+                return asks(a, b);
             }
-            let through = strides(&[spot(a), spot(b)]);
+            let (far, need) = ((a.0 - b.0).span(a.1 - b.1), (a.2 - b.2).abs() / GRADE);
+            let through = strides(&[a, b]);
             let under = through.iter().filter(|&&stride| deep(stride)).count();
-            if SLACK * need <= far && 2 * under > through.len() { far } else { 1e6 + far.max(need) }
+            if SLACK * need <= far && 2 * under > through.len() { far } else { 1e6 + asks(a, b) }
         };
         // Each way is the first, of those asking the least way made,
         // that is long enough for its climb and runs clear of every way
@@ -793,14 +798,21 @@ impl Island {
         let mut ways: Vec<Vec<At>> = Vec::new();
         let mut joints: Vec<At> = Vec::new();
         let mut on: Vec<usize> = Vec::from_iter(cloud.points.first().map(|_| 0));
-        while on.len() < cloud.points.len() {
-            // To each point not yet on the tree, from a point that is or
-            // from anywhere along a way.
+        let mut ashore = false;
+        while !ashore {
+            // To each point not yet on the tree, and with every one on it
+            // to the shore, from a point that is or from anywhere along a
+            // way.
             let mut joins: Vec<(f64, At, At)> = Vec::new();
             for i in (0..cloud.points.len()).filter(|i| !on.contains(i)) {
                 let to = spot(&cloud.points[i]);
                 joins.extend(on.iter().map(|&j| (apart(&(i, j)), spot(&cloud.points[j]), to)));
-                joins.extend(joints.iter().map(|&from: &At| ((from.0 - to.0).span(from.1 - to.1).max((from.2 - to.2).abs() / GRADE), from, to)));
+                joins.extend(joints.iter().map(|&from: &At| (asks(from, to), from, to)));
+            }
+            ashore = joins.is_empty();
+            if ashore {
+                let from = on.iter().map(|&i| spot(&cloud.points[i])).chain(joints.iter().copied());
+                joins.extend(from.flat_map(|from| cloud.shore.iter().map(move |&(x, y)| (x, y, STRAND)).map(move |to| (asks(from, to), from, to))));
             }
             joins.sort_by(|a, b| a.0.total_cmp(&b.0));
             let Some(line) = lay(&lines, &mut joins.iter().map(|&(_, from, to)| (from, to))) else { break };
@@ -1644,14 +1656,19 @@ mod tests {
         }
     }
 
-    /// Every point of an island's cloud is walked to from any other, the
-    /// highest peak from the lowest landing, and stands at its height.
+    /// Every point of an island's cloud is walked to from the sea, the
+    /// highest peak as the lowest landing, where a way comes down to the
+    /// shore a jump over a swimmer, and stands at its height.
     #[test]
     fn every_point_is_walked_to() {
         for island in islands() {
             let tile = |p: &Point| island.tile_at(p.x, p.y);
-            let Some(low) = island.cloud.points.iter().min_by(|a, b| a.z.total_cmp(&b.z)) else { continue };
-            let walked = walked(|q, r| island.at(q, r), tile(low));
+            let &(x, y, _) = island.ways.last().and_then(|way| way.last()).expect("a way");
+            let (eq, er) = island.tile_at(x, y);
+            let near = (-4..=4).flat_map(|dq: i32| ((-4).max(-4 - dq)..=4.min(4 - dq)).map(move |dr| (eq + dq, er + dr)));
+            let swum = |&(q, r): &(i32, i32)| !island.at(q, r).sea() && island.at(q, r).level <= JUMP as i32 && DIRECTIONS.iter().any(|(dq, dr)| island.at(q + dq, r + dr).sea());
+            let ashore = near.into_iter().find(swum).unwrap_or_else(|| panic!("no way out of the sea on the island at {:?}", island.centre));
+            let walked = walked(|q, r| island.at(q, r), ashore);
             for p in &island.cloud.points {
                 let (q, r) = tile(p);
                 let stands = island.at(q, r);
