@@ -205,10 +205,8 @@ pub fn among_trees(map: &common_bevy::resources::map::Map, q: i32, r: i32) -> bo
 pub struct Variation {
     pub mesh: Handle<Mesh>,
     pub height: f32,
-    /// Its footprint across, and the mean of its colour over its vertices:
-    /// what the far ground wears for it.
+    /// Its footprint across.
     pub width: f32,
-    pub color: Vec3,
     pub cards: Option<Arc<draw::Cards>>,
     pub seed: u32,
     /// Where its glowing faces are, in its own frame: the middle of them
@@ -390,7 +388,6 @@ impl Plugin for CoverPlugin {
         app.add_systems(Startup, sparkle::setup);
         app.add_systems(Update, (sparkle::scatter.run_if(resource_exists::<CoverKit>), sparkle::twinkle).chain());
         app.add_systems(Update, load_kit.run_if(resource_exists::<Loading>));
-        app.add_systems(Update, dress_far_ground.run_if(resource_added::<CoverKit>));
         app.add_systems(
             Update,
             update_cover
@@ -398,31 +395,6 @@ impl Plugin for CoverPlugin {
                 .after(crate::systems::world::poll_summary_meshes),
         );
     }
-}
-
-/// The growth a crown on the far ground stands for: a tree well along,
-/// as most are.
-const CROWN_GROWTH: f32 = 0.75;
-
-/// Once the kit is up, the far ground wears each kind as its models
-/// look: the mean of their colour over every vertex, and the width a
-/// grown crown of the kind's first variation stands, so the canopy past
-/// the cards is the colour of the trees before them. A kind with no
-/// model is colourless and never drawn there.
-fn dress_far_ground(
-    kit: Res<CoverKit>,
-    mut terrain_material: ResMut<crate::resources::TerrainMaterial>,
-    mut materials: ResMut<Assets<crate::resources::TerrainMaterialAsset>>,
-) {
-    use crate::resources::KindLook;
-    let of = |kind: Kind| -> KindLook {
-        let variations = kit.kit.of(kind);
-        let Some(first) = variations.first() else { return KindLook { color: Vec3::ZERO, width: 0.0 } };
-        let color = variations.iter().map(|v| v.color).sum::<Vec3>() / variations.len() as f32;
-        let scale = Kit::scale(kind, first.height, CROWN_GROWTH);
-        KindLook { color, width: first.width * scale }
-    };
-    terrain_material.set_kinds([of(Kind::Pine), of(Kind::Deciduous), of(Kind::Brush)], &mut materials);
 }
 
 fn begin_loading(mut commands: Commands, asset_server: Res<AssetServer>) {
@@ -483,9 +455,8 @@ fn load_kit(
                 }
                 _ => (0.0, 0.0),
             };
-            let color = surface_color(&merged);
             let glow = glowing(&merged);
-            let variation = Variation { mesh: meshes.add(merged), height, width, color, cards: cards.clone(), seed: seed as u32, glow };
+            let variation = Variation { mesh: meshes.add(merged), height, width, cards: cards.clone(), seed: seed as u32, glow };
             kit.kinds.entry(*kind).or_default().push(variation);
         }
     }
@@ -500,33 +471,6 @@ fn load_kit(
     );
     commands.insert_resource(CoverKit { kit: Arc::new(kit) });
     commands.remove_resource::<Loading>();
-}
-
-/// What a stand of this model reads as from far off: the mean of its own
-/// colour over its surface, weighted by area. A mean over the vertices
-/// counts a trunk's rings as heavily as a crown's faces, and comes out
-/// the bark's colour as much as the leaves'.
-fn surface_color(mesh: &Mesh) -> Vec3 {
-    let (Some(VertexAttributeValues::Float32x3(p)), Some(VertexAttributeValues::Float32x4(c)), Some(Indices::U32(idx))) =
-        (mesh.attribute(Mesh::ATTRIBUTE_POSITION), mesh.attribute(Mesh::ATTRIBUTE_COLOR), mesh.indices())
-    else {
-        return Vec3::ZERO;
-    };
-    let mut sum = Vec3::ZERO;
-    let mut area = 0.0f32;
-    for face in idx.chunks_exact(3) {
-        let [a, b, d] = [face[0] as usize, face[1] as usize, face[2] as usize];
-        let (pa, pb, pd) = (Vec3::from(p[a]), Vec3::from(p[b]), Vec3::from(p[d]));
-        let face_area = (pb - pa).cross(pd - pa).length() * 0.5;
-        let face_color = [a, b, d].iter().map(|&i| Vec3::new(c[i][0], c[i][1], c[i][2])).sum::<Vec3>() / 3.0;
-        sum += face_color * face_area;
-        area += face_area;
-    }
-    if area > 0.0 {
-        sum / area
-    } else {
-        Vec3::ZERO
-    }
 }
 
 /// Where a merged mesh's glowing faces are: the middle of their box across

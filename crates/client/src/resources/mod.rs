@@ -90,36 +90,6 @@ pub struct CardBand {
 pub const ATTRIBUTE_COARSE_SURFACE: MeshVertexAttribute =
     MeshVertexAttribute::new("Terrain_CoarseSurface", 0x7e88_a1c0, VertexFormat::Float32x4);
 
-/// How a level wears its canopy: each kind's colour, the trees' own, and
-/// how wide a grown crown of it stands; and the ground distances the
-/// crowns' relief comes in between, none nearer than `relief_from` and
-/// all of it from `relief_to`. A level whose `relief_to` is not past its
-/// `relief_from` wears the canopy flat throughout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct CanopyLook {
-    /// Pine, deciduous, scrub: rgb, and the crown's width in world units.
-    pub kinds: [Vec4; 3],
-    pub relief_from: f32,
-    pub relief_to: f32,
-    /// The density a canopy reads closed from (`summary_mesh::CANOPY_FULL`).
-    pub full: f32,
-}
-
-/// How a level's shaders read its canopy's parts (`plugins::canopy`): the
-/// finer step a part stands on, in tiles, or none where the level wears no
-/// canopy; how far a region's layer reaches from its centre, in steps; the
-/// steps a part's whole ground is counted in; a tile's radius; and whether
-/// the parts are read at all, where otherwise the ground wears the one
-/// canopy each summary's vertices carry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct CanopyLattice {
-    pub step: i32,
-    pub half: i32,
-    pub whole: f32,
-    pub radius: f32,
-    pub on: u32,
-}
-
 /// The tile the world is drawn about and a tile's radius, as the terrain
 /// shader lays its lattices on the world's tiles: the origin's place on
 /// each is whole steps, so a lattice keeps its draws through a rebase.
@@ -141,20 +111,10 @@ impl Default for TerrainOrigin {
     }
 }
 
-/// One kind's look as the tree kit hands it over: the mean colour of its
-/// models, and a grown crown's width.
-#[derive(Clone, Copy, Debug)]
-pub struct KindLook {
-    pub color: Vec3,
-    pub width: f32,
-}
-
 /// Terrain material extension: elevation colour in the fragment shader,
 /// grass over the ramp's green band and scree over its mountain band on
 /// the tops, stone on the faces, atmospheric fade from the view position,
-/// the band cut, and the canopy where the level carries one, in the
-/// trees' colours, flat near and with the crowns' relief far. The shaders
-/// are shared; the cut and the canopy's look are per material, one
+/// and the band cut. The shaders are shared; the cut is per material, one
 /// material per LoD level.
 ///
 /// Every texture is sampled in world space, so its sampler must wrap: a
@@ -180,14 +140,6 @@ pub struct TerrainExtension {
     #[texture(105, dimension = "2d_array")]
     #[sampler(106)]
     pub scree: Handle<Image>,
-    #[uniform(107)]
-    pub canopy: CanopyLook,
-    /// The level's canopy parts, a layer to each region, the layer the
-    /// region's `MeshTag`.
-    #[texture(108, dimension = "2d_array", sample_type = "u_int")]
-    pub parts: Handle<Image>,
-    #[uniform(109)]
-    pub lattice: CanopyLattice,
     #[uniform(110)]
     pub origin: TerrainOrigin,
     /// The land's horizons (`plugins::horizon::HorizonCells`).
@@ -212,24 +164,19 @@ impl MaterialExtension for TerrainExtension {
     }
     /// One vertex layout for every pass, the locations both vertex shaders
     /// declare: Bevy's own layouts differ between the main pass and the
-    /// prepass and leave out the coarse surface. A level that colours its
-    /// ground by the canopy carries it as the vertex colour, which Bevy
-    /// already interpolates to the fragment.
+    /// prepass and leave out the coarse surface.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
         _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let mut attributes = vec![
+        let attributes = [
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
             ATTRIBUTE_COARSE_SURFACE.at_shader_location(3),
         ];
-        if layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
-            attributes.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(4));
-        }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
         Ok(())
     }
@@ -317,9 +264,6 @@ pub struct TerrainMaterial {
     cliff: Handle<Image>,
     scree: Handle<Image>,
     horizon: Handle<Image>,
-    /// The kinds' looks once the tree kit has handed them over: pine,
-    /// deciduous, scrub.
-    kinds: Option<[KindLook; 3]>,
 }
 
 impl FromWorld for TerrainMaterial {
@@ -347,66 +291,13 @@ impl FromWorld for TerrainMaterial {
             cliff: repeating("textures/cliff-stone.dds"),
             scree: repeating("textures/mountain-scree.dds"),
             horizon,
-            kinds: None,
         }
     }
 }
 
 impl TerrainMaterial {
-    /// How level `r` wears its canopy: the kinds' looks, once the kit has
-    /// given them, over the same two relief distances on every summary
-    /// level, so no seam opens where one hands to the next. On the first
-    /// two summary levels' ground the colour is flat and lit on the
-    /// ground's own normal, as the trees are; the relief rises across the
-    /// first quarter of the third summary level's band and is worn in full
-    /// through the rest of it and out to the horizon. The tiles wear
-    /// neither.
-    pub(crate) fn canopy_for(&self, r: u32) -> CanopyLook {
-        use common_bevy::summary::{threshold_horiz, LOD_LEVELS};
-        let full = common_bevy::summary_mesh::CANOPY_FULL;
-        let Some(kinds) = &self.kinds else { return CanopyLook { full, ..default() } };
-        let (relief_from, relief_to) = if Self::canopied(r) {
-            let from = threshold_horiz(LOD_LEVELS[2]);
-            (from, from + (threshold_horiz(LOD_LEVELS[3]) - from) / 4.0)
-        } else {
-            (0.0, 0.0)
-        };
-        CanopyLook { kinds: kinds.map(|k| k.color.extend(k.width)), relief_from, relief_to, full }
-    }
-
-    /// Hand every level the kinds' looks, from the tree kit once it has
-    /// loaded.
-    pub fn set_kinds(&mut self, kinds: [KindLook; 3], materials: &mut Assets<TerrainMaterialAsset>) {
-        self.kinds = Some(kinds);
-        for (&r, handle) in &self.by_level {
-            if let Some(mut material) = materials.get_mut(handle) {
-                material.extension.canopy = self.canopy_for(r);
-            }
-        }
-    }
-
-    /// Whether level `r` wears a canopy: every level above the tiles.
-    pub fn canopied(r: u32) -> bool {
-        r != common_bevy::summary::LOD_LEVELS[0]
-    }
-
-    /// Level `r`'s material, made on first asking, binding `parts`, the
-    /// level's canopy parts.
-    pub fn for_level(
-        &mut self,
-        r: u32,
-        materials: &mut Assets<TerrainMaterialAsset>,
-        parts: Handle<Image>,
-    ) -> Handle<TerrainMaterialAsset> {
-        let canopy = self.canopy_for(r);
-        // No level's canopy is read from parts.
-        let lattice = CanopyLattice {
-            step: 0,
-            half: 0,
-            whole: common::cover::CANOPY_WHOLE as f32,
-            radius: common::grid::HEX_RADIUS,
-            on: 1,
-        };
+    /// Level `r`'s material, made on first asking.
+    pub fn for_level(&mut self, r: u32, materials: &mut Assets<TerrainMaterialAsset>) -> Handle<TerrainMaterialAsset> {
         self.by_level
             .entry(r)
             .or_insert_with(|| {
@@ -426,9 +317,6 @@ impl TerrainMaterial {
                         cliff: self.cliff.clone(),
                         scree: self.scree.clone(),
                         horizon: self.horizon.clone(),
-                        canopy,
-                        parts,
-                        lattice,
                         ..default()
                     },
                 })

@@ -206,7 +206,6 @@ pub fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut terrain_material: ResMut<TerrainMaterial>,
     mut materials: ResMut<Assets<TerrainMaterialAsset>>,
-    canopy_parts: Res<crate::plugins::canopy::CanopyParts>,
     (water_material, edges): (Res<crate::plugins::water::WaterMaterial>, Res<crate::resources::EdgeCenters>),
     kit: Res<CoverKit>,
     player: Query<&Transform, With<crate::components::Viewed>>,
@@ -277,12 +276,11 @@ pub fn draw(
                 None => {
                     let entity = commands.spawn((
                         Mesh3d(mesh),
-                        MeshMaterial3d(terrain_material.for_level(LEVEL, &mut materials, canopy_parts.0.clone())),
+                        MeshMaterial3d(terrain_material.for_level(LEVEL, &mut materials)),
                         Transform::from_translation(origin.render_tile(&map, Qrz { q: shown.centre.0, r: shown.centre.1, z: 0 })),
                         // The land's shadows are drawn from its heights
                         // (`plugins::horizon`), never from a shadow map.
                         NotShadowCaster,
-                        bevy::mesh::MeshTag::new(crate::plugins::canopy::NO_LAYER),
                         ReliefMesh,
                     ));
                     shown.entity = Some(entity.id());

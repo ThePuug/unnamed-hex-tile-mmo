@@ -37,7 +37,3 @@ pub fn scale(r: u32) -> i32 {
     2 * r as i32 + 1
 }
 
-/// How many tiles an outcrop is read from, and how many parts a wide
-/// cell's canopy is told in (`crate::cover`).
-pub const SAMPLES: usize = 7;
-pub const PARTS: usize = 9;

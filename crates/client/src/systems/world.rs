@@ -1284,14 +1284,10 @@ pub fn update_terrain_cut(
         }
         .rendered(render_origin.world_vec().xz());
         let Some(material) = materials.get(handle) else { continue };
-        let on = 1;
-        let look = terrain_material.canopy_for(r);
         let extension = &material.extension;
-        if extension.cut != cut || extension.lattice.on != on || extension.canopy != look || extension.origin != terrain_origin {
+        if extension.cut != cut || extension.origin != terrain_origin {
             if let Some(mut material) = materials.get_mut(handle) {
                 material.extension.cut = cut;
-                material.extension.lattice.on = on;
-                material.extension.canopy = look;
                 material.extension.origin = terrain_origin;
             }
         }
@@ -1552,7 +1548,6 @@ pub fn poll_summary_meshes(
     mut materials: ResMut<Assets<crate::resources::TerrainMaterialAsset>>,
     water_material: Res<crate::plugins::water::WaterMaterial>,
     client_timers: Res<crate::resources::Metrics>,
-    canopy_parts: Res<crate::plugins::canopy::CanopyParts>,
 ) {
     let _t = client_timers.time(&common::metrics::client::SUMMARY_POLL);
 
@@ -1595,7 +1590,7 @@ pub fn poll_summary_meshes(
                 let entity = commands
                     .spawn((
                         Mesh3d(mesh_handle),
-                        MeshMaterial3d(terrain_material.for_level(key.r, &mut materials, canopy_parts.0.clone())),
+                        MeshMaterial3d(terrain_material.for_level(key.r, &mut materials)),
                         Transform::from_translation(origin.render_tile(&map, key.origin())),
                         // The land's shadows are drawn from its heights
                         // (`plugins::horizon`), never from a shadow map.
@@ -1609,7 +1604,6 @@ pub fn poll_summary_meshes(
             }
         };
         state.models_spawned = false;
-        commands.entity(entity).insert(bevy::mesh::MeshTag::new(crate::plugins::canopy::NO_LAYER));
 
         if !build.water.indices.is_empty() {
             // The water's shader reads how each vertex stands by a fall,

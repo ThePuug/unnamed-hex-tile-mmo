@@ -1,6 +1,4 @@
-//! A tile's cover: what stands in each of its seven slots. And what stands
-//! over many tiles as seven of them say: the canopy the far ground is
-//! coloured by, and the outcrop the far crags are stood from.
+//! A tile's cover: what stands in each of its seven slots.
 
 use serde::{Deserialize, Serialize};
 
@@ -345,12 +343,6 @@ pub fn boulder_scale(growth: f32) -> f32 {
     BOULDER_SMALL + (BOULDER_LARGE - BOULDER_SMALL) * growth.clamp(0.0, 1.0)
 }
 
-/// A draw in [0, 1) for slot `k` of tile `(q, r)`: what a far crag's
-/// slots are filled by, against the share of rock its summary read.
-pub fn boulder_draw(q: i32, r: i32, k: usize) -> f64 {
-    (mix(q, r, SITES.len() + k, 6) >> 11) as f64 / (1u64 << 53) as f64
-}
-
 /// A hash of a slot and a channel: exact in the integers, so a tile a
 /// million tiles out sways as one at the origin would.
 fn mix(q: i32, r: i32, k: usize, channel: u64) -> u64 {
@@ -530,138 +522,6 @@ impl Cover {
     }
 }
 
-/// What stands over one part of a summary's ground: the share of the
-/// part's growth sites that pine, deciduous and brush hold, in steps of
-/// [`CANOPY_WHOLE`], five bits each, the rest empty. A tile's three sites
-/// read exactly; a part of many tiles rounds each share to the nearest
-/// step. Two bytes on the wire, and the density and the kinds' parts fall
-/// out of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Canopy(u16);
-
-/// A part's whole ground, in the steps its shares are counted in: a
-/// multiple of a tile's sites, so a tile's reading is exact.
-pub const CANOPY_WHOLE: u16 = 10 * SITES.len() as u16;
-
-impl Canopy {
-    pub const NONE: Canopy = Canopy(0);
-
-    /// The canopy of one tile's cover.
-    pub fn of(cover: Cover) -> Canopy {
-        Self::of_counts(Self::tally(cover), SITES.len() as u32)
-    }
-
-    /// The sites of one tile's cover holding pine, deciduous and brush,
-    /// reeds counted as brush.
-    pub fn tally(cover: Cover) -> [u32; 3] {
-        let mut counts = [0u32; 3];
-        for (_, growth) in cover.filled() {
-            counts[Self::index(growth)] += 1;
-        }
-        counts
-    }
-
-    /// The canopy of a ground of `sites` growth sites holding `counts`
-    /// pine, deciduous and brush, each share rounded to the nearest step.
-    pub fn of_counts(counts: [u32; 3], sites: u32) -> Canopy {
-        let share = |count: u32| ((2 * count * CANOPY_WHOLE as u32 + sites) / (2 * sites)).min(31) as u16;
-        Canopy(share(counts[0]) | share(counts[1]) << 5 | share(counts[2]) << 10)
-    }
-
-
-    pub fn from_bits(bits: u16) -> Canopy {
-        Canopy(bits & 0x7FFF)
-    }
-
-    pub fn bits(self) -> u16 {
-        self.0
-    }
-
-    fn index(kind: Content) -> usize {
-        match kind {
-            Content::Pine => 0,
-            Content::Deciduous => 1,
-            Content::Brush | Content::Reed => 2,
-            _ => unreachable!("only growth is counted"),
-        }
-    }
-
-    /// The steps of the ground `kind` holds; the empty ones are the rest.
-    pub fn share(self, kind: Content) -> u16 {
-        match kind {
-            Content::Empty => CANOPY_WHOLE.saturating_sub(self.filled()),
-            kind => (self.0 >> (5 * Self::index(kind))) & 31,
-        }
-    }
-
-    /// The steps of the ground holding anything. Rounding each kind's
-    /// share apart can carry the sum a step past the whole.
-    pub fn filled(self) -> u16 {
-        self.share(Content::Pine) + self.share(Content::Deciduous) + self.share(Content::Brush)
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The share of the ground holding anything, 0 to 1.
-    pub fn density(self) -> f64 {
-        self.filled().min(CANOPY_WHOLE) as f64 / CANOPY_WHOLE as f64
-    }
-}
-
-/// The rock over the tiles a summary covers, read from the
-/// [`crate::summary::SAMPLES`] sample tiles' slots: how many of those
-/// readings hold a boulder, six bits, and the rock of the first sample
-/// that holds one, two. A crag is rare and small, so the count is what
-/// says one stands here and the rock is its own. One byte on the wire.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Outcrop(u8);
-
-/// The slot readings an outcrop is made of, and the most it can count.
-pub const OUTCROP_READINGS: u8 = crate::summary::SAMPLES as u8 * TILE_SLOTS;
-
-impl Outcrop {
-    pub const NONE: Outcrop = Outcrop(0);
-
-    /// The outcrop of the sample tiles' covers.
-    pub fn of(covers: &[Cover]) -> Outcrop {
-        debug_assert!(covers.len() <= crate::summary::SAMPLES);
-        let count = covers.iter().map(|c| c.boulders().count() as u8).sum::<u8>();
-        match covers.iter().find(|c| c.boulders().next().is_some()) {
-            Some(first) => Outcrop(count | (first.rock().to_bits() as u8) << 6),
-            None => Outcrop::NONE,
-        }
-    }
-
-    pub fn from_bits(bits: u8) -> Outcrop {
-        Outcrop(bits)
-    }
-
-    pub fn bits(self) -> u8 {
-        self.0
-    }
-
-    /// How many readings hold a boulder.
-    pub fn boulders(self) -> u8 {
-        self.0 & 63
-    }
-
-    /// The rock the boulders are.
-    pub fn rock(self) -> Rock {
-        Rock::from_bits((self.0 >> 6) as u64)
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.boulders() == 0
-    }
-
-    /// The share of the readings holding a boulder, 0 to 1.
-    pub fn density(self) -> f64 {
-        self.boulders() as f64 / OUTCROP_READINGS as f64
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,22 +597,6 @@ mod tests {
         assert!((0..TILE_SLOTS as usize).all(|k| Cover::from_bits(u64::MAX).content(k) == Content::Empty), "bits naming no content read as empty");
     }
 
-    /// An outcrop counts its covers' boulders and keeps their rock: none
-    /// from none, every reading from covers all rock.
-    #[test]
-    fn an_outcrop_counts_the_boulders_its_covers_hold() {
-        let samples = crate::summary::SAMPLES;
-        assert!(Outcrop::of(&vec![Cover::NONE; samples]).is_empty());
-        let face = (0..TILE_SLOTS as usize).fold(Cover::NONE, |c, k| c.with_boulder(k)).with_rock(Rock::Sandstone);
-        let all = Outcrop::of(&vec![face; samples]);
-        assert_eq!(all.boulders(), OUTCROP_READINGS);
-        assert_eq!(all.rock(), Rock::Sandstone);
-        assert_eq!(all.density(), 1.0);
-        assert_eq!(Outcrop::from_bits(all.bits()), all);
-        let one = Outcrop::of(&[Cover::NONE.with(0, Content::Pine), Cover::NONE.with_boulder(3).with_rock(Rock::Basement)]);
-        assert_eq!((one.boulders(), one.rock()), (1, Rock::Basement));
-    }
-
     /// Every site's slots are ring slots, each held by one site only.
     #[test]
     fn sites_hold_their_own_slots() {
@@ -777,36 +621,5 @@ mod tests {
         assert_eq!(brush.with(0, Content::Pine).with(2, Content::Deciduous).fullness(), 4);
         let trees = (0..SITES.len()).fold(Cover::NONE, |c, k| c.with(k, Content::Pine));
         assert!(trees.fullness() <= TILE_SLOTS);
-    }
-
-    /// A tile's canopy is its sites exactly: none from none, the whole
-    /// from a full one, a third a site from a mixture.
-    #[test]
-    fn a_tile_canopy_is_its_sites() {
-        assert_eq!(Canopy::of(Cover::NONE), Canopy::NONE);
-        let all = |kind: Content| Cover::NONE.with(0, kind).with(1, kind).with(2, kind);
-        let pines = Canopy::of(all(Content::Pine));
-        assert_eq!(pines.share(Content::Pine), CANOPY_WHOLE);
-        assert_eq!(pines.share(Content::Empty), 0);
-        assert_eq!(pines.density(), 1.0);
-        assert_eq!(Canopy::from_bits(pines.bits()), pines);
-        let mixed = Canopy::of(Cover::NONE.with(0, Content::Deciduous).with(1, Content::Brush));
-        let third = CANOPY_WHOLE / 3;
-        assert_eq!((mixed.share(Content::Pine), mixed.share(Content::Deciduous), mixed.share(Content::Brush)), (0, third, third));
-        assert_eq!(mixed.share(Content::Empty), third);
-    }
-
-    /// A part of many tiles rounds each kind's share to the nearest step:
-    /// a third of its sites is a tile's one site, a tree short of that is
-    /// under half a step, and forty short is not.
-    #[test]
-    fn a_part_rounds_to_the_nearest_step() {
-        let tile = Canopy::of(Cover::NONE.with(0, Content::Pine).with(1, Content::Brush));
-        let sites = 81 * SITES.len() as u32;
-        assert_eq!(Canopy::of_counts([81, 0, 81], sites), tile);
-        assert_eq!(Canopy::of_counts([80, 0, 81], sites), tile, "one tree of 243 sites is under half a step");
-        let cleared = Canopy::of_counts([41, 0, 81], sites);
-        assert!(cleared.share(Content::Pine) < tile.share(Content::Pine));
-        assert_eq!(cleared.share(Content::Brush), tile.share(Content::Brush));
     }
 }
