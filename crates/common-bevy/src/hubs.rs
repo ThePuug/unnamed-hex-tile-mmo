@@ -481,9 +481,9 @@ impl Hubs {
         self.hearth(self.holding(tile)?)
     }
 
-    /// The first tile of each `what` of hub `id`, in the order raised.
+    /// The tile each `what` of hub `id` stands on, in the order raised.
     pub fn standing(&self, id: HubId, what: What) -> impl Iterator<Item = Tile> + '_ {
-        self.items(id).iter().filter(move |item| item.kind.what == what).map(|item| item.tiles[0])
+        self.items(id).iter().filter(move |item| item.kind.what == what).map(|item| item.holder())
     }
 
     /// The tile hub `id`'s hearth is laid on.

@@ -1136,7 +1136,7 @@ pub fn tend_camps(
         }
         // Its other settlers: each lives in a home of the hub, is out of
         // it by day while a player is near, and in it by night
-        let homes: Vec<(i32, i32)> = site.hubs.of_hearth(hearth).map_or(Vec::new(), |id| site.hubs.items(id).iter().flat_map(|item| std::iter::repeat_n(item.tiles[0], item.settlers as usize)).collect());
+        let homes: Vec<(i32, i32)> = site.hubs.of_hearth(hearth).map_or(Vec::new(), |id| site.hubs.items(id).iter().flat_map(|item| std::iter::repeat_n(item.holder(), item.settlers as usize)).collect());
         let near = nearest(fire);
         let out = !asleep && near.is_some_and(|near| near <= UNWATCHED);
         let gone: Vec<((i32, i32), u8)> = camps.others.keys().copied().filter(|&(of, place)| of == hearth && (!out || place as usize >= homes.len())).collect();
