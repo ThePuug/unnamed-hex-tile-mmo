@@ -554,7 +554,7 @@ pub fn setup(
                         keycap(label, crate::cap!(KeyCode::NumpadEnter));
                         label.spawn((
                             ApplyLabelText,
-                            Text::new("Apply Changes"),
+                            Text::new("apply"),
                             TextFont { font_size: FontSize::Px(14.0), ..default() },
                         ));
                     });
@@ -882,10 +882,10 @@ pub fn update_apply_label(
     for child in children.iter() {
         if let Ok(mut text) = text_query.get_mut(child) {
             if unallocated > 0 {
-                **text = format!("Apply ({} steps left)", unallocated);
+                **text = format!("{unallocated} left");
                 *bg_color = BackgroundColor(Color::srgb(0.6, 0.3, 0.3));
             } else {
-                **text = "Apply Changes".to_string();
+                **text = "apply".to_string();
                 *bg_color = BackgroundColor(Color::srgb(0.3, 0.7, 0.3));
             }
         }

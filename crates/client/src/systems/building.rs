@@ -146,27 +146,43 @@ const CONFIRM: std::time::Duration = std::time::Duration::from_secs(6);
 const ANSWER: std::time::Duration = std::time::Duration::from_millis(1500);
 const TOLD: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// What a claim is of: the hearth the player returns to, or the home it
+/// lives in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Claimed {
+    Hearth,
+    Home,
+}
+
+/// What the player is shown of a claim: the one that waits to be confirmed,
+/// or what came of the last one sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Shown {
+    Asks(Claimed),
+    Took(Claimed),
+    Refused,
+}
+
 /// Where the local player lives, as the server last said; the claim it
-/// has asked for and not yet confirmed, the tile, what it was told and
-/// when it asked; when a claim was sent that the server has not answered;
-/// and what the player was last told of a claim, and when. All on the
-/// real clock.
+/// has asked for and not yet confirmed, the tile, what it is of and when it
+/// asked; when a claim was sent that the server has not answered; and what
+/// came of the last one, and when. All on the real clock.
 #[derive(Resource, Default)]
 pub struct Claims {
     pub lives: Option<Qrz>,
-    pending: Option<((i32, i32), &'static str, std::time::Duration)>,
+    pending: Option<((i32, i32), Claimed, std::time::Duration)>,
     sent: Option<std::time::Duration>,
-    told: Option<(&'static str, std::time::Duration)>,
+    told: Option<(Shown, std::time::Duration)>,
 }
 
 impl Claims {
-    /// Whether a claim of `tile` asked for at `now`, which `changes` what
-    /// the player has by what [`changes`] says, is to be sent at once: it
+    /// Whether a claim of `tile` asked for at `now`, which `changes` the one
+    /// of what the player has that [`changes`] says, is to be sent at once: it
     /// is where it changes nothing, and else is kept and shown until it
     /// is confirmed ([`Claims::confirm`]) or [`CONFIRM`] has passed. One
     /// sent waits for its answer.
-    pub fn asked(&mut self, tile: (i32, i32), changes: Option<&'static str>, now: std::time::Duration) -> bool {
-        self.pending = changes.map(|says| (tile, says, now));
+    pub fn asked(&mut self, tile: (i32, i32), changes: Option<Claimed>, now: std::time::Duration) -> bool {
+        self.pending = changes.map(|of| (tile, of, now));
         if self.pending.is_none() {
             self.sent = Some(now);
         }
@@ -186,39 +202,38 @@ impl Claims {
         Some(tile)
     }
 
-    /// The server answered a claim sent: the player is told `says`.
-    fn heard(&mut self, says: &'static str, now: std::time::Duration) {
+    /// The server answered a claim sent: the player has the one it is `of`.
+    fn heard(&mut self, of: Claimed, now: std::time::Duration) {
         if self.sent.take().is_some() {
-            self.told = Some((says, now));
+            self.told = Some((Shown::Took(of), now));
         }
     }
 
-    /// What the player is shown at `now`: what the claim waiting was
-    /// told, or what came of the last one. One sent and not answered in
-    /// [`ANSWER`] was refused.
-    fn shown(&mut self, now: std::time::Duration) -> Option<&'static str> {
+    /// What the player is shown at `now`: the claim waiting, or what came of
+    /// the last one. One sent and not answered in [`ANSWER`] was refused.
+    fn shown(&mut self, now: std::time::Duration) -> Option<Shown> {
         if self.sent.is_some_and(|sent| now.saturating_sub(sent) > ANSWER) {
             self.sent = None;
-            self.told = Some(("No room here", now));
+            self.told = Some((Shown::Refused, now));
         }
-        let waiting = self.pending.filter(|&(.., asked)| now.saturating_sub(asked) <= CONFIRM).map(|(_, says, _)| says);
-        waiting.or(self.told.filter(|&(_, at)| now.saturating_sub(at) <= TOLD).map(|(says, _)| says))
+        let waiting = self.pending.filter(|&(.., asked)| now.saturating_sub(asked) <= CONFIRM).map(|(_, of, _)| Shown::Asks(of));
+        waiting.or(self.told.filter(|&(_, at)| now.saturating_sub(at) <= TOLD).map(|(shown, _)| shown))
     }
 }
 
 /// What claiming slot `slot` of `cover` on `tile` would change of where a
-/// player that returns to `returns` and lives at `lives` does either, as
-/// the player is asked to confirm: none where it uses nothing there, or
-/// the player has none yet, or has that one.
-pub fn changes(cover: common::Cover, slot: usize, tile: (i32, i32), returns: Option<Qrz>, lives: Option<Qrz>) -> Option<&'static str> {
+/// player that returns to `returns` and lives at `lives` does either, which
+/// it is asked to confirm: none where it uses nothing there, or the player
+/// has none yet, or has that one.
+pub fn changes(cover: common::Cover, slot: usize, tile: (i32, i32), returns: Option<Qrz>, lives: Option<Qrz>) -> Option<Claimed> {
     if !building::used(cover, slot) {
         return None;
     }
-    let (held, says) = match cover.content(slot) {
-        common::cover::Content::Hearth(_) => (returns, "Set this hearth as your respawn point? Enter to confirm"),
-        _ => (lives, "Move your home here? Enter to confirm"),
+    let (held, of) = match cover.content(slot) {
+        common::cover::Content::Hearth(_) => (returns, Claimed::Hearth),
+        _ => (lives, Claimed::Home),
     };
-    held.filter(|held| (held.q, held.r) != tile).map(|_| says)
+    held.filter(|held| (held.q, held.r) != tile).map(|_| of)
 }
 
 /// Whether the hearth or tent in slot `slot` of `cover` on `tile` is the
@@ -233,32 +248,57 @@ pub fn claimed(cover: common::Cover, slot: usize, tile: (i32, i32), returns: Opt
 #[derive(Component)]
 pub struct ClaimLine;
 
-/// Shows what the claim waiting for its second press was told, while it
-/// waits, and for a while what came of the last claim sent.
-pub fn update_claim(mut commands: Commands, mut claims: ResMut<Claims>, time: Res<Time<Real>>, mut line: Query<(&mut Node, &mut Text), With<ClaimLine>>) {
-    let says = claims.bypass_change_detection().shown(time.elapsed());
-    match line.single_mut() {
-        Ok((mut node, mut text)) => {
-            let display = if says.is_some() { Display::Flex } else { Display::None };
-            if node.display != display {
-                node.display = display;
-            }
-            if let Some(says) = says.filter(|says| text.0 != *says) {
-                text.0 = says.to_owned();
-            }
-        }
-        Err(_) => {
-            let Some(says) = says else { return };
-            commands.spawn((
-                ClaimLine,
-                Node { position_type: PositionType::Absolute, top: Val::Percent(38.), left: Val::Percent(60.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() },
-                BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
-                Text::new(says),
-                TextFont { font_size: FontSize::Px(14.0), ..default() },
-                TextColor(Color::srgb(0.85, 0.85, 0.85)),
-            ));
-        }
+/// The signs of the one a claim is of taken, and of one refused.
+const TOOK: &str = "\u{f00c}";
+const REFUSED: &str = "\u{f05e}";
+
+/// Shows the claim waiting for its second press beside the key that takes
+/// it, while no panel has that key, and for a while what came of the last
+/// claim sent.
+pub fn update_claim(
+    mut commands: Commands,
+    mut claims: ResMut<Claims>,
+    time: Res<Time<Real>>,
+    focus: Res<NumpadFocus>,
+    line: Query<Entity, With<ClaimLine>>,
+    mut drawn: Local<Option<Shown>>,
+    asset_server: Res<AssetServer>,
+) {
+    let shown = claims.bypass_change_detection().shown(time.elapsed()).filter(|shown| focus.is_empty() || !matches!(shown, Shown::Asks(_)));
+    if *drawn == shown {
+        return;
     }
+    *drawn = shown;
+    for line in &line {
+        commands.entity(line).despawn();
+    }
+    let Some(shown) = shown else { return };
+    let icon = |of: Claimed| {
+        let stem = match of {
+            Claimed::Hearth => "hearth-sandstone",
+            Claimed::Home => Fixture::Tent.stem(),
+        };
+        (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() })
+    };
+    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
+    let sign = |sign: &str| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(Color::srgb(0.9, 0.9, 0.9)));
+    commands
+        .spawn((
+            ClaimLine,
+            Node { position_type: PositionType::Absolute, top: Val::Percent(38.), left: Val::Percent(60.), align_items: AlignItems::Center, column_gap: Val::Px(8.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() },
+            BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
+        ))
+        .with_children(|line| match shown {
+            Shown::Asks(of) => {
+                line.spawn(icon(of));
+                crate::systems::keycap::keycap(line, crate::cap!(crate::systems::gathering::KEYCODE_TAKE_ALL));
+            }
+            Shown::Took(of) => {
+                line.spawn(icon(of));
+                line.spawn(sign(TOOK));
+            }
+            Shown::Refused => drop(line.spawn(sign(REFUSED))),
+        });
 }
 
 /// The tile a player at `position` facing `heading` builds on: the one
@@ -477,12 +517,12 @@ pub fn do_home(mut reader: MessageReader<Do>, mut home: ResMut<HomeHearth>, mut 
         match message {
             Do { event: Event::Home { ent, home: at } } if player.contains(*ent) => {
                 home.0 = *at;
-                claims.heard("Respawn point set", time.elapsed());
+                claims.heard(Claimed::Hearth, time.elapsed());
                 info!("home: returns to {}", at.map_or("the haven".to_owned(), |at| format!("the hearth on ({}, {})", at.q, at.r)));
             }
             Do { event: Event::Lives { ent, home: at } } if player.contains(*ent) => {
                 claims.lives = *at;
-                claims.heard("Home set", time.elapsed());
+                claims.heard(Claimed::Home, time.elapsed());
                 info!("home: lives {}", at.map_or("nowhere".to_owned(), |at| format!("on ({}, {})", at.q, at.r)));
             }
             _ => {}
@@ -643,11 +683,11 @@ mod tests {
         let secs = std::time::Duration::from_secs;
         let mut claims = Claims::default();
         assert!(claims.asked((1, 1), None, secs(0)), "what changes nothing is sent at once");
-        assert!(!claims.asked((1, 1), Some("again"), secs(1)));
-        assert_eq!(claims.shown(secs(2)), Some("again"));
-        assert!(!claims.asked((2, 2), Some("again"), secs(2)), "asked again, it waits again, for the tile last asked");
+        assert!(!claims.asked((1, 1), Some(Claimed::Home), secs(1)));
+        assert_eq!(claims.shown(secs(2)), Some(Shown::Asks(Claimed::Home)));
+        assert!(!claims.asked((2, 2), Some(Claimed::Home), secs(2)), "asked again, it waits again, for the tile last asked");
         assert_eq!((claims.waits(secs(3)), claims.confirm(secs(3)), claims.confirm(secs(3))), (true, Some((2, 2)), None));
-        assert!(!claims.asked((2, 2), Some("again"), secs(4)));
+        assert!(!claims.asked((2, 2), Some(Claimed::Home), secs(4)));
         assert_eq!(claims.confirm(secs(4) + CONFIRM + secs(1)), None, "one confirmed too late is let go");
         assert_eq!(changes(Cover::NONE, building::SLOT, (0, 0), Some(Qrz { q: 5, r: 5, z: 0 }), None), None, "nothing is used on bare ground");
     }

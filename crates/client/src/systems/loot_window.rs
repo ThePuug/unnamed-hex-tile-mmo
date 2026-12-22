@@ -96,7 +96,8 @@ fn spawn(commands: &mut Commands) -> Entity {
             panel
                 .spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.), ..default() })
                 .with_children(|buttons| {
-                    for (does, key) in [("Take all", crate::cap!(crate::systems::gathering::KEYCODE_TAKE_ALL)), ("Close", crate::cap!(crate::systems::gathering::KEYCODE_CLOSE))] {
+                    use crate::systems::keycap::Hint;
+                    for hint in [Hint::key(crate::cap!(crate::systems::gathering::KEYCODE_TAKE_ALL), "take all"), Hint::key(crate::cap!(crate::systems::gathering::KEYCODE_CLOSE), "close")] {
                         buttons
                             .spawn((
                                 Node {
@@ -113,14 +114,7 @@ fn spawn(commands: &mut Commands) -> Entity {
                                 BackgroundColor(OTHER_ROW),
                                 BorderColor::all(UNWORN),
                             ))
-                            .with_children(|b| {
-                                b.spawn((
-                                    Text::new(does),
-                                    TextFont { font_size: FontSize::Px(13.0), ..default() },
-                                    TextColor(Color::srgb(0.85, 0.85, 0.85)),
-                                ));
-                                crate::systems::keycap::keycap(b, key);
-                            });
+                            .with_children(|b| crate::systems::keycap::hint_row(b, None, &[hint]));
                     }
                 });
         });
