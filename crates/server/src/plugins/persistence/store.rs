@@ -317,19 +317,18 @@ impl Store {
         Ok(sqlx::query!("SELECT id, value FROM setting").fetch_all(&self.pool).await?.into_iter().map(|row| (row.id, row.value)).collect())
     }
 
-    /// Passes on every setting kept, read anew each time one changes,
-    /// for as long as `tx` is heard. The connection it listens on is the
-    /// pool's, and comes back by itself where it is lost. Ends in the
-    /// error that stopped it.
+    /// Passes on every setting kept, read anew as it begins to listen,
+    /// each time one changes and each time a lost connection is back, for
+    /// as long as `tx` is heard: what is said while no one listens is
+    /// lost. Ends in the error that stopped it.
     pub async fn hear(&self, tx: std::sync::mpsc::Sender<Vec<(i32, i32)>>) -> Result<(), sqlx::Error> {
         let mut listener = sqlx::postgres::PgListener::connect_with(&self.pool).await?;
         listener.listen(common::settings::SETTING_CHANNEL).await?;
-        loop {
-            listener.recv().await?;
-            if tx.send(self.settings().await?).is_err() {
-                return Ok(());
-            }
+        while tx.send(self.settings().await?).is_ok() {
+            // None is a connection lost and made again
+            listener.try_recv().await?;
         }
+        Ok(())
     }
 
     /// The calendar as an admin left it: how far it stands from the wall
