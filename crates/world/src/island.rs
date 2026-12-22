@@ -160,7 +160,7 @@ const SHORE: usize = 60;
 const ROAD: f64 = 2.6;
 
 /// How far past a way's width the land beside it runs to its height, in
-/// tiles, where the two stand no more levels apart than that.
+/// tiles, and how many levels it runs at the most.
 const SHOULDER: f64 = 4.0;
 
 /// How many peaks and landings an island's cloud holds, each from the
@@ -1157,11 +1157,15 @@ impl Island {
         let mut top = match (near.first().filter(|way| way.0 <= ROAD), land) {
             (Some(&(_, height)), _) => on(height),
             // Beside a way the land runs to the way's height as a
-            // shoulder, where that is a slope to walk.
-            (None, Ok(height)) => open(match near.first() {
-                Some(&(far, way)) if (height - way).abs() <= SHOULDER => way + (height - way) * (far - ROAD) / SHOULDER,
-                _ => height,
-            }),
+            // shoulder: the whole way where that is a slope to walk, and
+            // less the further it stands off it, to nothing where the way
+            // is a span over it. A shoulder that ended at one height
+            // would wall in the tiles it left.
+            (None, Ok(height)) => open(near.first().map_or(height, |&(far, way)| {
+                let off = height - way;
+                let run = off.clamp(-SHOULDER, SHOULDER) * ((SPAN - off.abs()) / (SPAN - SHOULDER)).clamp(0.0, 1.0);
+                height - run * (1.0 - (far - ROAD) / SHOULDER)
+            })),
             // Land stands from the first level up and the sea's floor from
             // the first down: nothing lies in the sea's own plane.
             (None, Err(surface)) => return Spot { level: ((surface - 1.5).round() as i32).max(-DEPTH as i32), surface, road: false, under: Vec::new(), water: None },

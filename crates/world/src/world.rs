@@ -280,5 +280,5 @@ mod tests {
         assert_ne!(given.known(q + px, r + py), before, "the point raised and the ground as it was");
     }
 
-    const FINGERPRINT: u64 = 0xb74ba7aec512c939;
+    const FINGERPRINT: u64 = 0x418a5a801c31a0e6;
 }
