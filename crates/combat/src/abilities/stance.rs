@@ -22,7 +22,7 @@ pub fn take(abilities: &mut Abilities, cast: &Cast) {
     let tuning = *abilities.tuning;
     let Some(stance) = Stance::of(cast.ability) else { return };
     let timed = timed(&tuning, stance, cast.strength);
-    landing::update(cast.ent, &mut abilities.statuses, &mut abilities.commands, &mut abilities.writer, |status| {
+    landing::update(cast.ent, &mut abilities.statuses, &mut abilities.writer, |status| {
         status.take(stance, timed);
     });
     if stance == Stance::Surge {

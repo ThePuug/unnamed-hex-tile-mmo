@@ -85,19 +85,16 @@ pub const BACK_PACE: f32 = 0.35;
 /// on the server for every player, on the client for its own, whose bag it
 /// holds. A remote entity's comes with its intent.
 pub fn update_burden(
-    mut commands: Commands,
     settings: Res<Settings>,
-    mut bags: Query<(Entity, Ref<crate::components::equipment::Inventory>, Option<&mut Status>)>,
+    mut bags: Query<(Ref<crate::components::equipment::Inventory>, &mut Status)>,
 ) {
-    for (ent, bag, status) in &mut bags {
+    for (bag, mut status) in &mut bags {
         if !bag.is_changed() && !settings.is_changed() {
             continue;
         }
         let burden = bag.is_burdened(&settings);
-        match status {
-            Some(mut status) => { if status.burden != burden { status.burden = burden; } }
-            None if burden => { commands.entity(ent).insert(Status { burden, ..default() }); }
-            None => {}
+        if status.burden != burden {
+            status.burden = burden;
         }
     }
 }

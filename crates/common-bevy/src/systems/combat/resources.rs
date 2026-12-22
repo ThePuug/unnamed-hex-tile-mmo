@@ -105,14 +105,15 @@ pub fn check_death(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
-    mut query: Query<(Entity, Has<crate::components::behaviour::PlayerControlled>, &mut Health), Without<RespawnTimer>>,
+    mut query: Query<(Entity, Has<crate::components::behaviour::PlayerControlled>, &mut Health, Option<&mut crate::components::status::Status>), Without<RespawnTimer>>,
 ) {
-    for (ent, is_player, mut health) in &mut query {
+    for (ent, is_player, mut health, status) in &mut query {
         if health.state <= 0.0 {
             // Set resources to 0 to prevent "zombie" state
             health.state = 0.0;
-            // Death ends every status effect: a body stands again with none
-            commands.entity(ent).remove::<crate::components::status::Status>();
+            if let Some(mut status) = status {
+                *status = status.ended();
+            }
 
             if is_player {
                 // Player death: add respawn timer and despawn from client view

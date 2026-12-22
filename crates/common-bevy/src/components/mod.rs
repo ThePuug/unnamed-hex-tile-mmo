@@ -134,6 +134,7 @@ impl Default for Turn {
 }
 
 #[derive(Clone, Component, Copy, Default)]
+#[require(status::Status)]
 pub struct Actor;
 
 /// The six attributes, two to an axis: the innate one on the left, the
@@ -304,7 +305,7 @@ impl Pair {
 ///   (`damage::contest`);
 /// - a **commitment** reads that share in tiers (`crate::commitment`).
 #[derive(Clone, Component, Copy, Debug, Default, Deserialize, Serialize)]
-#[require(Swing, activation::Activating, activation::Recharges, activation::Effort)]
+#[require(Swing, status::Status, activation::Activating, activation::Recharges, activation::Effort)]
 pub struct ActorAttributes {
     vitality_knowledge: Pair,
     power_technique: Pair,

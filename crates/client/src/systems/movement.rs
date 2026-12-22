@@ -230,21 +230,16 @@ pub fn advance_interpolation(
 /// Takes a remote entity's simulation state from an intent. The local
 /// player is predicted from input and skips its own.
 pub fn apply_intent(
-    mut commands: Commands,
     mut reader: MessageReader<Do>,
-    mut query: Query<(&mut Position, &mut Heading, &mut AirTime, &mut RemoteMotion, Option<&mut Status>)>,
+    mut query: Query<(&mut Position, &mut Heading, &mut AirTime, &mut RemoteMotion, &mut Status)>,
     buffers: Res<InputQueues>,
 ) {
     for message in reader.read() {
         let Do { event: Event::MovementIntent { ent, position, heading, moving, back, airtime, burdened } } = message else { continue };
         let ent = *ent;
         if buffers.get(&ent).is_some() { continue; }
-        let Ok((mut position0, mut heading0, mut airtime0, mut motion, status)) = query.get_mut(ent) else { continue; };
-        match status {
-            Some(mut status) => { if status.burden != *burdened { status.burden = *burdened; } }
-            None if *burdened => { commands.entity(ent).insert(Status { burden: true, ..default() }); }
-            None => {}
-        }
+        let Ok((mut position0, mut heading0, mut airtime0, mut motion, mut status)) = query.get_mut(ent) else { continue; };
+        if status.burden != *burdened { status.burden = *burdened; }
         *position0 = *position;
         if *heading0 != *heading { *heading0 = *heading; }
         airtime0.state = *airtime;

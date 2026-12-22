@@ -49,7 +49,8 @@ impl SyncedItem<'_, '_> {
             self.endurance,
             self.combat_state,
             self.equipment,
-            self.status,
+            // A client gives an actor a status of its own, with nothing on it
+            self.status.filter(|status| **status != status::Status::default()),
             self.activating.and_then(|activating| activating.0),
             self.doing.map(|doing| doing.0),
         )

@@ -17,6 +17,8 @@ use crate::{
 /// more: a held actor does not jump, swing or use a skill either
 /// ([`Status::holds`]).
 ///
+/// Every actor has one, all of it unset on one nothing has touched
+/// (`ActorAttributes` brings it): what changes it changes it in place.
 /// The server sends the whole of it whenever an ability changes it, and
 /// both sides count its timed effects down, so a client moves an actor at
 /// the pace the server does without waiting on word that an effect ended.
@@ -203,6 +205,12 @@ impl Status {
     /// Whether the actor is held in place now
     pub fn is_held(&self) -> bool {
         self.held.is_some_and(|held| held.remaining > 0.0)
+    }
+
+    /// The status with every effect ended, as a body stands again with it:
+    /// what its bag weighs is all that stays
+    pub fn ended(&self) -> Status {
+        Status { burden: self.burden, ..default() }
     }
 
     /// Whether an actor with `status` is held in place now: it neither

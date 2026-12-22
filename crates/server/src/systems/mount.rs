@@ -18,7 +18,6 @@ use crate::systems::gathering::Hands;
 pub fn try_mount(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
-    mut commands: Commands,
     mut statuses: Query<&mut Status>,
     riders: Query<(Option<&CombatState>, Option<&Hands>, Option<&AirTime>)>,
 ) {
@@ -34,7 +33,7 @@ pub fn try_mount(
             continue;
         }
         info!("mount: {ent} gets {}", if on { "on" } else { "off" });
-        combat::landing::update(ent, &mut statuses, &mut commands, &mut writer, |status| status.mounted = on);
+        combat::landing::update(ent, &mut statuses, &mut writer, |status| status.mounted = on);
     }
 }
 

@@ -27,24 +27,25 @@ pub fn update_dead_visibility(
 }
 
 /// Stands a body the client kept, the local player's, again where the
-/// server respawned it: hidden, it moves there and stands, its status
-/// gone with its death, and [`update_dead_visibility`] shows it once its
+/// server respawned it: hidden, it moves there and stands, its
+/// status ended with its death, and [`update_dead_visibility`] shows it once its
 /// health says it is alive. It never stands where it fell.
 pub fn respawn(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
-    mut bodies: Query<&mut Transform, With<DeathMarker>>,
+    mut bodies: Query<(&mut Transform, &mut Status), With<DeathMarker>>,
     map: Res<common_bevy::resources::map::Map>,
     origin: Res<crate::resources::RenderOrigin>,
 ) {
     for message in reader.read() {
         let Do { event: Event::Respawn { ent, qrz } } = message else { continue };
-        let Ok(mut transform) = bodies.get_mut(*ent) else { continue };
+        let Ok((mut transform, mut status)) = bodies.get_mut(*ent) else { continue };
+        *status = status.ended();
         let at = origin.render_tile(&map, *qrz);
         transform.translation = at;
         transform.rotation = Quat::IDENTITY;
         commands.entity(*ent)
-            .remove::<(DeathMarker, Status)>()
+            .remove::<DeathMarker>()
             .insert((Visibility::Hidden, Respawning, Loc::new(*qrz), Position::at_tile(*qrz), VisualPosition::at(at)));
     }
 }
@@ -155,7 +156,7 @@ mod tests {
         app.update();
         assert!(app.world().get::<DeathMarker>(player).is_none(), "respawned, it stands");
         assert_eq!(**app.world().get::<Loc>(player).unwrap(), spawn_point, "at the spawn point");
-        assert!(app.world().get::<Status>(player).is_none(), "its status gone with its death");
+        assert_eq!(app.world().get::<Status>(player), Some(&Status::default()), "its status gone with its death");
         assert_eq!(*app.world().get::<Visibility>(player).unwrap(), Visibility::Hidden, "unseen until it is alive");
 
         app.world_mut().get_mut::<Health>(player).unwrap().state = 100.0;

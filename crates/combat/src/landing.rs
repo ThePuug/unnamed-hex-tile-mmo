@@ -21,29 +21,12 @@ pub fn damage(source: Entity, target: Entity, ability: AbilityType, damage: f32,
     writer.write(Do { event: GameEvent::Incremental { ent: target, component: Component::Health(*health) } });
 }
 
-/// Changes `ent`'s status by `change`, giving it one if it has none, and
-/// sends the whole of it.
-pub fn update(
-    ent: Entity,
-    statuses: &mut Query<&mut Status>,
-    commands: &mut Commands,
-    writer: &mut MessageWriter<Do>,
-    change: impl FnOnce(&mut Status),
-) {
-    let status = match statuses.get_mut(ent) {
-        Ok(mut status) => {
-            change(&mut status);
-            *status
-        }
-        Err(_) => {
-            let Ok(mut entity) = commands.get_entity(ent) else { return };
-            let mut status = Status::default();
-            change(&mut status);
-            entity.try_insert(status);
-            status
-        }
-    };
-    writer.write(Do { event: GameEvent::Incremental { ent, component: Component::Status(status) } });
+/// Changes `ent`'s status by `change` and sends the whole of it. What is
+/// no actor has none, and nothing takes hold of it.
+pub fn update(ent: Entity, statuses: &mut Query<&mut Status>, writer: &mut MessageWriter<Do>, change: impl FnOnce(&mut Status)) {
+    let Ok(mut status) = statuses.get_mut(ent) else { return };
+    change(&mut status);
+    writer.write(Do { event: GameEvent::Incremental { ent, component: Component::Status(*status) } });
 }
 
 /// Stacks of bleed laid on an actor at once: damage over time, a tick a

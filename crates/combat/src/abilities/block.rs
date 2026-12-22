@@ -19,7 +19,7 @@ pub fn take(abilities: &mut Abilities, cast: &Cast) {
         _ => 0.0,
     };
     let block = Block { ability: cast.ability, attacks: 1, remaining: tuning.block_secs, power };
-    landing::update(cast.ent, &mut abilities.statuses, &mut abilities.commands, &mut abilities.writer, |status| {
+    landing::update(cast.ent, &mut abilities.statuses, &mut abilities.writer, |status| {
         status.block = Some(block);
     });
 }

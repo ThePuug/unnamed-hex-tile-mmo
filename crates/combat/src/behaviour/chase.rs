@@ -102,12 +102,8 @@ fn amble(commands: &mut Commands, npc: Entity, status: Option<&Status>, walks: b
         return;
     }
     commands.queue(move |world: &mut World| {
-        let Ok(mut actor) = world.get_entity_mut(npc) else { return };
-        match actor.get_mut::<Status>() {
-            Some(mut status) => status.burden = walks,
-            None => {
-                actor.insert(Status { burden: walks, ..default() });
-            }
+        if let Some(mut status) = world.get_mut::<Status>(npc) {
+            status.burden = walks;
         }
     });
 }

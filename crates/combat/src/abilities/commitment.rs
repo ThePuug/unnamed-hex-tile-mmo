@@ -166,7 +166,7 @@ impl Abilities<'_, '_> {
             return;
         }
         let pace = 1.0 + rung(tuning.flow_pace, tuning.flow_pace_step, capstone);
-        landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| {
+        landing::update(ent, &mut self.statuses, &mut self.writer, |status| {
             status.flow = Some(Timed { pace, remaining: length.as_secs_f32() });
         });
     }
@@ -356,7 +356,7 @@ impl Abilities<'_, '_> {
         let Ok(mut wounds) = self.wounds.get_mut(target) else { return };
         wounds.0.push(wound);
         let shown = wounds.shown();
-        landing::update(target, &mut self.statuses, &mut self.commands, &mut self.writer, |status| status.bleeds = shown);
+        landing::update(target, &mut self.statuses, &mut self.writer, |status| status.bleeds = shown);
     }
 
     /// A hit `source` lands on `target` forgives the furthest tick of what

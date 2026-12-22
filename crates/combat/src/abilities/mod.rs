@@ -545,7 +545,7 @@ impl Abilities<'_, '_> {
             *own = Effort { run: own.run, stepped: own.stepped, ..Effort::default() };
         }
         if self.statuses.get(ent).is_ok_and(|status| status.flow.is_some()) {
-            landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| status.flow = None);
+            landing::update(ent, &mut self.statuses, &mut self.writer, |status| status.flow = None);
         }
         Some((activation, effort))
     }
@@ -637,7 +637,7 @@ impl Abilities<'_, '_> {
 
         // An attack gives a lurker away
         if let Some(lurk) = self.statuses.get(source).ok().and_then(|status| status.stance(Stance::Lurk)) {
-            landing::update(source, &mut self.statuses, &mut self.commands, &mut self.writer, |status| status.lurk = None);
+            landing::update(source, &mut self.statuses, &mut self.writer, |status| status.lurk = None);
             if skill {
                 dealt *= 1.0 + lurk.pace;
             }
@@ -646,7 +646,7 @@ impl Abilities<'_, '_> {
         let surge = self.statuses.get(source).map_or(0.0, |status| status.surging());
         if surge > 0.0 && skill && ability.strikes() {
             let tiles = self.surges.get(source).map_or(0, |surged| surged.tiles);
-            landing::update(source, &mut self.statuses, &mut self.commands, &mut self.writer, |status| status.surge = None);
+            landing::update(source, &mut self.statuses, &mut self.writer, |status| status.surge = None);
             dealt *= 1.0 + surge * tiles as f32;
         }
         let level = damage::level_factor(&tuning, attrs.total_level(), target_attrs.total_level());
@@ -669,7 +669,7 @@ impl Abilities<'_, '_> {
         let vigil = self.statuses.get(target).is_ok_and(|status| status.is_vigilant()) && targeting::flanked(facing.as_ref(), &at, &from);
         let mut block = None;
         if !vigil && self.statuses.get(target).is_ok_and(|status| status.blocking().is_some()) {
-            landing::update(target, &mut self.statuses, &mut self.commands, &mut self.writer, |status| block = status.stop());
+            landing::update(target, &mut self.statuses, &mut self.writer, |status| block = status.stop());
         }
         if vigil || block.is_some() {
             self.told(source, ability, Some(target), 0.0, Outcome::Blocked);
@@ -745,7 +745,7 @@ impl Abilities<'_, '_> {
         if seconds <= 0.0 || self.statuses.get(ent).is_ok_and(|status| status.is_braced()) {
             return;
         }
-        landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| {
+        landing::update(ent, &mut self.statuses, &mut self.writer, |status| {
             status.hold(seconds);
         });
         self.interrupt(ent);
@@ -758,7 +758,7 @@ impl Abilities<'_, '_> {
             return;
         }
         let floor = self.tuning.slow_floor;
-        landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| {
+        landing::update(ent, &mut self.statuses, &mut self.writer, |status| {
             status.slow(pace, seconds, floor);
         });
     }
@@ -796,7 +796,7 @@ impl Abilities<'_, '_> {
     /// it arrives, ending the skill it was activating
     fn slide(&mut self, ent: Entity, at: Loc, landing: qrz::Qrz) {
         let seconds = at.flat_distance(&landing) as f32 / self.tuning.drag_pace;
-        landing::update(ent, &mut self.statuses, &mut self.commands, &mut self.writer, |status| {
+        landing::update(ent, &mut self.statuses, &mut self.writer, |status| {
             status.hold(seconds);
         });
         crate::leap::slide(ent, landing, (seconds * 1000.0).round().min(u16::MAX as f32) as u16, None, &mut self.commands, &mut self.writer);
