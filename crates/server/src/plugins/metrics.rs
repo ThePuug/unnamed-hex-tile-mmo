@@ -69,7 +69,9 @@ fn tick_timer_end(timer: Res<TickTimer>, metrics: Res<Metrics>) {
     }
 }
 
-fn track_frame_time(time: Res<Time>, metrics: Res<Metrics>) {
+/// Real time: the virtual clock's step is capped, and a longer frame would
+/// read as the cap.
+fn track_frame_time(time: Res<Time<Real>>, metrics: Res<Metrics>) {
     let ms = time.delta().as_secs_f64() as f32 * 1000.0;
     metrics.record(&m::FRAME_DURATION, ms);
     metrics.record(&m::FRAME_PEAK, ms);
