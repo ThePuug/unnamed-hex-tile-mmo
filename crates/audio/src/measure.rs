@@ -109,7 +109,7 @@ pub fn loudest_moment(audio: &[[f32; 2]]) -> f32 {
 }
 
 /// Gated integrated loudness, LUFS: the absolute gate at -70, then the
-/// relative gate 10 LU under the ungated mean.
+/// relative gate 10 LU under the mean of the blocks the absolute one kept.
 pub fn integrated(audio: &[[f32; 2]]) -> f32 {
     let (lufs, _) = block_loudness(audio);
     let above: Vec<f32> = lufs.iter().copied().filter(|l| *l > -70.0).collect();
@@ -194,7 +194,8 @@ pub fn peak(audio: &[[f32; 2]]) -> (f32, f32) {
 }
 
 /// The mean momentary loudness, LUFS, of each span `(from, to)` in
-/// seconds: of the blocks that start within it, or -inf where none does.
+/// seconds: of the blocks over -70 LUFS that start within it, or -inf where
+/// none does.
 pub fn spans(audio: &[[f32; 2]], spans: &[(f32, f32)]) -> Vec<f32> {
     let (lufs, starts) = block_loudness(audio);
     within(&lufs, &starts, spans)

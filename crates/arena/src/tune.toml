@@ -23,8 +23,9 @@ level = 25
 
 # Balance lessens each pairing's edge and its fights run to the cap, each a
 # hundred points off fair, both at `edge` a point, and what its median
-# fight falls short of `short` seconds; it keeps nothing that widens a
-# pairing's win split past `band` points either side of even. A mind
+# fight falls short of `short` seconds; it keeps nothing that widens how far
+# the pairings' win splits lie past `band` points either side of even, on
+# the mean over them. A mind
 # raises its archetype's edge, each fight run to the cap a loss at full
 # health
 [score]
@@ -44,7 +45,7 @@ min_moved = 3.0
 # in one, and no more than `rounds`. A mind is searched against the minds as
 # they stand and those of the last `pool` - 1 passes; every `exploit_every`
 # passes a fresh search hunts each archetype's best answer to the minds as
-# they stand, on winning alone, and reports how far it beats the mind held
+# they stand, and reports how far it beats the mind held
 settle = 3.0
 rounds = 15
 pool = 4

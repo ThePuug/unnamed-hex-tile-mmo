@@ -12,8 +12,6 @@
 
 const SUFFIXES: [(f64, &str); 4] = [(1e3, "K"), (1e6, "M"), (1e9, "B"), (1e12, "T")];
 
-// ── Types ──
-
 /// How fractional digits are handled within the available character budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Precision {
@@ -42,8 +40,6 @@ pub struct NumFmt {
     pub precision: Precision,
     pub overflow: Overflow,
 }
-
-// ── Implementation ──
 
 impl NumFmt {
     /// Format a value into a compact string. Output is NOT padded — callers
@@ -186,8 +182,6 @@ impl NumFmt {
 mod tests {
     use super::*;
 
-    // ── Width invariant: output never exceeds the configured width ──
-
     fn assert_max_width(fmt: &NumFmt, cases: &[f64]) {
         for &v in cases {
             let s = fmt.fmt(v);
@@ -206,8 +200,6 @@ mod tests {
         -0.5, -1.23, -9.99, -92.6, -714.0, -5678.0, -9999.0, -10_000.0,
         -99_999.0, -1_234_567.0,
     ];
-
-    // ── Width tests across all axis combinations ──
 
     #[test]
     fn width_integer_suffix() {
@@ -230,8 +222,6 @@ mod tests {
         }
     }
 
-    // ── 5ch collapsing decimal + suffix ──
-
     #[test]
     fn collapsing_5ch_known_outputs() {
         let f = NumFmt { width: 5, precision: Precision::Collapsing, overflow: Overflow::Suffix };
@@ -251,8 +241,6 @@ mod tests {
         assert_eq!(f.fmt(-56789.0), "-57K");
     }
 
-    // ── 5ch integer + suffix ──
-
     #[test]
     fn integer_5ch_known_outputs() {
         let f = NumFmt { width: 5, precision: Precision::Integer, overflow: Overflow::Suffix };
@@ -269,8 +257,6 @@ mod tests {
         assert_eq!(f.fmt(-10_000.0), "-10K");
     }
 
-    // ── 3ch integer + suffix (leading-zero-drop notation) ──
-
     #[test]
     fn integer_3ch_known_outputs() {
         let f = NumFmt { width: 3, precision: Precision::Integer, overflow: Overflow::Suffix };
@@ -285,8 +271,6 @@ mod tests {
         assert_eq!(f.fmt(-1.0), "-1");
         assert_eq!(f.fmt(-99.0), "-99");
     }
-
-    // ── Integer + clamp ──
 
     #[test]
     fn clamp_5ch_known_outputs() {
@@ -309,8 +293,6 @@ mod tests {
         assert_eq!(f.fmt(-999999.0), "-999999");
         assert_eq!(f.fmt(-9999999.0), "-999999"); // clamped
     }
-
-    // ── Suffix tier transitions ──
 
     #[test]
     fn suffix_transitions() {

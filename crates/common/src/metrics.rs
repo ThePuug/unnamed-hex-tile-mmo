@@ -35,12 +35,12 @@ pub mod server;
 
 pub use record::{Family, Kind, Metric, Recorder, Scope, ALL as OWN, BYTES, FIELDS, KEEPING, LARGEST, PACKETS, PUBLISHING, RECORDED, TIMINGS, TOPIC_BYTES};
 
-/// Packet cadence — tells the console how to handle the data.
+/// What a packet carries of each field: the timers' topic is `Event`, each
+/// timer's p95 and how often it ran since the last publication, and every
+/// other topic a `Snapshot`. No reader goes by it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Cadence {
-    /// Periodic snapshot. Console updates gauge displays.
     Snapshot = 0,
-    /// Per-event observation. Console accumulates into p95 windows.
     Event = 1,
 }
 

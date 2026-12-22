@@ -36,10 +36,9 @@ pub enum Content {
     Hearth(Material),
     Blockade(Material),
     /// What a hub's settlers raise (`crate::building::Fixture`), each
-    /// standing in the tile's centre: a tent, a wagon and a hitching
-    /// post there alone, stakes and a storehouse holding every slot. A hitching post has
-    /// its settler's horse tied at it, or stands empty while the horse
-    /// is away with the wagon.
+    /// standing in the tile's centre: a wagon there alone, every other
+    /// holding every slot. A hitching post has its settler's horse tied at
+    /// it, or stands empty while the horse is away with the wagon.
     Tent,
     Stakes,
     Wagon,
@@ -250,7 +249,7 @@ pub struct Sway {
     pub variation: u32,
 }
 
-/// The sway of the tree in slot `k` of tile `(q, r)`.
+/// The sway of the tree at site `k` of tile `(q, r)`, one of [`SITES`].
 pub fn sway(q: i32, r: i32, k: usize) -> Sway {
     let unit = |channel: u64| (mix(q, r, k, channel) >> 11) as f64 / (1u64 << 53) as f64;
     Sway {

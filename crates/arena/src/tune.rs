@@ -20,18 +20,20 @@
 //!   what it found where it beats the mind held: for a mind stuck where no
 //!   small change pays
 //! - `exploit [evals] [archetype ...]`: a fresh search for each archetype's
-//!   best answer to the minds as they stand, on winning alone, and how far
-//!   it beats the mind it has: reported, never joining the field
-//! - `settle [evals]`: passes of `minds`, an `exploit` pass every
-//!   `minds.exploit_every`, until no archetype gains more than
+//!   best answer to the minds as they stand and no others, scored as
+//!   `minds` scores, and how far it beats the mind it has: reported, never
+//!   joining the field
+//! - `settle [evals]`: passes of `minds`, an `exploit` pass after every
+//!   `minds.exploit_every` of them, until no archetype gains more than
 //!   `minds.settle` in one, or `minds.rounds` have run
 //! - `loop <count> [evals]`: settle the minds, then balance, `count` times
 //! - `show [ledger]`: the matrix as the state stands
 //! - `apply`: writes the state into the source
 //!
 //! Each search runs in a space where every setting's bounds are 0 and 1,
-//! starts from the state, and keeps what it found only where a second,
-//! longer evaluation says it beats the start: a search never makes the
+//! starts from the state (`restart` and `exploit` from anywhere in the
+//! bounds), and keeps what it found only where a second, longer evaluation
+//! says it beats what the state holds: a search never makes the
 //! state worse. Every candidate of a generation fights the same seeded
 //! fights, and the check fights the start and the find on the same seeds,
 //! so a comparison weighs the settings rather than the dice
@@ -394,8 +396,8 @@ fn mind_ranges(config: &Config, archetype: EnemyArchetype) -> Vec<Range> {
         .collect()
 }
 
-/// Passes of `minds`, an `exploit` pass before every `minds.exploit_every`th,
-/// until no archetype's gain in one passes `minds.settle`, or
+/// Passes of `minds`, an `exploit` pass after every `minds.exploit_every`
+/// of them, until no archetype's gain in one passes `minds.settle`, or
 /// `minds.rounds` have run
 fn settle(config: &Config, evals: usize) {
     for round in 0..config.minds.rounds {
@@ -500,8 +502,8 @@ fn restart(config: &Config, evals: usize, only: &[EnemyArchetype]) {
 }
 
 /// For each archetype (all, or `only`), a fresh search from anywhere in the
-/// bounds for its best answer to the minds as they stand, scored on winning
-/// alone, and how far that beats the mind it has on the same fights.
+/// bounds for its best answer to the minds as they stand, not the field, and
+/// how far that beats the mind it has on the same fights.
 /// Reported only; no exploiter joins the field.
 fn exploit(config: &Config, evals: usize, only: &[EnemyArchetype]) {
     let state = load();
@@ -519,7 +521,7 @@ fn exploit(config: &Config, evals: usize, only: &[EnemyArchetype]) {
         let seed = rand::random();
         let check = |values: &[f32]| standing_in(config, &state, as_they_stand, archetype, &ranges, values, config.check_runs, seed);
         let (mind, exploiter) = (check(&held), check(&found));
-        println!("{label}: {exploiter:.1} against its mind's {mind:.1} on winning alone, {:+.1}", exploiter - mind);
+        println!("{label}: {exploiter:.1} against its mind's {mind:.1}, {:+.1}", exploiter - mind);
     }
 }
 

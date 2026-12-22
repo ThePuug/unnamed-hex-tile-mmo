@@ -484,7 +484,7 @@ mod tests {
         assert!(bearings(0.0).iter().all(|way| way.1 == 0.0));
     }
 
-    /// How long the three levels take over rough ground. Run with
+    /// How long every level takes over rough ground. Run with
     /// `cargo test -p common --release horizon -- --ignored --nocapture`.
     #[test]
     #[ignore]

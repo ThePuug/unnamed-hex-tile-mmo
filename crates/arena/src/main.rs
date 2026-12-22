@@ -349,7 +349,8 @@ fn tally_states(world: &mut World, step: f32) {
 struct Outcome {
     winner: Option<Side>,
     length: Duration,
-    /// The winners' remaining health as a fraction of their total
+    /// The remaining health of the winners still standing, as a fraction of
+    /// their own whole: the fallen are left out
     left: f32,
     /// Run to the cap with both sides standing: a loss for both, never won
     /// on health
@@ -802,8 +803,8 @@ fn fight_seed(seed: u64, a: EnemyArchetype, b: EnemyArchetype, run: u32) -> u64 
 }
 
 /// Runs `job` for each of `0..count` on up to `workers` threads, results in
-/// order. Each fight is its own app, so fights share nothing but Bevy's
-/// global task pools.
+/// order. Each fight is its own app: fights share Bevy's global task pools
+/// and the arena's tiles (`flat_map`), which no fight changes.
 fn in_parallel<T: Send>(count: u32, workers: usize, job: impl Fn(u32) -> T + Sync) -> Vec<T> {
     use std::sync::atomic::{AtomicU32, Ordering};
     let next = AtomicU32::new(0);
@@ -865,7 +866,8 @@ fn ledger_line(ledger: &Ledger, runs: f32) -> String {
 mod tests {
     use super::*;
 
-    /// One pairing's outcome, every number of it, as bits
+    /// Every row's figures, and what each side landed and how long it lived,
+    /// as bits
     fn fingerprint(rows: &[Pairing]) -> Vec<u32> {
         rows.iter().flat_map(|row| [row.a_wins, row.b_wins, row.capped, row.median, row.left, row.edge,
             row.a_ledger.landed_total(), row.b_ledger.landed_total(), row.a_ledger.alive, row.b_ledger.alive]).map(f32::to_bits).collect()
