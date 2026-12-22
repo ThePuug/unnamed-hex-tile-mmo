@@ -37,12 +37,6 @@ impl Position {
         Self { tile, offset }
     }
 
-    /// Convert to world-space position using the map
-    pub fn to_world(&self, map: &crate::resources::map::Map) -> Vec3 {
-        use qrz::Convert;
-        map.convert(self.tile) + self.offset
-    }
-
     /// The tile the offset has reached: the position's own while the offset
     /// is within it, the neighbour it has crossed into once it has left.
     pub fn reached(&self, map: &crate::resources::map::Map) -> Qrz {

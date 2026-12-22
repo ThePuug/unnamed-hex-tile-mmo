@@ -172,9 +172,10 @@ mod tests {
         let b = Position { offset: a.offset + Vec3::new(0.0006, 0.0, 0.0), ..a };
         let (ra, rb) = (origin.render(&map, &a), origin.render(&map, &b));
         assert!((rb.x - ra.x - 0.0006).abs() < 1e-6, "rendered {} apart", rb.x - ra.x);
-        assert_eq!(a.to_world(&map).x, b.to_world(&map).x, "the world vectors cannot tell them apart");
+        let world = |position: &Position| map.convert(position.tile) + position.offset;
+        assert_eq!(world(&a).x, world(&b).x, "the world vectors cannot tell them apart");
         assert!(ra.xz().length() < 20.0, "drawn near the origin: {ra}");
-        assert_eq!(ra.y, a.to_world(&map).y, "a rendered height is a world height");
+        assert_eq!(ra.y, world(&a).y, "a rendered height is a world height");
     }
 
     /// A rebase moves the origin and reports the shift that keeps every
@@ -192,6 +193,7 @@ mod tests {
         assert!((before + shift - after).length() < 1e-5, "{before} + {shift} != {after}");
         let world: Vec3 = map.convert(Qrz { q: 128, r: 36, z: 0 });
         assert_eq!(origin.world_vec(), world, "the origin lies on the sea's plane");
-        assert!((origin.world(after) - position.to_world(&map)).length() < 1e-2);
+        let stood: Vec3 = map.convert(position.tile);
+        assert!((origin.world(after) - (stood + position.offset)).length() < 1e-2);
     }
 }

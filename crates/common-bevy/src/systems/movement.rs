@@ -1561,7 +1561,7 @@ mod tests {
         }
         let landed_at = landed_at.expect("still airborne after two seconds down the slope");
         assert!(landed_at < 1500, "landed after {landed_at} ms");
-        let where_: Qrz = map.convert(input.position.to_world(&map));
+        let where_ = input.position.reached(&map);
         assert!(where_.q >= 2, "landed on tile {where_:?}, not down the slope");
     }
 

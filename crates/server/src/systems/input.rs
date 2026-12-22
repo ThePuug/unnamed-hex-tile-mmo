@@ -7,6 +7,7 @@ use std::time::Duration;
 use common_bevy::Moment;
 
 use bevy::prelude::*;
+use qrz::Convert;
 use common_bevy::{
     components::{
         heading::Heading, keybits::*, movement_intent_state::MovementIntentState,
@@ -331,9 +332,8 @@ pub fn broadcast_movement_intent(
             continue;
         };
 
-        let here = position.to_world(&map).xz();
-        let there = state.last_tick.to_world(&map).xz();
-        let step = here - there;
+        let crossed: Vec3 = map.convert(position.tile - state.last_tick.tile);
+        let step = (crossed + position.offset - state.last_tick.offset).xz();
         let moving = step.length_squared() > 1e-8;
         // A walk keeps a non-negative component along its direction, a slide
         // included, so the sign against the heading says which way it went.
