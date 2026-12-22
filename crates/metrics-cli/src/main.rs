@@ -30,6 +30,10 @@ const CONTROL: &str = "127.0.0.1:5110";
 /// How long the recorder keeps a value: ten minutes.
 const KEEP_SECS: f64 = 600.0;
 
+/// How long a source may go unheard and still be one a snapshot is of, in
+/// seconds: the server publishes every two.
+const LIVE_SECS: f64 = 10.0;
+
 /// Arguments travel to the recorder joined by this, one command a line.
 const SEPARATOR: char = '\x1f';
 
@@ -160,12 +164,26 @@ impl Recorder {
         }
     }
 
+    /// Lets go of what is older than is kept, and of a field or a source with
+    /// nothing left.
+    fn forget(&mut self, now: f64) {
+        self.publications.retain(|_, publications| {
+            publications.retain(|&(_, heard)| heard >= now - KEEP_SECS);
+            !publications.is_empty()
+        });
+        self.fields.retain(|_, samples| {
+            samples.retain(|sample| sample.at >= now - KEEP_SECS);
+            !samples.is_empty()
+        });
+    }
+
     fn reported(&self, all: bool) -> impl Iterator<Item = (&String, &VecDeque<Sample>)> {
         let every = all || self.subscriptions.is_empty();
         self.fields.iter().filter(move |(name, _)| every || self.subscriptions.iter().any(|p| glob(p, name)))
     }
 
     fn answer(&mut self, command: Command, now: f64) -> String {
+        self.forget(now);
         match command {
             Command::Serve | Command::Stop => String::new(),
             Command::Subscribe { patterns } => {
@@ -213,12 +231,24 @@ impl Recorder {
         self.subscriptions.iter().map(|p| format!("{p}\n")).collect()
     }
 
-    /// A column for each chosen publication of the first source heard,
-    /// newest last; each field shows its value from that publication.
+    /// A table to each source heard in the last [`LIVE_SECS`], or where none
+    /// was to the one heard last.
     fn snapshot(&self, count: usize, every: usize, all: bool, now: f64) -> String {
-        let Some(publications) = self.publications.values().find(|p| !p.is_empty()) else {
+        let heard = |source: &String| self.publications[source].back().map_or(f64::NEG_INFINITY, |&(_, at)| at);
+        let mut sources: Vec<&String> = self.publications.keys().filter(|&source| heard(source) >= now - LIVE_SECS).collect();
+        if sources.is_empty() {
+            sources = self.publications.keys().max_by(|a, b| heard(a).total_cmp(&heard(b))).into_iter().collect();
+        }
+        if sources.is_empty() {
             return "nothing heard yet\n".into();
-        };
+        }
+        sources.into_iter().map(|source| self.snapshot_of(source, count, every, all, now)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A column for each chosen publication of `source`, newest last; each
+    /// of its fields shows its value from that publication.
+    fn snapshot_of(&self, source: &str, count: usize, every: usize, all: bool, now: f64) -> String {
+        let publications = &self.publications[source];
         let mut columns: Vec<f64> = publications.iter().rev().step_by(every).take(count).map(|&(_, at)| at).collect();
         columns.reverse();
         // A publication's packets arrive together; this takes in all of one
@@ -227,6 +257,7 @@ impl Recorder {
         let header: Vec<String> = std::iter::once("field".to_string()).chain(columns.iter().map(|at| format!("-{:.1}s", now - at))).collect();
         let rows: Vec<Vec<String>> = self
             .reported(all)
+            .filter(|(name, _)| name.strip_prefix(source).is_some_and(|rest| rest.starts_with('/')))
             .map(|(name, samples)| {
                 let values = columns.iter().map(|&col| {
                     samples.iter().rev().find(|s| s.at <= col + SAME && s.at > col - SAME).map_or("-".into(), |s| value(s.value as f64))
@@ -480,5 +511,21 @@ mod tests {
         let lines: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
         assert_eq!(lines[1], vec!["client/a/x", "1", "2"]);
         assert_eq!(lines[2], vec!["client/b/x", "11", "12"]);
+    }
+
+    /// Of a server gone and the one started after it a snapshot is of the
+    /// one that publishes, and the other is forgotten once it is old.
+    #[test]
+    fn a_snapshot_is_of_the_sources_still_heard() {
+        let packet = |ts: f64, v: f32| MetricsPacket { group: "a".into(), cadence: metrics::Cadence::Snapshot, timestamp_secs: ts, fields: vec![("x".into(), v)] };
+        let (old, new): (SocketAddr, SocketAddr) = ("127.0.0.1:50000".parse().unwrap(), "127.0.0.1:50001".parse().unwrap());
+        let mut recorder = Recorder::default();
+        recorder.hear("server", old, packet(900.0, 1.0), 0.0);
+        recorder.hear("server", new, packet(2.0, 2.0), 30.0);
+        let shown = recorder.snapshot(1, 1, false, 30.5);
+        assert!(shown.contains("server#2/a/x") && !shown.contains("server/a/x"), "{shown}");
+        recorder.forget(KEEP_SECS + 1.0);
+        assert_eq!(recorder.fields.keys().collect::<Vec<_>>(), ["server#2/a/x"]);
+        assert!(recorder.snapshot(1, 1, false, KEEP_SECS).contains("server#2/a/x"), "the last heard, where none is now");
     }
 }
