@@ -99,10 +99,11 @@ pub fn assign_hexes(
         }
         for ring in rings.iter().filter(|ring| !assigned.0.contains(ring)) {
             // Those round this target already choose first, so one that
-            // joins them moves none that has come to its place
+            // joins them moves none that has come to its place, and of them
+            // the nearest: with more than there are places, the furthest wait
             let held = assigned.0.iter().find(|held| held.target == ring.target);
             let mut pack: Vec<(Entity, Qrz)> = ring.npcs.iter().filter_map(|&npc| Some((npc, **npcs.get(npc).ok()?.0))).collect();
-            pack.sort_by_key(|(npc, _)| !held.is_some_and(|held| held.npcs.contains(npc)));
+            pack.sort_by_key(|(npc, from)| (!held.is_some_and(|held| held.npcs.contains(npc)), from.flat_distance(&ring.tile)));
             // The reach every one of them swings from
             let reach = ring.npcs.iter().filter_map(|&npc| Some(npcs.get(npc).ok()?.2.0.max(1) as u32)).min().unwrap_or(1);
 
@@ -134,7 +135,6 @@ pub fn assign_hexes(
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -297,6 +297,33 @@ mod tests {
         world.entity_mut(target).insert(Loc::new(Qrz { q: 1, r: 0, z: 1 }));
         assign(world);
         assert_ne!(place(world, near), Some(taken), "the target moved: assigned afresh");
+    }
+
+    #[test]
+    fn the_nearest_of_those_waiting_takes_the_place_that_opens() {
+        let (mut app, target, _) = engaged();
+        let world = app.world_mut();
+        let engagement = world.spawn(HexAssignment::default()).id();
+        let mut melee = |tile: Qrz| world.spawn((
+            Loc::new(tile + Qrz::Z),
+            Chase { acquisition_range: 20, leash_distance: 0 },
+            AttackRange(1),
+            Target { entity: Some(target), last_target: None },
+            EngagementMember(engagement),
+            Health { state: 100.0, max: 100.0 },
+        )).id();
+        // The further of the two that wait is the first of the engagement
+        let (far, near) = (melee(Qrz { q: 7, r: 0, z: 0 }), melee(Qrz { q: 3, r: 0, z: 0 }));
+        let round: Vec<Entity> = TARGET.ring(1).into_iter().map(melee).collect();
+        let at_reach = |world: &World, npc: Entity| place(world, npc).is_some_and(|hex| hex.flat_distance(&TARGET) == 1);
+        assign(world);
+        assert!(round.iter().all(|&npc| at_reach(world, npc)), "those at reach already hold every place");
+        assert!(!at_reach(world, near) && !at_reach(world, far));
+
+        world.get_mut::<Health>(round[2]).unwrap().state = 0.0;
+        assign(world);
+        assert!(at_reach(world, near), "the nearest takes the one that opens");
+        assert!(!at_reach(world, far));
     }
 
     /// Two of a pack on two players each stand round their own, and one
