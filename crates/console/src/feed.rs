@@ -2,7 +2,7 @@
 //! `topic/field` with its last `HISTORY_LEN` values, oldest first.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Instant,
 };
 
@@ -27,10 +27,16 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// Takes a topic's publication, which carries every field the topic has:
+    /// one it had and does not carry is a label measured no more.
     pub fn hear(&mut self, packet: MetricsPacket) {
         self.heard = Some(Instant::now());
         let clock = self.clocks.entry(packet.group.to_string()).or_default();
         *clock = (clock.1, packet.timestamp_secs);
+        let carried: HashSet<String> = packet.fields.iter().map(|(field, _)| format!("{}/{field}", packet.group)).collect();
+        let topic = format!("{}/", packet.group);
+        self.order.retain(|name| !name.starts_with(&topic) || carried.contains(name));
+        self.fields.retain(|name, _| !name.starts_with(&topic) || carried.contains(name));
         for (field, value) in packet.fields {
             let name = format!("{}/{field}", packet.group);
             let history = match self.fields.get_mut(&name) {
@@ -107,6 +113,18 @@ mod tests {
 
     fn packet(group: &'static str, at: f64, fields: &[(&'static str, f32)]) -> MetricsPacket {
         MetricsPacket { group: group.into(), cadence: Cadence::Snapshot, timestamp_secs: at, fields: fields.iter().map(|&(n, v)| (n.into(), v)).collect() }
+    }
+
+    /// A field its topic's publication no longer carries is gone, and no
+    /// other topic's is.
+    #[test]
+    fn a_field_no_longer_published_is_let_go_of() {
+        let mut feed = Feed::default();
+        feed.hear(packet("diag", 1.0, &[("pass/a", 1.0), ("pass/b", 2.0)]));
+        feed.hear(packet("frame", 1.0, &[("fps", 60.0)]));
+        feed.hear(packet("diag", 2.0, &[("pass/b", 3.0)]));
+        assert_eq!(feed.under("diag/pass/").map(|(_, rest)| rest).collect::<Vec<_>>(), vec!["b"]);
+        assert_eq!((feed.latest("diag/pass/a"), feed.latest("frame/fps")), (0.0, 60.0));
     }
 
     #[test]

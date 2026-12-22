@@ -27,7 +27,9 @@ use super::{Cadence, MetricsPacket, Publisher};
 /// published.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// The last recorded, kept until the next is.
+    /// The last recorded, kept until the next is. A family's is a label's
+    /// for as long as it is recorded: one that was not since the last
+    /// publication is in none after.
     Gauge,
     /// The most recorded since the last publication.
     Peak,
@@ -150,6 +152,15 @@ struct Entry {
     label: Option<String>,
     value: f32,
     samples: Vec<f32>,
+    /// Whether it was recorded since the last publication.
+    fresh: bool,
+}
+
+impl Entry {
+    /// Whether it is a label's gauge that is measured no more.
+    fn gone(&self) -> bool {
+        !self.fresh && self.label.is_some() && self.metric.kind == Kind::Gauge
+    }
 }
 
 #[derive(Default)]
@@ -171,7 +182,7 @@ impl State {
         };
         found.unwrap_or_else(|| {
             let at = self.entries.len();
-            self.entries.push(Entry { metric, label: label.map(str::to_owned), value: 0.0, samples: Vec::new() });
+            self.entries.push(Entry { metric, label: label.map(str::to_owned), value: 0.0, samples: Vec::new(), fresh: false });
             match label {
                 None => self.plain.insert(id, at),
                 Some(label) => self.labelled.entry(id).or_default().insert(label.to_owned(), at),
@@ -183,11 +194,28 @@ impl State {
     fn put(&mut self, metric: &'static Metric, label: Option<&str>, value: f32) {
         let at = self.slot(metric, label);
         let entry = &mut self.entries[at];
+        entry.fresh = true;
         match metric.kind {
             Kind::Gauge => entry.value = value,
             Kind::Peak => entry.value = entry.value.max(value),
             Kind::Count => entry.value += value,
             Kind::Timer => entry.samples.push(value),
+        }
+    }
+
+    /// Lets go of every label's gauge that is measured no more.
+    fn let_go(&mut self) {
+        if !self.entries.iter().any(Entry::gone) {
+            return;
+        }
+        self.entries.retain(|entry| !entry.gone());
+        (self.plain, self.labelled) = Default::default();
+        for (at, entry) in self.entries.iter().enumerate() {
+            let id = std::ptr::from_ref(entry.metric) as usize;
+            match &entry.label {
+                None => self.plain.insert(id, at),
+                Some(label) => self.labelled.entry(id).or_default().insert(label.clone(), at),
+            };
         }
     }
 }
@@ -249,7 +277,9 @@ impl Recorder {
             let mut state = self.state.lock().unwrap();
             state.put(&KEEPING, None, (keeping / 1e6) as f32);
             state.put(&RECORDED, None, self.recorded.swap(0, Ordering::Relaxed) as f32);
+            state.let_go();
             for entry in &mut state.entries {
+                entry.fresh = false;
                 let metric = entry.metric;
                 let fields = match topics.iter_mut().find(|(topic, _)| *topic == metric.topic) {
                     Some((_, fields)) => fields,
@@ -327,6 +357,26 @@ mod tests {
     static SUMMED: Metric = Metric::count("t", "summed");
     static TIMED: Metric = Metric::timer("timed");
     static EACH: Family = Metric::count("t", "each").family();
+    static NOW: Family = Metric::gauge("t", "now").family();
+
+    /// A label's gauge is held while it is recorded and let go of once it is
+    /// not, the rest keeping their places; one of no family is kept.
+    #[test]
+    fn a_labels_gauge_goes_as_it_is_measured_no_more() {
+        let recorder = Recorder::new(None);
+        let held = |recorder: &Recorder| recorder.state.lock().unwrap().entries.iter().filter(|entry| entry.metric.topic == "t").map(|entry| (entry.metric.name, entry.label.clone(), entry.value)).collect::<Vec<_>>();
+        recorder.record_in(&NOW, "a", 1.0);
+        recorder.record(&HELD, 2.0);
+        recorder.record_in(&NOW, "b", 3.0);
+        recorder.publish(1.0);
+        recorder.record_in(&NOW, "b", 4.0);
+        recorder.publish(2.0);
+        assert_eq!(held(&recorder), [("held", None, 2.0), ("now", Some("b".into()), 4.0)]);
+        recorder.record_in(&NOW, "a", 5.0);
+        recorder.record_in(&NOW, "b", 6.0);
+        recorder.publish(3.0);
+        assert_eq!(held(&recorder), [("held", None, 2.0), ("now", Some("b".into()), 6.0), ("now", Some("a".into()), 5.0)]);
+    }
 
     /// What a publication carries of each kind, and what the next
     /// carries with nothing recorded between: a gauge its last, a peak
