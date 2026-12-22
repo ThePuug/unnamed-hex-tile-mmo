@@ -16,7 +16,7 @@ use common::gathering::{Activity, Work};
 use common_bevy::{
     chunk::{loc_to_chunk, ChunkId},
     components::{
-        entity_type::{decorator::Decorator, EntityType},
+        entity_type::{actor::ActorIdentity, decorator::Decorator, EntityType},
         equipment::{Equipment, Inventory, Lot},
         heading::Heading,
         position::Position,
@@ -27,7 +27,7 @@ use common_bevy::{
     settings::{Setting, Settings},
     moment::Moment,
     resources::map::Map,
-    systems::movement::{stand_point, stepped},
+    systems::movement::{floats, stand_point, stepped},
 };
 use qrz::Qrz;
 
@@ -528,22 +528,27 @@ impl Looters<'_, '_> {
     /// where there is none, or else, as a piece always does, as a new
     /// pile in the tile's free slot nearest; a tile with neither spills
     /// it the same way onto the tiles round it that it meets within a
-    /// step of its height. Every window open where it lands shows it.
-    /// None where the map does not hold the tile or none of those takes
-    /// it, and nothing is laid.
+    /// step of its height. A tile whose water floats a player takes
+    /// nothing, since none takes it up from there. Every window open where
+    /// it lands shows it. None where the map does not hold the tile or
+    /// none of those takes it, and nothing is laid.
     pub(crate) fn lay(&mut self, lot: impl Into<Lot>, at: Qrz, frame: (i32, i32), from: Vec2, taker: Option<Entity>) -> Option<PileKey> {
         let lot = lot.into();
-        let here = self.ground.map.stood(at)?;
+        let map = &self.ground.map;
+        let here = map.stood(at)?;
         let cover = self.ground.on(here)?;
+        let draft = ActorIdentity::Player.draft(false);
+        let shallow = |tile: Qrz| !floats(tile, draft, map);
+        let own: Vec<(Qrz, common::Cover)> = shallow(here).then_some((here, cover)).into_iter().collect();
         let round: Vec<(Qrz, common::Cover)> = AROUND
             .iter()
             .filter_map(|&(dq, dr)| {
-                let tile = self.ground.map.stood(Qrz { q: at.q + dq, r: at.r + dr, z: at.z })?;
-                (common::grid::walked(tile.z, here.z)).then_some((tile, self.ground.on(tile)?))
+                let tile = map.stood(Qrz { q: at.q + dq, r: at.r + dr, z: at.z })?;
+                (common::grid::walked(tile.z, here.z) && shallow(tile)).then_some((tile, self.ground.on(tile)?))
             })
             .collect();
         let joins = |key| self.piles.open_to(key, taker).is_some_and(|lying| lying.joins(lot));
-        let (tile, cover, slot, onto) = landing(&[(here, cover)], joins, frame, from).or_else(|| landing(&round, joins, frame, from))?;
+        let (tile, cover, slot, onto) = landing(&own, joins, frame, from).or_else(|| landing(&round, joins, frame, from))?;
         if onto {
             if let (Some(pile), Lot::Stack(stack)) = (self.piles.0.get_mut(&(tile, slot)), lot) {
                 pile.lot.grow(stack.count);
@@ -608,7 +613,7 @@ pub fn try_gather(
             warn!("gather: {ent} is not a player");
             continue;
         };
-        let draft = common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status);
+        let draft = ActorIdentity::draft_of(typ, status);
         if common_bevy::systems::movement::swimming(*position, draft, &looters.ground.map) {
             info!("gather: {ent} asked swimming");
             continue;
@@ -999,6 +1004,34 @@ mod tests {
         assert_eq!(piles.0.len(), 2, "one pile on each tile");
         let changes = world.resource::<WorldChanges>();
         assert!(changes.get(floor).is_some() && changes.get(ground).is_some());
+    }
+
+    /// Nothing is laid where a player would swim: a drop there spills to
+    /// the nearest shallows, and the bag keeps it where there are none.
+    #[test]
+    fn nothing_is_laid_in_deep_water() {
+        use bevy::ecs::system::RunSystemOnce;
+        let bare = EntityType::Decorator(Decorator { cover: Cover::NONE, is_solid: true });
+        let stone = common::Stack { kind: common::Stackable::Material(common::Material::Limestone), count: 2 };
+        let laid = |shallow: Option<(i32, i32)>| {
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for (q, r) in std::iter::once((0, 0)).chain(AROUND) {
+                map.insert(Qrz { q, r, z: 0 }, bare);
+                map.set_water(q, r, Some(if shallow == Some((q, r)) { 0 } else { 6 }));
+            }
+            let mut world = World::new();
+            world.insert_resource(map);
+            world.init_resource::<WorldChanges>();
+            world.init_resource::<Piles>();
+            world.init_resource::<Settings>();
+            world.init_resource::<Messages<Do>>();
+            world.init_resource::<Messages<TileChanged>>();
+            world.init_resource::<Messages<Moved>>();
+            world.run_system_once(move |mut looters: Looters| looters.lay(stone, Qrz { q: 0, r: 0, z: 1 }, (0, 0), Vec2::ZERO, None)).unwrap().map(|(tile, _)| (tile.q, tile.r))
+        };
+        assert_eq!(laid(None), None);
+        assert_eq!(laid(Some((1, 0))), Some((1, 0)));
+        assert_eq!(laid(Some((0, 0))), Some((0, 0)));
     }
 
     /// What a player is at ends together as it leaves its stance: its

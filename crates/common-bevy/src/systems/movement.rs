@@ -241,7 +241,7 @@ pub fn support_y(world_xz: Vec2, floor: Qrz, draft: f32, map: &Map) -> f32 {
 
 /// Whether the water over `floor` stands deeper than `draft` over its
 /// level, so a body that floats at `draft` swims there.
-fn floats(floor: Qrz, draft: f32, map: &Map) -> bool {
+pub fn floats(floor: Qrz, draft: f32, map: &Map) -> bool {
     water_y_from(floor, floor, map).is_some_and(|water| water - draft > map.rise())
 }
 
