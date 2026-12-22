@@ -1501,10 +1501,10 @@ pub fn heed_settings(settings: Res<Settings>, mut settling: ResMut<Settling>, mu
     }
 }
 
-/// The settler `loc` hails, the nearest within reach: its hearth, and
-/// its place among its hub's settlers.
-fn hailed(settlers: &Query<(&Settler, &Loc)>, loc: &Loc) -> Option<((i32, i32), u8)> {
-    settlers.iter().map(|(settler, at)| (loc.flat_distance(at), settler.hearth, settler.place)).filter(|&(far, ..)| far <= HAIL).min().map(|(_, hearth, place)| (hearth, place))
+/// `settler` as a player at `loc` hails it, where it is in reach: its
+/// hearth, and its place among its hub's settlers.
+fn hailed(settlers: &Query<(&Settler, &Loc)>, settler: Entity, loc: &Loc) -> Option<((i32, i32), u8)> {
+    settlers.get(settler).ok().filter(|(_, at)| loc.flat_distance(at) <= HAIL).map(|(settler, _)| (settler.hearth, settler.place))
 }
 
 /// Where the wagon of the camp round `hearth` stands stopped on the
@@ -1562,11 +1562,10 @@ pub fn try_hail(
     mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>,
 ) {
     for message in reader.read() {
-        let Try { event: Event::Hail { ent, give } } = message else { continue };
-        let (ent, give) = (*ent, *give);
+        let &Try { event: Event::Hail { ent, settler, give } } = message else { continue };
         let Ok((loc, mut bag, worn, &Character(who))) = players.get_mut(ent) else { continue };
         let night = runtime.when(&time).is_night();
-        let near = hailed(&settlers, loc).filter(|_| !night);
+        let near = hailed(&settlers, settler, loc).filter(|_| !night);
         if let Some((hearth, stands)) = near.and_then(|(hearth, place)| Some((hearth, waits(&camps, hearth, place)?))) {
             let reached = held(worn).and_then(|map| charts.map(map)).map_or(Vec::new(), |chart| destinations(chart, &site.hubs, hearth, Some(stands)));
             let load = camps.camps[&hearth].trip.as_ref().map_or(Vec::new(), |trip| totals(&trip.cargo));
@@ -1599,19 +1598,17 @@ pub fn try_hail(
     }
 }
 
-/// The camp whose `what`, a wagon or a storehouse, a player at `loc`
-/// looks at: the nearest raised within reach, a wagon only while it
-/// stands at home. The player asks after the one it aims at, so each is
-/// found among its own kind.
-fn looked(site: &Site, camps: &Camps, loc: &Loc, what: What) -> Option<(i32, i32)> {
-    let home = |camp: &Camp| what != What::Wagon || camp.trip.is_none();
-    let beside = |key: (i32, i32)| Some((qrz::hex_distance((loc.q, loc.r), raised(site, key, what)?), key));
-    camps.camps.iter().filter(|(_, camp)| home(camp)).filter_map(|(&key, _)| beside(key)).filter(|&(far, _)| far <= HAIL).min().map(|(_, key)| key)
+/// The camp whose `what`, a wagon or a storehouse, stands raised on tile
+/// `at`, where a player at `loc` that looks at it there has it in reach;
+/// a wagon only while it is at home.
+fn looked(site: &Site, camps: &Camps, loc: &Loc, what: What, at: (i32, i32)) -> Option<(i32, i32)> {
+    let id = site.hubs.holding(at).filter(|_| distance((loc.q, loc.r), at) <= HAIL as i32)?;
+    let there = site.hubs.standing(id, what).any(|tile| tile == at) && stands(site, what, at);
+    camp_of(&site.hubs, camps, id).filter(|&key| there && (what != What::Wagon || camps.on(key).is_some_and(|camp| camp.trip.is_none())))
 }
 
-/// Answers each player that looks at a storehouse: the nearest raised
-/// within reach says what the player has in it, and on its hub's wagon
-/// while that stands at home. Asked to, the player moves so many of one
+/// Answers each player that looks at a storehouse in reach: it says what
+/// the player has in it, and on its hub's wagon while that stands at home. Asked to, the player moves so many of one
 /// material: out of its bag into the store, out of the store into its
 /// bag as far as that has room and weight for, out of the store onto the
 /// wagon, or off the wagon into the store. What it holds is each
@@ -1619,12 +1616,11 @@ fn looked(site: &Site, camps: &Camps, loc: &Loc, what: What) -> Option<(i32, i32
 pub fn try_store(mut reader: MessageReader<Try>, settings: Res<Settings>, mut site: Site, mut camps: ResMut<Camps>, mut depots: ResMut<Depots>, mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>) {
     use common::building::Stowing;
     for message in reader.read() {
-        let Try { event: Event::Store { ent, moved } } = message else { continue };
-        let (ent, moved) = (*ent, *moved);
+        let &Try { event: Event::Store { ent, at, moved } } = message else { continue };
         let Ok((loc, mut bag, worn, &Character(who))) = players.get_mut(ent) else { continue };
-        let near = looked(&site, &camps, loc, What::Store).and_then(|key| Some((key, site.hubs.of_hearth(key)?)));
+        let near = looked(&site, &camps, loc, What::Store, at).and_then(|key| Some((key, site.hubs.of_hearth(key)?)));
         let Some((key, common_bevy::hubs::HubId(q, r))) = near else {
-            site.writer.write(Do { event: Event::Stored { ent, held: None, cart: None } });
+            site.writer.write(Do { event: Event::Stored { ent, at, held: None, cart: None } });
             continue;
         };
         let carts = camps.on(key).is_some_and(|camp| camp.trip.is_none()) && raised(&site, key, What::Wagon).is_some();
@@ -1672,22 +1668,21 @@ pub fn try_store(mut reader: MessageReader<Try>, settings: Res<Settings>, mut si
         }
         let own = |camp: &Camp| camp.load.iter().filter(|owned| owned.who == Some(who)).map(|owned| owned.stack).collect::<Vec<_>>();
         let cart = camps.on(key).filter(|_| carts).map(own);
-        site.writer.write(Do { event: Event::Stored { ent, held: Some(depots.of((q, r), who)), cart } });
+        site.writer.write(Do { event: Event::Stored { ent, at, held: Some(depots.of((q, r), who)), cart } });
     }
 }
 
-/// Answers each player that looks at a wagon: the nearest standing at
-/// home within reach says what is loaded on it. Asked to, the player
-/// loads on it so many of one material from its bag. A wagon is its own to load,
-/// whatever its settler is at and by night as by day; one on the road is
-/// not there to look at.
+/// Answers each player that looks at a wagon standing at home in reach:
+/// it says what the player has on it. Asked to, the player loads on it so
+/// many of one material from its bag, or takes its own off again. A wagon
+/// is anyone's to load, whatever its settler is at and by night as by
+/// day; one on the road is not there to look at.
 pub fn try_load(mut reader: MessageReader<Try>, settings: Res<Settings>, mut site: Site, mut camps: ResMut<Camps>, mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>) {
     for message in reader.read() {
-        let Try { event: Event::Load { ent, give, take } } = message else { continue };
-        let (ent, give, take) = (*ent, *give, *take);
+        let &Try { event: Event::Load { ent, at, give, take } } = message else { continue };
         let Ok((loc, mut bag, worn, &Character(who))) = players.get_mut(ent) else { continue };
-        let Some(key) = looked(&site, &camps, loc, What::Wagon) else {
-            site.writer.write(Do { event: Event::Loaded { ent, load: None } });
+        let Some(key) = looked(&site, &camps, loc, What::Wagon, at) else {
+            site.writer.write(Do { event: Event::Loaded { ent, at, load: None } });
             continue;
         };
         // No more than the bag holds of it
@@ -1717,7 +1712,7 @@ pub fn try_load(mut reader: MessageReader<Try>, settings: Res<Settings>, mut sit
         }
         // What is the player's own on it: what it may take off again
         let own: Vec<Stack> = camps.camps[&key].load.iter().filter(|owned| owned.who == Some(who)).map(|owned| owned.stack).collect();
-        site.writer.write(Do { event: Event::Loaded { ent, load: Some(own) } });
+        site.writer.write(Do { event: Event::Loaded { ent, at, load: Some(own) } });
     }
 }
 
@@ -2183,11 +2178,10 @@ pub fn try_send(
     mut players: Query<(&Loc, &mut Inventory, &mut Equipment, &Character)>,
 ) {
     for message in reader.read() {
-        let Try { event: Event::Send { ent, to } } = message else { continue };
-        let (ent, to) = (*ent, *to);
+        let &Try { event: Event::Send { ent, settler, to } } = message else { continue };
         let Ok((loc, mut bag, mut worn, &Character(who))) = players.get_mut(ent) else { continue };
         let when = runtime.when(&time);
-        let near = hailed(&settlers, loc).filter(|_| !when.is_night());
+        let near = hailed(&settlers, settler, loc).filter(|_| !when.is_night());
         // A wagon stopped on the road is sent on from where it stands
         let stands = near.and_then(|(hearth, place)| waits(&camps, hearth, place));
         let ready = |hearth: &(i32, i32)| stands.is_some() || camps.on(*hearth).is_some_and(|camp| carts(&site, camp, *hearth) && !camp.load.is_empty());

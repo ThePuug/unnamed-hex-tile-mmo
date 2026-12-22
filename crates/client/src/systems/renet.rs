@@ -407,9 +407,14 @@ pub fn send_try(
                 let Some(ent) = event.ent_mut() else { continue };
                 let Some(&remote) = l2r.get_by_left(ent) else { continue };
                 *ent = remote;
-                // An ability's target goes by the server's id too, or as none
-                if let Event::UseAbility { target, .. } = &mut event {
-                    *target = target.and_then(|target| l2r.get_by_left(&target).copied());
+                // Whoever else it names goes by the server's id too: an ability's target, or none
+                match &mut event {
+                    Event::UseAbility { target, .. } => *target = target.and_then(|target| l2r.get_by_left(&target).copied()),
+                    Event::Hail { settler, .. } | Event::Send { settler, .. } => {
+                        let Some(&remote) = l2r.get_by_left(settler) else { continue };
+                        *settler = remote;
+                    }
+                    _ => {}
                 }
             }
             _ => continue,

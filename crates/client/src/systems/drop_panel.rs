@@ -212,9 +212,9 @@ pub fn handle_keys(
             let stack = common::Stack { kind: chosen.kind, count };
             if count > 0 {
                 writer.write(Try {
-                    event: match loading.what() {
-                        Some(Kept::Wagon) => Event::Load { ent, give: Some(stack), take: None },
-                        Some(Kept::Store) => Event::Store { ent, moved: Some((common::building::Stowing::Leave, stack)) },
+                    event: match loading.at() {
+                        Some((Kept::Wagon, at)) => Event::Load { ent, at, give: Some(stack), take: None },
+                        Some((Kept::Store, at)) => Event::Store { ent, at, moved: Some((common::building::Stowing::Leave, stack)) },
                         None => Event::Drop { ent, lot: stack.into() },
                     },
                 });

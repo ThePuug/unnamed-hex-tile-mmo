@@ -51,10 +51,13 @@ fn walked_off(map: &Map, stood: &Position, now: &Position) -> bool {
     gone(map, stood, now) > STEPPED
 }
 
-/// The settler the player has hailed: what it said, and where the player
-/// stood to hear it. None while the player has hailed none.
+/// The settler the player last hailed, what it said and where the player
+/// stood to hear it: nothing said while the player speaks with none.
 #[derive(Resource, Default)]
-pub struct Hailed(pub Option<(Wants, Position)>);
+pub struct Hailed {
+    settler: Option<Entity>,
+    pub said: Option<(Wants, Position)>,
+}
 
 /// What the hailed settler said of its camp's wagon; None where it has
 /// none to speak of.
@@ -91,8 +94,8 @@ impl Kept {
     }
 }
 
-/// A wagon or a storehouse looked at: which, what the wagon holds or the
-/// player has in the storehouse, and where the player stood to look. At
+/// A wagon or a storehouse looked at: which, the tile it stands on, what
+/// the player has on the wagon or in the storehouse, and where the player stood to look. At
 /// a storehouse besides: what the player has on its hub's wagon, none
 /// where that is not at home; whether the side beside the store is that
 /// wagon, else the bag; whether a stack is picked from the store, else
@@ -100,6 +103,7 @@ impl Kept {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Looked {
     what: Kept,
+    at: (i32, i32),
     held: Vec<common::Stack>,
     stood: Position,
     cart: Option<Vec<common::Stack>>,
@@ -151,17 +155,22 @@ impl Loading {
         self.0.as_ref().map(|looked| looked.what)
     }
 
-    /// Takes what the server said `what` near the player holds, the
-    /// player standing at `stood`, and at a storehouse what it has on the
+    /// What is looked at, and the tile it stands on.
+    pub fn at(&self) -> Option<(Kept, (i32, i32))> {
+        self.0.as_ref().map(|looked| (looked.what, looked.at))
+    }
+
+    /// Takes what the server said the player has at `what` on tile `at`,
+    /// the player standing at `stood`, and at a storehouse what it has on the
     /// wagon there: looked at from then, or no longer where it says none
     /// is in reach. Whether it is looked at anew.
-    fn hear(&mut self, what: Kept, held: Option<Vec<common::Stack>>, stood: Position, cart: Option<Vec<common::Stack>>) -> bool {
-        let same = self.what() == Some(what);
+    fn hear(&mut self, (what, at): (Kept, (i32, i32)), held: Option<Vec<common::Stack>>, stood: Position, cart: Option<Vec<common::Stack>>) -> bool {
+        let same = self.at() == Some((what, at));
         match held {
             Some(held) => {
                 // Where it stood and the sides chosen as it first looked: moving materials changes neither
                 let (stood, wagon, stored, choosing, page) = self.0.as_ref().filter(|_| same).map_or((stood, false, false, None, 0), |looked| (looked.stood, looked.wagon, looked.stored, looked.choosing, looked.page));
-                self.0 = Some(Looked { what, held, stood, wagon: wagon && cart.is_some(), cart, stored, choosing, page });
+                self.0 = Some(Looked { what, at, held, stood, wagon: wagon && cart.is_some(), cart, stored, choosing, page });
                 !same
             }
             None => {
@@ -352,18 +361,18 @@ pub fn request(
     mut writer: MessageWriter<Try>,
 ) {
     use crate::systems::aim::Acts;
-    if hailed.0.is_none() && carted.0.is_some() {
+    if hailed.said.is_none() && carted.0.is_some() {
         carted.0 = None;
     }
     let (Ok(ent), Some(position)) = (player.single(), predicted.position()) else {
-        hailed.0 = None;
+        hailed.said = None;
         return;
     };
     if menu.open {
         return;
     }
     let hail = keys.pressed(KEYCODE_HAIL, "Hail the settler outlined, or let it be; or claim the hearth or home outlined");
-    let Some((_, stood)) = hailed.0 else {
+    let Some((_, stood)) = hailed.said else {
         // The key is the aim's (`aim`): a hearth or a home is claimed, one
         // in place of another asked for twice; a wagon or a storehouse is
         // `load`'s; a settler is hailed; and anything else is G's
@@ -383,28 +392,30 @@ pub fn request(
             }
             return;
         }
-        if aim.is_some_and(|aim| matches!(aim.acts, Acts::Hail(_))) {
+        if let Some(Acts::Hail(settler)) = aim.map(|aim| aim.acts) {
             // A walk key let go a moment late would walk the player off what it hails
             settling.begin();
-            writer.write(Try { event: Event::Hail { ent, give: false } });
+            hailed.settler = Some(settler);
+            writer.write(Try { event: Event::Hail { ent, settler, give: false } });
         }
         return;
     };
     if hail || walked_off(&map, &stood, &position) {
         info!("hail: the settler is let be, {}", if hail { "asked to".to_owned() } else { format!("the player {:.2} from where it stood", gone(&map, &stood, &position)) });
-        hailed.0 = None;
+        hailed.said = None;
         return;
     }
     if !focus.has(Panel::Settler) {
         return;
     }
     if keys.take(KEYCODE_CLOSE, "Let the settler be") {
-        hailed.0 = None;
+        hailed.said = None;
     } else if keys.take(KEYCODE_TAKE_ALL, "Hand the settler what it lacks of what you carry; or choose on your map where its wagon goes") {
+        let Some(settler) = hailed.settler else { return };
         // Speaking of a wagon to send, it lacks nothing
         match carted.0.as_ref().filter(|wagon| sends(wagon)) {
-            Some(wagon) => reading.choose(wagon.hubs.clone()),
-            None => drop(writer.write(Try { event: Event::Hail { ent, give: true } })),
+            Some(wagon) => reading.choose(settler, wagon.hubs.clone()),
+            None => drop(writer.write(Try { event: Event::Hail { ent, settler, give: true } })),
         }
     }
 }
@@ -443,18 +454,19 @@ pub fn load(
     }
     let look = keys.pressed(KEYCODE_HAIL, "Look at the wagon or the storehouse outlined, to move materials, or leave it");
     let Some(looked) = &loading.0 else {
-        let aimed = (look && hailed.0.is_none()).then(|| aiming.aim(claims.lives)).flatten().map(|(_, aim)| aim.acts);
-        if let Some(crate::systems::aim::Acts::Look(kept)) = aimed {
+        let aimed = (look && hailed.said.is_none()).then(|| aiming.aim(claims.lives)).flatten().map(|(_, aim)| ((aim.stands.q, aim.stands.r), aim.acts));
+        if let Some((at, crate::systems::aim::Acts::Look(kept))) = aimed {
             settling.begin();
             writer.write(Try {
                 event: match kept {
-                    Kept::Wagon => Event::Load { ent, give: None, take: None },
-                    Kept::Store => Event::Store { ent, moved: None },
+                    Kept::Wagon => Event::Load { ent, at, give: None, take: None },
+                    Kept::Store => Event::Store { ent, at, moved: None },
                 },
             });
         }
         return;
     };
+    let at = looked.at;
     let mut close = false;
     let (mut sided, mut turned, mut paged) = (false, false, false);
     // The count being chosen as this frame's keys leave it, where they change it
@@ -473,9 +485,9 @@ pub fn load(
                 if count > 0 {
                     writer.write(Try {
                         event: match looked.what {
-                            Kept::Store => Event::Store { ent, moved: Some((stowing, stack)) },
-                            Kept::Wagon if looked.stored => Event::Load { ent, give: None, take: Some(stack) },
-                            Kept::Wagon => Event::Load { ent, give: Some(stack), take: None },
+                            Kept::Store => Event::Store { ent, at, moved: Some((stowing, stack)) },
+                            Kept::Wagon if looked.stored => Event::Load { ent, at, give: None, take: Some(stack) },
+                            Kept::Wagon => Event::Load { ent, at, give: Some(stack), take: None },
                         },
                     });
                 }
@@ -486,9 +498,9 @@ pub fn load(
         let stowing = looked.stowing();
         let moved = |stack: &common::Stack| Try {
             event: match looked.what {
-                Kept::Store => Event::Store { ent, moved: Some((stowing, *stack)) },
-                Kept::Wagon if looked.stored => Event::Load { ent, give: None, take: Some(*stack) },
-                Kept::Wagon => Event::Load { ent, give: Some(*stack), take: None },
+                Kept::Store => Event::Store { ent, at, moved: Some((stowing, *stack)) },
+                Kept::Wagon if looked.stored => Event::Load { ent, at, give: None, take: Some(*stack) },
+                Kept::Wagon => Event::Load { ent, at, give: Some(*stack), take: None },
             },
         };
         let shown = looked.paged(looked.picked(&held.stock)).iter();
@@ -507,8 +519,8 @@ pub fn load(
         }
         close = keys.take(KEYCODE_CLOSE, "Leave the wagon or the storehouse");
     }
-    if look || close || walked_off(&map, &looked.stood, &position) || hailed.0.is_some() {
-        let why = match (look || close, hailed.0.is_some()) {
+    if look || close || walked_off(&map, &looked.stood, &position) || hailed.said.is_some() {
+        let why = match (look || close, hailed.said.is_some()) {
             (true, _) => "asked to".to_owned(),
             (_, true) => "a settler answers".to_owned(),
             _ => format!("the player {:.2} from where it stood", gone(&map, &looked.stood, &position)),
@@ -546,9 +558,9 @@ const KEYCODE_PAGE: KeyCode = KeyCode::NumpadDecimal;
 /// left.
 pub fn do_loaded(mut reader: MessageReader<Do>, mut loading: ResMut<Loading>, player: Query<&Position, With<Actor>>, predicted: crate::systems::movement::Predicted) {
     for message in reader.read() {
-        let (ent, what, held, cart) = match message {
-            Do { event: Event::Loaded { ent, load } } => (ent, Kept::Wagon, load, None),
-            Do { event: Event::Stored { ent, held, cart } } => (ent, Kept::Store, held, cart.clone()),
+        let (ent, what, at, held, cart) = match message {
+            Do { event: Event::Loaded { ent, at, load } } => (ent, Kept::Wagon, *at, load, None),
+            Do { event: Event::Stored { ent, at, held, cart } } => (ent, Kept::Store, *at, held, cart.clone()),
             Do { event: Event::Loot { ent, cells } } if cells.is_some() && player.contains(*ent) && loading.0.is_some() => {
                 loading.0 = None;
                 continue;
@@ -556,7 +568,7 @@ pub fn do_loaded(mut reader: MessageReader<Do>, mut loading: ResMut<Loading>, pl
             _ => continue,
         };
         let Ok(position) = player.get(*ent) else { continue };
-        let anew = loading.hear(what, held.clone(), predicted.position().unwrap_or(*position), cart);
+        let anew = loading.hear((what, at), held.clone(), predicted.position().unwrap_or(*position), cart);
         if anew {
             info!("{what:?}: one stands in reach");
         }
@@ -683,7 +695,7 @@ pub fn do_wants(
             Do { event: Event::Wants { ent, wants } } => {
                 let Ok(position) = player.get(*ent) else { continue };
                 let stood = predicted.position().unwrap_or(*position);
-                hailed.0 = wants.map(|wants| (wants, stood));
+                hailed.said = wants.map(|wants| (wants, stood));
                 match wants {
                     Some(_) => info!("hail: a settler answers"),
                     None => info!("hail: no settler is near enough to hear, or it sleeps, or its wagon is on the road"),
@@ -708,11 +720,11 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
     }
     let root = match rows.single_mut() {
         Ok((root, mut node)) => {
-            node.display = if hailed.0.is_some() { Display::Flex } else { Display::None };
+            node.display = if hailed.said.is_some() { Display::Flex } else { Display::None };
             commands.entity(root).despawn_related::<Children>();
             root
         }
-        Err(_) if hailed.0.is_none() => return,
+        Err(_) if hailed.said.is_none() => return,
         Err(_) => commands
             .spawn((
                 SettlerRows,
@@ -722,7 +734,7 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
             ))
             .id(),
     };
-    let Some((wants, _)) = hailed.0 else { return };
+    let Some((wants, _)) = hailed.said else { return };
     let text = |text: String, size: f32, shade: f32| (Text::new(text), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgb(shade, shade, shade)));
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};

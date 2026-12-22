@@ -59,7 +59,7 @@ pub fn track(
     mut focus: ResMut<NumpadFocus>,
 ) {
     focus.set(Panel::Chart, reading.open());
-    focus.set(Panel::Settler, hailed.0.is_some());
+    focus.set(Panel::Settler, hailed.said.is_some());
     focus.set(Panel::Character, state.visible);
     focus.set(Panel::Loot, window.cells.is_some());
     focus.set(Panel::Drop, drop.0.is_some());

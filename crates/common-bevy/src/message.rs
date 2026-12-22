@@ -176,26 +176,27 @@ pub enum Event {
     /// or stands in and those carrying what it loaded, as it enters the
     /// world and whenever they change. Sent to its owner only.
     Stopped { ent: Entity, wagons: Vec<(i32, i32)> },
-    /// Client → Server (Try): `ent` looks at the wagon standing beside
-    /// it, and loads on it so many of a material from its bag, where
-    /// `give` names them
-    Load { ent: Entity, give: Option<common::Stack>, take: Option<common::Stack> },
-    /// Server → Client: what the wagon `ent` looked at holds, or None
-    /// where none stands near enough. Sent to its owner only.
-    Loaded { ent: Entity, load: Option<Vec<common::Stack>> },
-    /// Client → Server (Try): `ent` looks at the storehouse standing
-    /// beside it, and leaves in it so many of a material from its bag,
-    /// or moves so many of a material as `moved` says, where it names any
-    Store { ent: Entity, moved: Option<(common::building::Stowing, common::Stack)> },
-    /// Server → Client: what `ent` has in the storehouse it looked at,
-    /// or None where none stands near enough, and what it has on its
-    /// hub's wagon, None where that wagon is not at home to be loaded.
-    /// Sent to its owner only.
-    Stored { ent: Entity, held: Option<Vec<common::Stack>>, cart: Option<Vec<common::Stack>> },
-    /// Client → Server (Try): `ent` hands the settler beside it the map
-    /// in its main hand and sends the camp's wagon by it to the hub
-    /// known by the tile `to`
-    Send { ent: Entity, to: (i32, i32) },
+    /// Client → Server (Try): `ent` looks at the wagon standing on tile
+    /// `at`, and loads on it so many of a material from its bag, where
+    /// `give` names them, or takes so many of its own off it
+    Load { ent: Entity, at: (i32, i32), give: Option<common::Stack>, take: Option<common::Stack> },
+    /// Server → Client: what `ent` has on the wagon it looked at on tile
+    /// `at`, or None where none stands there in reach. Sent to its owner
+    /// only.
+    Loaded { ent: Entity, at: (i32, i32), load: Option<Vec<common::Stack>> },
+    /// Client → Server (Try): `ent` looks at the storehouse standing on
+    /// tile `at`, and moves so many of a material as `moved` says, where
+    /// it names any
+    Store { ent: Entity, at: (i32, i32), moved: Option<(common::building::Stowing, common::Stack)> },
+    /// Server → Client: what `ent` has in the storehouse it looked at on
+    /// tile `at`, or None where none stands there in reach, and what it
+    /// has on its hub's wagon, None where that wagon is not at home to be
+    /// loaded. Sent to its owner only.
+    Stored { ent: Entity, at: (i32, i32), held: Option<Vec<common::Stack>>, cart: Option<Vec<common::Stack>> },
+    /// Client → Server (Try): `ent` hands `settler` the map in its main
+    /// hand and sends the camp's wagon by it to the hub known by the
+    /// tile `to`
+    Send { ent: Entity, settler: Entity, to: (i32, i32) },
     /// Client → Server (Try): `ent` draws a blank map of the fibre in its
     /// bag, or with `copy` a copy of the map in its main hand
     Draw { ent: Entity, copy: bool },
@@ -213,10 +214,9 @@ pub enum Event {
         links: Vec<(u8, crate::picture::Link)>,
         hubs: Vec<((i32, i32), Option<crate::chart::Node>)>,
     },
-    /// Client → Server (Try): `ent` hails the settler nearest it, and with
-    /// `give` hands it what its bag holds of what the settler lacks to
-    /// build with
-    Hail { ent: Entity, give: bool },
+    /// Client → Server (Try): `ent` hails `settler`, and with `give` hands
+    /// it what its bag holds of what the settler lacks to build with
+    Hail { ent: Entity, settler: Entity, give: bool },
     /// A player asks the planners of the hub it stands in what `order`
     /// would do, or to `carry` it out.
     Plan { ent: Entity, order: common::building::Order, carry: bool },

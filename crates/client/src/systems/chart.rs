@@ -140,15 +140,23 @@ impl Default for Window {
 
 /// The map the player reads: whether it is open, the number of the one
 /// in hand and the window on it, the window each other map was last read
-/// through, and while a wagon's way is chosen on it, the hubs it may go
-/// to and the window to come back to.
+/// through, and what is chosen while a wagon's way is chosen on it.
 #[derive(Resource, Default)]
 pub struct Reading {
     open: bool,
     map: Option<u32>,
     window: Window,
     left: HashMap<u32, Window>,
-    sending: Option<(Vec<Tile>, Window)>,
+    sending: Option<Sending>,
+}
+
+/// A wagon's way being chosen on the map: the settler that speaks of the
+/// wagon, the hubs it may go to, and the window to come back to.
+#[derive(Clone)]
+struct Sending {
+    settler: Entity,
+    offered: Vec<Tile>,
+    before: Window,
 }
 
 impl Reading {
@@ -160,12 +168,12 @@ impl Reading {
         Frame { centre: self.window.at, across: SCALES[self.window.scale] }
     }
 
-    /// Opens the map to choose which of `offered`, hubs it holds, a wagon
-    /// is sent to, the window on the first of them. Nothing where none
+    /// Opens the map to choose which of `offered`, hubs it holds, the
+    /// wagon `settler` speaks of is sent to, the window on the first of them. Nothing where none
     /// is offered.
-    pub fn choose(&mut self, offered: Vec<Tile>) {
+    pub fn choose(&mut self, settler: Entity, offered: Vec<Tile>) {
         let Some(&first) = offered.first() else { return };
-        self.sending = Some((offered, self.window));
+        self.sending = Some(Sending { settler, offered, before: self.window });
         self.window = Window { at: first, follows: false, ..self.window };
         self.open = true;
     }
@@ -174,14 +182,14 @@ impl Reading {
     /// nearest the middle of `frame`.
     fn picked(&self, frame: Frame) -> Option<Tile> {
         let off = |hub: &Tile| (frame.spot(*hub, Vec3::ZERO) - 0.5).length_squared();
-        self.sending.as_ref()?.0.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
+        self.sending.as_ref()?.offered.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
     }
 
     /// Puts the map away: a window moved to choose a wagon's way goes
     /// back where it was.
     fn close(&mut self) {
         self.open = false;
-        if let Some((_, before)) = self.sending.take() {
+        if let Some(Sending { before, .. }) = self.sending.take() {
             self.window = before;
         }
     }
@@ -347,11 +355,11 @@ pub fn request(
         reading.close();
         return;
     }
-    if let Some((offered, _)) = reading.sending.clone() {
+    if let Some(Sending { settler, offered, .. }) = reading.sending.clone() {
         let picked = reading.picked(reading.frame());
         if keys.take(KEYCODE_SEND, "Send the wagon to the hub picked, by this map") {
             if let (Some((ent, ..)), Some(to)) = (player, picked) {
-                writer.write(Try { event: Event::Send { ent, to } });
+                writer.write(Try { event: Event::Send { ent, settler, to } });
             }
             reading.close();
             return;
@@ -497,7 +505,7 @@ pub fn update(
     let stood = player.single().ok().map(|position| frame.spot((position.tile.q, position.tile.r), position.offset).clamp(Vec2::ZERO, Vec2::ONE));
     if marks {
         commands.entity(node).despawn_related::<Children>().with_children(|marks| {
-            let (offered, picked) = (reading.sending.as_ref().map_or(&[][..], |sending| sending.0.as_slice()), reading.picked(frame));
+            let (offered, picked) = (reading.sending.as_ref().map_or(&[][..], |sending| sending.offered.as_slice()), reading.picked(frame));
             for hub in atlas.hubs() {
                 let spot = frame.spot(hub, Vec3::ZERO);
                 if spot.min_element() < 0. || spot.max_element() > 1. {
