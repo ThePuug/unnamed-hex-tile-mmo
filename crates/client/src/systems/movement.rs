@@ -241,17 +241,24 @@ pub fn apply_intent(
     }
 }
 
-/// Starts an ability displacement: a terrain-following slide to the
-/// destination over its duration, for the local player and remote entities
-/// alike. `Displacing` marks it for that long (`end_displace`).
+/// Ends each slide whose time is up, handing what is drawn back to what
+/// moves it otherwise, and starts each the server tells of: a
+/// terrain-following slide to its destination over its duration, for the
+/// local player and remote entities alike, marked `Displacing` for that
+/// long.
 pub fn apply_displace(
     origin: Res<RenderOrigin>,
     time: Res<Time>,
     mut commands: Commands,
     mut reader: MessageReader<Do>,
     mut query: Query<(&Loc, &mut VisualPosition)>,
+    sliding: Query<(Entity, &Displacing)>,
     map: Res<Map>,
 ) {
+    let now = Moment::ZERO + time.elapsed();
+    for (ent, _) in sliding.iter().filter(|(_, displacing)| now >= displacing.ends_at) {
+        commands.entity(ent).try_remove::<Displacing>();
+    }
     for message in reader.read() {
         let Do { event: Event::Displace { ent, destination, duration_ms, around } } = message else { continue };
         let (ent, destination, duration_ms) = (*ent, *destination, *duration_ms);
@@ -285,17 +292,7 @@ pub fn apply_displace(
         }
 
         if let Ok(mut e) = commands.get_entity(ent) {
-            e.insert(Displacing { destination, ends_at: Moment::ZERO + time.elapsed() + Duration::from_millis(duration_ms as u64), around: *around });
-        }
-    }
-}
-
-/// Ends each slide whose time is up, handing what is drawn back to what
-/// moves it otherwise.
-pub fn end_displace(time: Res<Time>, mut commands: Commands, query: Query<(Entity, &Displacing)>) {
-    for (ent, displacing) in &query {
-        if Moment::ZERO + time.elapsed() >= displacing.ends_at {
-            commands.entity(ent).try_remove::<Displacing>();
+            e.insert(Displacing { destination, ends_at: now + Duration::from_millis(duration_ms as u64), around: *around });
         }
     }
 }

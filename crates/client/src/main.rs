@@ -168,7 +168,6 @@ fn main() {
     app.add_systems(Update, (
         movement::apply_intent,
         movement::apply_displace,
-        movement::end_displace,
         actor::update,
         actor_dead_visibility::update_dead_visibility,
         actor_dead_visibility::cleanup_dead_entities,

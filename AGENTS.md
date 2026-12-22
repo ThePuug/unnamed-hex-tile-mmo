@@ -731,7 +731,7 @@ that break loudly:
   Update's readers lose what they find no actor for.
 - `movement::do_loc.after(movement::apply_displace)` — a `Loc` that arrives
   with a slide must see the `Displacing` marker the slide inserted, or it
-  snaps. The slide ends on its own time (`end_displace`), never on the `Loc`,
+  snaps. The slide ends on its own time, never on the `Loc`,
   which the server sends with it.
 - `cover::draw::init_pipelines.after(MeshPipelineSystems)` — `MeshPipeline`
   is itself built in `RenderStartup`, so a system that clones it there finds
