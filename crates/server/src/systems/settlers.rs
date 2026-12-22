@@ -1851,18 +1851,22 @@ fn ordered(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Pl
     let hired = |zone: Zone| hubs.hired(id).any(|has| has == zone);
     match order {
         Order::Shrink => hubs.shrunk(id),
-        Order::Residents(more) => hubs.planned(id, (hubs.wants(id) as i64 + more as i64).max(common_bevy::plan::CAMP as i64) as u32).filter(|_| hired(Zone::Logistics)),
+        Order::Residents(_) if !hired(Zone::Logistics) => None,
+        Order::Residents(more) => hubs.planned(id, hubs.wants(id).saturating_add_signed(more).max(common_bevy::plan::CAMP)),
         Order::Wall => hubs.walling(id),
         Order::Raise(fixture) => {
-            let what = what_of(fixture)?;
-            hubs.raised(id, what).filter(|_| hired(what.zone()))
+            let what = what_of(fixture).filter(|what| hired(what.zone()))?;
+            hubs.raised(id, what)
         }
         Order::Zone(zone, q, r) => hubs.zoned(id, Zone::kept_as(zone)?, (q, r)),
         Order::Upgrade(q, r) | Order::Downgrade(q, r) => {
             let kind = hubs.item_on(id, (q, r))?.kind;
-            let to = if matches!(order, Order::Upgrade(..)) { kind.next()? } else { kind.before()? };
-            let plan = if matches!(order, Order::Upgrade(..)) { hubs.upgraded(id, (q, r)) } else { hubs.downgraded(id, (q, r)) };
-            plan.filter(|_| Step::of(to).is_some() && hired(kind.what.zone()))
+            let up = matches!(order, Order::Upgrade(..));
+            let to = if up { kind.next()? } else { kind.before()? };
+            if Step::of(to).is_none() || !hired(kind.what.zone()) {
+                return None;
+            }
+            if up { hubs.upgraded(id, (q, r)) } else { hubs.downgraded(id, (q, r)) }
         }
         Order::Hire(_) => None,
     }

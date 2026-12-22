@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDequ
 use std::sync::OnceLock;
 
 use common::building::{self, Fixture};
-use qrz::outline::{apart, around, corners, enclosed, flat, girth, Point};
+use qrz::outline::{apart, corners, edge, enclosed, flat, girth, longer, Point};
 
 /// A tile, as `(q, r)`.
 pub type Tile = (i32, i32);
@@ -53,6 +53,10 @@ pub const POWER: f64 = 0.42;
 
 /// How many residents a camp is planned for.
 pub const CAMP: u32 = 2;
+
+/// The most residents a hub is planned for: the thousand players whose
+/// influence is whole (`hubs::INFLUENCE_WHOLE`), and a settler for each.
+pub const MOST: u32 = 2000;
 
 /// The tiles a building stands on at each level.
 pub const SIZES: [usize; 5] = [1, 3, 4, 6, 7];
@@ -416,12 +420,6 @@ fn close() -> &'static [Tile] {
     })
 }
 
-/// How much longer the outline with `corners` is drawn round `tiles` too,
-/// `edge` its length now.
-fn longer(corners: &[Point], edge: f64, tiles: &[Tile]) -> f64 {
-    around(&corners.iter().copied().chain(tiles.iter().map(|&tile| flat(tile))).collect::<Vec<_>>()) - edge
-}
-
 /// What each tile of a hub's ground is to a walk from its hearth, the
 /// tiles looked up by their place in the box round the ground.
 struct Field {
@@ -615,7 +613,7 @@ impl Hub {
 
     /// How long its wall is.
     fn wall(&self) -> usize {
-        walled(&self.claim().into_iter().collect::<Vec<_>>()).1.len()
+        edge(&self.claim().into_iter().collect::<Vec<_>>(), PAST)
     }
 
     /// Its ground, its wall and the way in, as [`Lie`] has them.
@@ -676,7 +674,6 @@ impl Hub {
         let all = self.claim();
         let tiles: Vec<Tile> = all.iter().copied().collect();
         let (hull, stood) = (corners(&tiles), self.stood());
-        let now = around(&hull);
         let mut seen: HashSet<Tile> = HashSet::new();
         let mut best: Option<(usize, f64, f64, Tile)> = None;
         for &(cq, cr) in &tiles {
@@ -687,7 +684,7 @@ impl Hub {
                         continue;
                     }
                     let lived = self.items.iter().filter(|item| item.kind.houses() > 0 && item.lived() > 0 && gap(&[tile], &item.tiles) < SPACE + EPS).count();
-                    let longer = if all.contains(&tile) { 0.0 } else { longer(&hull, now, &[tile]) };
+                    let longer = if all.contains(&tile) { 0.0 } else { longer(&hull, &[flat(tile)]) };
                     let far = apart(flat(tile), centre);
                     let better = best.is_none_or(|(most, least, near, at)| {
                         lived > most || lived == most && (longer < least - 1e-9 || (longer - least).abs() <= 1e-9 && (far < near - 1e-9 || (far - near).abs() <= 1e-9 && tile < at))
@@ -1274,7 +1271,7 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
     let wide: BTreeSet<Tile> = land.iter().flat_map(|&(q, r)| (-6..=6).flat_map(move |a| (-6..=6).map(move |b| (q + a, r + b)))).collect();
     let mut moved: Vec<Moved> = Vec::new();
     let mut built: Vec<u32> = Vec::new();
-    let whole = walled(&of(&parts, &[&kept[..], heart.as_slice()].concat())).1.len() <= allowed;
+    let whole = edge(&of(&parts, &[&kept[..], heart.as_slice()].concat()), PAST) <= allowed;
     let among = heart.is_some_and(|heart| {
         let now = hub_of(&parts, &kept, next);
         (kept.is_empty() || girth(&of(&parts, &[&kept[..], &[heart]].concat())) - girth(&of(&parts, &kept)) <= 1e-9) && now.fits(&parts[heart].tiles(), &[])
@@ -1310,44 +1307,55 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
         }
     }
     let need = 2 * hub.players().max(1);
-    let mut rest: Vec<usize> = (0..parts.len()).filter(|k| !kept.contains(k)).collect();
-    let mut gone: Vec<usize> = Vec::new();
+    // What no longer fits beside what was moved comes down; the rest stood together and still do
+    let now = hub_of(&parts, &kept, next);
+    let (mut room, stood) = (now.room(), now.stood());
+    let fits = |k: &usize| match &parts[*k] {
+        Part::Thing(item) => now.fits_among(&stood, &item.tiles, &[]),
+        Part::Open(tile) => !stood.contains_key(tile),
+    };
+    let (mut rest, mut gone): (Vec<usize>, Vec<usize>) = (0..parts.len()).filter(|k| !kept.contains(k)).partition(fits);
+    let mut held = of(&parts, &kept);
     while !rest.is_empty() {
-        // What no longer fits beside what was moved comes down with the rest
-        let now = hub_of(&parts, &kept, next);
-        let stood = now.stood();
-        let clash: Vec<usize> = rest.iter().copied().filter(|&k| match &parts[k] { Part::Thing(item) => !now.fits_among(&stood, &item.tiles, &[]), Part::Open(tile) => stood.contains_key(tile) }).collect();
-        if !clash.is_empty() {
-            rest.retain(|k| !clash.contains(k));
-            gone.extend(clash);
-            continue;
-        }
-        let held = of(&parts, &kept);
         let hull = corners(&held);
-        let edge = around(&hull);
-        let short = now.room() < need;
-        let mut best: Option<(i32, f64, f64, usize)> = None;
-        for &k in &rest {
-            let owed = match &parts[k] {
-                Part::Thing(item) if short && item.kind.houses() > 0 => -1,
-                Part::Thing(item) => Zone::ALL.iter().position(|&zone| zone == item.kind.what.zone()).unwrap_or(0) as i32,
-                Part::Open(_) => Zone::ALL.len() as i32,
-            };
+        // Its corners alone say what is drawn round it
+        held.retain(|&tile| hull.contains(&flat(tile)));
+        let short = room < need;
+        // Lengths as whole millionths, so parts as good but for rounding are as good
+        let whole = |length: f64| (length * 1e6).round() as i64;
+        let mut weighed: Vec<(i32, i64, i64, usize)> = rest
+            .iter()
+            .map(|&k| {
+                let owed = match &parts[k] {
+                    Part::Thing(item) if short && item.kind.houses() > 0 => -1,
+                    Part::Thing(item) => Zone::ALL.iter().position(|&zone| zone == item.kind.what.zone()).unwrap_or(0) as i32,
+                    Part::Open(_) => Zone::ALL.len() as i32,
+                };
+                let tiles = parts[k].tiles();
+                (owed, whole(longer(&hull, &tiles.iter().map(|&tile| flat(tile)).collect::<Vec<_>>())), whole(apart(middle(&tiles), about)), k)
+            })
+            .collect();
+        weighed.sort();
+        let mut weighed = weighed.into_iter();
+        for (owed, longer, _, k) in weighed.by_ref() {
+            // What the wall cannot hold is given up, and the next is tried
             let tiles = parts[k].tiles();
-            let longer = longer(&hull, edge, &tiles);
-            let far = apart(middle(&tiles), about);
-            if best.is_none_or(|(first, least, near, _)| owed < first || owed == first && (longer < least - 1e-9 || (longer - least).abs() <= 1e-9 && far < near - 1e-9)) {
-                best = Some((owed, longer, far, k));
+            held.extend(&tiles);
+            if owed >= 0 && edge(&held, PAST) > allowed {
+                held.truncate(held.len() - tiles.len());
+                gone.push(k);
+                continue;
+            }
+            kept.push(k);
+            if let Part::Thing(item) = &parts[k] {
+                room += item.kind.houses();
+            }
+            // One inside the outline leaves the rest weighed as they were
+            if owed < 0 || longer > 0 {
+                break;
             }
         }
-        let Some((owed, _, _, k)) = best else { break };
-        rest.retain(|&other| other != k);
-        // What the wall cannot hold is given up, and the next is tried
-        if owed >= 0 && walled(&of(&parts, &[&kept[..], &[k]].concat())).1.len() > allowed {
-            gone.push(k);
-        } else {
-            kept.push(k);
-        }
+        rest = weighed.map(|(.., k)| k).collect();
     }
     let mut out = lapsed(Hub { wants, ..hub_of(&parts, &kept, next) });
     // A home the wall could not hold is raised again inside it, the largest first
@@ -1433,7 +1441,11 @@ pub fn shrink(hub: &Hub) -> Option<Vec<Outcome>> {
 /// `want` are planned, so its zones' centres are where it swells. Nothing
 /// is built and nothing standing changes. Planned for fewer, it is drawn
 /// in to that wall as [`shrink`] draws it; none where more live in it.
+/// None for more than [`MOST`].
 pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
+    if want > MOST {
+        return None;
+    }
     if want < hub.wants {
         return (hub.residents() <= want).then(|| fitted(hub, wall_for(want), want));
     }
@@ -1460,30 +1472,32 @@ pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
         }
     }
     sites.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    // A piece of ground stands as far from the next as a home would: marked as one while the rest are found
-    let mut lie = hub.lies();
+    // A piece of ground stands as far from the next as a home would
+    let mut stood = hub.stood();
     let mut marks: Vec<Tile> = Vec::new();
-    let from = hub.items.len();
-    if lie.wall.len() <= most {
-        let mut stood = hub.stood();
-        for (_, tile) in sites {
-            if hub.paths.contains_key(&tile) || !hub.fits_among(&stood, &[tile], &[]) {
-                continue;
-            }
+    for (_, tile) in sites {
+        if !hub.paths.contains_key(&tile) && hub.fits_among(&stood, &[tile], &[]) {
             stood.insert(tile, 0);
-            hub.items.push(Item { id: 0, kind: Kind::first(What::Home), tiles: vec![tile], players: 0, settlers: 0, front: None });
-            if !lie.buildable.contains(&tile) {
-                let then = hub.lies();
-                if then.wall.len() > most {
-                    hub.items.pop();
-                    break;
-                }
-                lie = then;
-            }
             marks.push(tile);
         }
     }
-    hub.items.truncate(from);
+    // As many of them, nearest first, as leave the wall no longer than planned: it only grows with each
+    let claim: Vec<Tile> = hub.claim().into_iter().collect();
+    let around = |many: usize| {
+        let mut all = claim.clone();
+        all.extend(marks[..many].iter().filter(|tile| claim.binary_search(tile).is_err()));
+        edge(&all, PAST)
+    };
+    let (mut held, mut over) = (0, marks.len() + 1);
+    while over - held > 1 {
+        let many = held + (over - held) / 2;
+        if around(many) <= most {
+            held = many;
+        } else {
+            over = many;
+        }
+    }
+    marks.truncate(held);
     hub.open.extend(marks);
     Some(Outcome { hub: hub.peopled().pathed(), built: Vec::new(), moved: Vec::new(), razed: Vec::new() })
 }
