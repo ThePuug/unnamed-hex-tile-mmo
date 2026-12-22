@@ -37,7 +37,7 @@
 //! is walked. In stretches the land has **brows**: every face's edge
 //! stands further out than it lies ([`JUT`]), the land beneath it a
 //! tile of its own under the slab's where it has the room ([`SPAN`])
-//! and rock where it has not.
+//! and rock where it has not, under a higher slab too.
 //!
 //! A point is a **flat**: the ground about it stands level at its height
 //! as far as it is wide, its edge wandering, or to where another point is
@@ -951,13 +951,16 @@ impl Island {
     }
 
     /// The land at a place, apart from the ways, a point's flat or the
-    /// ground's tread, and the slab that stands over it, where one does.
-    /// Where the sea lies there, the height of its floor.
+    /// ground's tread, and the slab that stands open over it, where one
+    /// does. Where the sea lies there, the height of its floor.
     ///
     /// Slabs stand in stretches of brows and off every point's flat:
     /// the land the place would lie on were every face's edge a few
     /// tiles further out. So the slabs are the land itself, moved: whole
-    /// along every edge, each level with the land behind it.
+    /// along every edge, each level with the land behind it. One too low
+    /// over the land for it to lie open beneath is rock down to it, and
+    /// the land stands as high, under a higher slab too: land that left
+    /// the low ones out would be a slot behind them.
     fn land(&self, (x, y): (f64, f64)) -> Result<(f64, Option<f64>), f64> {
         let roll = self.roll((x, y));
         let surface = self.ground.at(x, y) + roll;
@@ -972,13 +975,27 @@ impl Island {
         let stray = |k: u64| STRAY * simplex_2d(x / 34.0, y / 34.0, self.seed ^ k);
         let by = self.ground.by(x + stray(noise::STRAY[0]), y + stray(noise::STRAY[1]));
         let treads = self.treads((x, y), roll);
-        let land = terraced(&by, &treads, 0.0);
+        let stood = |out: f64| terraced(&by, &treads, out);
+        let mut land = stood(0.0);
         // A slab juts no further than half as far as the place lies off
         // a flat, so its reach changes by less than a tile from one tile
         // to the next and every tile of it joins the slab behind it.
         let off = self.cloud.points.iter().map(|p| (p.x - x).span(p.y - y) - p.wide * EDGE[1]).fold(f64::INFINITY, f64::min);
         let jut = (JUT * simplex_2d(x / BROWS, y / BROWS, self.seed ^ noise::BROWS)).min(off / 2.0);
-        Ok((land, (jut > 0.0).then(|| terraced(&by, &treads, jut)).filter(|&slab| slab > land)))
+        let slab = if jut > 0.0 { stood(jut) } else { land };
+        if slab <= land {
+            return Ok((land, None));
+        }
+        // Slab by slab, the lowest first: a bench is wider than a tile,
+        // so a tile further out at a time passes none by.
+        for out in 1..=jut.ceil() as i32 {
+            let next = stood(jut.min(out.into()));
+            if next.round() - land.round() >= SPAN {
+                return Ok((land, Some(slab)));
+            }
+            land = land.max(next);
+        }
+        Ok((land, None))
     }
 
     /// How the land at a place, the ground there rolling by `roll`,
@@ -1181,10 +1198,8 @@ impl Island {
         let on = |height: f64| Spot { level: height.round().max(1.0) as i32, surface: height, road: true, under: Vec::new(), water: None };
         let open = |height: f64| Spot { level: height.round().max(1.0) as i32, surface: height, road: false, under: Vec::new(), water: None };
         let near = Self::beside(&self.lanes, (x, y), ROAD + SHOULDER);
-        // A slab too low over the land for the land to lie open under
-        // it is the land.
         let (land, slab) = match self.land((x, y)) {
-            Ok((land, slab)) => (Ok(slab.filter(|&slab| ((open(slab).level - open(land).level) as f64) < SPAN).unwrap_or(land)), slab),
+            Ok((land, slab)) => (Ok(land), slab),
             Err(floor) => (Err(floor), None),
         };
         let mut top = match (near.first().filter(|way| way.0 <= ROAD), land) {
