@@ -82,7 +82,7 @@ pub fn float(commands: &mut Commands, text: impl Into<String>, color: Color, bod
         TextLayout::justify(Justify::Center),
         FloatingText {
             spawn_time: now,
-            world_position: body.translation + Vec3::Y * RISES_FROM,
+            at: body.translation + Vec3::Y * RISES_FROM,
             lifetime: 1.5,
             velocity: 1.0,
         },
@@ -200,7 +200,7 @@ mod tests {
     /// What rose this frame: its text and the x it rose at
     fn risen(app: &mut App) -> Vec<(String, f32)> {
         let mut query = app.world_mut().query::<(&Text, &FloatingText)>();
-        query.iter(app.world()).map(|(text, floating)| (text.0.clone(), floating.world_position.x)).collect()
+        query.iter(app.world()).map(|(text, floating)| (text.0.clone(), floating.at.x)).collect()
     }
 
     fn resolved(ent: Entity, ability: AbilityType, target: Option<Entity>, damage: f32, outcome: Outcome) -> Do {

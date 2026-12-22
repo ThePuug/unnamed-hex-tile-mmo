@@ -320,7 +320,7 @@ impl Plugin for WeatherPlugin {
         app.add_systems(Update, (read, fall));
         // After camera movement, so the deck never lags a frame and shows
         // its own horizon.
-        app.add_systems(PostUpdate, follow_camera);
+        app.add_systems(PostUpdate, follow_camera.in_set(crate::systems::camera::Follows));
     }
 }
 

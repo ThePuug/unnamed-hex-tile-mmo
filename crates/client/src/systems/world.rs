@@ -150,8 +150,12 @@ const SKY_FACETS: u32 = 24;
 /// flat, so it stays round; bounds lowered as a bent mesh's are
 /// (`curve::bound`) would cull it, so it is never culled.
 #[derive(Component)]
-#[require(NoFrustumCulling)]
+#[require(NoFrustumCulling, Aloft)]
 pub enum Disc { Sun, Moon, Visitor }
+
+/// Where a disc stands from the camera, which carries it ([`follow_camera`]).
+#[derive(Component, Default)]
+pub struct Aloft(Vec3);
 
 /// A disc's material: the lit hemisphere of a sphere facing the camera,
 /// lit from `sun` in the disc's own frame, +z toward the camera, so the
@@ -705,8 +709,8 @@ pub fn update(
     mut q_moon: Query<(&mut DirectionalLight, &mut Transform), (With<Moon>,Without<Sun>)>,
     mut a_light: ResMut<GlobalAmbientLight>,
     mut clear: ResMut<ClearColor>,
-    mut q_camera: Query<(&GlobalTransform, &mut DistanceFog)>,
-    mut q_discs: Query<(&Disc, &mut Transform, Option<&MeshMaterial3d<DiscMaterial>>, Option<&MeshMaterial3d<GiantMaterial>>), (Without<Sun>, Without<Moon>)>,
+    mut q_camera: Query<&mut DistanceFog>,
+    mut q_discs: Query<(&Disc, &mut Aloft, &mut Transform, Option<&MeshMaterial3d<DiscMaterial>>, Option<&MeshMaterial3d<GiantMaterial>>), (Without<Sun>, Without<Moon>)>,
     mut disc_materials: ResMut<Assets<DiscMaterial>>,
     mut giant_materials: ResMut<Assets<GiantMaterial>>,
     q_sky: Query<&MeshMaterial3d<SkyMaterial>, With<SkyDome>>,
@@ -813,7 +817,7 @@ pub fn update(
             + BLAZE_HAZE * weather.blaze,
     );
     clear.0 = haze.into();
-    let (camera, mut fog) = q_camera.single_mut().expect("no result in q_camera");
+    let mut fog = q_camera.single_mut().expect("no result in q_camera");
     fog.color = haze.into();
     let visibility = (1. - (1. - MIST_VISIBILITY) * here.mist)
         * (1. - (1. - RAIN_VISIBILITY) * here.rain)
@@ -886,11 +890,10 @@ pub fn update(
     // in its light's colour; the ground occludes it as it sets. Its light
     // is measured in `flat`, its frame in the flat sky, which the bend
     // turns whole; what lies across it, by where each is shown.
-    let camera = camera.translation();
-    for (disc, mut transform, material, giant) in &mut q_discs {
+    for (disc, mut aloft, mut transform, material, giant) in &mut q_discs {
         let toward = match disc { Disc::Sun => s_toward, Disc::Moon => m_toward, Disc::Visitor => v_toward };
         let flat = Quat::from_rotation_arc(Vec3::Z, -toward);
-        transform.translation = camera + shown(toward) * disc_distance_wu();
+        aloft.0 = shown(toward) * disc_distance_wu();
         transform.rotation = Quat::from_rotation_arc(toward, shown(toward)) * flat;
         if let Disc::Visitor = disc {
             transform.scale = Vec3::splat((v_wide / VISITOR_WIDE).max(1e-4));
@@ -970,15 +973,20 @@ pub fn update(
 /// and the ground they act on is all in it.
 const FINE_SHADOWS_PAST_PLAYER: f32 = 1.3;
 
-/// Keeps the sky dome centred on the camera. After camera movement, so
-/// it never lags a frame and shows its own horizon.
+/// Keeps the sky dome centred on the camera and the discs where they stand
+/// from it. After camera movement (`camera::Follows`), so neither lags a
+/// frame and the dome never shows its own horizon.
 pub fn follow_camera(
-    camera: Query<&Transform, (With<Camera3d>, Without<SkyDome>, Without<crate::systems::closeup::CloseupCamera>)>,
-    mut sky: Query<&mut Transform, With<SkyDome>>,
+    camera: Query<&Transform, (With<Camera3d>, Without<SkyDome>, Without<Disc>, Without<crate::systems::closeup::CloseupCamera>)>,
+    mut sky: Query<&mut Transform, (With<SkyDome>, Without<Disc>)>,
+    mut discs: Query<(&Aloft, &mut Transform), With<Disc>>,
 ) {
     let Ok(cam) = camera.single() else { return };
     for mut transform in &mut sky {
         transform.translation = cam.translation;
+    }
+    for (aloft, mut transform) in &mut discs {
+        transform.translation = cam.translation + aloft.0;
     }
 }
 

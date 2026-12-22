@@ -88,8 +88,9 @@ pub struct OffWorld;
 
 /// Keeps the origin near the actor the client sees as (`Viewed`): when its
 /// tile is more than `REBASE_TILES` from it, the origin moves there and every rendered
-/// root transform and every visual shifts by the difference in one pass,
-/// before anything reads them this frame. UI roots, the overlay camera and
+/// root transform, every visual and every number risen from an actor shifts
+/// by the difference in one pass, before anything reads them this frame. UI
+/// roots, the overlay camera and
 /// [`OffWorld`] roots are not of the world and stay.
 pub fn rebase_origin(
     mut origin: ResMut<RenderOrigin>,
@@ -97,6 +98,7 @@ pub fn rebase_origin(
     player: Query<&Position, With<crate::components::Viewed>>,
     mut roots: Query<&mut Transform, (Without<ChildOf>, Without<Node>, Without<Camera2d>, Without<OffWorld>)>,
     mut visuals: Query<&mut VisualPosition>,
+    mut risen: Query<&mut crate::components::FloatingText>,
 ) {
     let Ok(position) = player.single() else { return };
     if position.tile.flat_distance(&origin.tile()) <= REBASE_TILES {
@@ -108,6 +110,9 @@ pub fn rebase_origin(
     }
     for mut visual in &mut visuals {
         visual.shift(shift);
+    }
+    for mut text in &mut risen {
+        text.at += shift;
     }
     info!("Render origin moved to {:?}", origin.tile());
 }

@@ -40,6 +40,10 @@ impl Plugin for UiPlugin {
         app.insert_gizmo_config(target_indicator::TargetGizmos, target_indicator::config());
         app.add_systems(Update, (target_indicator::update, crate::systems::telegraph::update));
 
+        // Over where the actors are drawn this frame, seen from where the
+        // camera stands in it
+        app.add_systems(PostUpdate, (combat_ui::update_floating_text, combat_ui::update_world_bars, combat_ui::update_activation_bars).before(bevy::ui::UiSystems::Prepare));
+
         // Character panel systems
         app.add_systems(
             Update,
@@ -70,14 +74,9 @@ impl Plugin for UiPlugin {
         // Dropping from the bag
         app.add_systems(Update, (bag_panel::handle_numpad, (drop_panel::handle_keys, drop_panel::update).chain()));
 
-        // Combat feedback: what rises from a body, the bars over actors,
-        // and the log
         app.add_systems(
             Update,
             (
-                combat_ui::update_floating_text,
-                combat_ui::update_world_bars,
-                combat_ui::update_activation_bars,
                 combat_log::on_resolved,
                 combat_log::maintain_log,
                 combat_log::handle_scroll,

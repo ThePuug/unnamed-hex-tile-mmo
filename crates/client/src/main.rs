@@ -240,9 +240,10 @@ fn main() {
         common_bevy::systems::movement::update_burden,
     ).run_if(in_state(crate::plugins::shell::Stage::Playing)));
 
+    app.configure_sets(PostUpdate, camera::Follows.before(bevy::transform::TransformSystems::Propagate));
     app.add_systems(PostUpdate, (
         renet::send_try,
-        world::follow_camera,
+        world::follow_camera.in_set(camera::Follows),
         // A rope's ends are joints the animation moved this frame
         crate::systems::rope::draw.after(bevy::transform::TransformSystems::Propagate),
         // Bounds are lowered from where the camera now stands, once each

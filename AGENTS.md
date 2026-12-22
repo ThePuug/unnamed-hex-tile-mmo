@@ -733,6 +733,11 @@ that break loudly:
   with a slide must see the `Displacing` marker the slide inserted, or it
   snaps. The slide ends on its own time, never on the `Loc`,
   which the server sends with it.
+- `camera::Follows`, in `PostUpdate` before transforms propagate — what is
+  placed from where the camera or a drawn actor stands, the sky, the sea,
+  the ears: in Update it reads this frame's place or the last's, as the
+  executor has it, and trails or shakes. The bars and numbers over actors
+  are placed there too, before the UI is laid out.
 - `cover::draw::init_pipelines.after(MeshPipelineSystems)` — `MeshPipeline`
   is itself built in `RenderStartup`, so a system that clones it there finds
   no resource without the pin. Every render pipeline built on the mesh

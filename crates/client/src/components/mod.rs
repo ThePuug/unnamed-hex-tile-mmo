@@ -49,17 +49,17 @@ pub struct Viewed;
 #[derive(Component)]
 pub struct ViewHud;
 
-/// Floating text component for damage numbers and other temporary text
-/// Used with UI Node entities that follow world-space positions
+/// A number or a word risen from an actor: a UI node held over the point
+/// it stands at.
 #[derive(Component)]
 pub struct FloatingText {
-    /// Time when this text was spawned
     pub spawn_time: Moment,
-    /// How long this text should live (in seconds)
+    /// How long it stays, in seconds
     pub lifetime: f32,
-    /// World position this text is attached to
-    pub world_position: bevy::math::Vec3,
-    /// Upward velocity (world units per second)
+    /// Where it stands, rendered: a rebase shifts it with the rest
+    /// (`resources::rebase_origin`)
+    pub at: bevy::math::Vec3,
+    /// How fast it rises, in world units a second
     pub velocity: f32,
 }
 

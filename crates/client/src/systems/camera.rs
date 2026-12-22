@@ -281,6 +281,12 @@ fn stop_yaw(heading: Heading) -> f32 {
     ((ORBIT_STOPS - heading.slot() as usize) % ORBIT_STOPS) as f32 * ORBIT_STEP
 }
 
+/// What is placed from where the camera, or an actor as it is drawn, stands
+/// this frame: once Update has moved them, and before the frame's
+/// transforms are settled.
+#[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
+pub struct Follows;
+
 /// The glance while the look key is held: the view turned and raised from
 /// the ceiling on a level plane, whatever the ground, so a look reaches as
 /// far up and down on a slope as on a plain. Released, it is nothing at

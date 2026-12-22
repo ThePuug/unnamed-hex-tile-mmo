@@ -689,9 +689,9 @@ impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<Water>::default());
         app.add_systems(Startup, setup_water_surface);
-        // After camera movement so the plane never lags a frame behind and
-        // reveals its own edge at the horizon.
-        app.add_systems(PostUpdate, follow_camera);
+        // The plane never lags a frame behind and reveals its own edge at
+        // the horizon.
+        app.add_systems(PostUpdate, follow_camera.in_set(crate::systems::camera::Follows));
         app.add_systems(Update, (follow_origin.run_if(resource_changed::<RenderOrigin>), read_shore, read_bed));
     }
 }

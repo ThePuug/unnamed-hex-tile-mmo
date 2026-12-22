@@ -37,7 +37,8 @@ impl Plugin for SfxPlugin {
         app.add_message::<Play>();
         app.init_resource::<Pools>();
         app.add_systems(Startup, (load, spawn_ears));
-        app.add_systems(Update, ((hear, play).chain(), listen));
+        app.add_systems(Update, (hear, play).chain());
+        app.add_systems(PostUpdate, listen.in_set(crate::systems::camera::Follows));
     }
 }
 
