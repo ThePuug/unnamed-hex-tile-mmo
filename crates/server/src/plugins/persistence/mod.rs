@@ -68,7 +68,7 @@ use common_bevy::{
     },
     moment::Moment,
     settings::{Setting, Settings},
-    systems::When,
+    systems::{When, EARLIEST},
 };
 use qrz::Qrz;
 
@@ -289,7 +289,12 @@ impl Keeper {
         self.reads.push((area, IoTaskPool::get().spawn(async move { store.read(area.0, area.1).await })));
     }
 
+    /// Asks after `identity`'s character, which claims its account: a
+    /// write, and none is made once the world is rolled back.
     fn enter(&mut self, identity: Identity) {
+        if self.rolled {
+            return;
+        }
         let store = self.store.clone();
         let when = self.when.0 as i64;
         self.entering.push((identity, IoTaskPool::get().spawn(async move { store.enter(identity.provider(), &identity.name(), when).await })));
@@ -501,8 +506,8 @@ fn keep(
 ) {
     changes.keep();
     if let Some((shift, held)) = block_on(keeper.store.calendar()).unwrap_or_else(|e| panic!("the store's calendar cannot be read: {e}")) {
-        runtime.calendar.wall_at_zero = (anchor.0 as i128 + shift as i128).max(0) as u128;
-        runtime.calendar.held = held.map(|held| held as u128);
+        runtime.calendar.wall_at_zero = (anchor.0 as i128 + shift as i128).max(EARLIEST as i128) as u128;
+        runtime.calendar.held = held.map(|held| (held as i128).max(EARLIEST as i128) as u128);
         keeper.calendar = (shift, held);
         info!("store: the calendar stands {shift} ms from the wall clock{}", if held.is_some() { ", held" } else { "" });
     }
@@ -558,9 +563,6 @@ fn number(store: &Store, charts: &mut Charts) {
     charts.numbered(first..first + count as u32);
 }
 
-/// Takes an admin's rollback: lets the write in flight land, has the
-/// store put the world back as it was, and stops the server with nothing
-/// more written.
 /// Takes the settings as the store tells of a change to one: each hot
 /// one is in force as it is now kept, one with no row as built, and
 /// every client is told; a cold one waits for the next start.
@@ -591,16 +593,31 @@ fn heed(
     }
 }
 
-fn roll_back(mut reader: MessageReader<common_bevy::message::Try>, mut keeper: ResMut<Keeper>, mut exit: MessageWriter<AppExit>) {
+/// Takes an admin's rollback: lets the write in flight and every player
+/// entering land, has the store put the world back as it was, and stops
+/// the server with nothing more written. One to before the calendar's
+/// earliest moment is refused.
+fn roll_back(mut reader: MessageReader<common_bevy::message::Try>, mut known: ResMut<Characters>, mut keeper: ResMut<Keeper>, mut exit: MessageWriter<AppExit>) {
     for message in reader.read() {
         let common_bevy::message::Try { event: common_bevy::message::Event::Rollback { game, ms } } = message else { continue };
         if keeper.rolled {
             continue;
         }
-        if let Some((_, task)) = keeper.write.take() {
-            let _ = block_on(task);
+        let when = keeper.when.0 as i64;
+        let Some(ms) = i64::try_from(*ms).ok().filter(|&ms| ms <= when.saturating_sub(EARLIEST as i64)) else {
+            warn!("store: a rollback of {ms} ms goes past what the calendar reads, and is refused");
+            continue;
+        };
+        if let Some((carried, task)) = keeper.write.take() {
+            let result = block_on(task);
+            keeper.wrote(carried, result, &mut known);
         }
-        match block_on(keeper.store.roll_back(*game, *ms as i64, keeper.when.0 as i64)) {
+        for (identity, task) in std::mem::take(&mut keeper.entering) {
+            // What it found may be undone: asked again, should this fail
+            let _ = block_on(task);
+            keeper.failed.2.push(identity);
+        }
+        match block_on(keeper.store.roll_back(*game, ms, when, keeper.calendar)) {
             Ok(undone) => {
                 warn!("store: the world is rolled back {} ms of {} time, {undone} changes undone; the server stops, start it again", ms, if *game { "game" } else { "real" });
                 keeper.rolled = true;

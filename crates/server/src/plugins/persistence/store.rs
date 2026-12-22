@@ -151,6 +151,20 @@ fn chunk(key: i64) -> ChunkId {
     ChunkId((key >> 32) as i32, key as i32)
 }
 
+/// Has the calendar stand `shift` milliseconds from the wall clock, held
+/// at `held` where that is some.
+async fn set_calendar(tx: &mut sqlx::PgConnection, shift: i64, held: Option<i64>) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "INSERT INTO calendar (shift, held) VALUES ($1, $2)
+                 ON CONFLICT (one) DO UPDATE SET shift = EXCLUDED.shift, held = EXCLUDED.held",
+        shift,
+        held,
+    )
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 impl Store {
     /// Connects to the store at `url` and brings its schema up to date.
     pub async fn open(url: &str) -> Result<Self, sqlx::Error> {
@@ -236,26 +250,29 @@ impl Store {
     }
 
     /// Rolls everything kept of the world back `ms` milliseconds from now:
-    /// on the calendar, which reads `when`, where `game`; on the real
-    /// clock otherwise. The calendar is set back as far, so the world
-    /// stands again at that moment. Returns how many changes it undid.
+    /// on the calendar, which stands as `calendar` and reads `when`, where
+    /// `game`; on the real clock otherwise. The calendar goes with it to
+    /// the moment the world then stands at. Returns how many changes it undid.
     /// What a running server holds in memory is then older than nothing:
     /// it must write no more and start again.
-    pub async fn roll_back(&self, game: bool, ms: i64, when: i64) -> Result<i64, sqlx::Error> {
+    pub async fn roll_back(&self, game: bool, ms: i64, when: i64, calendar: (i64, Option<i64>)) -> Result<i64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let undone = if game {
             sqlx::query_scalar!("SELECT roll_back(NULL, $1)", when - ms).fetch_one(&mut *tx).await?
         } else {
             sqlx::query_scalar!("SELECT roll_back(now() - make_interval(secs => $1::DOUBLE PRECISION / 1000), NULL)", ms as f64).fetch_one(&mut *tx).await?
         };
-        sqlx::query_scalar!("SELECT set_config('mmo.when', $1, TRUE)", (when - ms).to_string()).fetch_one(&mut *tx).await?;
-        sqlx::query!(
-            "INSERT INTO calendar (shift, held) VALUES (-$1::BIGINT, NULL)
-             ON CONFLICT (one) DO UPDATE SET shift = calendar.shift - $1, held = calendar.held - $1",
-            ms,
-        )
-        .execute(&mut *tx)
-        .await?;
+        // The row the journal put back is how the calendar stood then: on
+        // the real clock it ran on from there, but for one that was held.
+        // On its own clock it is where it runs now, so far back.
+        let (shift, held) = if game {
+            (calendar.0 - ms, calendar.1.map(|held| held - ms))
+        } else {
+            let then = sqlx::query!("SELECT shift, held FROM calendar").fetch_optional(&mut *tx).await?;
+            then.map_or((-ms, None), |then| (then.shift - ms, then.held))
+        };
+        sqlx::query_scalar!("SELECT set_config('mmo.when', $1, TRUE)", held.unwrap_or(when - ms).to_string()).fetch_one(&mut *tx).await?;
+        set_calendar(&mut tx, shift, held).await?;
         tx.commit().await?;
         Ok(undone.unwrap_or(0))
     }
@@ -639,14 +656,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         if let Some((shift, held)) = batch.calendar {
-            sqlx::query!(
-                "INSERT INTO calendar (shift, held) VALUES ($1, $2)
-                 ON CONFLICT (one) DO UPDATE SET shift = EXCLUDED.shift, held = EXCLUDED.held",
-                shift,
-                held,
-            )
-            .execute(&mut *tx)
-            .await?;
+            set_calendar(&mut tx, shift, held).await?;
         }
         sqlx::query!(
             "INSERT INTO ledger (item, count, source, dest, cause, npc)
@@ -1012,20 +1022,43 @@ mod tests {
             assert!(store.write(at(8_000, Cover::NONE, 5, r#"{"at":2}"#, vec![(here, on(4, 4), pine())])).await.unwrap().is_empty());
 
             // Six seconds of the calendar back from 9000: to after the first write
-            assert!(store.roll_back(true, 6_000, 9_000).await.unwrap() > 0);
+            assert!(store.roll_back(true, 6_000, 9_000, (0, None)).await.unwrap() > 0);
             let then = store.recall(&[here]).await.unwrap();
             assert_eq!(then.tiles, vec![(on(3, 3), pine())], "the tile as it was, and the one changed since unchanged again");
             assert_eq!(then.piles, vec![((on(3, 3), 1), pile(1))]);
             assert_eq!(store.enter("key", "ab", 3_000).await.unwrap().state, serde_json::json!({"at": 1}));
             assert_eq!(ledger(&store).await, vec![entry(1)]);
             assert_eq!(store.calendar().await.unwrap(), Some((-6_000, None)));
-            assert_eq!(store.roll_back(true, 100, 3_100).await.unwrap(), 0, "nothing is undone twice");
+            assert_eq!(store.roll_back(true, 100, 3_100, (-6_000, None)).await.unwrap(), 0, "nothing is undone twice");
 
             // On the real clock, far enough back takes everything
-            assert!(store.roll_back(false, 3_600_000, 3_100).await.unwrap() > 0);
+            assert!(store.roll_back(false, 3_600_000, 3_100, (-6_100, None)).await.unwrap() > 0);
             let first = store.recall(&[here]).await.unwrap();
             assert!(first.tiles.is_empty() && first.piles.is_empty());
             assert!(ledger(&store).await.is_empty());
+        });
+    }
+
+    /// A shift or a hold an admin made inside the window goes with it, and
+    /// the calendar reads the moment the world then stands at.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn a_rollback_leaves_the_calendar_where_the_world_is() {
+        const DAY: i64 = 86_400_000;
+        scratch(async |store| {
+            let moved = |when, shift, held| Batch { calendar: Some((shift, held)), when, ..Default::default() };
+            store.write(moved(1_000, -500, None)).await.unwrap();
+            store.write(moved(DAY + 5_000, DAY, None)).await.unwrap();
+            assert_eq!(store.roll_back(true, 6_000, DAY + 6_000, (DAY, None)).await.unwrap(), 1, "the day's shift is in the window");
+            assert_eq!(store.calendar().await.unwrap(), Some((DAY - 6_000, None)), "six seconds before it read, on the day it was shifted to");
+
+            store.write(moved(9_000, 0, Some(9_000))).await.unwrap();
+            store.roll_back(true, 1_000, 9_000, (0, Some(9_000))).await.unwrap();
+            assert_eq!(store.calendar().await.unwrap(), Some((-1_000, Some(8_000))), "one held is held so far back");
+
+            store.write(moved(7_000, 40, Some(7_000))).await.unwrap();
+            store.roll_back(false, 0, 7_000, (40, Some(7_000))).await.unwrap();
+            assert_eq!(store.calendar().await.unwrap(), Some((40, Some(7_000))), "on the real clock a hold stands where it stood");
         });
     }
 
