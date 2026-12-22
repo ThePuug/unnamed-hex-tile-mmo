@@ -15,7 +15,7 @@
 //! Neither says anything of colour or of where on a screen it lies: a
 //! reader lays the sketches under a [`Frame`] of its own choosing.
 
-use std::{collections::HashMap, sync::LazyLock};
+use std::{collections::{BTreeMap, HashMap}, sync::LazyLock};
 
 use bevy::prelude::*;
 use qrz::{Convert, Qrz};
@@ -127,15 +127,17 @@ impl Sketch {
 pub struct Atlas {
     sketches: HashMap<ChunkId, Sketch>,
     links: HashMap<ChunkId, Vec<Link>>,
-    hubs: HashMap<ChunkId, Vec<(Tile, Option<Node>)>>,
+    /// By its hearth's tile, the part a way to each hub ends on
+    hubs: BTreeMap<Tile, Option<Node>>,
 }
 
 impl Atlas {
     /// Lays the sketch of `chunk` over what the atlas held of it, with
-    /// its `links` and the `hubs` whose hearths stand in it. A sketch
-    /// says how its chunk joins every chunk beside it, so what those
-    /// said of joining it is let go: they may be older.
-    pub fn lay(&mut self, chunk: ChunkId, sketch: Sketch, links: Vec<Link>, hubs: Vec<(Tile, Option<Node>)>) {
+    /// its `links`, and lets go of the hubs it held there: those that
+    /// stand in it still are marked anew ([`Atlas::mark`]). A sketch says
+    /// how its chunk joins every chunk beside it, so what those said of
+    /// joining it is let go too: they may be older.
+    pub fn lay(&mut self, chunk: ChunkId, sketch: Sketch, links: Vec<Link>) {
         for (side, step) in SIDES.iter().enumerate() {
             let (beside, back) = (ChunkId(chunk.0 + step.0, chunk.1 + step.1), ((side + 3) % 6) as u8);
             if let Some(held) = self.sketches.get_mut(&beside) {
@@ -147,7 +149,12 @@ impl Atlas {
         }
         self.sketches.insert(chunk, sketch);
         self.links.insert(chunk, links);
-        self.hubs.insert(chunk, hubs);
+        self.hubs.retain(|&hub, _| chunk_of(hub) != chunk);
+    }
+
+    /// Marks `hubs` ([`hubs`]), each over what the atlas held of it.
+    pub fn mark(&mut self, hubs: impl IntoIterator<Item = (Tile, Option<Node>)>) {
+        self.hubs.extend(hubs);
     }
 
     pub fn sketch(&self, chunk: ChunkId) -> Option<&Sketch> {
@@ -157,9 +164,7 @@ impl Atlas {
     /// Each hub the map holds, by its hearth's tile, in one order
     /// however the atlas was laid.
     pub fn hubs(&self) -> Vec<Tile> {
-        let mut hubs: Vec<Tile> = self.hubs.values().flatten().map(|hub| hub.0).collect();
-        hubs.sort();
-        hubs
+        self.hubs.keys().copied().collect()
     }
 
     /// The parts `node` is joined to, by side and part: what its own
@@ -193,8 +198,7 @@ impl Atlas {
     /// one hearth to the other through the middle of every chunk crossed
     /// between the two they stand by.
     pub fn ways(&self) -> Vec<Vec<Tile>> {
-        let mut hubs: Vec<(Tile, Node)> = self.hubs.values().flatten().filter_map(|&(hub, node)| Some((hub, node?))).collect();
-        hubs.sort_by_key(|hub| hub.0);
+        let hubs: Vec<(Tile, Node)> = self.hubs.iter().filter_map(|(&hub, &node)| Some((hub, node?))).collect();
         let pairs = (0..hubs.len()).flat_map(|a| (a + 1..hubs.len()).map(move |b| (a, b)));
         pairs
             .filter_map(|(a, b)| {
@@ -207,11 +211,15 @@ impl Atlas {
     }
 }
 
-/// What a client is sent of the hubs whose hearths stand in `leaf` of
-/// `chart`: each hearth's tile, and the part of the open ground beside
-/// it, where there is any.
+/// What a client is sent of the hubs a way ends at by `leaf` of `chart`,
+/// those whose hearths stand in it or on a tile beside it: each hearth's
+/// tile, and the part of the open ground beside it, where there is any.
 pub fn hubs(chart: &Chart, leaf: &Leaf) -> Vec<(Tile, Option<Node>)> {
-    leaf.hearths().map(|hearth| (hearth, chart.beside(hearth).and_then(|beside| chart.node(beside)))).collect()
+    let chunk = leaf.chunk();
+    let beside = SIDES.iter().filter_map(|step| chart.leaf(ChunkId(chunk.0 + step.0, chunk.1 + step.1)));
+    let by = |hearth: &Tile| qrz::DIRECTIONS.iter().any(|d| chunk_of((hearth.0 + d.q, hearth.1 + d.r)) == chunk);
+    let hearths = leaf.hearths().chain(beside.flat_map(|leaf| leaf.hearths()).filter(by));
+    hearths.map(|hearth| (hearth, chart.beside(hearth).and_then(|beside| chart.node(beside)))).collect()
 }
 
 /// The chunk `tile` is of.
@@ -285,7 +293,8 @@ mod tests {
         for chunk in chunks {
             let leaf = chart.leaf(chunk).unwrap();
             let (sketch, links) = Sketch::of(chart, leaf);
-            atlas.lay(chunk, sketch, links, hubs(chart, leaf));
+            atlas.lay(chunk, sketch, links);
+            atlas.mark(hubs(chart, leaf));
         }
         atlas
     }
@@ -401,10 +410,34 @@ mod tests {
         let mut walled = open.clone();
         walled.lay(Arc::new(leaf(ChunkId(0, 0), |_| (0, true))));
         let (sketch, links) = Sketch::of(&walled, walled.leaf(ChunkId(0, 0)).unwrap());
-        atlas.lay(ChunkId(0, 0), sketch, links, Vec::new());
+        atlas.lay(ChunkId(0, 0), sketch, links);
         let read = atlas.route(from, to).expect("round it");
         assert!(read.iter().all(|node| node.0 != ChunkId(0, 0)));
         assert_eq!(Some(read.iter().map(|node| node.0).collect::<Vec<_>>()), crossed(&walled, centre(-1, 0), centre(1, 0)));
+    }
+
+    /// A hearth on its chunk's edge is come to by the first open tile
+    /// beside it, in the next chunk once that is charted: charted after
+    /// the hearth's own, or charted over, it is where the way ends for a
+    /// reader as for the map.
+    #[test]
+    fn a_way_ends_where_the_ground_beside_the_hearth_now_lies() {
+        let step = qrz::DIRECTIONS[0];
+        let hearth = chunk_tiles(ChunkId(0, 0)).find(|&(q, r)| chunk_of((q + step.q, r + step.r)) != ChunkId(0, 0)).unwrap();
+        let next = chunk_of((hearth.0 + step.q, hearth.1 + step.r));
+        let mut chart = Chart::default();
+        let mut atlas = Atlas::default();
+        let end = |chart: &Chart| chart.node(chart.beside(hearth).unwrap()).unwrap();
+        let mut ends = Vec::new();
+        for (chunk, full) in [(ChunkId(0, 0), false), (next, false), (next, true)] {
+            chart.lay(Arc::new(leaf(chunk, |tile| (0, full || tile == hearth)).marked(std::iter::once(hearth))));
+            let (sketch, links) = Sketch::of(&chart, chart.leaf(chunk).unwrap());
+            atlas.lay(chunk, sketch, links);
+            atlas.mark(hubs(&chart, chart.leaf(chunk).unwrap()));
+            assert_eq!(atlas.hubs.get(&hearth), Some(&Some(end(&chart))));
+            ends.push(end(&chart).0);
+        }
+        assert_eq!(ends, [ChunkId(0, 0), next, ChunkId(0, 0)]);
     }
 
     /// A map's hubs are joined two by two, each way from one hearth to

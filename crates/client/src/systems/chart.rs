@@ -400,9 +400,9 @@ pub fn do_charted(mut reader: MessageReader<Do>, mut maps: ResMut<Maps>) {
                 let atlas = Arc::make_mut(maps.0.entry(*map).or_default());
                 for (at, (chunk, sketch)) in sketches.iter().enumerate() {
                     let links = links.iter().filter(|link| link.0 as usize == at).map(|link| link.1).collect();
-                    let hubs = hubs.iter().filter(|hub| chunk_of(hub.0) == *chunk).copied().collect();
-                    atlas.lay(*chunk, *sketch, links, hubs);
+                    atlas.lay(*chunk, *sketch, links);
                 }
+                atlas.mark(hubs.iter().copied());
             }
             _ => {}
         }
@@ -603,7 +603,7 @@ mod tests {
         let mut atlas = Atlas::default();
         for leaf in chart.leaves() {
             let (sketch, links): (Sketch, _) = Sketch::of(&chart, leaf);
-            atlas.lay(leaf.chunk(), sketch, links, Vec::new());
+            atlas.lay(leaf.chunk(), sketch, links);
         }
         atlas
     }

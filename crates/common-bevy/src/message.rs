@@ -204,8 +204,8 @@ pub enum Event {
     /// sketch, laid in turn over what the client held of them
     /// (`picture::Atlas::lay`); with them each join of a part that is not
     /// its chunk's main part, by its sketch's place among these, and each
-    /// hub whose hearth stood in them as they were charted, with the part
-    /// of the ground beside it. Sent to `ent`, a player carrying the map:
+    /// hub whose hearth stood in them or beside them as they were charted,
+    /// with the part of the ground beside it. Sent to `ent`, a player carrying the map:
     /// each chunk once, and again when the map charts it over.
     Charted {
         ent: Entity,

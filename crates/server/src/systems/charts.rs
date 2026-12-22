@@ -304,6 +304,9 @@ pub fn tell(
                     links.extend(joins.into_iter().map(|link| (at as u8, link)));
                     hubs.extend(picture::hubs(chart, leaf));
                 }
+                // One beside two chunks of these is said once
+                hubs.sort_by_key(|hub| hub.0);
+                hubs.dedup();
                 writer.write(Do { event: Event::Charted { ent, map: number, sketches, links, hubs } });
             }
         }
