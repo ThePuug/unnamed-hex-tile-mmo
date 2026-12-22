@@ -17,7 +17,7 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     ecs::system::SystemParam,
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat},
+    render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
     shader::ShaderRef,
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
@@ -116,14 +116,17 @@ pub type Water = ExtendedMaterial<StandardMaterial, Level>;
 /// A level face over the standard material it is lit as, by the cel
 /// light, and placed on the world's curve (`systems::curve`): water is
 /// drawn as far as the land is, so it bends with it. Its surf is drawn
-/// over it (`shaders/water.wesl`), read from the depth prepass: only
-/// blended water has the ground under it there, so a solid one takes none.
+/// over it by the shore map (`shaders/water.wesl`). The bed under it and
+/// the rim round what stands in it are read from the depth prepass: only
+/// blended water has the ground under it there, so a solid one shows
+/// neither.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub struct Level {
     #[uniform(100)]
     surf: Surf,
-    /// How far each tile round the player lies from the shore ([`Shore`]).
-    #[texture(101)]
+    /// How far the sea round the player lies from its shore, and how open
+    /// the sea off it is ([`Shore`]).
+    #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     shore: Handle<Image>,
     /// How deep the sea stands over the ground round the player ([`Bed`]).
@@ -144,9 +147,8 @@ struct Surf {
     origin: TerrainOrigin,
     lap: f32,
     swell: f32,
-    /// The tile the shore map is centred on, and how far inland and how
-    /// far out to sea it tells distance, in world units.
-    field: IVec2,
+    /// How far inland and how far out to sea the shore map tells
+    /// distance, in world units.
     reach: Vec2,
     /// The tile the bed map is centred on, then the tiles to one of its
     /// texels and the depth its fullest tells, in world units.
@@ -158,6 +160,9 @@ struct Surf {
     swell_told: Vec4,
     /// The strip the tiles' ground morphs across ([`Level::meet`]).
     seam: Vec4,
+    /// Each level of the shore map: the tile it is centred on, then the
+    /// tiles to one of its texels, none before it is first read.
+    shores: [IVec4; SHORE_GRAINS.len()],
 }
 
 impl Level {
@@ -166,13 +171,13 @@ impl Level {
             origin: TerrainOrigin::default(),
             lap,
             swell,
-            field: IVec2::ZERO,
             reach: Vec2::new(SHORE_LAND, SHORE_SEA),
             bed: IVec2::ZERO,
             bed_told: Vec2::new(BED_GRAIN as f32, BED_DEEPEST),
             waves: Swell::about(TerrainOrigin::default()).waves,
             swell_told: Vec4::new(SWELLS[0].3, SWELLS[1].3, SWELL_DEEPENS, 0.0),
             seam: Vec4::ZERO,
+            shores: [IVec4::ZERO; SHORE_GRAINS.len()],
         };
         Self { surf, shore, bed, horizon }
     }
@@ -387,109 +392,151 @@ fn read_bed(
     }));
 }
 
-/// How far the player strays from the map's centre before it is read
-/// again about them, in tiles.
+/// The shore map's levels, the finest first: the tiles to a texel of
+/// each. The first tells the shore a tile at a time as far as the tiles
+/// are drawn, and the last further than a breaker is wide enough to be
+/// seen from.
+const SHORE_GRAINS: [i32; 2] = [1, 8];
+/// How far the player strays from a level's centre before it is read
+/// again about them, in its texels.
 const SHORE_STRAY: i32 = 24;
-/// The shore map's side, in tiles: the surf is drawn by it this far round
-/// the player and no further, which is as far as the tiles are drawn
-/// however the player has strayed from its centre.
-const SHORE_TILES: i32 = 2 * ((common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + SHORE_STRAY + 1);
+/// A level's side, in texels: the first reaches as far as the tiles are
+/// drawn however the player has strayed from its centre.
+const SHORE_SIDE: i32 = 2 * ((common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + SHORE_STRAY + 1);
+/// How long a level waits between readings while more ground arrives, in
+/// seconds.
+const SHORE_EVERY: f32 = 2.0;
 /// How far inland and how far out to sea the map tells distance, in world
 /// units: past either it says only that the shore is far.
 const SHORE_LAND: f32 = 8.0;
 const SHORE_SEA: f32 = 56.0;
+/// How open the sea off a shore is goes by the furthest from every shore
+/// the water straight out from it comes, in world units: none of the surf
+/// where that is no more than the first, the middle of a strait, and the
+/// whole of it from the second. The water is followed out a step at a
+/// time.
+const FETCH: (f32, f32) = (24.0, 96.0);
+const FETCH_STEP: f32 = 4.0;
 /// The height the sea stands at, in levels: `SEA_LEVEL_Y` as a tile's
 /// ground is measured.
 const WATERLINE: f32 = 0.0;
 
-/// How far each tile round the player lies from the sea's shore, a texel
-/// to a tile: what the surf is drawn by. A bed's depth says nothing of the
-/// shore where the bed falls a hand's width in a tile, so the waterline,
-/// its foam and the breakers go by distance, which is smooth where depth
-/// is nearly level. Read from the map off the frame, about the player,
-/// again as they stray and as chunks arrive.
+/// How far the sea round the player lies from its shore, and how open the
+/// sea off that shore is: what the surf is drawn by, in levels each wider
+/// and coarser than the last ([`SHORE_GRAINS`]), so it is drawn off the
+/// player's own shore and off the islands across the water by one rule. A
+/// bed's depth says nothing of the shore where the bed falls a hand's
+/// width in a tile, so the waterline, its foam and the breakers go by
+/// distance, which is smooth where depth is nearly level. A breaker comes
+/// in from the open sea, as strong as the water it crossed is wide: a
+/// strait between two islands has no surf, and a sound some. Read from the
+/// tiles where they are held and the far ground past them, off the frame,
+/// about the player, again as they stray and as ground arrives.
 #[derive(Resource)]
 pub struct Shore {
     map: Handle<Image>,
-    centre: Option<(i32, i32)>,
-    reading: Option<Task<((i32, i32), Vec<u8>)>>,
-    stale: bool,
+    levels: [ShoreLevel; SHORE_GRAINS.len()],
 }
 
-/// The shore map's texels about the tile `centre`, row by row along r: a
-/// tile's distance from where the ground crosses the waterline, out to sea
-/// above the middle of the range and inland below it, by `SHORE_LAND` and
-/// `SHORE_SEA`. The shore is placed between a dry tile and a wet one where
-/// the line between their heights crosses the waterline, and every tile
-/// takes its distance to the nearest such point as the crow flies. A tile
-/// `height` does not hold reads as far out to sea.
-fn shore_texels(height: &dyn Fn(i32, i32) -> Option<f32>, centre: (i32, i32)) -> Vec<u8> {
-    let n = SHORE_TILES;
+/// A level of the shore map: the tile it is centred on, its reading as it
+/// is made, when that was asked for, and how much ground was held then,
+/// in chunks and in far islands.
+#[derive(Default)]
+struct ShoreLevel {
+    centre: Option<(i32, i32)>,
+    reading: Option<Task<((i32, i32), Vec<u8>)>>,
+    read: f32,
+    counted: (usize, usize),
+}
+
+/// A level of the shore map about the tile `centre`, `grain` tiles to a
+/// texel, row by row along r, two parts to a texel. The first is how far
+/// the texel's tile lies from where the ground crosses the waterline, out
+/// to sea above the middle of the range and inland below it, by
+/// `SHORE_LAND` and `SHORE_SEA`. The second is how open the sea off its
+/// shore is, none to whole: how far from every shore the water straight
+/// out to sea from it comes, by `FETCH`. The shore crosses the line
+/// between a dry texel and a wet one at the tile where the ground there
+/// crosses the waterline, and runs straight from one such crossing to the
+/// next across each three texels that meet. A tile `height` does not hold
+/// reads as far out to sea, and open.
+fn shore_texels(height: &dyn Fn(i32, i32) -> Option<f32>, centre: (i32, i32), grain: i32) -> Vec<u8> {
+    let n = SHORE_SIDE;
     let half = n / 2;
     let at = |i: i32, j: i32| (i + j * n) as usize;
+    let held = |i: i32, j: i32| i >= 0 && j >= 0 && i < n && j < n;
+    let tile = |i: i32, j: i32| (centre.0 + (i - half) * grain, centre.1 + (j - half) * grain);
     let place = |i: i32, j: i32| {
-        let (dq, dr) = ((i - half) as f32, (j - half) as f32);
+        let (dq, dr) = (((i - half) * grain) as f32, ((j - half) * grain) as f32);
         Vec2::new(1.5 * dq, 3f32.sqrt() * (dr + dq / 2.0)) * common::grid::HEX_RADIUS
     };
-    let heights: Vec<Option<f32>> = (0..n).flat_map(|j| (0..n).map(move |i| (i, j))).map(|(i, j)| height(centre.0 + i - half, centre.1 + j - half)).collect();
-    let around = |i: i32, j: i32| qrz::DIRECTIONS.iter().map(move |d| (i + d.q, j + d.r)).filter(move |&(a, b)| a >= 0 && b >= 0 && a < n && b < n);
+    let heights: Vec<Option<f32>> = (0..n).flat_map(|j| (0..n).map(move |i| (i, j))).map(|(i, j)| tile(i, j)).map(|(q, r)| height(q, r)).collect();
+    let around = |i: i32, j: i32| qrz::DIRECTIONS.iter().map(move |d| (i + d.q, j + d.r)).filter(move |&(a, b)| held(a, b));
+    let wet = |height: f32| height < WATERLINE;
+
+    // Where the shore crosses the line from one texel to one beside it:
+    // the line is halved until the crossing lies between two tiles.
+    let crossing = |(i, j): (i32, i32), (a, b): (i32, i32)| -> Option<Vec2> {
+        let (mut from, mut to) = ((0, heights[at(i, j)]?), (grain, heights[at(a, b)]?));
+        if wet(from.1) == wet(to.1) {
+            return None;
+        }
+        while to.0 - from.0 > 1 {
+            let along = (from.0 + to.0) / 2;
+            let (q, r) = tile(i, j);
+            let stands = height(q + (a - i) * along, r + (b - j) * along)?;
+            *(if wet(stands) == wet(from.1) { &mut from } else { &mut to }) = (along, stands);
+        }
+        let share = (from.0 as f32 + (from.1 - WATERLINE) / (from.1 - to.1)) / grain as f32;
+        Some(place(i, j).lerp(place(a, b), share))
+    };
+    // Where a piece of the shore comes nearest a place.
+    let nearest = |p: Vec2, (a, b, _): (Vec2, Vec2, Vec2)| {
+        let run = b - a;
+        a + run * ((p - a).dot(run) / run.length_squared().max(1e-12)).clamp(0.0, 1.0)
+    };
 
     let mut far = vec![f32::INFINITY; (n * n) as usize];
-    let mut shore = vec![Vec2::ZERO; (n * n) as usize];
+    // The piece of shore nearest each texel: its two ends, and the way out
+    // to sea from it, as long as a texel is wide.
+    let mut shore = vec![(Vec2::ZERO, Vec2::ZERO, Vec2::ZERO); (n * n) as usize];
     // Distances are never negative, so their bits order as they do.
     let mut heap = BinaryHeap::new();
-    for j in 0..n {
-        for i in 0..n {
-            let Some(here) = heights[at(i, j)] else { continue };
-            for (a, b) in around(i, j) {
-                let Some(there) = heights[at(a, b)] else { continue };
-                if (here < WATERLINE) == (there < WATERLINE) {
-                    continue;
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            for three in [[(i, j), (i + 1, j), (i, j + 1)], [(i + 1, j + 1), (i, j + 1), (i + 1, j)]] {
+                let mut ends = [(0, 1), (1, 2), (2, 0)].into_iter().filter_map(|(a, b)| crossing(three[a], three[b]));
+                let (Some(from), Some(to)) = (ends.next(), ends.next()) else { continue };
+                let across = (to - from).perp();
+                let sea = three.iter().map(|&(a, b)| (place(a, b) - from).dot(across) * if heights[at(a, b)].is_some_and(wet) { 1.0 } else { -1.0 }).sum::<f32>();
+                let piece = (from, to, across.normalize_or_zero() * sea.signum() * grain as f32);
+                for (a, b) in three {
+                    let d = place(a, b).distance(nearest(place(a, b), piece));
+                    if d < far[at(a, b)] {
+                        far[at(a, b)] = d;
+                        shore[at(a, b)] = piece;
+                        heap.push(Reverse((d.to_bits(), a, b)));
+                    }
                 }
-                let crossing = place(i, j).lerp(place(a, b), (here - WATERLINE) / (here - there));
-                let d = crossing.distance(place(i, j));
-                if d < far[at(i, j)] {
-                    far[at(i, j)] = d;
-                    shore[at(i, j)] = crossing;
-                }
-            }
-            if far[at(i, j)].is_finite() {
-                heap.push(Reverse((far[at(i, j)].to_bits(), i, j)));
             }
         }
     }
+    // Each texel tells those beside it of its shore, the nearest first, as
+    // far out as anything is asked of it.
     while let Some(Reverse((bits, i, j))) = heap.pop() {
         if f32::from_bits(bits) > far[at(i, j)] {
             continue;
         }
-        let nearest = shore[at(i, j)];
+        let piece = shore[at(i, j)];
         for (a, b) in around(i, j) {
             if heights[at(a, b)].is_none() {
                 continue;
             }
-            let d = nearest.distance(place(a, b));
-            if d < far[at(a, b)] {
+            let d = place(a, b).distance(nearest(place(a, b), piece));
+            if d < far[at(a, b)] && d <= FETCH.1 {
                 far[at(a, b)] = d;
-                shore[at(a, b)] = nearest;
+                shore[at(a, b)] = piece;
                 heap.push(Reverse((d.to_bits(), a, b)));
-            }
-        }
-    }
-    // A tile took the nearest point any tile beside it had when it was
-    // reached, and two beside it may each hold a point to one side of its
-    // own: it takes the nearer of what they hold now.
-    for _ in 0..2 {
-        for j in 0..n {
-            for i in 0..n {
-                if heights[at(i, j)].is_none() {
-                    continue;
-                }
-                for (a, b) in around(i, j) {
-                    if far[at(a, b)].is_finite() && shore[at(a, b)].distance(place(i, j)) < far[at(i, j)] {
-                        far[at(i, j)] = shore[at(a, b)].distance(place(i, j));
-                        shore[at(i, j)] = shore[at(a, b)];
-                    }
-                }
             }
         }
     }
@@ -497,65 +544,117 @@ fn shore_texels(height: &dyn Fn(i32, i32) -> Option<f32>, centre: (i32, i32)) ->
         .iter()
         .zip(&far)
         .map(|(height, &far)| match height {
-            Some(h) if *h < WATERLINE => far,
+            Some(h) if wet(*h) => far,
             Some(_) => -far,
             None => f32::INFINITY,
         })
         .collect();
-    // The shore is known only at points a tile apart, so the distance
-    // from it ripples along it by a share of a tile: each tile is evened
-    // with the six round it, and a line drawn at one distance runs smooth.
-    (0..n)
+    let open: Vec<f32> = (0..n)
         .flat_map(|j| (0..n).map(move |i| (i, j)))
         .map(|(i, j)| {
             let own = out[at(i, j)];
-            let (sum, count) = around(i, j).map(|(a, b)| out[at(a, b)]).filter(|d| d.is_finite()).fold((0.0, 0.0), |(sum, count), d| (sum + d, count + 1.0));
-            let evened = if own.is_finite() && count > 0.0 { 0.5 * own + 0.5 * sum / count } else { own };
-            (((evened + SHORE_LAND) / (SHORE_LAND + SHORE_SEA)).clamp(0.0, 1.0) * 255.0).round() as u8
+            if !own.is_finite() || own >= SHORE_SEA {
+                return 1.0;
+            }
+            // Straight out to sea: away from the shore nearest this texel,
+            // and on the shore itself the way it faces. The way the
+            // distance grows runs along a strait at its middle.
+            let piece = shore[at(i, j)];
+            let away = (place(i, j) - nearest(place(i, j), piece)) * own.signum() + piece.2;
+            let Some(seaward) = away.try_normalize() else { return f32::NAN };
+            let mut reached = own;
+            for step in 1..=((FETCH.1 + SHORE_LAND) / FETCH_STEP) as i32 {
+                let off = (place(i, j) + seaward * FETCH_STEP * step as f32) / (common::grid::HEX_RADIUS * grain as f32);
+                let dq = off.x / 1.5;
+                let (a, b) = (half + dq.round() as i32, half + (off.y / 3f32.sqrt() - dq / 2.0).round() as i32);
+                let told = if held(a, b) { out[at(a, b)] } else { f32::INFINITY };
+                // The far shore: the water ends there.
+                if told < 0.0 && reached > 0.0 {
+                    break;
+                }
+                reached = reached.max(told);
+                if reached >= FETCH.1 {
+                    break;
+                }
+            }
+            ((reached - FETCH.0) / (FETCH.1 - FETCH.0)).clamp(0.0, 1.0)
+        })
+        .collect();
+    // The shore's turns are a tile's own corners, so the distance from it
+    // ripples along it by a share of a tile: each texel is evened with the
+    // six round it, and a line drawn at one distance runs smooth. A texel
+    // with no way out to sea of its own is as open as those round it.
+    let evened = |told: &[f32], i: i32, j: i32| {
+        let own = told[at(i, j)];
+        let (sum, count) = around(i, j).map(|(a, b)| told[at(a, b)]).filter(|d| d.is_finite()).fold((0.0, 0.0), |(sum, count), d| (sum + d, count + 1.0));
+        match (own.is_nan(), count > 0.0) {
+            (true, true) => sum / count,
+            (false, true) if own.is_finite() => 0.5 * own + 0.5 * sum / count,
+            _ => own,
+        }
+    };
+    (0..n)
+        .flat_map(|j| (0..n).map(move |i| (i, j)))
+        .flat_map(|(i, j)| {
+            let far = ((evened(&out, i, j) + SHORE_LAND) / (SHORE_LAND + SHORE_SEA)).clamp(0.0, 1.0);
+            // A texel with nothing round it to say is open.
+            let open = Some(evened(&open, i, j)).filter(|open| !open.is_nan()).unwrap_or(1.0);
+            [(far * 255.0).round() as u8, (open * 255.0).round() as u8]
         })
         .collect()
 }
 
-/// Reads the shore map again about the player as they stray from its
-/// centre and as chunks arrive, off the frame, and hands every water the
-/// tile it is centred on as each reading lands.
+/// Reads each level of the shore map again about the player as they stray
+/// from its centre and as ground arrives, off the frame, and hands every
+/// water the tile it is centred on as each reading lands.
+#[allow(clippy::too_many_arguments)]
 fn read_shore(
     mut shore: ResMut<Shore>,
     map: Res<Map>,
     loaded: Res<LoadedChunks>,
+    (reliefs, solved): (Res<crate::systems::relief::Reliefs>, Res<crate::systems::far::Solved>),
     player: Query<&Loc, With<Viewed>>,
+    time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<Water>>,
 ) {
-    if loaded.is_changed() {
-        shore.stale = true;
-    }
-    if let Some(task) = &mut shore.reading {
-        let Some((centre, texels)) = block_on(future::poll_once(task)) else { return };
-        shore.reading = None;
-        shore.centre = Some(centre);
-        if let Some(mut image) = images.get_mut(&shore.map) {
-            image.data = Some(texels);
+    let now = time.elapsed_secs();
+    let shore = &mut *shore;
+    for (k, (level, &grain)) in shore.levels.iter_mut().zip(&SHORE_GRAINS).enumerate() {
+        if let Some(task) = &mut level.reading {
+            let Some((centre, texels)) = block_on(future::poll_once(task)) else { continue };
+            level.reading = None;
+            level.centre = Some(centre);
+            if let Some(mut image) = images.get_mut(&shore.map) {
+                if let Some(data) = &mut image.data {
+                    data[k * texels.len()..][..texels.len()].copy_from_slice(&texels);
+                }
+            }
+            for (_, material) in materials.iter_mut() {
+                material.extension.surf.shores[k] = IVec4::new(centre.0, centre.1, grain, 0);
+            }
+            continue;
         }
-        for (_, material) in materials.iter_mut() {
-            material.extension.surf.field = IVec2::new(centre.0, centre.1);
+        let Ok(loc) = player.single() else { return };
+        let strayed = level.centre.is_none_or(|(q, r)| {
+            let (dq, dr) = (loc.q - q, loc.r - r);
+            dq.abs().max(dr.abs()).max((dq + dr).abs()) > SHORE_STRAY * grain
+        });
+        if !strayed && now - level.read < SHORE_EVERY {
+            continue;
         }
-        return;
+        let far = reliefs.ground(&solved);
+        let counted = (loaded.chunks.len(), far.len());
+        if !strayed && counted == level.counted {
+            continue;
+        }
+        (level.read, level.counted) = (now, counted);
+        let (map, centre) = (map.clone(), (loc.q, loc.r));
+        level.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
+            let height = |q: i32, r: i32| map.ground_at(q, r).map(|ground| ground.height()).or_else(|| far.height(q, r)).map(|height| height as f32);
+            (centre, shore_texels(&height, centre, grain))
+        }));
     }
-    let Ok(loc) = player.single() else { return };
-    let strayed = shore.centre.is_none_or(|(q, r)| {
-        let (dq, dr) = (loc.q - q, loc.r - r);
-        dq.abs().max(dr.abs()).max((dq + dr).abs()) > SHORE_STRAY
-    });
-    if !strayed && !shore.stale {
-        return;
-    }
-    shore.stale = false;
-    let (map, centre) = (map.clone(), (loc.q, loc.r));
-    shore.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
-        let height = |q: i32, r: i32| map.ground_at(q, r).map(|ground| ground.height() as f32);
-        (centre, shore_texels(&height, centre))
-    }));
 }
 
 impl MaterialExtension for Level {
@@ -601,12 +700,13 @@ fn setup_water_surface(
     horizon: Res<crate::plugins::horizon::HorizonCells>,
 ) {
     let horizon = &horizon.0;
-    // Far out to sea everywhere until the first reading lands.
-    let size = Extent3d { width: SHORE_TILES as u32, height: SHORE_TILES as u32, depth_or_array_layers: 1 };
-    let mut image = Image::new_fill(size, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
+    // Far out to sea everywhere, and open, until the first reading lands.
+    let size = Extent3d { width: SHORE_SIDE as u32, height: SHORE_SIDE as u32, depth_or_array_layers: SHORE_GRAINS.len() as u32 };
+    let mut image = Image::new_fill(size, TextureDimension::D2, &[255, 255], TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
+    image.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
     image.sampler = ImageSampler::linear();
     let shore = images.add(image);
-    commands.insert_resource(Shore { map: shore.clone(), centre: None, reading: None, stale: false });
+    commands.insert_resource(Shore { map: shore.clone(), levels: default() });
     // Deep everywhere until the first reading lands.
     let size = Extent3d { width: BED_TEXELS as u32, height: BED_TEXELS as u32, depth_or_array_layers: 1 };
     let mut image = Image::new_fill(size, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
@@ -633,7 +733,7 @@ fn setup_water_surface(
     let whole = StandardMaterial { base_color: Color::srgb(0.07, 0.26, 0.42), double_sided: true, cull_mode: None, ..default() };
     let falls = materials.add(Water { base: whole.clone(), extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
     commands.insert_resource(WaterMaterial(inland, falls));
-    let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 0.0, shore, bed, horizon.clone()) });
+    let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 1.0, shore, bed, horizon.clone()) });
 
     for (mesh, material) in [(near, sea), (far, solid)] {
         commands.spawn((
@@ -715,9 +815,9 @@ mod tests {
         // The ground falls a quarter level a world unit along x and
         // crosses the waterline three units east of the centre.
         let height = |q: i32, _: i32| Some(WATERLINE - 0.25 * (1.5 * q as f32 - 3.0));
-        let texels = shore_texels(&height, (0, 0));
-        let half = SHORE_TILES / 2;
-        let told = |q: i32, r: i32| texels[((q + half) + (r + half) * SHORE_TILES) as usize] as f32 / 255.0 * (SHORE_LAND + SHORE_SEA) - SHORE_LAND;
+        let texels = shore_texels(&height, (0, 0), 1);
+        let half = SHORE_SIDE / 2;
+        let told = |q: i32, r: i32| texels[2 * ((q + half) + (r + half) * SHORE_SIDE) as usize] as f32 / 255.0 * (SHORE_LAND + SHORE_SEA) - SHORE_LAND;
         for q in 3..20 {
             // The shore is found where it crosses the lines between tiles,
             // so a tile beside it is told a little far: within half a unit.
@@ -726,5 +826,50 @@ mod tests {
             assert!((told(q, 0) - told(q, 9)).abs() <= 0.3, "the same all along the shore: {} and {}", told(q, 0), told(q, 9));
         }
         assert!(told(0, 0) < 0.0 && told(-2, 0) < told(0, 0), "inland lies under nothing, and further inland further");
+    }
+
+    /// Every level tells one shore: a wider level's texel lies as far from
+    /// it as the finest says its tile does.
+    #[test]
+    fn a_wider_level_tells_the_same_shore() {
+        // A round island, its shore on no texel of either level.
+        let height = |q: i32, r: i32| {
+            let (x, z) = (1.5 * q as f32, 3f32.sqrt() * (r as f32 + q as f32 / 2.0));
+            Some(0.1 * (150.3 - x.hypot(z)))
+        };
+        let grain = SHORE_GRAINS[1];
+        let (fine, wide) = (shore_texels(&height, (0, 0), 1), shore_texels(&height, (0, 0), grain));
+        let told = |texels: &[u8], i: i32, j: i32| texels[2 * ((i + SHORE_SIDE / 2) + (j + SHORE_SIDE / 2) * SHORE_SIDE) as usize] as f32 / 255.0 * (SHORE_LAND + SHORE_SEA) - SHORE_LAND;
+        let reach = SHORE_SIDE / 2 / grain;
+        let near: Vec<(f32, f32)> = (-reach..reach)
+            .flat_map(|j| (-reach..reach).map(move |i| (i, j)))
+            .map(|(i, j)| (told(&fine, i * grain, j * grain), told(&wide, i, j)))
+            .filter(|(fine, _)| (0.0..40.0).contains(fine))
+            .collect();
+        assert!(near.len() > 40, "{} texels lie off the shore", near.len());
+        for (fine, wide) in near {
+            assert!((fine - wide).abs() < 2.0, "{fine} out by the finest, {wide} by the wider");
+        }
+    }
+
+    /// The sea off a shore is open where nothing stands across it, not
+    /// at all in a strait, and the more the wider the water between.
+    #[test]
+    fn a_strait_is_not_open_and_the_sea_is() {
+        // Land west of the centre, and for `wide` tiles of sea past it
+        // land again, or none.
+        let open = |wide: Option<i32>| {
+            let height = move |q: i32, _: i32| Some(if q < 0 || wide.is_some_and(|wide| q > wide) { 2.0 } else { -2.0 });
+            let texels = shore_texels(&height, (0, 0), 1);
+            let half = SHORE_SIDE / 2;
+            move |q: i32| texels[2 * ((q + half) + half * SHORE_SIDE) as usize + 1]
+        };
+        let (sea, strait) = (open(None), open(Some((FETCH.0 / 1.5) as i32)));
+        let sound = open(Some(((FETCH.0 + FETCH.1) / 1.5) as i32));
+        for q in [-2, 1, 4] {
+            assert_eq!(sea(q), 255, "tile {q} of an open shore");
+            assert_eq!(strait(q), 0, "tile {q} of a strait");
+            assert!(sound(q) > 0 && sound(q) < 255, "tile {q} of a sound: {}", sound(q));
+        }
     }
 }
