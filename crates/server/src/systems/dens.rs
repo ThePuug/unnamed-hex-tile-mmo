@@ -213,11 +213,12 @@ impl Colony {
         new
     }
 
-    /// Breaks its `nth` nest; whether it stood.
-    fn breaks(&mut self, nth: u8) -> bool {
+    /// Breaks its `nth` nest at `now`; whether it stood.
+    fn breaks(&mut self, nth: u8, now: When) -> bool {
         let stood = !self.is_broken(nth);
         if stood {
             self.broken.push(nth);
+            self.since = now;
         }
         stood
     }
@@ -360,9 +361,9 @@ impl Dens {
             (den.out.nest, den.out.refill) = (None, None);
         }
         let colony = self.colonies.entry(place.colony).or_insert_with(|| Colony::whole(self.found.get(&place.colony).cloned().unwrap_or_default(), now));
-        colony.breaks(place.nth);
-        colony.since = now;
-        self.changed_colonies.push(place.colony);
+        if colony.breaks(place.nth, now) {
+            self.changed_colonies.push(place.colony);
+        }
     }
 
     /// Raises every broken nest due by `now`, and forgets each colony
@@ -519,7 +520,7 @@ pub fn tend_dens(
                         quieted.extend(den.out.groups.iter().flatten());
                         changed.push(site.tile);
                     }
-                    if colonies.entry(place.colony).or_insert_with(|| Colony::whole(found.get(&place.colony).cloned().unwrap_or_default(), when)).breaks(place.nth) {
+                    if colonies.entry(place.colony).or_insert_with(|| Colony::whole(found.get(&place.colony).cloned().unwrap_or_default(), when)).breaks(place.nth, when) {
                         changed_colonies.push(place.colony);
                     }
                     continue;
