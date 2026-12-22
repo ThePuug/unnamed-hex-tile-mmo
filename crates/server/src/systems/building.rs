@@ -315,14 +315,14 @@ pub fn try_build(
         let now = Moment::ZERO + time.elapsed();
         let until = now + std::time::Duration::from_millis(common::gathering::WORK_MS);
         commands.entity(ent).insert((Building { q, r, job, until }, Stance::new(*position, *heading, now)));
-        commands.write_message(Do { event: Event::Activity { ent, activity: Some(common::gathering::Activity::Work(work)) } });
+        crate::systems::gathering::show(ent, Some(common::gathering::Activity::Work(work)), &mut commands);
     }
 }
 
 /// Stops `ent`'s work on a construct.
 fn stop(ent: Entity, commands: &mut Commands) {
     commands.entity(ent).remove::<Building>();
-    commands.write_message(Do { event: Event::Activity { ent, activity: None } });
+    crate::systems::gathering::show(ent, None, commands);
 }
 
 /// Ends each player's work on a construct: broken off where it has left

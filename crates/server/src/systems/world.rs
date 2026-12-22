@@ -31,6 +31,7 @@ pub struct Synced {
     equipment: Option<&'static Equipment>,
     status: Option<&'static status::Status>,
     activating: Option<&'static activation::Activating>,
+    doing: Option<&'static crate::systems::gathering::Doing>,
 }
 
 impl SyncedItem<'_, '_> {
@@ -50,13 +51,14 @@ impl SyncedItem<'_, '_> {
             self.equipment,
             self.status,
             self.activating.and_then(|activating| activating.0),
+            self.doing.map(|doing| doing.0),
         )
     }
 }
 
 /// The `Do`s that put `ent` on a client: its `Spawn`, then an
-/// `Incremental` for each component it has, then the skill it is part way
-/// through activating, whole as it was first told. The `Spawn` comes
+/// `Incremental` for each component it has, then what it is seen doing and
+/// the skill it is part way through activating, whole as it was first told. The `Spawn` comes
 /// first: a client attaches a component only to an entity it holds.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_actor_spawn_events(
@@ -73,6 +75,7 @@ pub fn generate_actor_spawn_events(
     equipment: Option<&Equipment>,
     status: Option<&status::Status>,
     activation: Option<activation::Activation>,
+    activity: Option<common::gathering::Activity>,
 ) -> Vec<Do> {
     let mut events = Vec::new();
 
@@ -112,6 +115,10 @@ pub fn generate_actor_spawn_events(
     // What holds it now, a lurk, a block and a stance among them
     if let Some(s) = status {
         events.push(Do { event: Event::Incremental { ent, component: Component::Status(*s) }});
+    }
+
+    if activity.is_some() {
+        events.push(Do { event: Event::Activity { ent, activity }});
     }
 
     if let Some(activation) = activation {
@@ -233,7 +240,7 @@ mod tests {
         };
         let met = |activation| generate_actor_spawn_events(
             ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None,
-            Some(&status::Status::default()), activation,
+            Some(&status::Status::default()), activation, Some(common::gathering::Activity::Sleep),
         );
 
         let events = met(Some(activation));
@@ -242,6 +249,7 @@ mod tests {
             matches!(events.last(), Some(Do { event: Event::Activate { ent: told, activation: whole } }) if *told == ent && *whole == activation),
             "its skill is told as it began, so the client counts from the same moment",
         );
+        assert!(events.iter().any(|told| matches!(told.event, Event::Activity { activity: Some(common::gathering::Activity::Sleep), .. })), "and what it is seen doing");
         assert!(!met(None).iter().any(|told| matches!(told.event, Event::Activate { .. })), "one activating nothing tells of none");
     }
 

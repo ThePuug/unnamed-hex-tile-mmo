@@ -241,6 +241,7 @@ pub fn do_presence(
                     Some(&equipment),
                     None,
                     None,
+                    None,
                 );
 
                 for event in spawn_events {

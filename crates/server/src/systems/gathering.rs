@@ -409,8 +409,19 @@ pub struct Working {
     pub until: Moment,
 }
 
-/// Tells everyone who sees `ent` what it is doing at a gather.
-fn show(ent: Entity, activity: Option<common::gathering::Activity>, commands: &mut Commands) {
+/// What an actor is seen doing, as those who saw it begin were told; one
+/// who meets it later is sent it with the rest of the actor (`world::Synced`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Doing(pub common::gathering::Activity);
+
+/// Has `ent` seen doing `activity`, or nothing.
+pub fn show(ent: Entity, activity: Option<common::gathering::Activity>, commands: &mut Commands) {
+    if let Ok(mut actor) = commands.get_entity(ent) {
+        match activity {
+            Some(activity) => actor.try_insert(Doing(activity)),
+            None => actor.try_remove::<Doing>(),
+        };
+    }
     commands.write_message(Do { event: Event::Activity { ent, activity } });
 }
 

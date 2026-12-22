@@ -91,6 +91,7 @@ use crate::systems::{
     characters::Character,
     charts::{held, Charts},
     economy::{Cause, Holder, Moved, Thing},
+    gathering::show,
     haul::{destinations, homes, hub_at, put, totals, Depots, Owned, Road, Trip},
 };
 
@@ -469,9 +470,8 @@ enum Errand {
     Going { goal: Goal, way: Vec<Qrz>, since: Moment },
     /// At work on what its camp's planner of `zone` has begun on `site`.
     Raising { site: (i32, i32), zone: Zone },
-    /// Asleep on the ground through the night; `told` is when those who
-    /// see it were last told so.
-    Asleep { told: Moment },
+    /// Asleep on the ground through the night.
+    Asleep,
 }
 
 /// A settler: the camp it builds, by its hearth, what it is doing, and
@@ -484,8 +484,8 @@ pub struct Settler {
     place: u8,
     errand: Errand,
     unreached: HashSet<(i32, i32)>,
-    /// When those who see it were last told it hauls its wagon.
-    hitched: Moment,
+    /// Whether it is on the road, its wagon behind it.
+    hitched: bool,
     /// Whether it sits its horse, as it does until its camp has a post
     /// begun to tie it at.
     rides: bool,
@@ -676,7 +676,7 @@ fn body(hearth: (i32, i32), place: u8, stands: Qrz, rides: bool, now: Moment) ->
         Side::PLAYERS,
         // Who sees it: every actor a client is shown holds this
         outfit(),
-        Settler { hearth, place, errand: Errand::Idle { think: now }, unreached: HashSet::new(), hitched: Moment::ZERO, rides },
+        Settler { hearth, place, errand: Errand::Idle { think: now }, unreached: HashSet::new(), hitched: false, rides },
         Status { mounted: rides, ..default() },
         (Heading::default(), Turn::default(), Position::at_tile(stands), AirTime::default(), MovementIntentState::default()),
     )
@@ -1107,18 +1107,9 @@ pub fn tend_camps(
     }
 }
 
-/// Tells everyone who sees `settler` what it is doing where it stands.
-fn show(settler: Entity, activity: Option<common::gathering::Activity>, commands: &mut Commands) {
-    commands.write_message(Do { event: Event::Activity { ent: settler, activity } });
-}
-
 const WORKING: Option<common::gathering::Activity> = Some(common::gathering::Activity::Work(common::gathering::Work::Build));
 const SLEEPING: Option<common::gathering::Activity> = Some(common::gathering::Activity::Sleep);
 const HAULING: Option<common::gathering::Activity> = Some(common::gathering::Activity::Haul);
-
-/// How often those who see a sleeping settler are told it sleeps, so one
-/// who comes on it in the night sees it lying.
-const TOLD: Duration = Duration::from_secs(5);
 
 /// Moves every settler through its errand. Standing, it looks for what
 /// its camp wants done next and a way to where that is, or else a way
@@ -1172,9 +1163,9 @@ pub fn settle(
             camp.worked = when;
             let Some((floor, _)) = site.ground.map().get_by_qr(loc.q, loc.r) else { continue };
             let here = (loc.q, loc.r);
-            if now.since(settler.hitched) >= TOLD {
+            if !settler.hitched {
                 show(ent, HAULING, &mut commands);
-                settler.hitched = now;
+                settler.hitched = true;
             }
             // By night it keeps its seat, and the wagon stands
             if night {
@@ -1210,9 +1201,9 @@ pub fn settle(
             continue;
         }
         // Home from the road, it lets its wagon go
-        if settler.hitched != Moment::ZERO {
+        if settler.hitched {
             show(ent, None, &mut commands);
-            settler.hitched = Moment::ZERO;
+            settler.hitched = false;
         }
         // The daytime since its work was last counted: a step's worth,
         // or all of a calendar moved on
@@ -1235,7 +1226,7 @@ pub fn settle(
         let here = (loc.q, loc.r);
         let fire = hearth_of(&site.hubs, hearth);
         let home = |site: &Site| site.ground.map().get_by_qr(fire.0, fire.1).and_then(|(at, _)| path::walk(site.ground.map(), floor, at, 1));
-        if night && !matches!(settler.errand, Errand::Asleep { .. } | Errand::Going { goal: Goal::Hearth, .. }) {
+        if night && !matches!(settler.errand, Errand::Asleep | Errand::Going { goal: Goal::Hearth, .. }) {
             if matches!(settler.errand, Errand::Raising { .. }) {
                 show(ent, None, &mut commands);
             }
@@ -1245,19 +1236,16 @@ pub fn settle(
                 Some(way) => Errand::Going { goal: Goal::Hearth, way, since: now },
                 None => {
                     show(ent, SLEEPING, &mut commands);
-                    Errand::Asleep { told: now }
+                    Errand::Asleep
                 }
             };
             continue;
         }
         match settler.errand.clone() {
-            Errand::Asleep { told } => {
+            Errand::Asleep => {
                 if !night {
                     show(ent, None, &mut commands);
                     settler.errand = Errand::Idle { think: now };
-                } else if now.since(told) >= TOLD {
-                    show(ent, SLEEPING, &mut commands);
-                    settler.errand = Errand::Asleep { told: now };
                 }
             }
             Errand::Idle { think } => {
