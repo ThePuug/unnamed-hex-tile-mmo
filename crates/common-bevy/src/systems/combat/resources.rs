@@ -4,7 +4,7 @@ use crate::{
     message::{Component as MessageComponent, Event, *},
     moment::Moment,
 };
-use crate::tuning::Tuning;
+use crate::{settings::{Setting, Settings}, tuning::Tuning};
 
 /// What every actor is spawned fighting with, all of it from its
 /// attributes: its pools full, out of combat, no target, and loaded by
@@ -36,9 +36,6 @@ impl Fighter {
 /// reset, not a regen (`Returning`)
 pub const RETURNING_HEALTH_REGEN: f32 = 100.0;
 
-/// Health an actor out of combat regains each second
-pub const RESTING_HEALTH_REGEN: f32 = 5.0;
-
 /// Health an actor in combat regains each second: none
 pub const COMBAT_HEALTH_REGEN: f32 = 0.0;
 
@@ -47,10 +44,11 @@ pub const COMBAT_HEALTH_REGEN: f32 = 0.0;
 /// Endurance regenerates steadily, in combat or out, as fast for a deep
 /// pool as for a shallow one.
 /// Health regenerates at `RETURNING_HEALTH_REGEN` a second while
-/// Returning, else `RESTING_HEALTH_REGEN` out of combat and
+/// Returning, else `Setting::RestingHealth` out of combat and
 /// `COMBAT_HEALTH_REGEN` in it.
 pub fn regenerate_resources(
     tuning: Res<Tuning>,
+    settings: Res<Settings>,
     mut query: Query<(&mut Health, Option<&mut Endurance>, &CombatState, Option<&crate::components::returning::Returning>)>,
     time: Res<Time>,
 ) {
@@ -70,7 +68,7 @@ pub fn regenerate_resources(
         let health_regen_rate = if returning_opt.is_some() {
             RETURNING_HEALTH_REGEN
         } else if !combat_state.in_combat {
-            RESTING_HEALTH_REGEN
+            settings.get(Setting::RestingHealth) as f32
         } else {
             COMBAT_HEALTH_REGEN
         };
@@ -117,7 +115,7 @@ pub fn check_death(
             commands.entity(ent).remove::<crate::components::status::Status>();
 
             if is_player {
-                // Player death: add respawn timer (5 seconds) and despawn from client view
+                // Player death: add respawn timer and despawn from client view
                 commands.entity(ent).insert(RespawnTimer::new(Moment::ZERO + time.elapsed()));
             }
 
@@ -129,7 +127,7 @@ pub fn check_death(
     }
 }
 
-/// Stands every player whose respawn timer has run out at its `Home`, or
+/// Stands every player dead for `Setting::RespawnWait` at its `Home`, or
 /// at the `SpawnPoint` where it has none, its pools full, once the server
 /// has read the ground there; beside its home, where that is a hearth
 /// filling its tile
@@ -138,13 +136,14 @@ pub fn process_respawn(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
+    settings: Res<Settings>,
     spawn_point: Option<Res<SpawnPoint>>,
     map: Option<Res<crate::resources::map::Map>>,
     mut query: Query<(Entity, &RespawnTimer, &mut Health, Option<&mut Endurance>, &mut Loc, &mut Position, Option<&crate::components::behaviour::PlayerControlled>, Option<&crate::components::Home>)>,
 ) {
     let Some(spawn_point) = spawn_point else { return };
     for (ent, timer, mut health, endurance, mut loc, mut position, player_controlled, home) in &mut query {
-        if timer.should_respawn(Moment::ZERO + time.elapsed()) {
+        if timer.should_respawn(Moment::ZERO + time.elapsed(), settings.lasts(Setting::RespawnWait)) {
             let spawn_qrz = stands_again(&spawn_point, home, map.as_deref());
             *loc = Loc::new(spawn_qrz);
 
@@ -220,6 +219,7 @@ mod tests {
         time.advance_by(std::time::Duration::from_secs(1));
         world.insert_resource(time);
         world.init_resource::<Tuning>();
+        world.init_resource::<Settings>();
         let body = world.spawn((
             Health { state: 0.0, max: 100.0 },
             CombatState { in_combat: false, last_action: Moment::ZERO },
@@ -238,6 +238,7 @@ mod tests {
         time.advance_by(std::time::Duration::from_secs(1));
         world.insert_resource(time);
         world.init_resource::<Tuning>();
+        world.init_resource::<Settings>();
         let pools = |in_combat: bool| (
             Health { state: 100.0, max: 100.0 },
             Endurance { state: 10.0, max: 100.0 },

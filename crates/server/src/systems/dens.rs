@@ -15,13 +15,13 @@
 //! another, of its group or the next. So the gaps in a pack open and
 //! close, and when a player steps in says how much of it comes. While
 //! the nest stands it brings back one of its pack's dead every
-//! [`RESPAWN`].
+//! `Setting::PackReturn`.
 //!
 //! Breaking the nest leaves the den broken, drawn as its wreck, whatever
 //! of its pack still lives the last of it. A broken nest is raised again
-//! while any nest of its colony stands, one each [`REGROW`]; a colony
+//! while any nest of its colony stands, one each `Setting::NestReturn`; a colony
 //! with none standing is dead until a colony beside it has stood for
-//! [`SPREAD`], and then one of its nests is raised from there
+//! `Setting::ColonyReturn`, and then one of its nests is raised from there
 //! ([`Dens::grow`]). Both go by the calendar, seen or not, so cleared
 //! country heals inward from its edge.
 //!
@@ -94,17 +94,6 @@ const PLACE_CHUNKS: u8 = ((PLACE_RANGE + 2 * CHUNK_RADIUS + CHUNK_SPACING - 1) /
 /// How often dens are tended: packs brought back, broken nests raised
 const TEND: Duration = Duration::from_secs(1);
 
-/// How long a standing nest takes to bring back one of its pack's dead
-pub const RESPAWN: Duration = Duration::from_secs(20);
-
-/// How long a colony with a nest standing takes to raise one of its
-/// broken nests again, from when it last changed
-pub const REGROW: Duration = Duration::from_secs(600);
-
-/// How long a colony with no nest standing lies dead beside one that
-/// stands before a nest of its own is raised from there
-pub const SPREAD: Duration = Duration::from_secs(3 * 86_400);
-
 /// The fewest and the most groups a den's pack stands in; a site's roll
 /// says which
 pub const GROUPS: (u8, u8) = (2, 4);
@@ -175,8 +164,8 @@ pub struct Out {
     /// Each group's engagement, the nest a member of the first; none for
     /// a group with no one left of it
     pub groups: [Option<Entity>; GROUPS.1 as usize],
-    /// When the nest next brings back one of its dead, while it is short
-    /// of any
+    /// When the nest began on bringing back one of its dead, while it is
+    /// short of any
     pub refill: Option<Moment>,
 }
 
@@ -238,12 +227,12 @@ impl Colony {
     /// where none stands, and `quiet` says whether a tile takes no nest.
     /// Each is raised at the moment it fell due, so a colony found again
     /// after any while is where it would have been. Whether any was.
-    fn grows(&mut self, now: When, beside: Option<When>, quiet: impl Fn((i32, i32)) -> bool) -> bool {
+    fn grows(&mut self, now: When, beside: Option<When>, settings: &Settings, quiet: impl Fn((i32, i32)) -> bool) -> bool {
         let mut grew = false;
         loop {
             let due = match (self.alive(), beside) {
-                (true, _) => self.since + REGROW,
-                (false, Some(beside)) => self.since.max(beside) + SPREAD,
+                (true, _) => self.since + settings.lasts(Setting::NestReturn),
+                (false, Some(beside)) => self.since.max(beside) + settings.lasts(Setting::ColonyReturn),
                 (false, None) => break,
             };
             let takes = |nth: u8| self.sites.iter().any(|&(site, q, r)| site == nth && !quiet((q, r)));
@@ -261,8 +250,8 @@ impl Colony {
     /// Whether nothing of it need be kept at `now`: every nest stands,
     /// and it has stood long enough to be to the colonies beside it as
     /// one that never fell.
-    fn settled(&self, now: When) -> bool {
-        self.broken.is_empty() && self.revived.is_none_or(|revived| now >= revived + SPREAD)
+    fn settled(&self, now: When, settings: &Settings) -> bool {
+        self.broken.is_empty() && self.revived.is_none_or(|revived| now >= revived + settings.lasts(Setting::ColonyReturn))
     }
 }
 
@@ -381,7 +370,7 @@ impl Dens {
     /// a dead one's from the first colony beside it to stand, the six a
     /// step from its own number, one never broken having stood for ever.
     /// No nest is raised on a tile `hubs` keeps quiet.
-    pub fn grow(&mut self, now: When, hubs: &Hubs) {
+    pub fn grow(&mut self, now: When, hubs: &Hubs, settings: &Settings) {
         let mut ids: Vec<(i32, i32)> = self.colonies.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -393,8 +382,8 @@ impl Dens {
                 })
                 .min();
             let colony = self.colonies.get_mut(&id).expect("it is one of the colonies kept");
-            let grew = colony.grows(now, beside, |tile| hubs.quiet(tile));
-            if colony.settled(now) {
+            let grew = colony.grows(now, beside, settings, |tile| hubs.quiet(tile));
+            if colony.settled(now, settings) {
                 self.colonies.remove(&id);
             }
             if grew || !self.colonies.contains_key(&id) {
@@ -458,7 +447,7 @@ fn post(map: &Map, site: Qrz, at: Qrz, group: usize, groups: u8) -> Qrz {
 /// How long the country takes to give way a level to a hub:
 /// `Setting::LevelMinutes`.
 pub fn giving_way(settings: &Settings) -> Duration {
-    Duration::from_secs(60 * settings.get(Setting::LevelMinutes).max(1) as u64)
+    settings.lasts(Setting::LevelMinutes)
 }
 
 /// Ages every hub to the calendar's moment, and holds who played of late
@@ -489,6 +478,7 @@ pub fn tend_dens(
     tuning: Res<Tuning>,
     time: Res<Time>,
     runtime: Res<combat::RunTime>,
+    settings: Res<Settings>,
     dice: Res<combat::dice::Dice>,
     hubs: Res<Hubs>,
     mut next: Local<Moment>,
@@ -509,7 +499,7 @@ pub fn tend_dens(
         return;
     }
     *next = now + TEND;
-    dens.grow(when, &hubs);
+    dens.grow(when, &hubs, &settings);
 
     let Dens { sites, found, colonies, changed, changed_colonies, .. } = &mut *dens;
     let mut taken: Vec<Qrz> = sites.values().flatten().filter_map(|site| site.den?.at).collect();
@@ -556,8 +546,8 @@ pub fn tend_dens(
                     let short = (0..den.groups as usize).find(|&group| living(out.groups[group]) < GROUP as usize);
                     out.refill = match (short, out.refill) {
                         (None, _) => None,
-                        (Some(_), None) => Some(now + RESPAWN),
-                        (Some(group), Some(due)) if now >= due => {
+                        (Some(_), None) => Some(now),
+                        (Some(group), Some(began)) if now.since(began) >= settings.lasts(Setting::PackReturn) => {
                             let post = post(map, site.tile, at, group, den.groups);
                             // An engagement with no member left is on its way out
                             match out.groups[group].filter(|&held| engagements.get(held).is_ok_and(|members| members.is_some())) {
@@ -798,7 +788,8 @@ mod tests {
     /// cleared country heals from its edge inward.
     #[test]
     fn a_colony_regrows_from_its_own_and_a_dead_one_from_beside_it() {
-        let hubs = Hubs::new((100_000, 0));
+        let (hubs, settings) = (Hubs::new((100_000, 0)), Settings::default());
+        let (regrow, spread) = (settings.lasts(Setting::NestReturn), settings.lasts(Setting::ColonyReturn));
         let broke = When(1_000_000);
         let mut dens = Dens::default();
         // One nest of two broken at (0, 0); (1, 0) and (2, 0) dead, each
@@ -814,20 +805,20 @@ mod tests {
         }
         let broken = |dens: &Dens, colony| dens.broken(place(colony, 0, 1));
 
-        dens.grow(broke + REGROW - Duration::from_secs(1), &hubs);
+        dens.grow(broke + regrow - Duration::from_secs(1), &hubs, &settings);
         assert!(dens.broken(place((0, 0), 0, 2)), "not before its time");
-        dens.grow(broke + REGROW, &hubs);
+        dens.grow(broke + regrow, &hubs, &settings);
         assert!(!dens.broken(place((0, 0), 0, 2)), "a colony with a nest standing raises its broken one");
         assert!(broken(&dens, (1, 0)) && broken(&dens, (2, 0)), "a dead one waits far longer");
 
-        dens.grow(broke + SPREAD, &hubs);
+        dens.grow(broke + spread, &hubs, &settings);
         assert!(!broken(&dens, (1, 0)), "then a nest is raised from the colony standing beside it");
         assert!(broken(&dens, (2, 0)), "and the one past it waits on that one");
-        dens.grow(broke + SPREAD + SPREAD - Duration::from_secs(1), &hubs);
+        dens.grow(broke + spread + spread - Duration::from_secs(1), &hubs, &settings);
         assert!(broken(&dens, (2, 0)));
         // Found again long after, it is where it would have been
         for _ in 0..4 {
-            dens.grow(broke + SPREAD * 40, &hubs);
+            dens.grow(broke + spread * 40, &hubs, &settings);
         }
         assert!(!broken(&dens, (2, 0)) && !broken(&dens, (3, 0)));
         assert_eq!(dens.colony((2, 0)), None, "whole for long enough, nothing of it is kept");
@@ -844,7 +835,7 @@ mod tests {
         assert!(hubs.quiet((site.q, site.r)) && !hubs.quiet((far.q, far.r)));
         dens.died(nest, When(0));
         dens.died(far_nest, When(0));
-        dens.grow(When(0) + DAY * 400, &hubs);
+        dens.grow(When(0) + DAY * 400, &hubs, &Settings::default());
         assert!(dens.broken(place((0, 0), 0, 2)), "a hub holds its ground");
         assert!(!dens.broken(place((9, 9), 0, 2)));
     }

@@ -1,8 +1,12 @@
 //! The Control page: the server's settings (`common::settings`) as the
 //! store keeps them, changed there directly, so it works with no server
 //! running; and the server itself (`child`), started, stopped and
-//! restarted here, and a client launched. A server that is running hears each change from the
-//! store: a hot setting holds at once, a cold one from its next start.
+//! restarted here, and a client launched. A server that is running hears
+//! each change from the store: a hot setting holds at once, a cold one
+//! from its next start.
+//!
+//! The settings are laid by what they are about (`Subject`), a panel to
+//! each, and a panel folds its advanced ones away until it is opened.
 //!
 //! The store is asked on a thread of its own, one question at a time, so
 //! a store that is slow or gone never holds the window up.
@@ -12,12 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::settings::{store_url, Setting};
+use common::settings::{store_url, Setting, Subject, Unit};
 use eframe::egui;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 use crate::{
     child::{Clients, Server, State},
+    panel::{COLLAPSE, EXPAND},
     widgets::*,
 };
 
@@ -70,6 +75,9 @@ pub struct Page {
     /// order: as kept, but for the one being typed.
     shown: [i32; Setting::ALL.len()],
     editing: Option<Setting>,
+    /// Which subjects show their advanced settings too, in
+    /// `Subject::ALL`'s order.
+    open: [bool; Subject::ALL.len()],
     armed: Option<(Order, Instant)>,
 }
 
@@ -78,7 +86,7 @@ impl Page {
         let (asks, asked) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || work(asked, answer));
-        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, armed: None }
+        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, open: [false; Subject::ALL.len()], armed: None }
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -119,7 +127,8 @@ impl Page {
         }
     }
 
-    /// Draws the page: the processes' row, then the settings.
+    /// Draws the page: the processes' row, then the settings, half the
+    /// subjects down each half of the page.
     pub fn draw(&mut self, ui: &mut egui::Ui, server: &mut Server, clients: &mut Clients) {
         self.keep_up();
         // A value's field, drawn as the buttons are: bright on the dark
@@ -146,51 +155,74 @@ impl Page {
             return;
         }
 
-        // Apart, since a change to one holds at once and to the other waits
         let mut editing = None;
-        for (hot, title, holds) in [(true, "HOT SETTINGS", "Changes apply immediately, for every player."), (false, "COLD SETTINGS", "Changes apply the next time the server starts.")] {
-            draw_section(ui, title, |ui| {
-                for (at, setting) in Setting::ALL.into_iter().enumerate() {
-                    if setting.hot() == hot && self.draw_setting(ui, at, setting) {
-                        editing = Some(setting);
-                    }
+        ui.columns(2, |halves| {
+            for (half, subjects) in halves.iter_mut().zip(Subject::ALL.chunks(Subject::ALL.len().div_ceil(2))) {
+                for &subject in subjects {
+                    editing = editing.or(self.draw_subject(half, subject));
+                    half.add_space(8.0);
                 }
-                ui.label(colored_mono(holds, COLOR_BORDER));
-            });
-            ui.add_space(8.0);
-        }
+            }
+        });
         self.editing = editing;
-        ui.label(colored_mono("  Click a value to type it, or drag it; click a switch to flip it.", COLOR_BORDER));
+        ui.label(colored_mono("  Click a value to type it, or drag it; click a switch to flip it. A change applies immediately, for every player, but where it says otherwise.", COLOR_BORDER));
     }
 
-    /// One setting's row, `at` its place in `Setting::ALL`: its value, to
-    /// change, and what it is. Whether its value is being typed or dragged.
-    fn draw_setting(&mut self, ui: &mut egui::Ui, at: usize, setting: Setting) -> bool {
+    /// One subject's panel: its settings, the advanced after the rest and
+    /// only while it is open. Folded, its label counts those it hides, and
+    /// how many of them are not as built. The setting being typed or
+    /// dragged, if it is one of these.
+    fn draw_subject(&mut self, ui: &mut egui::Ui, subject: Subject) -> Option<Setting> {
+        let (advanced, plain): (Vec<Setting>, Vec<Setting>) = Setting::ALL.into_iter().filter(|setting| setting.subject() == subject).partition(|setting| setting.advanced());
+        let open = self.open[subject as usize];
+        let changed = advanced.iter().filter(|&&setting| self.kept(setting) != setting.default()).count();
+        let label = match (open, changed) {
+            (true, _) => subject.name().to_uppercase(),
+            (false, 0) => format!("{}   {} MORE", subject.name().to_uppercase(), advanced.len()),
+            (false, _) => format!("{}   {} MORE, {changed} CHANGED", subject.name().to_uppercase(), advanced.len()),
+        };
+        let mut editing = None;
+        let clicked = draw_panel(ui, &label, if open { COLLAPSE } else { EXPAND }, |ui| {
+            for setting in plain.into_iter().chain(advanced.into_iter().filter(|_| open)) {
+                if self.draw_setting(ui, setting) {
+                    editing = Some(setting);
+                }
+            }
+        });
+        if clicked {
+            self.open[subject as usize] = !open;
+        }
+        editing
+    }
+
+    /// One setting's row: its value, to change, and what it is. Whether
+    /// its value is being typed or dragged.
+    fn draw_setting(&mut self, ui: &mut egui::Ui, setting: Setting) -> bool {
+        let at = setting as usize;
         let kept = self.kept(setting);
         let (least, most) = setting.range();
         let mut editing = false;
         ui.horizontal(|ui| {
-            ui.label(colored_mono(&format!("{:<22}", setting.name()), COLOR_NORMAL));
-            // A setting that is either 0 or 1 is a switch
-            let switch = (least, most) == (0, 1);
-            let says = |value: i32| match (switch, value) {
-                (false, _) => value.to_string(),
-                (true, 0) => "OFF".to_string(),
-                (true, _) => "ON".to_string(),
+            ui.label(colored_mono(&format!("{:<19}", setting.name()), COLOR_NORMAL));
+            let says = |value: i32| match (setting.unit(), value) {
+                (Unit::Switch, 0) => "OFF".to_string(),
+                (Unit::Switch, _) => "ON".to_string(),
+                _ => value.to_string(),
             };
-            if switch {
+            if setting.unit() == Unit::Switch {
                 if flip_switch(ui, self.shown[at] != 0) {
                     self.shown[at] = (self.shown[at] == 0) as i32;
                     self.ask(Ask::Set(setting, self.shown[at]));
                 }
             } else {
-                let field = ui.add_sized(VALUE_SIZE, egui::DragValue::new(&mut self.shown[at]).range(least..=most));
+                let field = ui.add_sized(VALUE_SIZE, egui::DragValue::new(&mut self.shown[at]).range(least..=most)).on_hover_text(format!("{least} to {most}"));
                 editing = field.has_focus() || field.dragged();
                 let done = field.lost_focus() || field.drag_stopped();
                 if done && self.shown[at] != kept {
                     self.ask(Ask::Set(setting, self.shown[at]));
                 }
             }
+            ui.label(colored_mono(&format!("{:<7}", setting.unit().name()), COLOR_NORMAL));
             let unchanged = kept == setting.default();
             let color = if unchanged { COLOR_BORDER } else { COLOR_NORMAL };
             let sense = if unchanged { egui::Sense::hover() } else { egui::Sense::click() };
@@ -199,9 +231,10 @@ impl Page {
                 self.shown[at] = setting.default();
                 self.ask(Ask::Set(setting, setting.default()));
             }
-            let range = if switch { "OFF/ON".to_string() } else { format!("{least}..{most} {}", setting.unit()) };
-            ui.label(colored_mono(&format!(" {range:<17} "), COLOR_NORMAL));
             ui.label(colored_mono(setting.says(), COLOR_DIM));
+            if !setting.hot() {
+                ui.label(colored_mono("AT NEXT START", COLOR_WARN));
+            }
         });
         editing
     }
@@ -357,6 +390,33 @@ mod tests {
         assert_eq!(address_of("postgres://mmo:secret@localhost:5432/mmo"), "localhost:5432/mmo");
         assert_eq!(address_of("postgres://mmo:p@ss@db.example:5432/mmo?sslmode=require"), "db.example:5432/mmo");
         assert_eq!(address_of("postgres://localhost/mmo"), "localhost/mmo");
+    }
+
+    /// The window neither scrolls nor grows, so the page with every
+    /// subject open, and each row in its half, has to fit it.
+    #[test]
+    fn every_setting_shows_at_once_in_the_window() {
+        let ctx = egui::Context::default();
+        load_fonts(&ctx);
+        let mut page = Page::new();
+        // As answered by a store that keeps none, and asking it nothing
+        (page.kept, page.pending, page.open) = (Some(Ok(Vec::new())), true, [true; Subject::ALL.len()]);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into());
+        let mut reached = egui::Pos2::ZERO;
+        // Fonts load as the first frame ends, and are laid with from the next
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(crate::frame()).show(ctx, |ui| {
+                    // The strip of pages stands over it
+                    ui.label(colored_mono("CONTROL", COLOR_CONTROL));
+                    ui.add_space(4.0);
+                    page.draw(ui, &mut Server::default(), &mut Clients::default());
+                    reached = ui.min_rect().max;
+                });
+            });
+        }
+        assert!(reached.x <= window.max.x && reached.y <= window.max.y, "the page reaches {reached:?} of {:?}", window.max);
     }
 
     /// On the store `DATABASE_URL` names: the console starts a server,

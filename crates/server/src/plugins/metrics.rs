@@ -92,6 +92,7 @@ fn gather(
     registry: Res<crate::resources::islands::Islands>,
     engagements: Query<(), With<combat::engagement::Engagement>>,
     changes: Res<crate::systems::gathering::WorldChanges>,
+    settings: Res<common_bevy::settings::Settings>,
 ) {
     let _t = metrics.time(&m::GATHERING);
     const MB: f32 = 1_048_576.0;
@@ -103,7 +104,7 @@ fn gather(
     metrics.record(&m::MEMORY_MAP, map.heap_size_estimate() as f32 / MB);
     metrics.record(&m::CHUNK_IN_FLIGHT, chunk_tasks.in_flight_len() as f32);
     metrics.record(&m::CHUNK_PENDING, chunk_tasks.pending_len() as f32);
-    metrics.record(&m::CHUNK_BUDGET, crate::systems::actor::MAX_CHUNK_TASKS as f32);
+    metrics.record(&m::CHUNK_BUDGET, settings.get(common_bevy::settings::Setting::ChunkTasks) as f32);
     metrics.record(&m::CHUNK_OLDEST_WAIT, chunk_tasks.oldest_wait_ms());
     metrics.record(&m::CHANGES_HELD, changes.len() as f32);
 

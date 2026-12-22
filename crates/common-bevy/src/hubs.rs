@@ -46,27 +46,17 @@ use qrz::{
 };
 
 use crate::plan::{self, Item, Kind, Tile, What, Zone};
+use crate::settings::{Setting, Settings};
 use crate::systems::When;
 
 /// How far round its point the haven's guard keeps the ground, in tiles.
 pub const HAVEN_GROUND: f32 = 76.0;
-
-/// Tiles from the haven each level of the country lies further out, where
-/// no hub pushes it back.
-pub const LEVEL_TILES: f32 = 400.0;
 
 /// How far past its wall a hub's push is whole, in tiles: as far as a
 /// creature follows what it fights from its nest
 /// (`combat::behaviour::LEASH_DISTANCE`), so nothing a nest out there
 /// sends reaches the wall.
 pub const QUIET: f32 = 60.0;
-
-/// How far past its quiet ground a hub's influence carries, in lengths
-/// of its wall.
-pub const INFLUENCE_WALLS: f32 = 1.5;
-
-/// The players at home in a hub whose influence is whole over its ground.
-pub const INFLUENCE_WHOLE: f32 = 1000.0;
 
 /// How long after it was last in the world a player is still one of late.
 pub const LATE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
@@ -304,10 +294,8 @@ pub struct Hubs {
     /// tile of the home it lives in now, since [`Hubs::take_moved`] last
     /// gave them.
     moved: Vec<(Identity, Tile)>,
-    /// Players each hub counts as living in it besides those who do: a
-    /// fixture, for seeing what a hub's residents defend with no one else
-    /// in the world.
-    extra: u32,
+    /// The settings in force, as last heeded ([`Hubs::heed`]).
+    settings: Settings,
     changed: bool,
     /// How high each tile lies, in levels, as a survey last said
     /// ([`Hubs::survey`]): what a wall's way in is placed by.
@@ -359,7 +347,7 @@ impl Hubs {
     /// The hubs of a world whose haven is the tile `haven`: none, with
     /// nothing built.
     pub fn new(haven: Tile) -> Self {
-        Self { haven, hubs: HashMap::new(), residents: HashMap::new(), moved: Vec::new(), extra: 0, changed: false, levels: HashMap::new() }
+        Self { haven, hubs: HashMap::new(), residents: HashMap::new(), moved: Vec::new(), settings: Settings::default(), changed: false, levels: HashMap::new() }
     }
 
     /// `after` as it is held: its way in placed as the ground lies, and
@@ -504,7 +492,7 @@ impl Hubs {
 
     /// How many players live in hub `id`.
     pub fn size(&self, id: HubId) -> u32 {
-        self.hubs.get(&id).map_or(0, |held| held.hub.players() + self.extra)
+        self.hubs.get(&id).map_or(0, |held| held.hub.players() + self.extra())
     }
 
     /// How many settlers live in hub `id`.
@@ -514,7 +502,7 @@ impl Hubs {
 
     /// How many stakes of wall hub `id`'s residents defend between them.
     pub fn held(&self, id: HubId) -> usize {
-        self.hubs.get(&id).map_or(0, |held| match held.hub.residents() + self.extra {
+        self.hubs.get(&id).map_or(0, |held| match held.hub.residents() + self.extra() {
             0 => 0,
             residents => plan::wall_for(residents) + plan::FORGIVEN,
         })
@@ -874,7 +862,7 @@ impl Hubs {
         let mut hub = held.hub.clone();
         // Counted as the hub's people are: the fixture's players live in
         // homes with room for them
-        let mut extra = self.extra;
+        let mut extra = self.extra();
         for item in hub.items.iter_mut() {
             let room = item.kind.houses().saturating_sub(item.players + item.settlers).min(extra);
             item.players += room;
@@ -929,9 +917,18 @@ impl Hubs {
         info!("hubs: {:?} planned: {} things raised, {} taken down, {} stakes raised, {} pulled, {} hubs taken in", plan.hub, plan.built.len(), plan.gone.len(), plan.raised.len(), plan.pulled.len(), plan.taken.len());
     }
 
-    /// Counts every hub as `players` living in it besides those who do.
-    pub fn count_extra(&mut self, players: u32) {
-        self.extra = players;
+    /// Holds the hubs to `settings`: how far out a level lies, how far
+    /// and how strongly a hub is felt, and the players each counts besides
+    /// those who live in it.
+    pub fn heed(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// Players each hub counts as living in it besides those who do: a
+    /// fixture, for seeing what a hub's residents defend with no one else
+    /// in the world.
+    fn extra(&self) -> u32 {
+        self.settings.get(Setting::HearthPlayers) as u32
     }
 
     /// Whether any hub changed since the last call.
@@ -1001,13 +998,13 @@ impl Hubs {
     /// How far past its quiet ground hub `id`'s influence carries, in
     /// tiles.
     pub fn reach(&self, id: HubId) -> f32 {
-        self.ground(id).map_or(0.0, |ground| INFLUENCE_WALLS * ground.wall.len() as f32)
+        self.ground(id).map_or(0.0, |ground| self.settings.share(Setting::InfluenceReach) * ground.wall.len() as f32)
     }
 
     /// Hub `id`'s influence over its ground, 0 to 1: the square root of
-    /// its players as a share of [`INFLUENCE_WHOLE`].
+    /// its players as a share of `Setting::InfluencePlayers`.
     pub fn strength(&self, id: HubId) -> f32 {
-        ((self.size(id).max(1) as f32) / INFLUENCE_WHOLE).sqrt().min(1.0)
+        (self.size(id).max(1) as f32 / self.settings.get(Setting::InfluencePlayers) as f32).sqrt().min(1.0)
     }
 
     /// Whether hub `id`'s influence reaches `tile`.
@@ -1016,9 +1013,10 @@ impl Hubs {
     }
 
     /// The level of the country at `tile` with no hub in the world: its
-    /// distance from the haven, a level each [`LEVEL_TILES`], with no top.
+    /// distance from the haven, a level each `Setting::LevelTiles`, with no
+    /// top.
     pub fn wild(&self, tile: Tile) -> f32 {
-        distance(self.haven, tile) / LEVEL_TILES
+        distance(self.haven, tile) / self.settings.get(Setting::LevelTiles) as f32
     }
 
     /// Ages every hub to the calendar's `now`, the country giving way a
@@ -1393,9 +1391,10 @@ mod tests {
     fn the_country_gives_way_to_a_hub_a_level_a_day() {
         let day = std::time::Duration::from_secs(86_400);
         let mut hubs = Hubs::new((0, 0));
-        let far = (LEVEL_TILES as i32 * 20, 0);
+        let level = Setting::LevelTiles.default();
+        let far = (level * 20, 0);
         let (beside, past) = ((far.0 + 30, far.1), (far.0 + 300, far.1));
-        assert_eq!((hubs.level((0, 0)), hubs.level(far), hubs.level((LEVEL_TILES as i32 * 200, 0))), (0, 20, 200));
+        assert_eq!((hubs.level((0, 0)), hubs.level(far), hubs.level((level * 200, 0))), (0, 20, 200));
         let id = hubs.founded(far);
         let founded = When(1_000);
         hubs.age(founded, day);

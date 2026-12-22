@@ -918,6 +918,7 @@ pub fn update(
     mut look: ResMut<Look>,
     map: Res<Map>,
     diagnostics: Res<DiagnosticsState>,
+    settings: Res<common_bevy::settings::Settings>,
     time: Res<Time>,
     render_origin: Res<RenderOrigin>,
 ) {
@@ -940,7 +941,7 @@ pub fn update(
     // What a key does with the player standing goes by the clock: the yaw
     // turning after the heading and the look, and the glance easing in
     // over the pose while it is held and back out when it is let go.
-    let yaw = turned(state.pose.yaw, (stop_yaw(heading) + look.yaw).rem_euclid(2.0 * PI), Status::turn_pace_of(status), dt);
+    let yaw = turned(state.pose.yaw, (stop_yaw(heading) + look.yaw).rem_euclid(2.0 * PI), Status::turn_pace_of(status, &settings), dt);
     state.pose.yaw = yaw;
     state.level = ease(state.level, look.held as u8 as f32, GLANCE_EASE, dt);
 

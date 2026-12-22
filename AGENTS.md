@@ -646,16 +646,24 @@ for it.
 
 **Settings.** A number an admin may change without a build is a
 `common::settings::Setting`, never a `const`, and a row of the store's
-`setting` table. The admin console changes it there, server running or
+`setting` table. It is declared in one place, a row of the table in
+`common::settings`, which says everything of it: its id, its unit, its
+range, what it is as built, and its place on the admin console, under a
+`Subject` and folded away there where it is `advanced`. The admin
+console changes it in the store, server running or
 not; the server never writes one. It reads them all as it starts, hears
 each change from the store (`Store::hear`, told by the table's trigger)
 and tells every client. A hot one is read from
 `common_bevy::settings::Settings` each time it is used, on either side,
 so a change holds within a frame of being heard; a cold one is read once
 as the server starts. A setting is hot only where nothing built from it
-is kept around. A reader that copies a hot one into its own state follows
-`Settings` as it changes, as `settlers::heed_settings` does. The table is
-not journaled: a rollback leaves the settings as they are.
+is kept around, so a wait that may be long keeps the moment it began and
+not the moment it ends. A reader that copies a hot one into its own state follows
+`Settings` as it changes, as `settlers::heed_settings` does. The physics
+is given them in its input (`MovementInput::settings`) and reads no
+other, so the client's replay runs what the server did. The numbers of a
+fight are none of these: they are `Tuning`'s, which the arena searches.
+The table is not journaled: a rollback leaves the settings as they are.
 
 **Economy.** An item appearing, being consumed or changing holder is
 announced as a `server::systems::economy::Moved` the frame it happens,
@@ -683,7 +691,7 @@ draft, whichever is higher (`movement::support_y_from`), where it is drawn
 (`surface::water_under`); the draft is its body's waterline, which its swim and
 tread declare and `common::body` bakes (`ActorIdentity::draft`), its horse's
 while it rides. Shallower it wades the bed, slowed; deeper it swims, at
-`SWIM_PACE`, uses no skill and gathers nothing. A body declaring none walks
+`Setting::SwimPace`, uses no skill and gathers nothing. A body declaring none walks
 the bed at any depth. Water at zero is never built: the sea is the client's one plane, and a
 channel or lake surface at zero is under it. The sea lies over the ground
 below zero round every island. Inland, water rises at an island's

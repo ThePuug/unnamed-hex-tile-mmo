@@ -160,7 +160,7 @@ pub fn chase(
     minds: Res<Minds>,
     mut rolls: Query<&mut crate::dice::Rolls>,
     mut decisions: Option<ResMut<super::Decisions>>,
-    runtime: Option<Res<crate::RunTime>>,
+    (runtime, settings): (Option<Res<crate::RunTime>>, Res<common_bevy::settings::Settings>),
 ) {
     let now = runtime.map_or(Moment::ZERO + dt.elapsed(), |runtime| runtime.now(&dt));
     // Which way each actor faces, read apart from the bodies this turns
@@ -176,7 +176,7 @@ pub fn chase(
             commands.trigger(crate::Stepped { ent: npc });
         }
         let dt_ms = dt.delta().as_millis() as i16;
-        let (own, pace) = (attrs.map_or(0.005, |a| a.movement_speed()), Status::pace_of(status));
+        let (own, pace) = (attrs.map_or(0.005, |a| a.movement_speed()), Status::pace_of(status, &settings));
         let Ok(&home) = q_home.get(member.0) else {
             continue;
         };
@@ -188,7 +188,7 @@ pub fn chase(
             if from_home <= HOME {
                 commands.entity(npc).remove::<Returning>();
             } else if let Some((floor, next)) = floor.and_then(|floor| Some((floor, step(&map, &nntree, floor, *home)?))) {
-                body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree);
+                body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings);
             }
             continue;
         }
@@ -223,11 +223,11 @@ pub fn chase(
         amble(&mut commands, npc, status, held.is_none());
         let Some(held) = held else {
             match floor.and_then(|floor| Some((floor, stroll(&map, &nntree, floor, spot(&dice, npc, *home, now))?))) {
-                Some((floor, next)) => body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree),
+                Some((floor, next)) => body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings),
                 // Standing, it still comes down from a step it was on
                 None if body.airtime.state.airborne() => {
                     let facing = *body.heading;
-                    body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &nntree);
+                    body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &nntree, &settings);
                 }
                 None => {}
             }
@@ -317,7 +317,7 @@ pub fn chase(
             **under_way = chosen;
         }
         let Some(next) = step.map(|step| step.tile).filter(|&next| next != floor) else {
-            body.face(loc, *target_loc, pace, dt_ms, &map, &nntree);
+            body.face(loc, *target_loc, pace, dt_ms, &map, &nntree, &settings);
             continue;
         };
         // A step of its own ends its chain of queued skills, as a
@@ -328,9 +328,9 @@ pub fn chase(
         // A step that gives ground it takes backing away, facing its
         // target, so it never turns its back or costs it a swing
         if next.flat_distance(&target_loc) > floor.flat_distance(&target_loc) {
-            body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &nntree);
+            body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &nntree, &settings);
         } else {
-            body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree);
+            body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings);
         }
     }
 }
@@ -353,6 +353,7 @@ mod tests {
         app.insert_resource(crate::dice::Dice::seeded(0));
         app.insert_resource(Minds::tuned());
         app.init_resource::<Tuning>();
+        app.init_resource::<common_bevy::settings::Settings>();
         app.register_required_components::<Chase, crate::dice::Rolls>();
         let tiles = Map::new(qrz::Map::new(1.0, 0.8));
         for q in -4..=LEASH + 8 {

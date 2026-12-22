@@ -97,6 +97,7 @@ pub fn update(
     mut query: Query<(&Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>), (With<Loc>, Without<DeathMarker>)>,
     time: Res<Time>,
     sea: crate::plugins::water::Sea,
+    settings: Res<common_bevy::settings::Settings>,
 ) {
     for (&heading, mut transform0, vis, displacing, status, typ) in &mut query {
         // The visual, not the position: the same value the camera reads,
@@ -107,7 +108,7 @@ pub fn update(
 
         let circling = displacing.filter(|d| d.around.is_some())
             .and_then(|_| Heading::toward(vis.from, vis.to));
-        let turned = face(transform0.rotation, circling.unwrap_or(heading), Status::turn_pace_of(status), time.delta_secs());
+        let turned = face(transform0.rotation, circling.unwrap_or(heading), Status::turn_pace_of(status, &settings), time.delta_secs());
         // Written only when it moves: the same value written again marks
         // the whole rig changed and the skin is re-extracted for nothing.
         if transform0.translation != final_pos || transform0.rotation != turned {

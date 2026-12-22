@@ -4,19 +4,16 @@
 //! Runs periodically to keep world state clean.
 
 use bevy::prelude::*;
-use std::time::Duration;
 
 use combat::engagement::{Engagement, LastPlayerProximity, Members};
 use common_bevy::{
     components::Loc,
     message::{Do, Event},
     moment::Moment,
+    settings::{Setting, Settings},
 };
 
 use crate::{resources::Lobby, systems::dens::EngagementEnded};
-
-/// Abandonment timeout (30 seconds with no one watching)
-const ABANDONMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How far a client watches an engagement from. An engagement outlives a
 /// player's area of interest by a margin: abandoned inside it, its NPCs
@@ -27,7 +24,7 @@ const PROXIMITY_RANGE: i32 = crate::systems::aoi::EXIT_RADIUS + 8;
 
 /// Cleanup triggers:
 /// 1. All NPCs dead: the engine takes `Members` off with the last
-/// 2. Abandoned (no client watching within `PROXIMITY_RANGE` for 30 seconds)
+/// 2. Abandoned (no client watching within `PROXIMITY_RANGE` for `Setting::PackUnwatched`)
 
 /// Actions on cleanup:
 /// - Despawn engagement entity
@@ -37,6 +34,7 @@ pub fn cleanup_engagements(
     mut writer: MessageWriter<Do>,
     mut ended: MessageWriter<EngagementEnded>,
     time: Res<Time>,
+    settings: Res<Settings>,
     engagement_query: Query<(Entity, Option<&Members>, &Loc, &LastPlayerProximity), With<Engagement>>,
     lobby: Res<Lobby>,
     locs: Query<&Loc, Without<Engagement>>,
@@ -44,7 +42,7 @@ pub fn cleanup_engagements(
     for (engagement_entity, members, engagement_loc, last_proximity) in engagement_query.iter() {
         let all_npcs_dead = members.is_none();
         let should_cleanup = all_npcs_dead
-            || (last_proximity.is_abandoned(Moment::ZERO + time.elapsed(), ABANDONMENT_TIMEOUT) && !watched(engagement_loc, &lobby, &locs));
+            || (last_proximity.is_abandoned(Moment::ZERO + time.elapsed(), settings.lasts(Setting::PackUnwatched)) && !watched(engagement_loc, &lobby, &locs));
 
         if should_cleanup {
             // Each NPC goes by a Despawn: `send_do` tells the clients that

@@ -9,10 +9,11 @@
 use bevy::prelude::*;
 
 use common_bevy::components::{
-    equipment::{Equipment, Inventory, Item, Lot, BAG_STACKS, BURDEN_LIMIT, CARRY_LIMIT},
+    equipment::{Equipment, Inventory, Item, Lot, BAG_STACKS},
     Actor,
 };
 use common_bevy::message::{Event, Try};
+use common_bevy::settings::{Setting, Settings};
 
 use crate::{
     plugins::console::DevConsole,
@@ -200,6 +201,7 @@ pub fn update(
     state: Res<CharacterPanelState>,
     mut cursor: ResMut<BagCursor>,
     choice: Res<DropChoice>,
+    settings: Res<Settings>,
     loading: Res<crate::systems::settlers::Loading>,
     player: Query<(&Inventory, &Equipment), With<Actor>>,
     mut summary: Query<&mut Text, With<BagSummary>>,
@@ -217,10 +219,10 @@ pub fn update(
         return;
     };
 
-    let burden = if bag.is_burdened() { "     overburdened" } else { "" };
+    let burden = if bag.is_burdened(&settings) { "     overburdened" } else { "" };
     let text = format!(
         "Weight {} / {}, slowed past {}{burden}     Stacks {} / {}",
-        bag.weight(), CARRY_LIMIT, BURDEN_LIMIT, bag.stacks(worn), BAG_STACKS,
+        bag.weight(), settings.get(Setting::CarryLimit), settings.get(Setting::BurdenLimit), bag.stacks(worn), BAG_STACKS,
     );
     if summary.0 != text {
         summary.0 = text;

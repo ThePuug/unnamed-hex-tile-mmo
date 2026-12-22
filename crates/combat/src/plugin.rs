@@ -21,6 +21,7 @@ impl Plugin for CombatPlugin {
         app.init_resource::<crate::RunTime>();
         app.init_resource::<combat::dice::Dice>();
         app.init_resource::<common_bevy::tuning::Tuning>();
+        app.init_resource::<common_bevy::settings::Settings>();
         app.insert_resource(behaviour::mind::Minds::tuned());
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::dice::Rolls>();
 

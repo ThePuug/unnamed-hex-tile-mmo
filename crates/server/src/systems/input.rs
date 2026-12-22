@@ -237,6 +237,7 @@ pub fn apply(
     mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&common_bevy::components::status::Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
     nntree: Res<NNTree>,
+    settings: Res<common_bevy::settings::Settings>,
 ) {
     for message in reader.read() {
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
@@ -269,7 +270,7 @@ pub fn apply(
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
-            airtime.state = press(airtime.state, status);
+            airtime.state = press(airtime.state, status, &settings);
         }
         let out = calculate_movement(MovementInput {
             position: *position,
@@ -280,10 +281,11 @@ pub fn apply(
             since_step_ms: turn.since_step_ms,
             airtime: airtime.state,
             movement_speed: attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed()),
-            pace: common_bevy::components::status::Status::pace_of(status),
-            turn_pace: common_bevy::components::status::Status::turn_pace_of(status),
+            pace: common_bevy::components::status::Status::pace_of(status, &settings),
+            turn_pace: common_bevy::components::status::Status::turn_pace_of(status, &settings),
             collides: true,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status),
+            settings: *settings,
         }, dt as i16, &map, &nntree);
         let walked = key_bits.moving() && out.position.offset.xz() != position.offset.xz();
         if walked {
@@ -482,6 +484,7 @@ mod tests {
         app.init_resource::<InputQueues>();
         app.init_resource::<Steps>();
         app.init_resource::<combat::RunTime>();
+        app.init_resource::<common_bevy::settings::Settings>();
         app.init_resource::<Time>();
         app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
         app.add_observer(|_: On<combat::Stepped>, mut steps: ResMut<Steps>| steps.0 += 1);
@@ -517,6 +520,7 @@ mod tests {
         app.add_message::<Do>();
         app.init_resource::<InputQueues>();
         app.init_resource::<combat::RunTime>();
+        app.init_resource::<common_bevy::settings::Settings>();
         app.init_resource::<Time>();
         app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
         app.add_systems(Update, apply);

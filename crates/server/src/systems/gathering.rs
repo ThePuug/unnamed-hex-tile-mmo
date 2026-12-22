@@ -22,6 +22,7 @@ use common_bevy::{
         Loc,
     },
     message::{Do, Event, Outcome, Try},
+    settings::{Setting, Settings},
     moment::Moment,
     resources::map::Map,
     systems::movement::{stand_point, stepped},
@@ -441,6 +442,7 @@ pub struct Looters<'w, 's> {
     ground: Ground<'w, 's>,
     windows: Windows<'w, 's>,
     moved: MessageWriter<'w, Moved>,
+    settings: Res<'w, Settings>,
 }
 
 impl Looters<'_, '_> {
@@ -638,7 +640,7 @@ pub fn try_gather(
             if working {
                 continue;
             }
-            let until = now + std::time::Duration::from_millis(common::gathering::WORK_MS);
+            let until = now + looters.settings.lasts(Setting::WorkTime);
             looters.commands.entity(ent).insert(Working { tile, slot, until });
             show(ent, Some(common::gathering::Activity::Work(work)), &mut looters.commands);
         } else {
@@ -681,8 +683,8 @@ pub fn finish_work(
             stop(ent, looting, &mut looters.commands);
             continue;
         };
-        info!("gather: {ent} gathered {} {:?} from slot {slot} of {tile:?}", harvest.amount, harvest.material);
-        let stack = harvest.stack();
+        let stack = harvest.stack(looters.settings.get(harvest.amount) as u32);
+        info!("gather: {ent} gathered {} {:?} from slot {slot} of {tile:?}", stack.count, harvest.material);
         let own = (0..common::TILE_SLOTS as usize)
             .find(|&k| looters.piles.0.get(&(tile, k)).is_some_and(|pile| pile.lot.joins(stack.into()) && pile.kept_for == Some(ent)));
         match own.and_then(|k| looters.piles.0.get_mut(&(tile, k))) {
@@ -734,7 +736,7 @@ pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut player
             let Some(lying) = cells[slot] else { continue };
             let (took, left) = match lying {
                 Lot::Stack(stack) => {
-                    let count = stack.count.min(bag.room_for(worn, stack.kind));
+                    let count = stack.count.min(bag.room_for(worn, stack.kind, &looters.settings));
                     if count == 0 {
                         continue;
                     }
@@ -742,7 +744,7 @@ pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut player
                     bag.add(took);
                     (Lot::Stack(took), (count < stack.count).then_some(Lot::Stack(common::Stack { kind: stack.kind, count: stack.count - count })))
                 }
-                Lot::Piece(item) if bag.takes(worn, item.piece) => {
+                Lot::Piece(item) if bag.takes(worn, item.piece, &looters.settings) => {
                     bag.items.push(item);
                     (lying, None)
                 }
@@ -941,6 +943,7 @@ mod tests {
         world.insert_resource(map);
         world.init_resource::<WorldChanges>();
         world.init_resource::<Piles>();
+        world.init_resource::<Settings>();
         world.init_resource::<Messages<Do>>();
         world.init_resource::<Messages<TileChanged>>();
         world.init_resource::<Messages<Moved>>();

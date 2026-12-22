@@ -23,6 +23,7 @@ use common_bevy::{
     moment::Moment,
     plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
+    settings::Settings,
     systems::movement::{calculate_movement, press, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
 };
 
@@ -58,6 +59,7 @@ pub fn predict_local_player(
     map: Res<Map>,
     nntree: Res<NNTree>,
     buffers: Res<InputQueues>,
+    settings: Res<Settings>,
 ) {
     let tick = fixed_time.timestep().as_secs_f32();
 
@@ -66,7 +68,7 @@ pub fn predict_local_player(
         let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, status, typ)) = query.get_mut(ent) else { continue; };
         let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
 
-        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, status, typ, &map, &nntree);
+        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, status, typ, &map, &nntree, &settings);
         if *heading != out.heading { *heading = out.heading; }
         airtime.step = out.airtime;
         let predicted = origin.render(&map, &out.position);
@@ -88,11 +90,12 @@ fn replayed(
     typ: Option<&EntityType>,
     map: &Map,
     nntree: &NNTree,
+    settings: &Settings,
 ) -> MovementOutput {
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
     queue.iter().rev().fold(start, |at, input| {
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
-        replay(input, at.position, turn, at.airtime, movement_speed, status, typ, map, nntree)
+        replay(input, at.position, turn, at.airtime, movement_speed, status, typ, map, nntree, settings)
     })
 }
 
@@ -106,6 +109,7 @@ pub struct Predicted<'w, 's> {
     buffers: Res<'w, InputQueues>,
     map: Res<'w, Map>,
     nntree: Res<'w, NNTree>,
+    settings: Res<'w, Settings>,
 }
 
 impl Predicted<'_, '_> {
@@ -115,7 +119,7 @@ impl Predicted<'_, '_> {
         let (ent, position, turn, airtime, attrs, status, typ) = self.player.single().ok()?;
         let Some(buffer) = self.buffers.get(&ent) else { return Some(*position) };
         let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, status, typ, &self.map, &self.nntree).position)
+        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, status, typ, &self.map, &self.nntree, &self.settings).position)
     }
 }
 
@@ -132,11 +136,12 @@ pub fn replay(
     typ: Option<&EntityType>,
     map: &Map,
     nntree: &NNTree,
+    settings: &Settings,
 ) -> MovementOutput {
     let Event::Input { key_bits, dt, .. } = input else { unreachable!() };
     // A held player's keys do nothing, as on the server
     let key_bits = if Status::holds(status) { KeyBits::default() } else { *key_bits };
-    if key_bits.is_pressed(KB_JUMP) { air = press(air, status); }
+    if key_bits.is_pressed(KB_JUMP) { air = press(air, status, settings); }
     calculate_movement(MovementInput {
         position,
         heading: turn.heading,
@@ -146,10 +151,11 @@ pub fn replay(
         since_step_ms: turn.since_step_ms,
         airtime: air,
         movement_speed,
-        pace: Status::pace_of(status),
-        turn_pace: Status::turn_pace_of(status),
+        pace: Status::pace_of(status, settings),
+        turn_pace: Status::turn_pace_of(status, settings),
         collides: true,
         draft: ActorIdentity::draft_of(typ, status),
+        settings: *settings,
     }, *dt as i16, map, nntree)
 }
 
@@ -164,6 +170,7 @@ pub fn simulate_remote(
     buffers: Res<InputQueues>,
     map: Res<Map>,
     nntree: Res<NNTree>,
+    settings: Res<Settings>,
 ) {
     let delta_us = time.delta().as_micros() as u32;
     let tick = fixed_time.timestep().as_secs_f32();
@@ -176,7 +183,7 @@ pub fn simulate_remote(
             _ => None,
         };
         let player = identity == Some(common_bevy::components::entity_type::actor::ActorIdentity::Player);
-        let pace = Status::pace_of(status);
+        let pace = Status::pace_of(status, &settings);
         motion.residual_us += delta_us;
         let dt = (motion.residual_us / 1000) as u16;
         motion.residual_us %= 1000;
@@ -191,9 +198,10 @@ pub fn simulate_remote(
                 airtime: airtime.state,
                 movement_speed: attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed()),
                 pace: identity.map_or(pace, |identity| identity.pace(pace)),
-                turn_pace: Status::turn_pace_of(status),
+                turn_pace: Status::turn_pace_of(status, &settings),
                 collides: player,
                 draft: ActorIdentity::draft_of(typ, status),
+                settings: *settings,
             }, dt as i16, &map, &nntree);
             position.offset = out.position.offset;
             airtime.state = out.airtime;

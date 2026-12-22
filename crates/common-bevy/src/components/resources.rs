@@ -88,20 +88,16 @@ pub struct SpawnPoint(pub qrz::Qrz);
 pub struct RespawnTimer {
     /// The moment of death, on the server's clock
     pub death_time: Moment,
-
-    /// How long to wait before respawn (5 seconds)
-    pub respawn_delay: Duration,
 }
 
 impl RespawnTimer {
     pub fn new(death_time: Moment) -> Self {
-        Self {
-            death_time,
-            respawn_delay: Duration::from_secs(5),
-        }
+        Self { death_time }
     }
 
-    pub fn should_respawn(&self, current_time: Moment) -> bool {
-        current_time.since(self.death_time) >= self.respawn_delay
+    /// Whether a player that waits `wait` before it stands again does by
+    /// `now`
+    pub fn should_respawn(&self, now: Moment, wait: Duration) -> bool {
+        now.since(self.death_time) >= wait
     }
 }

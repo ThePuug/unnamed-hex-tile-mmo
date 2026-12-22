@@ -1147,6 +1147,7 @@ pub fn settle(
     mut site: Site,
     mut camps: ResMut<Camps>,
     settling: Res<Settling>,
+    settings: Res<Settings>,
     time: Res<Time>,
     runtime: Res<combat::RunTime>,
     mut settlers: Query<(Entity, &mut Settler, &Loc, Body)>,
@@ -1204,7 +1205,7 @@ pub fn settle(
                     }
                     match way.first().copied() {
                         Some(next) if floor.flat_distance(&next) <= path::LOOK as i32 && now.since(since) <= STUCK => {
-                            body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &site.nntree);
+                            body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &site.nntree, &settings);
                             Errand::Going { goal: Goal::Road(to), way, since }
                         }
                         _ => Errand::Idle { think: now + THINK },
@@ -1368,14 +1369,14 @@ pub fn settle(
                         settler.errand = Errand::Idle { think: now };
                     }
                     Some(next) => {
-                        body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &site.nntree);
+                        body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &site.nntree, &settings);
                         settler.errand = Errand::Going { goal, way, since };
                     }
                 }
             }
             Errand::Raising { site: at, zone } => {
                 let Some((z, _)) = site.ground.lies(at.0, at.1) else { continue };
-                body.face(loc, Qrz { q: at.0, r: at.1, z: z + 1 }, 1.0, dt, site.ground.map(), &site.nntree);
+                body.face(loc, Qrz { q: at.0, r: at.1, z: z + 1 }, 1.0, dt, site.ground.map(), &site.nntree, &settings);
                 // The daytime just gone comes off the work its stage wants
                 let left = camps.camps.get_mut(&hearth).and_then(|camp| camp.rising.iter_mut().find(|(step, ..)| step.zone() == zone)).map_or(Duration::ZERO, |(.., left)| {
                     *left = left.saturating_sub(gap);
@@ -1446,20 +1447,11 @@ fn carts(site: &Site, camp: &Camp, key: (i32, i32)) -> bool {
     camp.trip.is_none() && raised(site, key, What::Wagon).is_some() && wants(site, camp, key, Some(Zone::Logistics)).task.is_none()
 }
 
-/// Holds the settlers and the hubs to the settings as they change: how
-/// many tenths as fast settlers come and work, and how many players
-/// every hearth counts as at home besides those who are.
-pub fn heed_settings(settings: Res<Settings>, mut settling: ResMut<Settling>, mut hubs: ResMut<Hubs>, mut heeded: Local<Option<(i32, i32)>>) {
-    if !settings.is_changed() {
-        return;
-    }
-    let (haste, players) = (settings.get(Setting::SettlerHaste), settings.get(Setting::HearthPlayers));
-    let (hasted, counted) = heeded.replace((haste, players)).unwrap_or((Setting::SettlerHaste.default(), Setting::HearthPlayers.default()));
-    if haste != hasted {
-        *settling = Settling::default().hastened(haste.max(1) as u32);
-    }
-    if players != counted {
-        hubs.count_extra(players.max(0) as u32);
+/// Holds the settlers and the hubs to the settings as they change.
+pub fn heed_settings(settings: Res<Settings>, mut settling: ResMut<Settling>, mut hubs: ResMut<Hubs>) {
+    if settings.is_changed() {
+        *settling = Settling::default().hastened(settings.get(Setting::SettlerHaste) as u32);
+        hubs.heed(*settings);
     }
 }
 
@@ -1578,7 +1570,7 @@ fn looked(site: &Site, camps: &Camps, loc: &Loc, what: What) -> Option<(i32, i32
 /// bag as far as that has room and weight for, out of the store onto the
 /// wagon, or off the wagon into the store. What it holds is each
 /// player's own, in the store and on the wagon, by night as by day.
-pub fn try_store(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResMut<Camps>, mut depots: ResMut<Depots>, mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>) {
+pub fn try_store(mut reader: MessageReader<Try>, settings: Res<Settings>, mut site: Site, mut camps: ResMut<Camps>, mut depots: ResMut<Depots>, mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>) {
     use common::building::Stowing;
     for message in reader.read() {
         let Try { event: Event::Store { ent, moved } } = message else { continue };
@@ -1603,7 +1595,7 @@ pub fn try_store(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResM
                 }
             }
             Some((Stowing::Take, asked)) => {
-                let fits = Stack { kind: asked.kind, count: asked.count.min(bag.room_for(worn, asked.kind)) };
+                let fits = Stack { kind: asked.kind, count: asked.count.min(bag.room_for(worn, asked.kind, &settings)) };
                 if let Some(stack) = depots.take((q, r), who, fits) {
                     bag.add(stack);
                     site.moved.write(Moved::stack(stack, depot, player, Cause::Withdraw));
@@ -1643,7 +1635,7 @@ pub fn try_store(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResM
 /// loads on it so many of one material from its bag. A wagon is its own to load,
 /// whatever its settler is at and by night as by day; one on the road is
 /// not there to look at.
-pub fn try_load(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResMut<Camps>, mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>) {
+pub fn try_load(mut reader: MessageReader<Try>, settings: Res<Settings>, mut site: Site, mut camps: ResMut<Camps>, mut players: Query<(&Loc, &mut Inventory, &Equipment, &Character)>) {
     for message in reader.read() {
         let Try { event: Event::Load { ent, give, take } } = message else { continue };
         let (ent, give, take) = (*ent, *give, *take);
@@ -1666,7 +1658,7 @@ pub fn try_load(mut reader: MessageReader<Try>, mut site: Site, mut camps: ResMu
         if let Some(asked) = take {
             let camp = camps.change(key).expect("its camp stands");
             if let Some(owned) = camp.load.iter_mut().find(|owned| owned.who == Some(who) && owned.stack.kind == asked.kind) {
-                let stack = Stack { kind: asked.kind, count: asked.count.min(owned.stack.count).min(bag.room_for(worn, asked.kind)) };
+                let stack = Stack { kind: asked.kind, count: asked.count.min(owned.stack.count).min(bag.room_for(worn, asked.kind, &settings)) };
                 if stack.count > 0 {
                     owned.stack.count -= stack.count;
                     camp.load.retain(|owned| owned.stack.count > 0);

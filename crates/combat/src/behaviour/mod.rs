@@ -13,6 +13,7 @@ use common_bevy::{
     components::{entity_type::{actor::ActorIdentity, EntityType}, heading::Heading, position::Position, status::Status, AirTime, Loc, Turn},
     plugins::nntree::NNTree,
     resources::map::Map,
+    settings::Settings,
     systems::{physics::{self, Walk}, targeting::is_in_facing_cone},
 };
 
@@ -97,9 +98,9 @@ impl BodyItem<'_, '_> {
     /// [`physics::steer`]). The `Heading` is written only when it turns,
     /// since every change to it is sent to clients.
     #[allow(clippy::too_many_arguments)]
-    pub fn steer(&mut self, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, nntree: &NNTree) {
+    pub fn steer(&mut self, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, nntree: &NNTree, settings: &Settings) {
         let draft = ActorIdentity::draft_of(self.typ, self.status);
-        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, draft, dt, map, nntree);
+        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, draft, dt, map, nntree, settings);
         self.position.offset = offset;
         self.airtime.state = airtime;
         if *self.heading != self.turn.heading {
@@ -112,11 +113,11 @@ impl BodyItem<'_, '_> {
     /// NPC takes climbs no more than the level the ground carries a walker
     /// up.
     #[allow(clippy::too_many_arguments)]
-    pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, nntree: &NNTree) {
+    pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, nntree: &NNTree, settings: &Settings) {
         let Some(goal) = Heading::between(start, next) else {
             return;
         };
-        self.steer(goal, Walk::Forward, movement_speed, pace, dt, map, nntree);
+        self.steer(goal, Walk::Forward, movement_speed, pace, dt, map, nntree, settings);
     }
 
     /// Carries it `dt` milliseconds backward toward `next`, a neighbour of
@@ -125,7 +126,7 @@ impl BodyItem<'_, '_> {
     /// faces `watched` itself otherwise, so it gives ground without turning
     /// its back.
     #[allow(clippy::too_many_arguments)]
-    pub fn back_toward(&mut self, loc: &Loc, start: Qrz, next: Qrz, watched: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, nntree: &NNTree) {
+    pub fn back_toward(&mut self, loc: &Loc, start: Qrz, next: Qrz, watched: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, nntree: &NNTree, settings: &Settings) {
         let Some(away) = Heading::between(start, next) else {
             return;
         };
@@ -133,14 +134,15 @@ impl BodyItem<'_, '_> {
             facing if is_in_facing_cone(facing, *loc, Loc::new(watched)) => facing,
             facing => Heading::between(**loc, watched).unwrap_or(facing),
         };
-        self.steer(goal, Walk::Backward, movement_speed, pace, dt, map, nntree);
+        self.steer(goal, Walk::Backward, movement_speed, pace, dt, map, nntree, settings);
     }
 
     /// Turns it `dt` milliseconds toward the tile `to` at its `pace`,
     /// standing where it is.
-    pub fn face(&mut self, loc: &Loc, to: Qrz, pace: f32, dt: i16, map: &Map, nntree: &NNTree) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn face(&mut self, loc: &Loc, to: Qrz, pace: f32, dt: i16, map: &Map, nntree: &NNTree, settings: &Settings) {
         if let Some(goal) = Heading::between(**loc, to) {
-            self.steer(goal, Walk::Still, 0.0, pace, dt, map, nntree);
+            self.steer(goal, Walk::Still, 0.0, pace, dt, map, nntree, settings);
         }
     }
 }

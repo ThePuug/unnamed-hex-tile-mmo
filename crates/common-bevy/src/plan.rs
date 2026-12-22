@@ -55,7 +55,7 @@ pub const POWER: f64 = 0.42;
 pub const CAMP: u32 = 2;
 
 /// The most residents a hub is planned for: the thousand players whose
-/// influence is whole (`hubs::INFLUENCE_WHOLE`), and a settler for each.
+/// influence is whole (`Setting::InfluencePlayers`), and a settler for each.
 pub const MOST: u32 = 2000;
 
 /// The tiles a building stands on at each level.

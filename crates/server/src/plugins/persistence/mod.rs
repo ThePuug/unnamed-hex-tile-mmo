@@ -14,7 +14,7 @@
 //!
 //! A write is due the frame a tile changes ([`TileChanged`]), a bag
 //! changes or an item moves, and waits on the disk; anything else waits
-//! for [`FLUSH`]. Each move of an item the game announces ([`Moved`]) is
+//! for `Setting::SaveInterval`. Each move of an item the game announces ([`Moved`]) is
 //! appended to the ledger in the write that carries its holders.
 //!
 //! Everything kept is known by a number given it once ([`stored`]), so a
@@ -45,10 +45,7 @@ mod ledger;
 mod store;
 mod stored;
 
-use std::{
-    collections::{HashMap, HashSet},
-    time::Duration,
-};
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     prelude::*,
@@ -85,10 +82,6 @@ use crate::{
 };
 use character::Dormant;
 use store::{Batch, Entered, PileKey, Recalled, Refused, Store};
-
-/// How often what changed is written where no tile, bag or item did. A
-/// crash loses at most this much of it.
-const FLUSH: Duration = Duration::from_secs(5);
 
 use common::settings::{store_url as url, LOCAL_STORE as LOCAL};
 
@@ -246,7 +239,9 @@ struct Keeper {
     /// Players whose character the store holds and this build cannot
     /// read. They stay out, and their character stays as it is.
     unreadable: HashSet<Identity>,
-    next_flush: Moment,
+    /// When it last wrote what waits on no item, or asked again after what
+    /// failed.
+    flushed: Moment,
 }
 
 /// A character in the world, and everything of it that is kept.
@@ -287,7 +282,7 @@ impl Keeper {
             write: None,
             failed: default(),
             unreadable: HashSet::new(),
-            next_flush: Moment::ZERO + FLUSH,
+            flushed: Moment::ZERO,
         }
     }
 
@@ -566,6 +561,7 @@ fn keep(
     hubs.recall(settled.hubs, residents);
     hubs.take_changed();
     // Before anything asks what level a tile is, or whether it is quiet
+    hubs.heed(*settings);
     hubs.age(keeper.when, crate::systems::dens::giving_way(&settings));
     let kept = block_on(keeper.store.charts()).unwrap_or_else(|e| panic!("the store's maps cannot be read: {e}"));
     let leaves = kept.len();
@@ -882,11 +878,12 @@ fn receive(
 }
 
 /// Writes what players changed: at once where an item moved, and every
-/// [`FLUSH`] otherwise, when it also asks again after what failed. A
+/// `Setting::SaveInterval` otherwise, when it also asks again after what failed. A
 /// write still in flight holds the next one back.
 #[allow(clippy::too_many_arguments)]
 fn flush(
     time: Res<Time<Real>>,
+    settings: Res<Settings>,
     world: World,
     playing: Query<Playing>,
     mut known: ResMut<Characters>,
@@ -894,9 +891,9 @@ fn flush(
 ) {
     keeper.let_go(&playing, &mut known);
     let now = Moment::ZERO + time.elapsed();
-    let interval = now >= keeper.next_flush;
+    let interval = now.since(keeper.flushed) >= settings.lasts(Setting::SaveInterval);
     if interval {
-        keeper.next_flush = now + FLUSH;
+        keeper.flushed = now;
         let (chunks, areas, players) = std::mem::take(&mut keeper.failed);
         if !chunks.is_empty() {
             keeper.recall(chunks);

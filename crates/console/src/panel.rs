@@ -25,8 +25,8 @@ pub const TIME5: NumFmt = NumFmt { width: 5, precision: Precision::Collapsing, o
 pub const COUNT5: NumFmt = NumFmt { width: 5, precision: Precision::Integer, overflow: Overflow::Suffix };
 const OVERRUN: NumFmt = NumFmt { width: 1, precision: Precision::Integer, overflow: Overflow::Clamp };
 
-const EXPAND: &str = "[+]";
-const COLLAPSE: &str = "[-]";
+pub const EXPAND: &str = "[+]";
+pub const COLLAPSE: &str = "[-]";
 
 /// How many of the heaviest a summary shows of a list its panel opens
 /// onto whole.

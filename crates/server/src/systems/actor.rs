@@ -14,6 +14,7 @@ use common_bevy::{
     },
     message::{Component, Event, *},
     resources::map::*,
+    settings::{Setting, Settings},
 };
 use crate::resources::islands::Islands;
 use crate::plugins::metrics::Metrics;
@@ -35,12 +36,6 @@ pub struct VisibleChunkCache {
     /// The chunk it was last streamed round; none before the first.
     pub chunk_id: Option<ChunkId>,
 }
-
-/// Maximum concurrent async chunk-generation tasks. A spawn queues 1,387
-/// chunks at once; unbounded task spawning saturates the async compute pool
-/// in raster order, generating the radius-21 frontier before the chunks the
-/// player is standing on. Pending work drains nearest-first instead.
-pub const MAX_CHUNK_TASKS: usize = 16;
 
 /// In-flight async chunk generation tasks.
 /// Task returns (chunk, the den sites on it, duration_ms) so we can report
@@ -110,7 +105,7 @@ impl ChunkTaskQueue {
     /// in-flight count only says the budget is spent.
     pub fn pending_len(&self) -> usize { self.pending.len() }
 
-    /// Chunks being generated now, up to `MAX_CHUNK_TASKS`.
+    /// Chunks being generated now, up to `Setting::ChunkTasks`.
     pub fn in_flight_len(&self) -> usize { self.in_flight.len() }
 }
 
@@ -234,7 +229,7 @@ fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Pa
 }
 
 /// Dispatch chunk generation: cache hits → immediate Do, cache misses →
-/// pending queue, drained nearest-first under MAX_CHUNK_TASKS async tasks;
+/// pending queue, drained nearest-first under `Setting::ChunkTasks` async tasks;
 /// a chunk whose kept changes are not yet recalled waits in the queue.
 /// EvictChunks passthrough is handled here too.
 pub fn try_discover_chunk(
@@ -247,6 +242,7 @@ pub fn try_discover_chunk(
     locs: Query<&Loc>,
     mut changes: ResMut<WorldChanges>,
     holders: Query<&VisibleChunkCache>,
+    settings: Res<Settings>,
     metrics: Res<Metrics>,
 ) {
     for message in reader.read() {
@@ -274,7 +270,8 @@ pub fn try_discover_chunk(
 
     // Drain pending nearest-first under the task budget. Runs every frame so
     // the backlog keeps flowing as tasks complete.
-    if !task_queue.pending.is_empty() && task_queue.in_flight.len() < MAX_CHUNK_TASKS {
+    let budget = settings.get(Setting::ChunkTasks) as usize;
+    if !task_queue.pending.is_empty() && task_queue.in_flight.len() < budget {
         // Farthest-first sort, by each chunk's nearest waiter, so the nearest
         // pops from the back.
         let mut pending = std::mem::take(&mut task_queue.pending);
@@ -288,7 +285,7 @@ pub fn try_discover_chunk(
         });
 
         let mut unrecalled = Vec::new();
-        while task_queue.in_flight.len() < MAX_CHUNK_TASKS {
+        while task_queue.in_flight.len() < budget {
             let Some(chunk_id) = pending.pop() else { break };
 
             // Generated for another request while queued: send now.

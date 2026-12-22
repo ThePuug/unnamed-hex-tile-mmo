@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub use common::kit::Slot;
 use common::kit::{self, Kind};
 
+use crate::settings::{Setting, Settings};
+
 /// A piece the asset build makes, cut for every body that can wear it:
 /// one of `common::kit::PIECES`, by its place there. Which pieces there
 /// are is the assets' to say; the game reads what each declares.
@@ -244,12 +246,6 @@ impl Equipment {
     }
 }
 
-/// Past this weight a player is overburdened and slows to a walk.
-pub const BURDEN_LIMIT: u32 = 60;
-
-/// Past this weight a player picks up nothing more.
-pub const CARRY_LIMIT: u32 = 100;
-
 /// How many stacks the bag holds: a material stacks, one stack to a
 /// material, and a piece is a stack of one.
 pub const BAG_STACKS: usize = 27;
@@ -313,25 +309,25 @@ impl Inventory {
         pieces + stock
     }
 
-    /// Whether the player carries past [`BURDEN_LIMIT`].
-    pub fn is_burdened(&self) -> bool {
-        self.weight() > BURDEN_LIMIT
+    /// Whether the player carries past `Setting::BurdenLimit`.
+    pub fn is_burdened(&self, settings: &Settings) -> bool {
+        self.weight() > settings.get(Setting::BurdenLimit) as u32
     }
 
     /// How many of `kind` go in: as many as the weight left under
-    /// [`CARRY_LIMIT`] carries, onto a stack of the kind already held or
-    /// into a free one, and none of a new kind with no stack free.
-    pub fn room_for(&self, worn: &Equipment, kind: common::Stackable) -> u32 {
+    /// `Setting::CarryLimit` carries, onto a stack of the kind already held
+    /// or into a free one, and none of a new kind with no stack free.
+    pub fn room_for(&self, worn: &Equipment, kind: common::Stackable, settings: &Settings) -> u32 {
         if self.count(kind) == 0 && self.stacks(worn) >= BAG_STACKS {
             return 0;
         }
-        CARRY_LIMIT.saturating_sub(self.weight()) / kind.weight().max(1)
+        (settings.get(Setting::CarryLimit) as u32).saturating_sub(self.weight()) / kind.weight().max(1)
     }
 
     /// Whether `piece` goes in: a stack free for it, and its weight
-    /// under [`CARRY_LIMIT`].
-    pub fn takes(&self, worn: &Equipment, piece: Piece) -> bool {
-        self.stacks(worn) < BAG_STACKS && self.weight() + piece.weight() <= CARRY_LIMIT
+    /// under `Setting::CarryLimit`.
+    pub fn takes(&self, worn: &Equipment, piece: Piece, settings: &Settings) -> bool {
+        self.stacks(worn) < BAG_STACKS && self.weight() + piece.weight() <= settings.get(Setting::CarryLimit) as u32
     }
 
     /// Takes `item` out of the bag; false where it is worn or not owned,
@@ -452,18 +448,20 @@ mod tests {
     /// a player is burdened, and nothing goes in past the second.
     #[test]
     fn weight_burdens_and_then_bars() {
+        let settings = Settings::default();
+        let carried = settings.get(Setting::CarryLimit) as u32;
         let (worn, mut bag) = dressed();
-        assert!(bag.weight() > 0 && !bag.is_burdened());
+        assert!(bag.weight() > 0 && !bag.is_burdened(&settings));
         let stone = common::Material::Basement;
         let kind = common::Stackable::Material(stone);
-        while !bag.is_burdened() {
-            assert!(bag.room_for(&worn, kind) > 0);
+        while !bag.is_burdened(&settings) {
+            assert!(bag.room_for(&worn, kind, &settings) > 0);
             bag.add(of(stone, 1));
         }
-        assert!(bag.weight() > BURDEN_LIMIT);
-        bag.add(of(stone, bag.room_for(&worn, kind)));
-        assert_eq!(bag.room_for(&worn, kind), 0);
-        assert!(bag.weight() <= CARRY_LIMIT && bag.weight() + stone.weight() > CARRY_LIMIT);
+        assert!(bag.weight() > settings.get(Setting::BurdenLimit) as u32);
+        bag.add(of(stone, bag.room_for(&worn, kind, &settings)));
+        assert_eq!(bag.room_for(&worn, kind, &settings), 0);
+        assert!(bag.weight() <= carried && bag.weight() + stone.weight() > carried);
     }
 
     /// A piece leaves the bag only while it is not worn, goes back in
@@ -471,15 +469,16 @@ mod tests {
     /// ground as its own pile, which nothing joins.
     #[test]
     fn a_piece_is_dropped_from_the_bag_and_lies_alone() {
+        let settings = Settings::default();
         let (mut worn, mut bag) = dressed();
         let vest = worn.worn(Slot::Torso).unwrap();
         assert!(!bag.take_out(&worn, vest), "what is worn stays on");
         worn.take_off(vest);
         assert!(bag.take_out(&worn, vest));
         assert!(!bag.contains(vest) && !bag.take_out(&worn, vest));
-        assert!(bag.takes(&worn, vest.piece));
-        bag.add(of(common::Material::Fibre, bag.room_for(&worn, common::Stackable::Material(common::Material::Fibre))));
-        assert!(!bag.takes(&worn, vest.piece), "no weight left for it");
+        assert!(bag.takes(&worn, vest.piece, &settings));
+        bag.add(of(common::Material::Fibre, bag.room_for(&worn, common::Stackable::Material(common::Material::Fibre), &settings)));
+        assert!(!bag.takes(&worn, vest.piece, &settings), "no weight left for it");
 
         let (wood, lying) = (Lot::from(of(common::Material::Softwood, 2)), Lot::from(vest));
         assert!(wood.joins(of(common::Material::Softwood, 5).into()));
@@ -509,14 +508,15 @@ mod tests {
     /// A new material needs a free stack; one already carried does not.
     #[test]
     fn a_full_bag_takes_only_what_it_stacks() {
+        let settings = Settings::default();
         let worn = Equipment::default();
         let mut bag = Inventory::default();
         let pieces: Vec<Item> = Piece::all().flat_map(|piece| (0..piece.set().seeds.len() as u16).map(move |seed| Item::of(piece, seed))).collect();
         bag.items = pieces.into_iter().cycle().take(BAG_STACKS - 1).collect();
         bag.add(of(common::Material::Softwood, 1));
         assert_eq!(bag.stacks(&worn), BAG_STACKS);
-        assert!(bag.room_for(&worn, common::Stackable::Material(common::Material::Softwood)) > 0);
-        assert_eq!(bag.room_for(&worn, common::Stackable::Material(common::Material::Hardwood)), 0);
+        assert!(bag.room_for(&worn, common::Stackable::Material(common::Material::Softwood), &settings) > 0);
+        assert_eq!(bag.room_for(&worn, common::Stackable::Material(common::Material::Hardwood), &settings), 0);
     }
 
     /// A seed past a piece's shapes is cut in one of them, and one past

@@ -322,7 +322,7 @@ pub fn try_build(
             }
         }
         let now = Moment::ZERO + time.elapsed();
-        let until = now + std::time::Duration::from_millis(common::gathering::WORK_MS);
+        let until = now + settings.lasts(common_bevy::settings::Setting::WorkTime);
         commands.entity(ent).insert((Building { q, r, job, until }, Stance::new(*position, *heading, now)));
         crate::systems::gathering::show(ent, Some(common::gathering::Activity::Work(work)), &mut commands);
     }

@@ -10,33 +10,113 @@
 //! client. A cold one is read once, as the server starts: a change waits
 //! for the next start. A setting may be hot only where nothing built
 //! from it is kept around, or what was built and what is built next
-//! disagree.
+//! disagree. A wait that may be long is kept as the moment it began, so a
+//! change to its length holds for the one under way.
+//!
+//! Every setting is one row of the table below, and has one place on the
+//! console: under its subject, and folded away there where it is
+//! `advanced`, one an admin seldom has a reason to change.
 
 use serde::{Deserialize, Serialize};
 
-/// One number an admin may change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Setting {
-    /// How many dens stand on the compass at once: the nearest of those
-    /// the server has told of.
-    DensShown,
-    /// How far a player is told of a den from, in tiles.
-    DenSight,
-    /// How many tenths as fast settlers come and work: 10 is as fast as
-    /// the game is made, 5 half as fast, 1000 a hundred times.
-    SettlerHaste,
-    /// How many players every hearth counts as at home besides those
-    /// who are.
-    HearthPlayers,
-    /// How many clients the server takes at once.
-    PlayerSlots,
-    /// Whether materials are provided, 1, or gathered, 0: a build by hand
-    /// is given exactly what it takes as it is asked for, and a camp what
-    /// its hub's plans still lack as it is hailed or given a plan.
-    FreeMaterials,
-    /// How many minutes of the calendar the country takes to give way a
-    /// level to a hub.
-    LevelMinutes,
+/// What a setting is about. The console lays a panel to each, in this
+/// order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// How everything that moves gets about, on foot and off it
+    Travel,
+    /// What a player's character carries and recovers
+    Characters,
+    Gathering,
+    Dens,
+    Hubs,
+    /// The server itself: what it takes on and how it keeps up
+    Server,
+}
+
+impl Subject {
+    pub const ALL: [Subject; 6] = [Subject::Travel, Subject::Characters, Subject::Gathering, Subject::Dens, Subject::Hubs, Subject::Server];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Subject::Travel => "Travel",
+            Subject::Characters => "Characters",
+            Subject::Gathering => "Gathering",
+            Subject::Dens => "Dens",
+            Subject::Hubs => "Hubs",
+            Subject::Server => "Server",
+        }
+    }
+}
+
+/// What a setting's number counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// So many of what it names
+    Of(&'static str),
+    /// Hundredths of what the setting is measured against
+    Percent,
+    /// A length of time, each one `ms` milliseconds
+    Time { name: &'static str, ms: u64 },
+    /// Nothing: off at 0, on at 1
+    Switch,
+}
+
+const MILLIS: Unit = Unit::Time { name: "ms", ms: 1 };
+const SECONDS: Unit = Unit::Time { name: "seconds", ms: 1000 };
+const MINUTES: Unit = Unit::Time { name: "minutes", ms: 60 * 1000 };
+const HOURS: Unit = Unit::Time { name: "hours", ms: 60 * 60 * 1000 };
+
+impl Unit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Of(name) | Unit::Time { name, .. } => name,
+            Unit::Percent => "%",
+            Unit::Switch => "",
+        }
+    }
+}
+
+/// What is declared of a setting.
+struct Row {
+    /// The number the store keeps it by: given once and never again, so a
+    /// rename or a new order keeps it. 3 and 7 are given, to rows a store
+    /// may still hold: the haste in whole times, and a level's length in
+    /// hours.
+    id: i32,
+    subject: Subject,
+    /// Whether the console folds it away under its subject
+    advanced: bool,
+    /// Whether a change holds at once, for the server and every client.
+    /// Otherwise it holds from the server's next start.
+    hot: bool,
+    name: &'static str,
+    unit: Unit,
+    /// What it is where no admin has changed it
+    default: i32,
+    /// The least and the most it may be
+    range: (i32, i32),
+    /// What it does, in a line
+    says: &'static str,
+}
+
+/// The table of settings: each one's name in code, and its row.
+macro_rules! settings {
+    ($($(#[$doc:meta])* $setting:ident = $row:expr,)*) => {
+        /// One number an admin may change.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum Setting { $($(#[$doc])* $setting,)* }
+
+        impl Setting {
+            /// Every setting, in the order a `Settings` holds them and the
+            /// admin console lists them.
+            pub const ALL: [Setting; [$(Setting::$setting),*].len()] = [$(Setting::$setting),*];
+
+            fn row(self) -> Row {
+                match self { $(Setting::$setting => $row,)* }
+            }
+        }
+    };
 }
 
 /// The furthest a den is drawn from, in tiles: the outer edge of the
@@ -47,25 +127,206 @@ pub const DEN_REACH: i32 = {
     (edge / (crate::grid::HEX_RADIUS * 1.732_050_8)).ceil() as i32
 };
 
-impl Setting {
-    /// Every setting, in the order a `Settings` holds them and the
-    /// admin console lists them.
-    pub const ALL: [Setting; 7] = [Setting::DensShown, Setting::DenSight, Setting::SettlerHaste, Setting::HearthPlayers, Setting::PlayerSlots, Setting::FreeMaterials, Setting::LevelMinutes];
+settings! {
+    /// The share of its own speed a glide carries an actor ahead at,
+    /// whatever its keys and whatever slows it on the ground.
+    GlidePace = Row {
+        id: 10, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Speed", unit: Unit::Percent, default: 150, range: (50, 500),
+        says: "How fast a glider flies, against its bearer's run",
+    },
+    /// How fast a glide sinks, in hundredths of a level a second: one
+    /// rate, so a glide sliced any way sinks the same. Never none, or a
+    /// glider would hover, nor near a fall's fastest.
+    GlideSink = Row {
+        id: 11, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Sink", unit: Unit::Percent, default: 150, range: (10, 1000),
+        says: "How much of a level a glider sinks each second",
+    },
+    /// The share of its turn a glider keeps: under whole, it steers a
+    /// wider circle than its bearer walks.
+    GlideTurn = Row {
+        id: 12, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Turn", unit: Unit::Percent, default: 60, range: (10, 300),
+        says: "How fast a glider turns, against its bearer on foot",
+    },
+    /// The share of its speed a mounted actor moves at, its horse's run
+    /// against its own.
+    MountedPace = Row {
+        id: 13, subject: Subject::Travel, advanced: false, hot: true, name: "Horse Speed", unit: Unit::Percent, default: 200, range: (50, 500),
+        says: "How fast a horse runs, against its rider on foot",
+    },
+    /// The share of its turn a mounted actor keeps: under whole, it rides
+    /// a wider circle than it walks.
+    MountedTurn = Row {
+        id: 14, subject: Subject::Travel, advanced: true, hot: true, name: "Horse Turn", unit: Unit::Percent, default: 60, range: (10, 300),
+        says: "How fast a horse turns, against its rider on foot",
+    },
+    /// A swimmer's pace, as a share of its pace on land: water deep enough
+    /// to float it is a crossing, never a road.
+    SwimPace = Row {
+        id: 15, subject: Subject::Travel, advanced: true, hot: true, name: "Swim Speed", unit: Unit::Percent, default: 40, range: (5, 200),
+        says: "How fast a swimmer goes, against its run",
+    },
+    /// The share of its speed an actor held to a walk keeps, overburdened
+    /// or strolling. As built it is slow enough that its gait plays the
+    /// walk, which the actors' walk stride sets.
+    BurdenedPace = Row {
+        id: 16, subject: Subject::Travel, advanced: true, hot: true, name: "Walking Speed", unit: Unit::Percent, default: 20, range: (5, 100),
+        says: "How fast the overburdened and a creature strolling go",
+    },
+    /// A walker's pace through a tile one slot short of full, as a share
+    /// of its own: the slowest it goes before the last refuses it.
+    ThicketPace = Row {
+        id: 17, subject: Subject::Travel, advanced: true, hot: true, name: "Thicket Speed", unit: Unit::Percent, default: 50, range: (5, 100),
+        says: "How fast the fullest tile that can be entered is crossed",
+    },
+    /// Health an actor out of combat regains each second.
+    RestingHealth = Row {
+        id: 18, subject: Subject::Characters, advanced: false, hot: true, name: "Rest", unit: Unit::Of("health"), default: 5, range: (0, 1000),
+        says: "How much health is regained each second out of combat",
+    },
+    /// How long a player lies dead before it stands again.
+    RespawnWait = Row {
+        id: 19, subject: Subject::Characters, advanced: false, hot: true, name: "Respawn", unit: SECONDS, default: 5, range: (0, 600),
+        says: "How long a player lies dead before it stands again",
+    },
+    /// Past this weight a player is overburdened and slows to a walk.
+    BurdenLimit = Row {
+        id: 20, subject: Subject::Characters, advanced: true, hot: true, name: "Burden Limit", unit: Unit::Of("weight"), default: 60, range: (1, 10_000),
+        says: "How much a player carries before it slows to a walk",
+    },
+    /// Past this weight a player picks up nothing more.
+    CarryLimit = Row {
+        id: 21, subject: Subject::Characters, advanced: true, hot: true, name: "Carry Limit", unit: Unit::Of("weight"), default: 100, range: (1, 10_000),
+        says: "How much a player can carry at all",
+    },
+    /// How long the work of a gather takes, and of a build by hand.
+    WorkTime = Row {
+        id: 22, subject: Subject::Gathering, advanced: false, hot: true, name: "Work Time", unit: MILLIS, default: 7500, range: (250, 120_000),
+        says: "How long one gather takes, and one build by hand",
+    },
+    /// How much one felled tree gives.
+    TreeYield = Row {
+        id: 23, subject: Subject::Gathering, advanced: true, hot: true, name: "Tree", unit: Unit::Of("wood"), default: 4, range: (1, 100),
+        says: "How much felling a tree gives",
+    },
+    /// How much one stump gives, the second gather of its tree.
+    StumpYield = Row {
+        id: 24, subject: Subject::Gathering, advanced: true, hot: true, name: "Stump", unit: Unit::Of("wood"), default: 2, range: (1, 100),
+        says: "How much taking up the stump it leaves gives",
+    },
+    /// How much one mined boulder gives.
+    BoulderYield = Row {
+        id: 25, subject: Subject::Gathering, advanced: true, hot: true, name: "Boulder", unit: Unit::Of("stone"), default: 3, range: (1, 100),
+        says: "How much mining a boulder gives",
+    },
+    /// How much one stand of reeds gives.
+    ReedYield = Row {
+        id: 26, subject: Subject::Gathering, advanced: true, hot: true, name: "Reeds", unit: Unit::Of("fibre"), default: 2, range: (1, 100),
+        says: "How much cutting a stand of reeds gives",
+    },
+    /// How far a player is told of a den from, in tiles. No den is drawn
+    /// further out than [`DEN_REACH`], so none is worth telling of.
+    DenSight = Row {
+        id: 2, subject: Subject::Dens, advanced: false, hot: true, name: "Den Sight", unit: Unit::Of("tiles"), default: DEN_REACH, range: (0, DEN_REACH),
+        says: "How far away a player learns of a den",
+    },
+    /// How many dens stand on the compass at once: the nearest of those
+    /// the server has told of.
+    DensShown = Row {
+        id: 1, subject: Subject::Dens, advanced: false, hot: true, name: "Dens on the Compass", unit: Unit::Of("dens"), default: 10, range: (0, 50),
+        says: "How many dens the compass pins, nearest first",
+    },
+    /// How long a standing nest takes to bring back one of its pack's
+    /// dead.
+    PackReturn = Row {
+        id: 27, subject: Subject::Dens, advanced: false, hot: true, name: "Creature Return", unit: SECONDS, default: 20, range: (1, 3600),
+        says: "How long a nest takes to bring back one of its dead",
+    },
+    /// How long a colony with a nest standing takes to raise one of its
+    /// broken nests again, from when it last changed, on the calendar.
+    NestReturn = Row {
+        id: 28, subject: Subject::Dens, advanced: false, hot: true, name: "Nest Return", unit: MINUTES, default: 10, range: (1, 7 * 24 * 60),
+        says: "How long a colony takes to raise a broken nest again",
+    },
+    /// How long a colony with no nest standing lies dead beside one that
+    /// stands before a nest of its own is raised from there, on the
+    /// calendar.
+    ColonyReturn = Row {
+        id: 29, subject: Subject::Dens, advanced: true, hot: true, name: "Colony Return", unit: HOURS, default: 72, range: (1, 60 * 24),
+        says: "How long a cleared colony lies dead beside a living one",
+    },
+    /// How long an engagement stands with no client watching it.
+    PackUnwatched = Row {
+        id: 30, subject: Subject::Dens, advanced: true, hot: true, name: "Unwatched Pack", unit: SECONDS, default: 30, range: (5, 3600),
+        says: "How long a pack stays out with no player near",
+    },
+    /// Whether materials are provided, 1, or gathered, 0: a build by hand
+    /// is given exactly what it takes as it is asked for, and a camp what
+    /// its hub's plans still lack as it is hailed or given a plan.
+    FreeMaterials = Row {
+        id: 6, subject: Subject::Hubs, advanced: false, hot: true, name: "Free Materials", unit: Unit::Switch, default: 0, range: (0, 1),
+        says: "Disable material requirements for hubs",
+    },
+    /// How many tenths as fast settlers come and work: 10 is as fast as
+    /// the game is made, 5 half as fast, 1000 a hundred times.
+    SettlerHaste = Row {
+        id: 9, subject: Subject::Hubs, advanced: false, hot: true, name: "Settler Haste", unit: Unit::Of("tenths"), default: 10, range: (1, 1000),
+        says: "How fast settlers arrive and work",
+    },
+    /// How many players every hearth counts as at home besides those
+    /// who are.
+    HearthPlayers = Row {
+        id: 4, subject: Subject::Hubs, advanced: false, hot: true, name: "Players per Hearth", unit: Unit::Of("players"), default: 0, range: (0, 1000),
+        says: "Extra players counted as at home at every hearth",
+    },
+    /// How many minutes of the calendar the country takes to give way a
+    /// level to a hub.
+    LevelMinutes = Row {
+        id: 8, subject: Subject::Hubs, advanced: false, hot: true, name: "Minutes a Level", unit: MINUTES, default: 24 * 60, range: (1, 7 * 24 * 60),
+        says: "How long the country takes to give way a level to a hub",
+    },
+    /// Tiles from the haven each level of the country lies further out,
+    /// where no hub pushes it back.
+    LevelTiles = Row {
+        id: 31, subject: Subject::Hubs, advanced: true, hot: true, name: "Tiles a Level", unit: Unit::Of("tiles"), default: 400, range: (10, 10_000),
+        says: "How much further out each level of the country lies",
+    },
+    /// The players at home in a hub whose influence is whole over its
+    /// ground. No hub is planned for more (`common_bevy::plan::MOST`).
+    InfluencePlayers = Row {
+        id: 32, subject: Subject::Hubs, advanced: true, hot: true, name: "Whole Influence", unit: Unit::Of("players"), default: 1000, range: (1, 1000),
+        says: "How many players at home make a hub's influence whole",
+    },
+    /// How far past its quiet ground a hub's influence carries, in
+    /// hundredths of its wall's length.
+    InfluenceReach = Row {
+        id: 33, subject: Subject::Hubs, advanced: true, hot: true, name: "Influence Reach", unit: Unit::Percent, default: 150, range: (0, 1000),
+        says: "How far a hub's influence carries, against its wall's length",
+    },
+    /// How many clients the server takes at once. The transport takes no
+    /// more than the most of its range.
+    PlayerSlots = Row {
+        id: 5, subject: Subject::Server, advanced: false, hot: false, name: "Player Slots", unit: Unit::Of("clients"), default: 64, range: (1, 1024),
+        says: "How many clients may be connected at once",
+    },
+    /// How many chunks are generated at once. A spawn queues over a
+    /// thousand: taken all together they fill the compute pool in no
+    /// order, the edge of what is streamed before the ground stood on.
+    ChunkTasks = Row {
+        id: 34, subject: Subject::Server, advanced: true, hot: true, name: "Chunk Tasks", unit: Unit::Of("chunks"), default: 16, range: (1, 128),
+        says: "How many chunks are generated at once",
+    },
+    /// The longest a change to the world waits to be written, where no
+    /// item moved, which is written at once.
+    SaveInterval = Row {
+        id: 35, subject: Subject::Server, advanced: true, hot: true, name: "Save Interval", unit: SECONDS, default: 5, range: (1, 600),
+        says: "How long a change to the world may wait to be kept",
+    },
+}
 
-    /// The number the store keeps it by: given once and never again, so
-    /// a rename or a new order of [`Setting::ALL`] keeps it.
+impl Setting {
+    /// The number the store keeps it by.
     pub fn id(self) -> i32 {
-        match self {
-            Setting::DensShown => 1,
-            Setting::DenSight => 2,
-            // 3 is given: the haste in whole times, a row a store may still hold
-            Setting::SettlerHaste => 9,
-            Setting::HearthPlayers => 4,
-            Setting::PlayerSlots => 5,
-            Setting::FreeMaterials => 6,
-            // 7 is given: a level's length in hours, a row a store may still hold
-            Setting::LevelMinutes => 8,
-        }
+        self.row().id
     }
 
     /// The setting the store keeps by `id`, where this build has it.
@@ -73,76 +334,43 @@ impl Setting {
         Self::ALL.into_iter().find(|setting| setting.id() == id)
     }
 
+    pub fn subject(self) -> Subject {
+        self.row().subject
+    }
+
+    /// Whether the console folds it away under its subject.
+    pub fn advanced(self) -> bool {
+        self.row().advanced
+    }
+
     pub fn name(self) -> &'static str {
-        match self {
-            Setting::DensShown => "Dens on the Compass",
-            Setting::DenSight => "Den Sight",
-            Setting::SettlerHaste => "Settler Haste",
-            Setting::HearthPlayers => "Players per Hearth",
-            Setting::PlayerSlots => "Player Slots",
-            Setting::FreeMaterials => "Free Materials",
-            Setting::LevelMinutes => "Minutes a Level",
-        }
+        self.row().name
     }
 
     /// What it does, in a line.
     pub fn says(self) -> &'static str {
-        match self {
-            Setting::DensShown => "How many dens the compass pins, nearest first",
-            Setting::DenSight => "How far away a player learns of a den",
-            Setting::SettlerHaste => "How fast settlers arrive and work",
-            Setting::HearthPlayers => "Extra players counted as at home at every hearth",
-            Setting::PlayerSlots => "How many clients may be connected at once",
-            Setting::FreeMaterials => "Disable material requirements for hubs",
-            Setting::LevelMinutes => "How long a hub takes to push the country around it back one level",
-        }
+        self.row().says
     }
 
-    /// What its number counts, or nothing for a switch.
-    pub fn unit(self) -> &'static str {
-        match self {
-            Setting::DensShown => "dens",
-            Setting::DenSight => "tiles",
-            Setting::SettlerHaste => "tenths",
-            Setting::HearthPlayers => "players",
-            Setting::PlayerSlots => "clients",
-            Setting::FreeMaterials => "",
-            Setting::LevelMinutes => "minutes",
-        }
+    /// What its number counts.
+    pub fn unit(self) -> Unit {
+        self.row().unit
     }
 
     /// Whether a change holds at once, for the server and every client.
     /// Otherwise it holds from the server's next start.
     pub fn hot(self) -> bool {
-        !matches!(self, Setting::PlayerSlots)
+        self.row().hot
     }
 
     /// What it is where no admin has changed it.
     pub fn default(self) -> i32 {
-        match self {
-            Setting::DensShown => 10,
-            Setting::DenSight => DEN_REACH,
-            Setting::SettlerHaste => 10,
-            Setting::HearthPlayers => 0,
-            Setting::PlayerSlots => 64,
-            Setting::FreeMaterials => 0,
-            Setting::LevelMinutes => 24 * 60,
-        }
+        self.row().default
     }
 
     /// The least and the most it may be.
     pub fn range(self) -> (i32, i32) {
-        match self {
-            Setting::DensShown => (0, 50),
-            // No den is drawn further out, so none is worth telling of
-            Setting::DenSight => (0, DEN_REACH),
-            Setting::SettlerHaste => (1, 1000),
-            Setting::HearthPlayers => (0, 1000),
-            // The transport takes no more
-            Setting::PlayerSlots => (1, 1024),
-            Setting::FreeMaterials => (0, 1),
-            Setting::LevelMinutes => (1, 7 * 24 * 60),
-        }
+        self.row().range
     }
 
     /// `value` held within its range.
@@ -182,6 +410,9 @@ mod tests {
             assert_eq!(setting as usize, place, "{setting:?} stands where a Settings holds it");
             assert_eq!(Setting::of(setting.id()), Some(setting));
         }
+        for given in [3, 7] {
+            assert_eq!(Setting::of(given), None, "{given} was another setting's, and a store may still hold it");
+        }
     }
 
     #[test]
@@ -191,6 +422,14 @@ mod tests {
             assert!((least..=most).contains(&setting.default()), "{setting:?} starts within its range");
             assert_eq!(setting.held(i32::MAX), most);
             assert_eq!(setting.held(i32::MIN), least);
+        }
+    }
+
+    /// Folded, a panel with nothing left on it would show its name alone.
+    #[test]
+    fn every_subject_has_a_setting_that_is_never_folded_away() {
+        for subject in Subject::ALL {
+            assert!(Setting::ALL.into_iter().any(|setting| setting.subject() == subject && !setting.advanced()), "{subject:?}");
         }
     }
 }

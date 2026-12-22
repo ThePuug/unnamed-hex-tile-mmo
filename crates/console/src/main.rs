@@ -297,6 +297,11 @@ fn gap(ui: &mut egui::Ui) {
     ui.add_space(3.0 * character);
 }
 
+/// What the whole of a page stands in.
+fn frame() -> egui::Frame {
+    egui::Frame::NONE.fill(COLOR_BG).inner_margin(8.0)
+}
+
 impl eframe::App for Console {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let before = self.kind_of(self.shown);
@@ -307,7 +312,7 @@ impl eframe::App for Console {
         self.settle(before);
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(COLOR_BG).inner_margin(8.0)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(frame()).show(ctx, |ui| {
             let font = mono_font();
             let cw = *self.char_width.get_or_insert_with(|| ui.fonts(|f| f.glyph_width(&font, '0')));
             let rh = *self.row_height.get_or_insert_with(|| ui.fonts(|f| f.row_height(&font)));

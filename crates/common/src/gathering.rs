@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cover::{Content, Cover, SITE_SLOTS};
+use crate::settings::Setting;
 use crate::Rock;
 
 /// What is carried and built with: a tree's wood by its kind, a boulder's
@@ -177,9 +178,6 @@ pub fn reach(activity: Activity) -> f32 {
     }
 }
 
-/// How long the work of a gather takes, in milliseconds.
-pub const WORK_MS: u64 = 7500;
-
 /// The work gathering slot `k` takes, or None where nothing gatherable
 /// stands there.
 pub fn work(cover: Cover, k: usize) -> Option<Work> {
@@ -191,34 +189,23 @@ pub fn work(cover: Cover, k: usize) -> Option<Work> {
     })
 }
 
-/// How much one felled tree gives.
-const TREE_YIELD: u32 = 4;
-
-/// How much one mined boulder gives.
-const BOULDER_YIELD: u32 = 3;
-
-/// How much one stump gives, the second gather of its tree.
-const STUMP_YIELD: u32 = 2;
-
-/// How much one stand of reeds gives.
-const REED_YIELD: u32 = 2;
-
 /// What gathering one slot takes and leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Harvest {
     /// The tile's cover once the slot is gathered.
     pub cover: Cover,
     pub material: Material,
-    pub amount: u32,
+    /// The setting that says how much of it the gather gives.
+    pub amount: Setting,
     /// The slot the gather freed, where what the player leaves of the
     /// yield lies as a pile.
     pub freed: usize,
 }
 
 impl Harvest {
-    /// What the gather yields, as a stack.
-    pub fn stack(&self) -> Stack {
-        Stack { kind: Stackable::Material(self.material), count: self.amount }
+    /// `count` of what the gather yields, as a stack.
+    pub fn stack(&self, count: u32) -> Stack {
+        Stack { kind: Stackable::Material(self.material), count }
     }
 }
 
@@ -264,7 +251,7 @@ pub fn harvest(cover: Cover, k: usize) -> Option<Harvest> {
         Some(Harvest {
             cover: cover.with_content(at, stump).with_content(second, Content::Empty),
             material,
-            amount: TREE_YIELD,
+            amount: Setting::TreeYield,
             freed: second,
         })
     };
@@ -274,16 +261,16 @@ pub fn harvest(cover: Cover, k: usize) -> Option<Harvest> {
         stump @ (Content::PineStump | Content::DeciduousStump) => Some(Harvest {
             cover: cover.with_content(at, Content::Empty),
             material: if stump == Content::PineStump { Material::Softwood } else { Material::Hardwood },
-            amount: STUMP_YIELD,
+            amount: Setting::StumpYield,
             freed: at,
         }),
         Content::Boulder => Some(Harvest {
             cover: cover.with_content(at, Content::Empty),
             material: Material::stone(cover.rock())?,
-            amount: BOULDER_YIELD,
+            amount: Setting::BoulderYield,
             freed: at,
         }),
-        Content::Reed => Some(Harvest { cover: cover.with_content(at, Content::Empty), material: Material::Fibre, amount: REED_YIELD, freed: at }),
+        Content::Reed => Some(Harvest { cover: cover.with_content(at, Content::Empty), material: Material::Fibre, amount: Setting::ReedYield, freed: at }),
         _ => None,
     }
 }
@@ -303,7 +290,7 @@ mod tests {
         for named in [first, second] {
             let cut = harvest(two, named).unwrap();
             assert_eq!((cut.cover.content(first), cut.cover.content(second)), (Content::PineStump, Content::Empty));
-            assert_eq!((cut.material, cut.amount), (Material::Softwood, TREE_YIELD));
+            assert_eq!((cut.material, cut.amount), (Material::Softwood, Setting::TreeYield));
             assert_eq!(cut.cover.fullness(), 3);
             assert_eq!(cut.cover.growth(1), Content::Deciduous, "the other tree stands");
         }
@@ -359,7 +346,7 @@ mod tests {
         let reeds = Cover::NONE.with(0, Content::Reed);
         assert_eq!((reeds.fullness(), Cover::from_bits(reeds.bits())), (0, reeds));
         let cut = harvest(reeds, SITE_SLOTS[0][0]).unwrap();
-        assert_eq!((cut.material, cut.amount, cut.cover, cut.freed), (Material::Fibre, REED_YIELD, Cover::NONE, SITE_SLOTS[0][0]));
+        assert_eq!((cut.material, cut.amount, cut.cover, cut.freed), (Material::Fibre, Setting::ReedYield, Cover::NONE, SITE_SLOTS[0][0]));
     }
 
     /// A boulder gives its rock's stone and frees its slot; shale gives
@@ -369,14 +356,14 @@ mod tests {
     fn a_boulder_gives_its_rock() {
         let crag = Cover::NONE.with_boulder(0).with_rock(Rock::Limestone);
         let mined = harvest(crag, 0).unwrap();
-        assert_eq!((mined.material, mined.amount), (Material::Limestone, BOULDER_YIELD));
+        assert_eq!((mined.material, mined.amount), (Material::Limestone, Setting::BoulderYield));
         assert_eq!((mined.cover.content(0), mined.cover.fullness()), (Content::Empty, 0));
         assert_eq!(harvest(crag.with_rock(Rock::Shale), 0), None);
         let brush = Cover::NONE.with(0, Content::Brush);
         assert_eq!(harvest(brush, SITE_SLOTS[0][0]), None);
         let stump = harvest(Cover::NONE.with(0, Content::Pine), SITE_SLOTS[0][0]).unwrap().cover;
         let grubbed = harvest(stump, SITE_SLOTS[0][0]).unwrap();
-        assert_eq!((grubbed.material, grubbed.amount, grubbed.freed), (Material::Softwood, STUMP_YIELD, SITE_SLOTS[0][0]));
+        assert_eq!((grubbed.material, grubbed.amount, grubbed.freed), (Material::Softwood, Setting::StumpYield, SITE_SLOTS[0][0]));
         assert_eq!((grubbed.cover, work(stump, SITE_SLOTS[0][0])), (Cover::NONE, Some(Work::Chop)));
         assert_eq!(harvest(Cover::NONE, 3), None);
     }
