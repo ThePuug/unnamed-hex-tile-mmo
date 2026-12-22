@@ -1935,7 +1935,7 @@ fn laid_out(site: &Site, camps: &Camps, id: common_bevy::hubs::HubId, when: When
         asleep: when.is_night(),
         hires: Zone::ALL.into_iter().find(|&zone| site.hubs.hires(id, zone)).map_or(0, |zone| zone.id() as u8),
         walled: site.hubs.walled(id),
-        defended: ground.wall.len() <= common_bevy::plan::defended(hub),
+        defended: site.hubs.defends(id),
         gate: site.hubs.way_in(id),
         ground: ground.tiles.clone(),
         wall: ground.wall.clone(),

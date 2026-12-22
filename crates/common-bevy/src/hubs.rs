@@ -506,6 +506,24 @@ impl Hubs {
         self.hubs.get(&id).map_or(0, |held| held.hub.settlers())
     }
 
+    /// Hub `id` with every player it counts in its homes: those who live
+    /// there, and as many of [`Hubs::extra`] as its homes have room for.
+    fn counted(&self, id: HubId) -> Option<plan::Hub> {
+        let mut hub = self.hubs.get(&id)?.hub.clone();
+        let mut extra = self.extra();
+        for item in hub.items.iter_mut() {
+            let room = item.kind.houses().saturating_sub(item.players + item.settlers).min(extra);
+            item.players += room;
+            extra -= room;
+        }
+        Some(hub.peopled())
+    }
+
+    /// Whether hub `id`'s residents defend the whole of its wall.
+    pub fn defends(&self, id: HubId) -> bool {
+        self.counted(id).zip(self.ground(id)).is_some_and(|(hub, ground)| ground.wall.len() <= plan::defended(&hub))
+    }
+
     /// How many stakes of wall hub `id`'s residents defend between them.
     pub fn held(&self, id: HubId) -> usize {
         self.hubs.get(&id).map_or(0, |held| match held.hub.residents() + self.extra() {
@@ -865,16 +883,7 @@ impl Hubs {
     /// own where a hub is known by that one.
     pub fn shrunk(&self, id: HubId) -> Option<Plan> {
         let held = self.hubs.get(&id)?;
-        let mut hub = held.hub.clone();
-        // Counted as the hub's people are: the fixture's players live in
-        // homes with room for them
-        let mut extra = self.extra();
-        for item in hub.items.iter_mut() {
-            let room = item.kind.houses().saturating_sub(item.players + item.settlers).min(extra);
-            item.players += room;
-            extra -= room;
-        }
-        let parts = plan::shrink(&hub.peopled())?;
+        let parts = plan::shrink(&self.counted(id)?)?;
         let homes = self.rehomed(id, &parts);
         let hearth = held.hub.items.iter().find(|item| item.kind.what == What::Hearth)?.id;
         let after: Option<Vec<After>> = parts
