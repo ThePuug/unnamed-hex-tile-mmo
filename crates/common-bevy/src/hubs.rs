@@ -359,8 +359,9 @@ impl Hubs {
 
     /// The way in through the wall of `ground`, hub `id`'s, the one tile
     /// of it no stakes stand on. It is the tile of the wall the shortest walk from the hearth
-    /// reaches, a walk that crosses nothing standing, climbs or drops no
-    /// more than a level a step and can go on out of the hub the same; of
+    /// reaches, a walk that crosses nothing standing and nothing barred,
+    /// climbs or drops no more than a level a step and can go on out of
+    /// the hub the same; of
     /// those as near, the one on the gentlest ground, which differs least
     /// in height from the tiles round it; of those as gentle, one drawn by
     /// the hub and the tile. Where no walk reaches the wall, the ground is
@@ -369,7 +370,7 @@ impl Hubs {
     /// any other.
     fn way(&self, id: HubId, hub: &plan::Hub, ground: &Ground) -> Option<Tile> {
         let hearth = hub.hearth()?;
-        let built: HashSet<Tile> = hub.items.iter().flat_map(|item| item.tiles.iter().copied()).collect();
+        let built: HashSet<Tile> = hub.items.iter().flat_map(|item| item.tiles.iter().copied()).chain(hub.barred.iter().copied()).collect();
         let level = |tile: Tile| self.levels.get(&tile).copied();
         let walked = |a: Tile, b: Tile| level(a).zip(level(b)).is_none_or(|(a, b)| common::grid::walked(a, b));
         let steep = |(q, r): Tile| level((q, r)).map_or(0, |here| qrz::DIRECTIONS.iter().filter_map(|d| level((q + d.q, r + d.r))).map(|there| (there - here).abs()).max().unwrap_or(0));
@@ -718,7 +719,8 @@ impl Hubs {
     /// placed by the last. `fronts` says where each building that stands
     /// with no front opens, by the first of its tiles, as it is turned on
     /// the ground; one that does not stand yet takes the front nearest
-    /// the hearth, and the hub's paths come to both. Past that it is no
+    /// the hearth, and the hub's paths come to both. A way in that is
+    /// barred now is placed again. Past that it is no
     /// plan and changes nothing that stands; the ground is the world's to
     /// say, and is said again before anything is planned.
     pub fn survey(&mut self, id: HubId, barred: BTreeSet<Tile>, cliffs: BTreeSet<(Tile, Tile)>, levels: impl IntoIterator<Item = (Tile, i32)>, fronts: impl IntoIterator<Item = (Tile, Tile)>) {
@@ -730,9 +732,17 @@ impl Hubs {
                 item.front = Some(front);
             }
         }
-        if held.hub.items.iter().any(|item| item.kind.building() && item.front.is_none()) || held.hub.items.iter().filter_map(|item| item.front).any(|front| !held.hub.paths.contains_key(&front)) {
-            held.hub = std::mem::replace(&mut held.hub, plan::camp((0, 0))).fronted().pathed();
-            self.changed = true;
+        let ends = held.gate.into_iter().chain(held.hub.items.iter().filter_map(|item| item.front));
+        let barred = held.gate.is_none_or(|gate| held.hub.barred.contains(&gate));
+        if !barred && held.hub.items.iter().all(|item| !item.kind.building() || item.front.is_some()) && ends.into_iter().all(|end| held.hub.paths.contains_key(&end)) {
+            return;
+        }
+        let was = held.hub.clone();
+        let gate = if barred { self.way(id, &was, &self.hubs[&id].ground) } else { was.gate };
+        let hub = plan::Hub { gate, ..was.clone() }.fronted().pathed();
+        self.changed |= hub != was;
+        if let Some(held) = self.hubs.get_mut(&id) {
+            (held.gate, held.hub) = (gate, hub);
         }
     }
 
@@ -746,9 +756,10 @@ impl Hubs {
         self.hub(id).map_or(Vec::new(), |hub| hub.barred.iter().copied().collect())
     }
 
-    /// The tiles of hub `id` a player may raise a `what` on.
-    pub fn sites(&self, id: HubId, what: What) -> Vec<Tile> {
-        self.hub(id).map_or(Vec::new(), |hub| plan::sites(hub, what))
+    /// The tile of hub `id` nearest `tile` a player may raise a `what` on,
+    /// as [`Hubs::raised_at`] takes it, of those `takes` does.
+    pub fn site(&self, id: HubId, what: What, tile: Tile, takes: impl Fn(Tile) -> bool) -> Option<Tile> {
+        plan::site(self.hub(id)?, what, tile, takes)
     }
 
     /// What upgrading the thing on `tile` of hub `id` would do.
@@ -1013,7 +1024,7 @@ mod tests {
     fn outpost(hubs: &mut Hubs, at: Tile) -> HubId {
         let id = hubs.founded(at);
         for what in [What::Post, What::Home] {
-            let tile = hubs.sites(id, what)[0];
+            let tile = hubs.site(id, what, at, |_| true).expect("a camp has room for it");
             let plan = hubs.raised_at(id, what, tile);
             carried(hubs, plan);
         }
@@ -1048,12 +1059,12 @@ mod tests {
         let mut hubs = Hubs::new((0, 0));
         let id = hubs.founded((300, 0));
         assert!(!hubs.hire(id, Zone::Logistics) && hubs.walling(id).is_none());
-        let post = hubs.sites(id, What::Post)[0];
+        let post = hubs.site(id, What::Post, (300, 0), |_| true).expect("a camp has room for its post");
         let plan = hubs.raised_at(id, What::Post, post);
         assert_eq!(carried(&mut hubs, plan).built.len(), 1);
         assert!(hubs.raised_at(id, What::Home, (post.0 + 1, post.1)).is_none(), "a thing stands apart from the next");
         assert!(!hubs.hire(id, Zone::Logistics), "a settler with no home is no planner");
-        let tent = hubs.sites(id, What::Home)[0];
+        let tent = hubs.site(id, What::Home, (300, 0), |_| true).expect("a camp has room for a tent");
         let plan = hubs.raised_at(id, What::Home, tent);
         carried(&mut hubs, plan);
         assert_eq!(hubs.settlers(id), 1);
@@ -1219,6 +1230,11 @@ mod tests {
         carried(&mut on_flat, plan);
         assert!(on_flat.ground(id).unwrap().wall.contains(&gate), "the wall stands where it did");
         assert_ne!(on_flat.way_in(id), Some(gate));
+        // A tree grown on it, the way in is placed again as the ground is next looked at
+        let way = on_flat.way_in(id).unwrap();
+        on_flat.survey(id, BTreeSet::from([way]), BTreeSet::new(), [], []);
+        let other = on_flat.way_in(id).expect("the rest of the wall is open");
+        assert!(other != way && on_flat.paths(id).any(|(tile, _)| tile == other), "a path comes to it there");
         // Kept and laid again with no survey, its way in is where it was
         let (kept, way) = (on_flat.kept(), on_flat.way_in(id));
         let mut again = Hubs::new((0, 0));

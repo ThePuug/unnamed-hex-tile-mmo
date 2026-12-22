@@ -171,8 +171,8 @@ impl Site<'_, '_> {
     /// reaches. None where there is none.
     fn snapped(&self, loc: Qrz, tile: (i32, i32), fixture: Fixture) -> Option<(i32, i32)> {
         let hub = self.hubs.holding(tile).or_else(|| self.hubs.holding((loc.q, loc.r)))?;
-        let takes = |at: &(i32, i32)| qrz::hex_distance((loc.q, loc.r), *at) <= RAISE_REACH && self.ground.cover(at.0, at.1).is_some_and(|cover| fixture.begun(cover).is_some());
-        self.hubs.sites(hub, what_of(fixture)?).into_iter().filter(takes).min_by_key(|&at| (qrz::hex_distance(at, tile), at))
+        let takes = |at: (i32, i32)| qrz::hex_distance((loc.q, loc.r), at) <= RAISE_REACH && self.ground.cover(at.0, at.1).is_some_and(|cover| fixture.begun(cover).is_some());
+        self.hubs.site(hub, what_of(fixture)?, tile, takes)
     }
 
     /// Tile `tile`'s cover as `who`, standing at `loc`, would leave it by
