@@ -1,12 +1,12 @@
 //! The faces of the body under a worn piece are not drawn. A piece's node
 //! extras list `covers`, the triangles of the wearer's own mesh its
-//! leather lies over, which go while it is worn; no piece hides any of
-//! another. The build drops the same faces before it renders a proof
+//! leather lies over, by the material they are of, which go while it is
+//! worn; no piece hides any of another. The build drops the same faces before it renders a proof
 //! sheet, so the sheet shows what the client draws.
 
 use bevy::{
-    gltf::{GltfExtras, GltfPlugin},
-    mesh::{Indices, MeshVertexAttribute, VertexFormat},
+    gltf::{GltfExtras, GltfMaterialName},
+    mesh::{morph::MorphAttributes, Indices},
     prelude::*,
 };
 use serde::Deserialize;
@@ -19,32 +19,33 @@ use crate::systems::{
     equipment::{rig, SocketAnchor, Worn},
 };
 
-/// The centre of the ring a vertex was cut at, zero where no ring made it.
-pub const ATTRIBUTE_CENTRE: MeshVertexAttribute =
-    MeshVertexAttribute::new("Centre", 0xC3_47_12_01, VertexFormat::Float32x3);
-/// The point of the body a vertex stands off.
-pub const ATTRIBUTE_SKIN: MeshVertexAttribute =
-    MeshVertexAttribute::new("Skin", 0xC3_47_12_02, VertexFormat::Float32x3);
-
-/// The glTF loader with the attributes a worn piece ships; it drops any it
-/// is not told of. The glTF crate hands the loader a custom attribute's
-/// name with its leading underscore stripped, so both spellings are
-/// registered.
-pub fn gltf_plugin() -> GltfPlugin {
-    GltfPlugin::default()
-        .add_custom_vertex_attribute("_CENTRE", ATTRIBUTE_CENTRE)
-        .add_custom_vertex_attribute("CENTRE", ATTRIBUTE_CENTRE)
-        .add_custom_vertex_attribute("_SKIN", ATTRIBUTE_SKIN)
-        .add_custom_vertex_attribute("SKIN", ATTRIBUTE_SKIN)
+/// The triangles of the wearer's mesh a piece's node lies over: a glTF
+/// mesh is a primitive to each of its materials, and a triangle's number
+/// is its place in its own primitive.
+#[derive(Clone, Component, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Covers {
+    /// By the material's name.
+    Of(HashMap<String, Vec<u32>>),
+    /// Of the mesh's first primitive.
+    First(Vec<u32>),
 }
 
-/// The triangles of the wearer's mesh a piece's node lies over.
-#[derive(Clone, Component, Debug)]
-pub struct Covers(pub Vec<u32>);
+impl Covers {
+    /// The triangles covered of the primitive in `material`, the mesh's
+    /// `first` or a later one.
+    fn of(&self, material: Option<&str>, first: bool) -> &[u32] {
+        match self {
+            Covers::Of(by) => material.and_then(|name| by.get(name)).map_or(&[], Vec::as_slice),
+            Covers::First(covered) if first => covered,
+            Covers::First(_) => &[],
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct Extras {
-    covers: Option<Vec<u32>>,
+    covers: Option<Covers>,
     socket: Option<String>,
     /// A tether socket's loop round the body (`rope::Girth`)
     #[serde(rename = "loop")]
@@ -59,9 +60,32 @@ fn triangles(mesh: &Mesh) -> Option<Vec<u32>> {
     })
 }
 
-fn with_indices(mesh: &Mesh, kept: Vec<u32>) -> Mesh {
+/// `mesh` drawing the triangles whose corners are `kept`, holding those
+/// corners alone: a body's morph targets say something of every vertex,
+/// many times over what the vertex is, and each copy has its own.
+fn drawing(mesh: &Mesh, kept: Vec<u32>) -> Mesh {
+    let mut place = HashMap::new();
+    let mut used = Vec::new();
+    let indices = kept
+        .into_iter()
+        .map(|vertex| {
+            *place.entry(vertex).or_insert_with(|| {
+                used.push(vertex);
+                used.len() as u32 - 1
+            })
+        })
+        .collect();
     let mut out = mesh.clone();
-    out.insert_indices(Indices::U32(kept));
+    // Every target says one thing of each vertex, a target after another
+    let all = mesh.count_vertices().max(1);
+    if let Some(targets) = mesh.get_morph_targets() {
+        let kept: Vec<MorphAttributes> = targets.chunks(all).flat_map(|target| used.iter().map(|&vertex| target[vertex as usize])).collect();
+        out.set_morph_targets(kept);
+    }
+    // One vertex to each index, in their order, is each attribute as used
+    out.insert_indices(Indices::U32(used));
+    out.duplicate_vertices();
+    out.insert_indices(Indices::U32(indices));
     out
 }
 
@@ -73,7 +97,7 @@ fn without_faces(mesh: &Mesh, faces: &BTreeSet<u32>) -> Option<Mesh> {
         .filter(|(t, _)| !faces.contains(&(*t as u32)))
         .flat_map(|(_, tri)| tri.iter().copied())
         .collect();
-    Some(with_indices(mesh, kept))
+    Some(drawing(mesh, kept))
 }
 
 /// The actor's worn set changed: hiding is recomputed once every piece is
@@ -102,7 +126,7 @@ pub fn parse_extras(
         let Ok(parsed) = serde_json::from_str::<Extras>(&extras.value) else { continue };
         let mut node = commands.entity(node);
         if let Some(covers) = parsed.covers {
-            node.insert(Covers(covers));
+            node.insert(covers);
         }
         if let Some(socket) = parsed.socket {
             node.insert(SocketAnchor(socket));
@@ -113,7 +137,7 @@ pub fn parse_extras(
     }
 }
 
-type Primitives<'w, 's> = Query<'w, 's, (&'static mut Mesh3d, &'static mut Visibility, Option<&'static Shipped>)>;
+type Primitives<'w, 's> = Query<'w, 's, (&'static mut Mesh3d, &'static mut Visibility, Option<&'static Shipped>, Option<&'static GltfMaterialName>)>;
 
 /// Draws `primitive` from its shipped mesh, or from the copy of it without
 /// the `covered` faces. A primitive with nothing left to draw is hidden
@@ -126,7 +150,7 @@ fn redraw(
     primitive: Entity,
     covered: &BTreeSet<u32>,
 ) {
-    let Ok((mut mesh3d, mut visibility, shipped)) = primitives.get_mut(primitive) else { return };
+    let Ok((mut mesh3d, mut visibility, shipped, _)) = primitives.get_mut(primitive) else { return };
     let shipped = match shipped {
         Some(s) => s.0.clone(),
         None => {
@@ -179,11 +203,10 @@ pub fn hide_under(
         let body = actor_name(*typ);
         let all: HashSet<Entity> = pieces.iter().map(|(e, _)| *e).collect();
         let Some(rig) = rig(actor, body, &children, &parents, &names, &all) else { continue };
-        let covered: BTreeSet<u32> = pieces
+        let lying: Vec<&Covers> = pieces
             .iter()
             .flat_map(|&(piece, w)| w.nodes(piece, &children))
             .filter_map(|n| covers.get(n).ok())
-            .flat_map(|c| c.0.iter().copied())
             .collect();
         let body_mesh = format!("{body}-mesh");
         let body_nodes: Vec<Entity> = children
@@ -191,7 +214,12 @@ pub fn hide_under(
             .filter(|&n| names.get(n).is_ok_and(|x| x.as_str() == body_mesh))
             .collect();
         for node in body_nodes {
-            for primitive in children.iter_descendants(node) {
+            let drawn: Vec<Entity> = children.iter_descendants(node).filter(|&e| primitives.contains(e)).collect();
+            for (at, primitive) in drawn.into_iter().enumerate() {
+                let covered: BTreeSet<u32> = {
+                    let material = primitives.get(primitive).ok().and_then(|(.., name)| name).map(|name| name.0.as_str());
+                    lying.iter().flat_map(|covers| covers.of(material, at == 0).iter().copied()).collect()
+                };
                 redraw(&mut commands, &mut meshes, &mut cache, &mut primitives, primitive, &covered);
             }
         }
@@ -213,12 +241,49 @@ mod tests {
         assert_eq!(out.indices(), Some(&Indices::U32(vec![0, 1, 2, 2, 3, 0])));
     }
 
+    /// A copy holds the vertices it draws and no other, and each keeps
+    /// what every morph target says of it.
+    #[test]
+    fn a_copy_keeps_what_its_vertices_are() {
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let at = |vertex: usize| [vertex as f32, 0.0, 0.0];
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, (0..6).map(at).collect::<Vec<_>>());
+        mesh.insert_indices(Indices::U16(vec![0, 1, 2, 5, 4, 3]));
+        let said = |target: usize, vertex: usize| MorphAttributes::new(Vec3::new(target as f32, vertex as f32, 0.0), Vec3::ZERO, Vec3::ZERO);
+        mesh.set_morph_targets((0..2).flat_map(|target| (0..6).map(move |vertex| said(target, vertex))).collect());
+        mesh.set_morph_target_names(vec!["a".into(), "b".into()]);
+        let out = without_faces(&mesh, &BTreeSet::from([0])).expect("indexed mesh");
+        assert_eq!(out.count_vertices(), 3);
+        assert_eq!(out.morph_target_names(), mesh.morph_target_names());
+        let positions = out.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()).unwrap().to_vec();
+        let targets = out.get_morph_targets().unwrap();
+        for (corner, &index) in triangles(&out).unwrap().iter().enumerate() {
+            let vertex = [5, 4, 3][corner];
+            assert_eq!(positions[index as usize], at(vertex));
+            for target in 0..2 {
+                assert_eq!(targets[target * 3 + index as usize], said(target, vertex));
+            }
+        }
+    }
+
     #[test]
     fn covers_parse_from_node_extras() {
         let parsed: Extras = serde_json::from_str(r#"{"covers":[3,4],"socket":"waist","actor":"player"}"#).unwrap();
-        assert_eq!(parsed.covers, Some(vec![3, 4]));
+        let flat = parsed.covers.unwrap();
+        assert_eq!((flat.of(Some("hide"), true), flat.of(Some("belly"), false)), (&[3, 4][..], &[][..]));
         assert_eq!(parsed.socket.as_deref(), Some("waist"));
     }
 
-
+    /// A body of several materials loses of each what the piece says of
+    /// that one, whichever is drawn first.
+    #[test]
+    fn covers_are_of_the_material_they_name() {
+        let parsed: Extras = serde_json::from_str(r#"{"covers":{"hide":[3,4],"belly":[0]}}"#).unwrap();
+        let covers = parsed.covers.unwrap();
+        for first in [true, false] {
+            assert_eq!(covers.of(Some("hide"), first), &[3, 4]);
+            assert_eq!(covers.of(Some("belly"), first), &[0]);
+            assert!(covers.of(Some("mouth"), first).is_empty() && covers.of(None, first).is_empty());
+        }
+    }
 }

@@ -75,7 +75,6 @@ fn log_file(_app: &mut App) -> Option<bevy::log::BoxedLayer> {
 fn main() {
     let mut app = App::new();
     app.add_plugins((DefaultPlugins
-        .set(hiding::gltf_plugin())
         .set(AssetPlugin {
             file_path: ASSETS.to_string_lossy().into_owned(),
             ..default()
