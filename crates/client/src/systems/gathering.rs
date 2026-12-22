@@ -1,22 +1,17 @@
 //! Gathering on the client: G asks the server to gather what the keys
-//! act on (`aim`); the tiles the server changes are laid over the map as
-//! they arrive.
-
-use std::collections::HashMap;
+//! act on (`aim`); and the trees of a tile the server changes are
+//! stood again.
 
 use bevy::prelude::*;
 use common_bevy::{
     components::{
-        entity_type::{decorator::Decorator, EntityType},
         position::Position,
         Actor,
     },
     message::{Do, Event, Try},
-    resources::map::Map,
     summary::mesh_region_lattice,
     summary_mesh::MeshRegionKey,
 };
-use qrz::Qrz;
 
 use crate::resources::SummaryMeshes;
 
@@ -40,22 +35,6 @@ pub const ENTRY_KEYS: [KeyCode; 9] = [
 #[derive(Resource, Default)]
 pub struct LootWindow {
     pub cells: Option<[Option<common_bevy::components::equipment::Lot>; common::TILE_SLOTS as usize]>,
-}
-
-/// Every tile the server has changed in the chunks the client holds, as its
-/// cover now stands. A tile arriving in a chunk takes its change from here,
-/// since a change may reach the client before the chunk it lies in.
-#[derive(Resource, Default)]
-pub struct CoverChanges(pub HashMap<Qrz, common::Cover>);
-
-impl CoverChanges {
-    /// The tile `typ` at `qrz` as the server has changed it.
-    pub fn laid_over(&self, qrz: Qrz, typ: EntityType) -> EntityType {
-        match (typ, self.0.get(&qrz)) {
-            (EntityType::Decorator(d), Some(&cover)) => EntityType::Decorator(Decorator { cover, ..d }),
-            _ => typ,
-        }
-    }
 }
 
 /// Asks the server to gather what the keys act on (`aim`) when G is
@@ -142,24 +121,12 @@ pub fn do_loot(mut reader: MessageReader<Do>, mut window: ResMut<LootWindow>, pl
     }
 }
 
-/// Lays each tile the server changed over the map, keeps it for the chunk
-/// it lies in, and has the regions standing that tile's trees built again:
-/// the tiles' and the first summary level's, both stood from the map. The
-/// levels past them draw the summaries, which the server revises itself.
-pub fn apply(
-    mut reader: MessageReader<Do>,
-    map: Res<Map>,
-    mut changes: ResMut<CoverChanges>,
-    mut meshes: ResMut<SummaryMeshes>,
-) {
+/// Has the region standing the trees of each tile the server changed
+/// built again.
+pub fn apply(mut reader: MessageReader<Do>, mut meshes: ResMut<SummaryMeshes>) {
     for message in reader.read() {
-        let Do { event: Event::CoverChanged { tile, cover, .. } } = message else { continue };
-        let (tile, cover) = (*tile, *cover);
-        let (q, r) = (tile.q, tile.r);
-        changes.0.insert(tile, cover);
-        let Some(typ) = map.get(tile) else { continue };
-        map.insert(tile, changes.laid_over(tile, typ));
-        let (mn, mm) = mesh_region_lattice().cell_id(q, r);
+        let Do { event: Event::CoverChanged { tile, .. } } = message else { continue };
+        let (mn, mm) = mesh_region_lattice().cell_id(tile.q, tile.r);
         if let Some(state) = meshes.states.get_mut(&MeshRegionKey { r: 0, mn, mm }) {
             state.stale = true;
         }

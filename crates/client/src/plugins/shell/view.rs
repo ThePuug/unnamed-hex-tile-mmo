@@ -29,7 +29,7 @@ pub fn do_view(
     mut commands: Commands,
 ) {
     for message in reader.read() {
-        let Do { event: Event::View { ent } } = message else { continue };
+        let Do { event: Event::View { ent, .. } } = message else { continue };
         for e in &viewed {
             if e != *ent {
                 commands.entity(e).try_remove::<Viewed>();

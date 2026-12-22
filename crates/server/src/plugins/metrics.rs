@@ -121,10 +121,10 @@ fn gather(
     metrics.record(&m::NET_SENT, total_sent);
     metrics.record(&m::NET_RECEIVED, total_recv);
     metrics.record(&m::NET_CLIENTS, client_count);
-    metrics.record(&m::NET_ORDERED_BUFFER, conn.peak_buffer_occupancy(common::network::CH_RELIABLE_ORDERED) * 100.0);
+    metrics.record(&m::NET_ORDERED_BUFFER, conn.peak_buffer_occupancy(common::network::Channel::Ordered) * 100.0);
     metrics.record(&m::NET_ORDERED_QUEUE, conn.p95_queue_depth(|s| &s.ordered.queue) as f32);
-    metrics.record(&m::NET_UNORDERED_BUFFER, conn.peak_buffer_occupancy(common::network::CH_RELIABLE_UNORDERED) * 100.0);
-    metrics.record(&m::NET_UNORDERED_QUEUE, conn.p95_queue_depth(|s| &s.unordered.queue) as f32);
+    metrics.record(&m::NET_STREAM_BUFFER, conn.peak_buffer_occupancy(common::network::Channel::Stream) * 100.0);
+    metrics.record(&m::NET_STREAM_QUEUE, conn.p95_queue_depth(|s| &s.stream.queue) as f32);
 
     let (islands, tiles) = registry.held();
     metrics.record(&m::ISLANDS_HELD, islands as f32);

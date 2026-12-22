@@ -260,13 +260,19 @@ pub enum Event {
     Arrive,
     /// Client → Server: take this connection's character out of the world,
     /// keeping the connection open to play again.
+    /// Server → Client: the answer, once for each asked, on each reliable
+    /// channel: what was sent before it is of the world left, and what
+    /// comes after of the next one entered.
     Leave,
     /// Client → Server: see the world as the actor `ent`, without control:
     /// the connection's character leaves the world while it views, and
     /// `Leave` then `Play` bring a fresh one back. An admin request, as
     /// ungated on the wire as `Teleport`.
-    /// Server → Client: this connection now sees the world as `ent`.
-    View { ent: Entity },
+    /// `qrz` is unread.
+    /// Server → Client: this connection now sees the world as `ent`, which
+    /// stands at `qrz`. On the stream too: the chunks round `qrz` are
+    /// streamed anew after it, and the client lets go of every other.
+    View { ent: Entity, qrz: Qrz },
     /// Server → Client: what this connection's character wears while it
     /// is out of the world, nothing where the player has made none. Sent
     /// once the character is recalled and each time it leaves the world.
@@ -334,7 +340,7 @@ impl Event {
             | Event::SetLoadout { ent, .. }
             | Event::Release { ent }
             | Event::Queued { ent, .. }
-            | Event::View { ent } => Some(ent),
+            | Event::View { ent, .. } => Some(ent),
             Event::Ping { .. }
             | Event::Pong { .. }
             | Event::Play

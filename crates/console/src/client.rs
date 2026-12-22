@@ -217,7 +217,7 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
             }
         });
         draw_section(&mut cols[1], "WORK", |ui| {
-            for timer in [&m::DO_SPAWN, &m::EVICT, &m::SUMMARY_DISPATCH, &m::SUMMARY_POLL] {
+            for timer in [&m::READ_STREAM, &m::SUMMARY_DISPATCH, &m::SUMMARY_POLL] {
                 v.timing(ui, timer);
             }
         });

@@ -465,7 +465,7 @@ fn advance(
                 .map(|(e, _, _)| e);
             match (fighter, shot.stage) {
                 (Some(fighter), Some(stage)) if stage.view.is_some() => {
-                    writer.write(Try { event: Event::View { ent: fighter } });
+                    writer.write(Try { event: Event::View { ent: fighter, qrz: default() } });
                     recorder.phase = Phase::Oppose { since: now, fighter };
                 }
                 (Some(fighter), Some(stage)) => {

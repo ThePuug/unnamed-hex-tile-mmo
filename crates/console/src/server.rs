@@ -76,7 +76,7 @@ fn system_detail(ui: &mut egui::Ui, v: &View) {
             // buffer is
             const CHAN_QUEUE: NumFmt = NumFmt { width: 5, precision: Precision::Integer, overflow: Overflow::Suffix };
             const CHAN_BUF: NumFmt = NumFmt { width: 5, precision: Precision::Collapsing, overflow: Overflow::Clamp };
-            for (label, queue, buffer) in [("ORD", &m::NET_ORDERED_QUEUE, &m::NET_ORDERED_BUFFER), ("UNORD", &m::NET_UNORDERED_QUEUE, &m::NET_UNORDERED_BUFFER)] {
+            for (label, queue, buffer) in [("ORD", &m::NET_ORDERED_QUEUE, &m::NET_ORDERED_BUFFER), ("STREAM", &m::NET_STREAM_QUEUE, &m::NET_STREAM_BUFFER)] {
                 v.row(ui, |s| {
                     s.half(&format!("{label:>7}"), COLOR_DIM);
                     s.half(&format!("{:>5}{:<2}", CHAN_QUEUE.fmt(v.latest(queue)), "B"), COLOR_DIM);

@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use bevy::prelude::*;
-use renet::DefaultChannel;
+use common::network::Channel;
 use crate::network::ServerNet;
 
 use common_bevy::{
@@ -70,11 +70,11 @@ fn load(
     if shown && loaded_by.players.insert(player) {
         if let Ok(synced) = actors.get(ent) {
             for event in synced.events(ent) {
-                conn.send(client_id, DefaultChannel::ReliableOrdered, &event);
+                conn.send(client_id, Channel::Ordered, &event);
             }
         }
     } else if !shown && loaded_by.players.remove(&player) {
-        conn.send(client_id, DefaultChannel::ReliableOrdered, &Do { event: Event::Despawn { ent, died: false } });
+        conn.send(client_id, Channel::Ordered, &Do { event: Event::Despawn { ent, died: false } });
     }
 }
 
@@ -165,7 +165,7 @@ pub fn update_area_of_interest(
                 e_loaded_by.players.remove(&player_ent);
                 // Send Despawn(E) to player
                 if let Some(client_id) = lobby.get_by_right(&player_ent) {
-                    conn.send(*client_id, DefaultChannel::ReliableOrdered, &Do { event: Event::Despawn { ent, died: false } });
+                    conn.send(*client_id, Channel::Ordered, &Do { event: Event::Despawn { ent, died: false } });
                 }
             }
         }
@@ -192,7 +192,7 @@ pub fn update_area_of_interest(
                 if let Ok(mut other_loaded_by) = loaded_by_query.get_mut(other_ent) {
                     if other_loaded_by.players.remove(&ent) {
                         // Send Despawn(other) to E
-                        conn.send(*client_id, DefaultChannel::ReliableOrdered, &Do { event: Event::Despawn { ent: other_ent, died: false } });
+                        conn.send(*client_id, Channel::Ordered, &Do { event: Event::Despawn { ent: other_ent, died: false } });
                     }
                 }
             }

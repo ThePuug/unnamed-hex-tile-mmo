@@ -72,7 +72,8 @@ impl ComputedStates for InWorld {
 /// Whether the client has asked to be in the world and not since left it.
 /// Set as the request goes out, not when the stage follows a frame later:
 /// on a near server the answer can arrive before the stage changes, and
-/// what reads the wire must not drop it.
+/// what reads the wire must not drop it. Which world a message is of,
+/// this one or one left, the connection knows (`ClientNet::of_this_world`).
 #[derive(Resource, Default)]
 pub struct Entered(pub bool);
 

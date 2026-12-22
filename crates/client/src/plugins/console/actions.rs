@@ -92,7 +92,7 @@ pub fn send_view(
                     info!("View: nothing targeted");
                     continue;
                 };
-                writer.write(common_bevy::message::Try { event: common_bevy::message::Event::View { ent } });
+                writer.write(common_bevy::message::Try { event: common_bevy::message::Event::View { ent, qrz: default() } });
                 info!("View: {ent}");
             }
             DevConsoleAction::StopViewing if viewing.0.is_some() => {

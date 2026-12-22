@@ -33,8 +33,8 @@ crate::metrics! {
     NET_CLIENTS = Metric::gauge(TOPIC, "net_clients");
     NET_ORDERED_BUFFER = Metric::gauge(TOPIC, "net_ord_buf_pct");
     NET_ORDERED_QUEUE = Metric::gauge(TOPIC, "net_ord_queue");
-    NET_UNORDERED_BUFFER = Metric::gauge(TOPIC, "net_unord_buf_pct");
-    NET_UNORDERED_QUEUE = Metric::gauge(TOPIC, "net_unord_queue");
+    NET_STREAM_BUFFER = Metric::gauge(TOPIC, "net_stream_buf_pct");
+    NET_STREAM_QUEUE = Metric::gauge(TOPIC, "net_stream_queue");
 
     /// The world: the islands held solved, and the tiles held read.
     ISLANDS_HELD = Metric::gauge(TOPIC, "world.islands");

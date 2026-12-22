@@ -150,12 +150,11 @@ pub fn do_spawn_discover(
     mut reader: MessageReader<Do>,
     mut writer: MessageWriter<Try>,
     mut player_states: Query<&mut PlayerDiscoveryState>,
-    query: Query<&Loc>,
     metrics: Res<Metrics>,
 ) {
     let mut _t = None;
     for message in reader.read() {
-        let Do { event: Event::Spawn { ent, .. } } = message else { continue };
+        let Do { event: Event::Spawn { ent, qrz, .. } } = message else { continue };
         _t.get_or_insert_with(|| metrics.time(&m::SPAWN_DISC));
         let ent = *ent;
 
@@ -168,9 +167,9 @@ pub fn do_spawn_discover(
             continue;
         }
 
-        let Ok(loc) = query.get(ent) else { continue };
-
-        let current_chunk = loc_to_chunk(**loc);
+        // Round where it is told of, as its client was told: it may have
+        // moved since, which `do_incremental` follows
+        let current_chunk = loc_to_chunk(*qrz);
         let mut cache = VisibleChunkCache { sent: std::collections::HashSet::new(), chunk_id: current_chunk };
         stream(ent, current_chunk, &mut cache, &mut writer);
 

@@ -3,10 +3,13 @@ use std::net::UdpSocket;
 use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::*;
-use ::renet::{ConnectionConfig, DefaultChannel, RenetClient};
+use ::renet::{ConnectionConfig, RenetClient};
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
 
 use common::network::*;
+use common_bevy::message::{Do, Event};
+
+use crate::plugins::shell::Entered;
 
 /// The first retry waits this long, each after it twice the one before, up
 /// to `BACKOFF_CAP`.
@@ -86,6 +89,8 @@ pub struct ClientNet {
     sending: Held<(u8, Vec<u8>)>,
     /// What came from the server, held by `added`, a queue a channel
     arriving: [Held<::renet::Bytes>; CHANNELS],
+    /// The worlds left whose last message is still to come, by channel
+    leaving: [u32; CHANNELS],
 }
 
 /// Tells the server the client is leaving. Without it the server learns
@@ -134,8 +139,9 @@ impl ClientNet {
         let transport = NetcodeClientTransport::new(current_time, authentication, socket).map_err(|e| e.to_string())?;
 
         let mut config = ConnectionConfig::default();
-        config.server_channels_config[CH_RELIABLE_ORDERED as usize].max_memory_usage_bytes = RELIABLE_ORDERED_MAX_MEMORY;
-        config.server_channels_config[CH_RELIABLE_UNORDERED as usize].max_memory_usage_bytes = RELIABLE_UNORDERED_MAX_MEMORY;
+        config.server_channels_config[Channel::Ordered as usize].max_memory_usage_bytes = ORDERED_MAX_MEMORY;
+        config.server_channels_config[Channel::Stream as usize].max_memory_usage_bytes = STREAM_MAX_MEMORY;
+        config.server_channels_config[Channel::Stream as usize].send_type = config.server_channels_config[Channel::Ordered as usize].send_type.clone();
         let client = RenetClient::new(config);
 
         Ok(Self {
@@ -146,19 +152,20 @@ impl ClientNet {
             opened: Instant::now(),
             sending: Held::default(),
             arriving: Default::default(),
+            leaving: Default::default(),
         })
     }
 
     // ── Send ──
 
     /// Queue a reliable message to the server.
-    pub fn send_reliable(&mut self, channel: DefaultChannel, message: Vec<u8>) {
+    pub fn send_reliable(&mut self, channel: Channel, message: Vec<u8>) {
         self.send(channel.into(), message);
     }
 
     /// Send an unreliable message. Never budget-gated.
     pub fn send_unreliable(&mut self, message: Vec<u8>) {
-        self.send(DefaultChannel::Unreliable.into(), message);
+        self.send(Channel::Unreliable.into(), message);
     }
 
     fn send(&mut self, channel: u8, message: Vec<u8>) {
@@ -177,9 +184,31 @@ impl ClientNet {
         }
     }
 
+    // ── Leaving ──
+
+    /// Counts a world the client asks to leave. The server answers on each
+    /// reliable channel after the last it sent of that world
+    /// (`Event::Leave`), and until it has, what comes there is of it.
+    pub fn leave(&mut self) {
+        for channel in [Channel::Ordered, Channel::Stream] {
+            self.leaving[channel as usize] += 1;
+        }
+    }
+
+    /// Whether `message`, just come on `channel`, is of the world the
+    /// client has asked to be in; hears the end of one it left.
+    pub fn of_this_world(&mut self, channel: Channel, message: &Do, entered: &Entered) -> bool {
+        let leaving = &mut self.leaving[channel as usize];
+        if let Do { event: Event::Leave } = message {
+            *leaving = leaving.saturating_sub(1);
+            return false;
+        }
+        entered.0 && *leaving == 0
+    }
+
     // ── Receive ──
 
-    pub fn receive_message(&mut self, channel: DefaultChannel) -> Option<::renet::Bytes> {
+    pub fn receive_message(&mut self, channel: Channel) -> Option<::renet::Bytes> {
         let channel = u8::from(channel);
         let held = &mut self.arriving[lane(channel)];
         if held.is_empty() {
@@ -195,7 +224,7 @@ impl ClientNet {
             return;
         }
         let now = self.opened.elapsed();
-        for channel in [DefaultChannel::ReliableOrdered, DefaultChannel::ReliableUnordered, DefaultChannel::Unreliable].map(u8::from) {
+        for channel in [Channel::Ordered, Channel::Stream, Channel::Unreliable].map(u8::from) {
             while let Some(message) = self.client.receive_message(channel) {
                 self.arriving[lane(channel)].push(now, self.added.one_way(), message);
             }

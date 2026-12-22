@@ -192,7 +192,11 @@ chunk marking. Two spatial authorities produce bugs.
 client drops and says so with `Event::EvictChunks`; the client never evicts tile
 data on its own. `server::systems::actor::do_incremental` diffs
 `calculate_visible_chunks(new_chunk, FIXED_STREAM_RADIUS)` against
-`VisibleChunkCache.sent`; `client::systems::world::evict_data` consumes it. One
+`VisibleChunkCache.sent`; `client::systems::renet::read_stream` lays the
+chunks, what changes on them and their eviction on the map in the order they
+were sent, which is why all three go on `Channel::Stream`. A view turned to
+an actor is said there too (`Event::View`), and leaves the client the chunks
+round it alone. One
 authority prevents drift over which chunks are loaded. The far ground is
 the client's own solve of the clouds the server sends
 (`server::systems::clouds`, `Event::Cloud`): it solves each island as the
@@ -221,11 +225,11 @@ input itself and never applies one that was not accepted. Refilling from the
 virtual clock would let one long server frame clamp every honest client.
 
 **INV-008 — Player changes are laid over every tile built.** A tile is its
-generated cover with what players changed laid over it. Every path that
-builds a tile for the map or the wire takes it through `laid_over`:
-`server::systems::gathering::WorldChanges` in `actor::merge_and_pack`,
-`client::systems::gathering::CoverChanges` in `world::do_spawn` and,
-for the tiles under the ground, `renet::write_do`. The far ground is the
+generated cover with what players changed laid over it. The server builds
+every tile for the map and the wire, and takes it through `laid_over`:
+`server::systems::gathering::WorldChanges` in `actor::merge_and_pack`. The
+client keeps no change of its own: a chunk comes with its changes in it, and
+a later one comes behind it on the same stream. The far ground is the
 world as generated and takes no change. Where
 changes are kept, a chunk is built only once `WorldChanges::holds` it,
 its kept changes recalled. A path that skips either serves the tree a

@@ -555,10 +555,7 @@ use crate::{
     },
 };
 use common_bevy::{
-    chunk::loc_to_chunk,
-    components::{ *,
-        entity_type::*,
-    },
+    components::*,
     message::{Event, *},
     systems::*,
 };
@@ -666,62 +663,6 @@ pub fn setup(
         Disc::Visitor));
 }
 
-// ─────────────────────────────────────────────────────────
-// SYSTEM 1: Server-authoritative chunk eviction
-// ─────────────────────────────────────────────────────────
-// Server sends EvictChunks when chunks leave the player's visibility.
-// Client removes tiles, meshes, and actors on those chunks.
-
-/// Process EvictChunks messages from the server.
-/// Removes tiles and loaded_chunks tracking. Mesh lifecycle is handled
-/// by dispatch_summary_tasks (auto-evicts regions when chunks disappear).
-pub fn evict_data(
-    mut commands: Commands,
-    mut reader: MessageReader<Do>,
-    mut loaded_chunks: ResMut<LoadedChunks>,
-    mut l2r: ResMut<crate::resources::EntityMap>,
-    map: Res<common_bevy::resources::map::Map>,
-    mut changes: ResMut<crate::systems::gathering::CoverChanges>,
-    actor_query: Query<(Entity, &Loc, &EntityType)>,
-    client_timers: Res<crate::resources::Metrics>,
-) {
-    let mut all_evicted = Vec::new();
-
-    for message in reader.read() {
-        let Do { event: Event::EvictChunks { chunks, .. } } = message else { continue };
-        all_evicted.extend_from_slice(chunks);
-    }
-
-    if all_evicted.is_empty() { return; }
-    let _t = client_timers.time(&common::metrics::client::EVICT);
-
-    // Despawn actors on evicted chunks
-    for (entity, loc, entity_type) in actor_query.iter() {
-        let actor_chunk = loc_to_chunk(**loc);
-        if all_evicted.contains(&actor_chunk) {
-            let is_player = matches!(
-                entity_type,
-                EntityType::Actor(actor_impl) if matches!(
-                    actor_impl.identity,
-                    common_bevy::components::entity_type::actor::ActorIdentity::Player
-                )
-            );
-            if !is_player {
-                l2r.remove_by_left(&entity);
-                commands.entity(entity).despawn();
-            }
-        }
-    }
-
-    // Remove tiles from map (triggers mesh rebuild via changed flag)
-    for &chunk_id in &all_evicted {
-        map.remove_chunk(chunk_id);
-    }
-    // A chunk sent again arrives with the server's changes already in it.
-    changes.0.retain(|&tile, _| !all_evicted.contains(&loc_to_chunk(tile)));
-    loaded_chunks.evict(&all_evicted);
-}
-
 pub fn do_init(
     mut reader: MessageReader<Do>,
     mut server: ResMut<Server>,
@@ -753,19 +694,6 @@ pub fn do_settings(mut reader: MessageReader<Do>, mut settings: ResMut<common_be
     for message in reader.read() {
         let Do { event: Event::Settings { settings: told } } = message else { continue };
         settings.set_if_neq(*told);
-    }
-}
-
-pub fn do_spawn(
-    mut reader: MessageReader<Do>,
-    map: Res<common_bevy::resources::map::Map>,
-    changes: Res<crate::systems::gathering::CoverChanges>,
-    client_timers: Res<crate::resources::Metrics>,
-) {
-    let _t = client_timers.time(&common::metrics::client::DO_SPAWN);
-    for message in reader.read() {
-        let Do { event: Event::Spawn { typ: EntityType::Decorator(decorator), qrz, .. } } = message else { continue };
-        map.insert(*qrz, changes.laid_over(*qrz, EntityType::Decorator(*decorator)));
     }
 }
 

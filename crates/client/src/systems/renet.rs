@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use ::renet::DefaultChannel;
+use common::network::Channel;
 use qrz::Qrz;
 
 use crate::network::ClientNet;
@@ -10,6 +10,7 @@ use crate::{
 };
 use crate::*;
 use common_bevy::{
+    chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, FIXED_STREAM_RADIUS},
     components::{behaviour::*, entity_type::*},
     message::{Component, Event, *},
     moment::Moment,
@@ -93,19 +94,14 @@ pub fn write_do(
     entered: Res<crate::plugins::shell::Entered>,
     mut l2r: ResMut<EntityMap>,
     mut buffers: ResMut<InputQueues>,
-    mut loaded_chunks: ResMut<LoadedChunks>,
-    map: Res<common_bevy::resources::map::Map>,
-    changes: Res<crate::systems::gathering::CoverChanges>,
+    dens: Res<crate::systems::den::Dens>,
     mut network_metrics: ResMut<NetworkMetrics>,
     time: Res<Time>,
     client_timers: Res<crate::resources::Metrics>,
 ) {
     let Some(mut conn) = conn else { return };
     let _t = client_timers.time(&common::metrics::client::WRITE_DO);
-    // Out of the world every message is about a world the client has left,
-    // or not yet entered: what was in flight when it left is drained unread.
-    let in_world = entered.0;
-    while let Some(serialized) = conn.receive_message(DefaultChannel::ReliableOrdered) {
+    while let Some(serialized) = conn.receive_message(Channel::Ordered) {
         let (message, _) = bincode::serde::decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
 
         // Track network metrics (received from server)
@@ -116,7 +112,7 @@ pub fn write_do(
             do_writer.write(message);
             continue;
         }
-        if !in_world {
+        if !conn.of_this_world(Channel::Ordered, &message, &entered) {
             continue;
         }
 
@@ -144,18 +140,23 @@ pub fn write_do(
             // The client now sees the world as an actor it does not control:
             // its character left the world to view, and goes from here too,
             // for a server Despawn of the local player is kept for respawn
-            Do { event: Event::View { ent } } => {
+            Do { event: Event::View { ent, qrz } } => {
                 let Some(&viewed) = l2r.get_by_right(&ent) else {
-                    try_writer.write(Try { event: Event::Spawn { ent, typ: EntityType::Unset, qrz: Qrz::default(), attrs: None }});
+                    warn!("View: the server's {ent} is not held here");
                     continue
                 };
+                // The server tells the actor of every den in its sight
+                // anew, and of none told to the character
+                for &at in dens.0.keys() {
+                    do_writer.write(Do { event: Event::Den { ent: Entity::PLACEHOLDER, at, den: None } });
+                }
                 let players: Vec<Entity> = buffers.entities().copied().collect();
                 for player in players {
                     buffers.remove(&player);
                     l2r.remove_by_left(&player);
                     commands.entity(player).despawn();
                 }
-                do_writer.write(Do { event: Event::View { ent: viewed } });
+                do_writer.write(Do { event: Event::View { ent: viewed, qrz } });
             }
 
             // insert l2r entry when spawning an actor or a rune
@@ -207,10 +208,7 @@ pub fn write_do(
                     }
                 }
             }
-            // A tile's cover, or a den, is about no entity here
-            Do { event: Event::CoverChanged { ent: _, tile, cover } } => {
-                do_writer.write(Do { event: Event::CoverChanged { ent: Entity::PLACEHOLDER, tile, cover } });
-            }
+            // A den is about no entity here
             Do { event: Event::Den { ent: _, at, den } } => {
                 do_writer.write(Do { event: Event::Den { ent: Entity::PLACEHOLDER, at, den } });
             }
@@ -227,8 +225,8 @@ pub fn write_do(
                 do_writer.write(Do { event: Event::Resolved { ent, ability, target, damage, outcome, dot } });
             }
             // Every other is about an entity, known here by an id of its
-            // own; one the client has not spawned is asked for. ChunkData
-            // arrives on ReliableUnordered, handled below.
+            // own; one the client has not spawned is asked for. The ground
+            // comes on a channel of its own (`read_stream`).
             Do { event: mut event @ (
                 Event::Confirm { .. }
                 | Event::Respawn { .. }
@@ -272,59 +270,16 @@ pub fn write_do(
         }
     }
 
-    // Chunk data and eviction arrive on ReliableUnordered — no ordering needed between independent chunks
-    while let Some(serialized) = conn.receive_message(DefaultChannel::ReliableUnordered) {
-        let (message, _) = bincode::serde::decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
-
-        let message_type = get_message_type_name(&message);
-        network_metrics.record_received(message_type, serialized.len());
-        if !in_world {
-            continue;
-        }
-
-        match message {
-            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under } } => {
-                // Reconstruct (q,r) from chunk_tiles iteration order. The
-                // ground arrives as a spawn; the water goes straight to the
-                // map, which holds it apart from the ground.
-                let columns: Vec<(i32, i32)> = common_bevy::chunk::chunk_tiles(chunk_id).collect();
-                for (&(q, r), (ground, typ, water)) in columns.iter().zip(tiles) {
-                    let qrz = Qrz { q, r, z: ground.z };
-                    map.set_water(q, r, water);
-                    map.set_fine(qrz, ground.fine);
-                    do_writer.write(Do { event: Event::Spawn { ent: Entity::PLACEHOLDER, typ, qrz, attrs: None }});
-                }
-                // What lies under the ground goes straight to the map,
-                // with what the server changed since laid over it.
-                for (column, ground, typ, roof) in under {
-                    let Some(&(q, r)) = columns.get(column as usize) else { continue };
-                    let qrz = Qrz { q, r, z: ground.z };
-                    map.insert_under(qrz, changes.laid_over(qrz, typ), roof);
-                    map.set_fine(qrz, ground.fine);
-                }
-                loaded_chunks.insert(chunk_id);
-            }
-            Do { event: Event::EvictChunks { ent: _, chunks } } => {
-                do_writer.write(Do { event: Event::EvictChunks { ent: Entity::PLACEHOLDER, chunks } });
-            }
-            Do { event: Event::Cloud { ent: _, cloud } } => {
-                do_writer.write(Do { event: Event::Cloud { ent: Entity::PLACEHOLDER, cloud } });
-            }
-            _ => {
-                warn!("Unexpected message type on ReliableUnordered channel");
-            }
-        }
-    }
-
     // Listen for MovementIntent on Unreliable channel for bandwidth efficiency
     // Unreliable channel is used for frequent, self-correcting messages (latest wins)
-    while let Some(serialized) = conn.receive_message(DefaultChannel::Unreliable) {
+    while let Some(serialized) = conn.receive_message(Channel::Unreliable) {
         let (message, _) = bincode::serde::decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
 
         // Track network metrics (received from server)
         let message_type = get_message_type_name(&message);
         network_metrics.record_received(message_type, serialized.len());
-        if !in_world {
+        // One of a world left names an entity of it, which is no longer held
+        if !entered.0 {
             continue;
         }
 
@@ -339,6 +294,74 @@ pub fn write_do(
             _ => {
                 panic!("Unexpected message on Unreliable channel: {:?}", message);
             }
+        }
+    }
+}
+
+/// Lays the ground on the map as the server streams it: each chunk, what
+/// changes on it and its eviction in the order they were sent, so the map
+/// holds what the server says the client does (INV-005) and each tile as
+/// the server last had it (INV-008).
+pub fn read_stream(
+    mut do_writer: MessageWriter<Do>,
+    conn: Option<ResMut<ClientNet>>,
+    entered: Res<crate::plugins::shell::Entered>,
+    mut loaded_chunks: ResMut<LoadedChunks>,
+    map: Res<common_bevy::resources::map::Map>,
+    mut network_metrics: ResMut<NetworkMetrics>,
+    client_timers: Res<crate::resources::Metrics>,
+) {
+    let Some(mut conn) = conn else { return };
+    let _t = client_timers.time(&common::metrics::client::READ_STREAM);
+    while let Some(serialized) = conn.receive_message(Channel::Stream) {
+        let (message, _) = bincode::serde::decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
+        network_metrics.record_received(get_message_type_name(&message), serialized.len());
+        if !conn.of_this_world(Channel::Stream, &message, &entered) {
+            continue;
+        }
+
+        match message {
+            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under } } => {
+                // Each column's `(q, r)` is its place in the chunk's order
+                let columns: Vec<(i32, i32)> = common_bevy::chunk::chunk_tiles(chunk_id).collect();
+                for (&(q, r), (ground, typ, water)) in columns.iter().zip(tiles) {
+                    let qrz = Qrz { q, r, z: ground.z };
+                    map.insert(qrz, typ);
+                    map.set_water(q, r, water);
+                    map.set_fine(qrz, ground.fine);
+                }
+                for (column, ground, typ, roof) in under {
+                    let Some(&(q, r)) = columns.get(column as usize) else { continue };
+                    let qrz = Qrz { q, r, z: ground.z };
+                    map.insert_under(qrz, typ, roof);
+                    map.set_fine(qrz, ground.fine);
+                }
+                loaded_chunks.insert(chunk_id);
+            }
+            Do { event: Event::EvictChunks { ent: _, chunks } } => {
+                for &chunk_id in &chunks {
+                    map.remove_chunk(chunk_id);
+                }
+                loaded_chunks.evict(&chunks);
+            }
+            Do { event: Event::View { ent: _, qrz } } => {
+                let streamed: std::collections::HashSet<ChunkId> = calculate_visible_chunks(loc_to_chunk(qrz), FIXED_STREAM_RADIUS).into_iter().collect();
+                let gone: Vec<ChunkId> = loaded_chunks.chunks.difference(&streamed).copied().collect();
+                for &chunk_id in &gone {
+                    map.remove_chunk(chunk_id);
+                }
+                loaded_chunks.evict(&gone);
+            }
+            // A change to a tile of a chunk still to come is in the chunk
+            Do { event: Event::CoverChanged { ent: _, tile, cover } } => {
+                let Some(EntityType::Decorator(decorator)) = map.get(tile) else { continue };
+                map.insert(tile, EntityType::Decorator(decorator::Decorator { cover, ..decorator }));
+                do_writer.write(Do { event: Event::CoverChanged { ent: Entity::PLACEHOLDER, tile, cover } });
+            }
+            Do { event: Event::Cloud { ent: _, cloud } } => {
+                do_writer.write(Do { event: Event::Cloud { ent: Entity::PLACEHOLDER, cloud } });
+            }
+            _ => warn!("Unexpected message on the stream: {}", get_message_type_name(&message)),
         }
     }
 }
@@ -394,7 +417,10 @@ pub fn send_try(
             }
             _ => continue,
         }
-        conn.send_reliable(DefaultChannel::ReliableOrdered, bincode::serde::encode_to_vec(Try { event }, bincode::config::legacy()).unwrap());
+        if let Event::Leave = event {
+            conn.leave();
+        }
+        conn.send_reliable(Channel::Ordered, bincode::serde::encode_to_vec(Try { event }, bincode::config::legacy()).unwrap());
     }
 }
 

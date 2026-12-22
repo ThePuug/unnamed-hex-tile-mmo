@@ -157,6 +157,7 @@ fn main() {
     // does not move it.
     app.add_systems(PreUpdate, (
         renet::write_do,
+        renet::read_stream,
         movement::advance_interpolation,
         crate::resources::rebase_origin,
     ));

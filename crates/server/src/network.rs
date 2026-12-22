@@ -3,7 +3,7 @@ use std::net::UdpSocket;
 use std::time::SystemTime;
 
 use bevy::prelude::*;
-use ::renet::{ClientId, ConnectionConfig, DefaultChannel, RenetServer, ServerEvent};
+use ::renet::{ClientId, ConnectionConfig, RenetServer, ServerEvent};
 use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 
 use common::network::*;
@@ -30,7 +30,7 @@ pub(crate) struct ChannelState {
 #[derive(Default)]
 pub(crate) struct ClientState {
     pub(crate) ordered: ChannelState,
-    pub(crate) unordered: ChannelState,
+    pub(crate) stream: ChannelState,
 }
 
 // ── Wrapper resource ──
@@ -55,8 +55,9 @@ impl ServerNet {
     /// A server taking `slots` clients at once, not yet open.
     fn new(slots: usize) -> Self {
         let mut config = ConnectionConfig::default();
-        config.server_channels_config[CH_RELIABLE_ORDERED as usize].max_memory_usage_bytes = RELIABLE_ORDERED_MAX_MEMORY;
-        config.server_channels_config[CH_RELIABLE_UNORDERED as usize].max_memory_usage_bytes = RELIABLE_UNORDERED_MAX_MEMORY;
+        config.server_channels_config[Channel::Ordered as usize].max_memory_usage_bytes = ORDERED_MAX_MEMORY;
+        config.server_channels_config[Channel::Stream as usize].max_memory_usage_bytes = STREAM_MAX_MEMORY;
+        config.server_channels_config[Channel::Stream as usize].send_type = config.server_channels_config[Channel::Ordered as usize].send_type.clone();
         let server = RenetServer::new(config);
 
         Self {
@@ -91,17 +92,17 @@ impl ServerNet {
     /// On a reliable channel it is queued until the next send tick, under
     /// the client's per-tick byte budget; on the unreliable one it goes at
     /// once, never budget-gated.
-    pub fn send(&mut self, client_id: ClientId, channel: DefaultChannel, message: &Do) -> usize {
+    pub fn send(&mut self, client_id: ClientId, channel: Channel, message: &Do) -> usize {
         let bytes = encode(message);
         let sent = bytes.len();
-        self.send_bytes(client_id, channel.into(), bytes);
+        self.send_bytes(client_id, channel, bytes);
         sent
     }
 
     /// Sends `message` to every client of `clients` on `channel`, encoded
     /// once.
-    pub fn send_each(&mut self, clients: impl IntoIterator<Item = ClientId>, channel: DefaultChannel, message: &Do) -> usize {
-        let (bytes, channel): (Vec<u8>, u8) = (encode(message), channel.into());
+    pub fn send_each(&mut self, clients: impl IntoIterator<Item = ClientId>, channel: Channel, message: &Do) -> usize {
+        let bytes = encode(message);
         let mut sent = 0;
         for client_id in clients {
             sent += bytes.len();
@@ -110,11 +111,14 @@ impl ServerNet {
         sent
     }
 
-    fn send_bytes(&mut self, client_id: ClientId, channel: u8, bytes: Vec<u8>) {
+    /// Queues `bytes` for a client connected; one that is not is sent
+    /// nothing.
+    fn send_bytes(&mut self, client_id: ClientId, channel: Channel, bytes: Vec<u8>) {
+        let Some(state) = self.clients.get_mut(&client_id) else { return };
         match channel {
-            CH_RELIABLE_ORDERED => self.clients.entry(client_id).or_default().ordered.queue.push(bytes),
-            CH_RELIABLE_UNORDERED => self.clients.entry(client_id).or_default().unordered.queue.push(bytes),
-            _ => self.server.send_message(client_id, CH_UNRELIABLE, bytes),
+            Channel::Ordered => state.ordered.queue.push(bytes),
+            Channel::Stream => state.stream.queue.push(bytes),
+            Channel::Unreliable => self.server.send_message(client_id, channel, bytes),
         }
     }
 
@@ -123,13 +127,13 @@ impl ServerNet {
     pub fn drop_queued(&mut self, client_id: ClientId) {
         if let Some(state) = self.clients.get_mut(&client_id) {
             state.ordered.queue.clear();
-            state.unordered.queue.clear();
+            state.stream.queue.clear();
         }
     }
 
     // ── Receive ──
 
-    pub fn receive_message(&mut self, client_id: ClientId, channel: DefaultChannel) -> Option<::renet::Bytes> {
+    pub fn receive_message(&mut self, client_id: ClientId, channel: Channel) -> Option<::renet::Bytes> {
         self.server.receive_message(client_id, channel)
     }
 
@@ -151,11 +155,11 @@ impl ServerNet {
     }
 
     /// Peak buffer occupancy for a specific channel across all clients (0.0–1.0).
-    pub fn peak_buffer_occupancy(&self, channel: u8) -> f32 {
+    pub fn peak_buffer_occupancy(&self, channel: Channel) -> f32 {
         let max_mem = match channel {
-            CH_RELIABLE_ORDERED => RELIABLE_ORDERED_MAX_MEMORY,
-            CH_RELIABLE_UNORDERED => RELIABLE_UNORDERED_MAX_MEMORY,
-            _ => return 0.0,
+            Channel::Ordered => ORDERED_MAX_MEMORY,
+            Channel::Stream => STREAM_MAX_MEMORY,
+            Channel::Unreliable => return 0.0,
         };
         let mut peak = 0.0f32;
         for &client_id in self.clients.keys() {
@@ -183,12 +187,12 @@ impl ServerNet {
     /// Drain each channel independently with its own budget.
     fn drain_queues(&mut self) {
         for (&client_id, state) in &mut self.clients {
-            Self::drain_channel(&mut self.server, client_id, CH_RELIABLE_ORDERED, &mut state.ordered, BUDGET_ORDERED);
-            Self::drain_channel(&mut self.server, client_id, CH_RELIABLE_UNORDERED, &mut state.unordered, BUDGET_UNORDERED);
+            Self::drain_channel(&mut self.server, client_id, Channel::Ordered, &mut state.ordered, BUDGET_ORDERED);
+            Self::drain_channel(&mut self.server, client_id, Channel::Stream, &mut state.stream, BUDGET_STREAM);
         }
     }
 
-    fn drain_channel(server: &mut RenetServer, client_id: ClientId, channel_id: u8, ch: &mut ChannelState, budget: usize) {
+    fn drain_channel(server: &mut RenetServer, client_id: ClientId, channel: Channel, ch: &mut ChannelState, budget: usize) {
         ch.budget = budget;
         let mut first = true;
         while !ch.queue.is_empty() {
@@ -199,7 +203,7 @@ impl ServerNet {
             first = false;
             ch.budget = ch.budget.saturating_sub(msg_size);
             let message = ch.queue.remove(0);
-            server.send_message(client_id, channel_id, message);
+            server.send_message(client_id, channel, message);
         }
     }
 
@@ -208,13 +212,13 @@ impl ServerNet {
         let mut stale = Vec::new();
         for &client_id in self.clients.keys() {
             for (ch, max_mem) in [
-                (CH_RELIABLE_ORDERED, RELIABLE_ORDERED_MAX_MEMORY),
-                (CH_RELIABLE_UNORDERED, RELIABLE_UNORDERED_MAX_MEMORY),
+                (Channel::Ordered, ORDERED_MAX_MEMORY),
+                (Channel::Stream, STREAM_MAX_MEMORY),
             ] {
                 let threshold_bytes = (max_mem as f32 * HEALTH_THRESHOLD) as usize;
                 let available = self.server.channel_available_memory(client_id, ch);
                 if available < threshold_bytes {
-                    info!("Health check: client {} channel {} has {}B available (threshold {}B) — disconnecting",
+                    info!("Health check: client {} channel {:?} has {}B available (threshold {}B) — disconnecting",
                         client_id, ch, available, threshold_bytes);
                     stale.push(client_id);
                     break;

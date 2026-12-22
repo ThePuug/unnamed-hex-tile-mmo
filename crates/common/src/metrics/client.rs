@@ -123,8 +123,7 @@ crate::metrics! {
     HORIZON_LOOKS = Metric::timer("horizon_looks");
 
     WRITE_DO = Metric::timer("write_do");
-    EVICT = Metric::timer("evict");
-    DO_SPAWN = Metric::timer("do_spawn");
+    READ_STREAM = Metric::timer("read_stream");
     SUMMARY_DISPATCH = Metric::timer("sum_disp");
     SUMMARY_POLL = Metric::timer("sum_poll");
 
