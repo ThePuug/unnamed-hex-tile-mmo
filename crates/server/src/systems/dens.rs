@@ -28,7 +28,7 @@
 //! A nest's creatures are at the level of the country where it stands
 //! (`Hubs::level`), read as they are made: a hub's push lowers them as
 //! the country gives way to it. On quiet ground (`Hubs::quiet`) no nest
-//! stands, and none is raised there.
+//! stands and no group has its post, and no site there raises a nest.
 //!
 //! A den outlives the server where it stands (`at`), and a colony which
 //! of its nests are broken: whatever keeps the world is told of each that
@@ -400,16 +400,16 @@ pub struct EngagementEnded {
     pub engagement: Entity,
 }
 
-/// The nearest dry ground the server has materialized to `site` and
-/// [`APART`] from every den of `taken`, walking out by neighbour offsets,
-/// and the tile its pack stands on there: the floor's, a level up. None
-/// where none lies within [`SEARCH`] tiles.
-pub fn dry_ground_near(map: &Map, site: Qrz, taken: &[Qrz]) -> Option<Qrz> {
+/// The nearest dry ground the server has materialized to `site`, not
+/// `quiet` and [`APART`] from every den of `taken`, walking out by
+/// neighbour offsets, and the tile its pack stands on there: the floor's,
+/// a level up. None where none lies within [`SEARCH`] tiles.
+pub fn dry_ground_near(map: &Map, site: Qrz, taken: &[Qrz], quiet: impl Fn(Qrz) -> bool) -> Option<Qrz> {
     let mut seen = std::collections::HashSet::from([(site.q, site.r)]);
     let mut frontier = std::collections::VecDeque::from([(site.q, site.r)]);
     while let Some((q, r)) = frontier.pop_front() {
         if let Some((floor, _)) = map.get_by_qr(q, r) {
-            if map.water_at(q, r).is_none() && taken.iter().all(|den| den.flat_distance(&floor) >= APART) {
+            if map.water_at(q, r).is_none() && !quiet(floor) && taken.iter().all(|den| den.flat_distance(&floor) >= APART) {
                 return Some(floor + Qrz::Z);
             }
         }
@@ -429,8 +429,8 @@ pub fn dry_ground_near(map: &Map, site: Qrz, taken: &[Qrz]) -> Option<Qrz> {
 /// Where the `group`th of the `groups` a den on `site` holds stands, its
 /// nest on `at`: the first with the nest, the others [`GROUP_REACH`] out,
 /// set evenly round it at the site's own turn, each on dry ground the map
-/// holds there and with the nest where it holds none.
-fn post(map: &Map, site: Qrz, at: Qrz, group: usize, groups: u8) -> Qrz {
+/// holds there that is not `quiet`, and with the nest where it holds none.
+fn post(map: &Map, site: Qrz, at: Qrz, group: usize, groups: u8, quiet: impl Fn(Qrz) -> bool) -> Qrz {
     if group == 0 {
         return at;
     }
@@ -439,7 +439,7 @@ fn post(map: &Map, site: Qrz, at: Qrz, group: usize, groups: u8) -> Qrz {
     let step = DIRECTIONS[(turn + (group - 1) * DIRECTIONS.len() / outer) % DIRECTIONS.len()];
     let (q, r) = (at.q + step.q * GROUP_REACH, at.r + step.r * GROUP_REACH);
     match map.get_by_qr(q, r) {
-        Some((floor, _)) if map.water_at(q, r).is_none() => floor + Qrz::Z,
+        Some((floor, _)) if map.water_at(q, r).is_none() && !quiet(floor) => floor + Qrz::Z,
         _ => at,
     }
 }
@@ -461,7 +461,7 @@ pub fn age_hubs(mut hubs: ResMut<Hubs>, settings: Res<Settings>, runtime: Res<co
 /// Hears every frame which engagements left the world and which nests
 /// were broken, and each [`TEND`] raises the broken nests that are due,
 /// takes the den off every site near a player that has come to lie on
-/// quiet ground, brings out the nest of a den that stands without it and
+/// quiet ground, or whose den has, and each group whose post has, brings out the nest of a den that stands without it and
 /// each group its pack is without, and brings back one of a short pack's dead when its time
 /// comes. A pack stands on the ground the map holds, never read from the
 /// world's generator, which may be busy building elsewhere for longer
@@ -473,7 +473,7 @@ pub fn tend_dens(
     mut messages: ParamSet<(MessageReader<Do>, MessageWriter<Do>)>,
     lobby: Res<Lobby>,
     players: Query<&Loc>,
-    engagements: Query<Option<&Members>, With<Engagement>>,
+    engagements: Query<(&Loc, Option<&Members>), With<Engagement>>,
     map: Res<Map>,
     tuning: Res<Tuning>,
     time: Res<Time>,
@@ -505,16 +505,17 @@ pub fn tend_dens(
     let mut taken: Vec<Qrz> = sites.values().flatten().filter_map(|site| site.den?.at).collect();
     let mut quieted: Vec<Entity> = Vec::new();
     let map = &*map;
+    let quiet = |tile: Qrz| hubs.quiet((tile.q, tile.r));
 
     for &player in lobby.right_values() {
         let Ok(loc) = players.get(player) else { continue };
         for chunk in calculate_visible_chunks(loc_to_chunk(**loc), PLACE_CHUNKS) {
             let Some(sites) = sites.get_mut(&chunk) else { continue };
             for site in sites.iter_mut().filter(|site| site.tile.flat_distance(loc) <= PLACE_RANGE) {
-                let (tile, place) = ((site.tile.q, site.tile.r), site.place);
-                if hubs.quiet(tile) {
+                let place = site.place;
+                if quiet(site.tile) || site.den.and_then(|den| den.at).is_some_and(quiet) {
                     if let Some(den) = site.den.take() {
-                        info!("den gone from quiet ground at ({}, {})", tile.0, tile.1);
+                        info!("den gone from quiet ground at ({}, {})", site.tile.q, site.tile.r);
                         quieted.extend(den.out.groups.iter().flatten());
                         changed.push(site.tile);
                     }
@@ -522,6 +523,9 @@ pub fn tend_dens(
                         changed_colonies.push(place.colony);
                     }
                     continue;
+                }
+                if let Some(den) = &mut site.den {
+                    quieted.extend(den.out.groups.iter_mut().filter_map(|group| group.take_if(|group| engagements.get(*group).is_ok_and(|(post, _)| quiet(**post)))));
                 }
                 if colonies.get(&place.colony).is_some_and(|colony| colony.is_broken(place.nth)) {
                     continue;
@@ -533,24 +537,23 @@ pub fn tend_dens(
                     at: None,
                     out: Out::default(),
                 });
-                let level = hubs.level(tile);
-                let below = level.saturating_sub(PACK_BELOW);
                 // A member on a tile the map does not hold yet stands level
                 // with its post.
                 let elevation = |post: Qrz| move |q: i32, r: i32| map.get_by_qr(q, r).map_or(post.z - 1, |(floor, _)| floor.z);
                 // An engagement with no member left is on its way out
-                let held = |group: Option<Entity>| group.filter(|&group| engagements.get(group).is_ok_and(|members| members.is_some()));
+                let held = |group: Option<Entity>| group.filter(|&group| engagements.get(group).is_ok_and(|(_, members)| members.is_some()));
                 let mut out = den.out;
                 if let (Some(nest), Some(at)) = (out.nest, den.at) {
+                    let below = hubs.level((at.q, at.r)).saturating_sub(PACK_BELOW);
                     let living = |group: Option<Entity>| {
-                        group.and_then(|group| engagements.get(group).ok()).map_or(0, |members| members.map_or(0, |members| members.all().filter(|&member| member != nest).count()))
+                        group.and_then(|group| engagements.get(group).ok()).map_or(0, |(_, members)| members.map_or(0, |members| members.all().filter(|&member| member != nest).count()))
                     };
                     let short = (0..den.groups as usize).find(|&group| living(out.groups[group]) < GROUP as usize);
                     out.refill = match (short, out.refill) {
                         (None, _) => None,
                         (Some(_), None) => Some(now),
                         (Some(group), Some(began)) if now.since(began) >= settings.lasts(Setting::PackReturn) => {
-                            let post = post(map, site.tile, at, group, den.groups);
+                            let post = post(map, site.tile, at, group, den.groups, quiet);
                             match held(out.groups[group]) {
                                 Some(held) => {
                                     combat::engagement::spawn_member(&tuning, held, post, living(Some(held)), den.archetype, Side::WILD, below, NOTICE, elevation(post), &mut commands, &time);
@@ -566,17 +569,19 @@ pub fn tend_dens(
                     den.out = out;
                     continue;
                 }
-                let Some(at) = den.at.or_else(|| dry_ground_near(map, site.tile, &taken)) else { continue };
+                let Some(at) = den.at.or_else(|| dry_ground_near(map, site.tile, &taken, quiet)) else { continue };
                 if den.at.is_none() {
                     taken.push(at);
                     changed.push(site.tile);
                 }
+                let level = hubs.level((at.q, at.r));
+                let below = level.saturating_sub(PACK_BELOW);
                 info!("den of {} groups of {:?} at level {level} on {:?} ground at ({}, {})", den.groups, den.archetype, place.habitat, at.q, at.r);
                 den.at = Some(at);
                 // What still lives of its pack stands on in it
                 for group in 0..den.groups as usize {
                     if held(out.groups[group]).is_none() {
-                        let post = post(map, site.tile, at, group, den.groups);
+                        let post = post(map, site.tile, at, group, den.groups, quiet);
                         out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, den.archetype, Side::WILD, below, NOTICE, GROUP, elevation(post), &mut commands, &time));
                     }
                 }
@@ -590,7 +595,7 @@ pub fn tend_dens(
     // engagement abandoned goes
     let mut writer = messages.p1();
     for group in quieted {
-        for member in engagements.get(group).ok().flatten().into_iter().flat_map(|members| members.all()) {
+        for member in engagements.get(group).ok().and_then(|(_, members)| members).into_iter().flat_map(|members| members.all()) {
             writer.write(Do { event: Event::Despawn { ent: member, died: false } });
         }
         commands.entity(group).try_despawn();
@@ -933,9 +938,11 @@ mod tests {
         for q in -3..=1 {
             map.set_water(q, 0, Some(1));
         }
-        assert_eq!(dry_ground_near(&map, Qrz { q: -2, r: 0, z: 0 }, &[]), Some(Qrz { q: 2, r: 0, z: 1 }), "a site under water stands its den on the shore");
-        assert_eq!(dry_ground_near(&map, Qrz { q: 3, r: 0, z: 0 }, &[]), Some(Qrz { q: 3, r: 0, z: 1 }), "a dry site stands it on the site");
-        assert_eq!(dry_ground_near(&map, Qrz { q: 40, r: 40, z: 0 }, &[]), None, "where nothing is materialized, nowhere");
-        assert_eq!(dry_ground_near(&map, Qrz { q: 3, r: 0, z: 0 }, &[Qrz { q: 2, r: 0, z: 1 }]), None, "and never on another den");
+        let loud = |_| false;
+        assert_eq!(dry_ground_near(&map, Qrz { q: -2, r: 0, z: 0 }, &[], loud), Some(Qrz { q: 2, r: 0, z: 1 }), "a site under water stands its den on the shore");
+        assert_eq!(dry_ground_near(&map, Qrz { q: 3, r: 0, z: 0 }, &[], loud), Some(Qrz { q: 3, r: 0, z: 1 }), "a dry site stands it on the site");
+        assert_eq!(dry_ground_near(&map, Qrz { q: 40, r: 40, z: 0 }, &[], loud), None, "where nothing is materialized, nowhere");
+        assert_eq!(dry_ground_near(&map, Qrz { q: 3, r: 0, z: 0 }, &[Qrz { q: 2, r: 0, z: 1 }], loud), None, "and never on another den");
+        assert_eq!(dry_ground_near(&map, Qrz { q: -2, r: 0, z: 0 }, &[], |tile: Qrz| tile.q == 2), Some(Qrz { q: 3, r: 0, z: 1 }), "nor on quiet ground");
     }
 }
