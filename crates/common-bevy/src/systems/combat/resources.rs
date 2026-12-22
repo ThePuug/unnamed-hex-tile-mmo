@@ -39,8 +39,7 @@ pub const RETURNING_HEALTH_REGEN: f32 = 100.0;
 /// Health an actor in combat regains each second: none
 pub const COMBAT_HEALTH_REGEN: f32 = 0.0;
 
-/// Regenerate endurance and health for all entities with resources
-/// Runs in FixedUpdate schedule (125ms ticks)
+/// Regenerates every actor's endurance and health over the tick it runs on.
 /// Endurance regenerates steadily, in combat or out, as fast for a deep
 /// pool as for a shallow one.
 /// Health regenerates at `RETURNING_HEALTH_REGEN` a second on the way
@@ -97,10 +96,9 @@ fn beside(map: &crate::resources::map::Map, home: qrz::Qrz) -> Option<qrz::Qrz> 
     map.neighbors(floor).into_iter().map(|(tile, _)| tile).find(|tile| !is_full(map, *tile)).map(|tile| tile + qrz::Qrz::Z)
 }
 
-/// Check for entities with health <= 0 and handle death immediately
-/// Runs on server only, after damage application systems
-/// For NPCs: emits Despawn
-/// For players: adds RespawnTimer and emits Despawn
+/// Despawns every actor at no health for the clients, once: a player's body
+/// stays with a `RespawnTimer`, an NPC's goes (`actor::cleanup_despawned`
+/// of combat), and its effects end with it (`Status::ended`). The server's.
 pub fn check_death(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
@@ -109,14 +107,12 @@ pub fn check_death(
 ) {
     for (ent, is_player, mut health, status) in &mut query {
         if health.state <= 0.0 {
-            // Set resources to 0 to prevent "zombie" state
             health.state = 0.0;
             if let Some(mut status) = status {
                 *status = status.ended();
             }
 
             if is_player {
-                // Player death: add respawn timer and despawn from client view
                 commands.entity(ent).insert(RespawnTimer::new(Moment::ZERO + time.elapsed()));
             }
 
@@ -147,15 +143,8 @@ pub fn process_respawn(
         if timer.should_respawn(Moment::ZERO + time.elapsed(), settings.lasts(Setting::RespawnWait)) {
             let spawn_qrz = stands_again(&spawn_point, home, map.as_deref());
             *loc = Loc::new(spawn_qrz);
-
-            // Reset position to snap to new location
-            position.tile = spawn_qrz;
-            position.offset = Vec3::ZERO;
-
-            // Restore resources to full
+            *position = Position::at_tile(spawn_qrz);
             health.state = health.max;
-
-            // Remove respawn timer
             commands.entity(ent).remove::<RespawnTimer>();
 
             // The tile is broadcast as any change of `Loc` is: the chunk
@@ -166,8 +155,6 @@ pub fn process_respawn(
             // say it is alive
             writer.write(Do { event: Event::Respawn { ent, qrz: spawn_qrz } });
 
-            // Broadcast resource updates (sent after Respawn so the client
-            // has placed it)
             writer.write(Do {
                 event: Event::Incremental {
                     ent,
@@ -179,7 +166,7 @@ pub fn process_respawn(
                 writer.write(Do { event: Event::Incremental { ent, component: MessageComponent::Endurance(*endurance) } });
             }
 
-            // Broadcast PlayerControlled if this entity is player-controlled (so other clients recognize as ally)
+            // Its own side targets it as an ally by this
             if let Some(pc) = player_controlled {
                 writer.write(Do {
                     event: Event::Incremental {

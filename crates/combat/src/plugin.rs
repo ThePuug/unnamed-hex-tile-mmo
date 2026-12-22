@@ -34,7 +34,7 @@ impl Plugin for CombatPlugin {
         app.add_systems(FixedUpdate, (
             common_bevy::components::status::tick_status,
             common_bevy::systems::combat::resources::regenerate_resources,
-            common_bevy::systems::combat::state::update_combat_state,
+            combat::state::update_combat_state,
             combat::landing::tick_wounds,
             combat::track_engagement,
         ));

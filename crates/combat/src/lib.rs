@@ -16,6 +16,7 @@ pub mod landing;
 pub mod leap;
 mod plugin;
 pub mod runes;
+pub mod state;
 pub mod targeting;
 
 pub use plugin::{BehaviourPlugin, CombatPlugin};

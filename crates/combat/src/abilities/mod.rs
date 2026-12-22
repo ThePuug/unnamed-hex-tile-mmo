@@ -64,7 +64,7 @@ use common_bevy::{
     message::{AbilityType, Component as MessageComponent, Do, Event as GameEvent, Outcome, SkillKind, Try},
     moment::Moment,
     resources::map::Map,
-    systems::{combat::{damage, state::enter_combat}, targeting},
+    systems::{combat::damage, targeting},
     tuning::Tuning,
 };
 
@@ -739,7 +739,7 @@ impl Abilities<'_, '_> {
         }
         for ent in [source, target] {
             if let Ok(mut state) = self.combat.get_mut(ent) {
-                enter_combat(ent, &mut state, &self.time, &mut self.writer);
+                crate::state::enter_combat(ent, &mut state, &self.time, &mut self.writer);
             }
         }
     }
