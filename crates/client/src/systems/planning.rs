@@ -88,9 +88,8 @@ pub struct Planning {
     /// The occupancy being set, while its box is open: how many the hub
     /// would be planned for.
     counting: Option<u32>,
-    /// By how many the occupancy last set differs from what the hub is
-    /// planned for: what the occupancy option asks for. None as 0.
-    occupancy: i32,
+    /// The occupancy last set, which the occupancy option asks for.
+    occupancy: Option<u32>,
     /// When the hub was asked for, on the real clock, and whether the
     /// server has been too long answering.
     asked: std::time::Duration,
@@ -208,7 +207,7 @@ pub fn request(
         planning.open = !planning.open;
         if planning.open {
             (planning.cursor, planning.player, planning.ordered, planning.answer) = (here, here, None, None);
-            (planning.planner, planning.chosen, planning.counting, planning.occupancy) = (None, usize::MAX, None, 0);
+            (planning.planner, planning.chosen, planning.counting, planning.occupancy) = (None, usize::MAX, None, None);
             planning.layout = None;
             (planning.asked, planning.unanswered) = (time.elapsed(), false);
             writer.write(Try { event: Event::Layout { ent, layout: None } });
@@ -232,7 +231,7 @@ pub fn request(
         }
     } else if planning.chosen != usize::MAX {
         if keys.take(KEYCODE_CLOSE, "Let the option chosen go") {
-            (planning.chosen, planning.occupancy, planning.answer) = (usize::MAX, 0, None);
+            (planning.chosen, planning.occupancy, planning.answer) = (usize::MAX, None, None);
             return;
         }
     } else if keys.take(KEYCODE_CLOSE, "Put the plan away") {
@@ -253,11 +252,10 @@ pub fn request(
         let now = (target + more).saturating_sub(fewer).clamp(1, common_bevy::plan::MOST);
         planning.counting = Some(now);
         if keys.take(KEYCODE_TAKE_ALL, "Show what this occupancy would change") {
-            let by = now as i32 - layout.wants as i32;
-            (planning.counting, planning.occupancy, planning.answer) = (None, by, None);
-            if by != 0 {
-                planning.ordered = Some(Order::Residents(by));
-                writer.write(Try { event: Event::Plan { ent, order: Order::Residents(by), carry: false } });
+            (planning.counting, planning.occupancy, planning.answer) = (None, (now != layout.wants).then_some(now), None);
+            if let Some(count) = planning.occupancy {
+                planning.ordered = Some(Order::Residents(count));
+                writer.write(Try { event: Event::Plan { ent, order: Order::Residents(count), carry: false } });
             }
         }
         return;
@@ -300,13 +298,11 @@ pub fn request(
     // The occupancy is set in its own box, from what the hub is planned for
     // now, each time its key is pressed; the option then asks for what was set
     if matches!(order, Order::Residents(_)) {
-        if !waits && (pressed || planning.occupancy == 0 && keys.take(KEYCODE_TAKE_ALL, "Set the occupancy")) {
-            (planning.counting, planning.occupancy, planning.answer) = (Some(layout.wants), 0, None);
+        if !waits && (pressed || planning.occupancy.is_none() && keys.take(KEYCODE_TAKE_ALL, "Set the occupancy")) {
+            (planning.counting, planning.occupancy, planning.answer) = (Some(layout.wants), None, None);
         }
-        if planning.counting.is_some() || planning.occupancy == 0 {
-            return;
-        }
-        order = Order::Residents(planning.occupancy);
+        let (None, Some(count)) = (planning.counting, planning.occupancy) else { return };
+        order = Order::Residents(count);
     }
     // Asked after anew as it is chosen, and as the cursor moves where it acts on the cursor
     let moved = before.0 != planning.cursor;
@@ -349,7 +345,7 @@ pub fn hear(mut reader: MessageReader<Do>, mut planning: ResMut<Planning>, playe
             }
             Do { event: Event::Planned { ent, order, answer } } if *ent == me && planning.open && planning.ordered == Some(*order) => match answer {
                 Answer::Done => {
-                    (planning.chosen, planning.occupancy, planning.ordered, planning.answer) = (usize::MAX, 0, None, None);
+                    (planning.chosen, planning.occupancy, planning.ordered, planning.answer) = (usize::MAX, None, None, None);
                     writer.write(Try { event: Event::Layout { ent: me, layout: None } });
                 }
                 answer => planning.answer = Some(answer.clone()),
@@ -671,7 +667,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                 }
                 let waits = chosen.is_some_and(|(_, waits)| *waits) || matches!(planning.answer, Some(Answer::Refused));
                 // An occupancy not yet set has its box opened by the key; any other order waits on what the server says of it
-                let takes = chosen.is_some_and(|(row, _)| waits || matches!(row.order, Order::Residents(_)) && planning.occupancy == 0 || ready(planning.as_ref(), row.order));
+                let takes = chosen.is_some_and(|(row, _)| waits || matches!(row.order, Order::Residents(_)) && planning.occupancy.is_none() || ready(planning.as_ref(), row.order));
                 side.spawn(line.clone()).with_children(|keys| {
                     if takes && planning.counting.is_none() {
                         does(keys, &[crate::cap!(KEYCODE_TAKE_ALL)], if waits { BARRED } else { "Confirm" });

@@ -231,7 +231,7 @@ pub fn offers(zone: u32, (q, r): (i32, i32), home: Option<Fixture>) -> Vec<Offer
     let centre = row(Order::Zone(zone, q, r), "Move zone here");
     match zone {
         LOGISTICS => vec![
-            // How many the hub is planned for: by how many more or fewer is set where it is asked
+            // How many the hub is planned for is set where it is asked
             row(Order::Residents(0), "Occupancy"),
             row(Order::Shrink, "Shrink to defended wall"),
             Offer { icon: Some("icons/stakes.png".to_owned()), ..row(Order::Wall, "Wall") },

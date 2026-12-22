@@ -265,8 +265,8 @@ pub enum Order {
     /// The hub drawn in to what its residents defend.
     #[default]
     Shrink,
-    /// The hub planned for so many more residents, or fewer.
-    Residents(i32),
+    /// The hub planned for so many residents.
+    Residents(u32),
     /// Its wall raised.
     Wall,
     /// A fixture raised where its zone's planner puts it.

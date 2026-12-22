@@ -1955,7 +1955,7 @@ fn ordered(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Pl
     match order {
         Order::Shrink => hubs.shrunk(id),
         Order::Residents(_) if !hired(Zone::Logistics) => None,
-        Order::Residents(more) => hubs.planned(id, hubs.wants(id).saturating_add_signed(more).max(common_bevy::plan::CAMP)),
+        Order::Residents(count) => hubs.planned(id, count.max(common_bevy::plan::CAMP)),
         Order::Wall => hubs.walling(id),
         Order::Raise(fixture) => {
             let what = what_of(fixture).filter(|what| hired(what.zone()))?;
