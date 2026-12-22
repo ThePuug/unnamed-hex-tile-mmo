@@ -374,23 +374,6 @@ impl Store {
         Ok(Settled { hubs, residents })
     }
 
-    /// Every tile kept with `min.0 <= q <= max.0` and `min.1 <= r <= max.1`,
-    /// whoever owns it.
-    pub async fn read(&self, min: (i32, i32), max: (i32, i32)) -> Result<Vec<(Qrz, Cover)>, sqlx::Error> {
-        Ok(sqlx::query!(
-            "SELECT q, r, z, cover FROM tile_cover WHERE q BETWEEN $1 AND $2 AND r BETWEEN $3 AND $4",
-            min.0,
-            max.0,
-            min.1,
-            max.1,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(|row| (Qrz { q: row.q, r: row.r, z: row.z }, Cover::from_bits(row.cover as u64)))
-        .collect())
-    }
-
     /// Claims the account `provider` knows as `name` for this server,
     /// raising its ownership number, and reads its first character, in one
     /// transaction. A player never seen is given an account, and an
@@ -739,7 +722,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs the PostgreSQL the server keeps to"]
-    fn what_is_written_is_recalled_and_read() {
+    fn what_is_written_is_recalled() {
         scratch(async |store| {
             let here = ChunkId(2, -3);
             let claimed = store.recall(&[here]).await.unwrap();
@@ -757,8 +740,6 @@ mod tests {
             assert_eq!(again.tiles, vec![(on(40, -60), pine())]);
             assert_eq!(again.piles, vec![((on(40, -60), 4), stacks)]);
             assert!(again.epochs[0].1 > claimed.epochs[0].1, "each claim raises the number");
-            assert_eq!(store.read((0, -100), (50, 0)).await.unwrap(), vec![(on(40, -60), pine())]);
-            assert!(store.read((41, -100), (50, 0)).await.unwrap().is_empty());
         });
     }
 
@@ -906,7 +887,7 @@ mod tests {
             let second = store.recall(&[here]).await.unwrap();
             let stale = Batch { epochs: first.epochs, tiles: vec![(here, on(1, 1), pine())], ..Default::default() };
             assert_eq!(store.write(stale).await.unwrap().chunks, vec![here]);
-            assert!(store.read((0, 0), (5, 5)).await.unwrap().is_empty());
+            assert_eq!(kept(&store).await, 0);
             let fresh = Batch { epochs: second.epochs, tiles: vec![(here, on(1, 1), pine())], ..Default::default() };
             assert!(store.write(fresh).await.unwrap().is_empty());
         });
@@ -938,6 +919,11 @@ mod tests {
             assert_eq!(again.piles, vec![((under, 0), stone.clone()), ((on(3, 3), 2), stone)]);
             assert_eq!(again.tiles, vec![(under, Cover::NONE), (on(3, 3), pine())]);
         });
+    }
+
+    /// How many tiles are kept.
+    async fn kept(store: &Store) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM tile_cover").fetch_one(&store.pool).await.unwrap()
     }
 
     /// Every entry kept, oldest first.
@@ -1154,7 +1140,7 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(store.write(batch).await.unwrap(), Refused { chunks: vec![], accounts: vec![stale.account] });
-            assert!(store.read((0, 0), (5, 5)).await.unwrap().is_empty());
+            assert_eq!(kept(&store).await, 0);
             assert!(store.enter("key", "ab", 0).await.unwrap().state.is_null());
             assert!(held.epoch > stale.epoch);
         });

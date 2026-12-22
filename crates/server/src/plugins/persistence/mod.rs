@@ -227,14 +227,13 @@ struct Keeper {
     /// write: the next goes now.
     due: bool,
     recalls: Vec<(Vec<ChunkId>, Task<Result<Recalled, sqlx::Error>>)>,
-    reads: Vec<(((i32, i32), (i32, i32)), Task<Result<Vec<(Qrz, common::Cover)>, sqlx::Error>>)>,
     entering: Vec<(Identity, Task<Result<Entered, sqlx::Error>>)>,
     /// The write in flight. One at a time, so writes land in the order
     /// they were made.
     write: Option<(Carried, Task<Result<Refused, sqlx::Error>>)>,
     /// Chunks and players whose query failed, asked again at the
     /// next flush.
-    failed: (Vec<ChunkId>, Vec<((i32, i32), (i32, i32))>, Vec<Identity>),
+    failed: (Vec<ChunkId>, Vec<Identity>),
     /// Players whose character the store holds and this build cannot
     /// read. They stay out, and their character stays as it is.
     unreadable: HashSet<Identity>,
@@ -276,7 +275,6 @@ impl Keeper {
             moved: Vec::new(),
             due: false,
             recalls: Vec::new(),
-            reads: Vec::new(),
             entering: Vec::new(),
             write: None,
             failed: default(),
@@ -289,11 +287,6 @@ impl Keeper {
         let store = self.store.clone();
         let asked = chunks.clone();
         self.recalls.push((chunks, IoTaskPool::get().spawn(async move { store.recall(&asked).await })));
-    }
-
-    fn read(&mut self, area: ((i32, i32), (i32, i32))) {
-        let store = self.store.clone();
-        self.reads.push((area, IoTaskPool::get().spawn(async move { store.read(area.0, area.1).await })));
     }
 
     /// Asks after `identity`'s character, which claims its account: a
@@ -309,7 +302,7 @@ impl Keeper {
 
     /// Whether `identity` is being asked after, or was and cannot be.
     fn asked(&self, identity: Identity) -> bool {
-        self.entering.iter().any(|(entering, _)| *entering == identity) || self.failed.2.contains(&identity) || self.unreadable.contains(&identity)
+        self.entering.iter().any(|(entering, _)| *entering == identity) || self.failed.1.contains(&identity) || self.unreadable.contains(&identity)
     }
 
     /// Everything changed since the last write, under the number each
@@ -673,7 +666,7 @@ fn roll_back(mut reader: MessageReader<common_bevy::message::Try>, mut known: Re
         for (identity, task) in std::mem::take(&mut keeper.entering) {
             // What it found may be undone: asked again, should this fail
             let _ = block_on(task);
-            keeper.failed.2.push(identity);
+            keeper.failed.1.push(identity);
         }
         match block_on(keeper.store.roll_back(*game, ms, when, keeper.calendar)) {
             Ok(undone) => {
@@ -755,8 +748,7 @@ fn ask(mut changes: ResMut<WorldChanges>, mut known: ResMut<Characters>, mut kee
 }
 
 /// Lays what the store answered: a recalled chunk's tiles, piles and dens,
-/// then the chunk as held; a read box's tiles where no held chunk has newer; a
-/// player's character, its account then held.
+/// then the chunk as held; a player's character, its account then held.
 #[allow(clippy::too_many_arguments)]
 fn receive(
     mut commands: Commands,
@@ -839,16 +831,6 @@ fn receive(
             }
         }
     }
-    for (area, mut task) in std::mem::take(&mut keeper.reads) {
-        match block_on(poll_once(&mut task)) {
-            None => keeper.reads.push((area, task)),
-            Some(Ok(kept)) => changes.recall(kept, generated),
-            Some(Err(e)) => {
-                warn!("store: reading {area:?} failed, asking again: {e}");
-                keeper.failed.1.push(area);
-            }
-        }
-    }
     for (identity, mut task) in std::mem::take(&mut keeper.entering) {
         match block_on(poll_once(&mut task)) {
             None => keeper.entering.push((identity, task)),
@@ -881,7 +863,7 @@ fn receive(
             }
             Some(Err(e)) => {
                 warn!("store: recalling a player failed, asking again: {e}");
-                keeper.failed.2.push(identity);
+                keeper.failed.1.push(identity);
             }
         }
     }
@@ -913,12 +895,9 @@ fn flush(
     let interval = now.since(keeper.flushed) >= settings.lasts(Setting::SaveInterval);
     if interval {
         keeper.flushed = now;
-        let (chunks, areas, players) = std::mem::take(&mut keeper.failed);
+        let (chunks, players) = std::mem::take(&mut keeper.failed);
         if !chunks.is_empty() {
             keeper.recall(chunks);
-        }
-        for area in areas {
-            keeper.read(area);
         }
         for identity in players {
             keeper.enter(identity);
