@@ -379,10 +379,10 @@ fn seen_y(floor: qrz::Qrz, map: &Map) -> f32 {
 
 /// The height of the water's surface over the tile at `floor`, at `xz` from
 /// the centre of `tile`, one at `z = 0`: as it is drawn and floats a body
-/// (`water_y_under`), the sea's where no river or lake stands higher, and
-/// none under rock, for water lies on open ground only.
+/// (`water_y_under`), under a roof as in the open, and the sea's where no
+/// river or lake stands higher.
 fn water_over_y(tile: qrz::Qrz, xz: Vec2, floor: qrz::Qrz, map: &Map) -> f32 {
-    if map.open(floor) { water_y_under(tile, xz, floor, map).unwrap_or(SEA_LEVEL_Y) } else { f32::MIN }
+    water_y_under(tile, xz, floor, map).unwrap_or(SEA_LEVEL_Y)
 }
 
 /// The height the rock over the tile at `floor` begins at, as it is
@@ -1078,29 +1078,42 @@ mod tests {
         assert!(Pose::hill(0.0, up, rising_ahead).elevation > Pose::hill(0.0, up, Vec2::ZERO).elevation, "the plane does part of the work");
     }
 
-    /// Wading in a lake with the boom level with the eye, the camera would
+    /// Afloat on a lake with the boom level with the eye, the camera would
     /// stand in the water: it is lifted until it stands its clearance over
-    /// the surface, its boom at its full length.
+    /// the surface, its boom at its full length, under a roof the lake runs
+    /// on under as in the open.
     #[test]
     fn the_camera_is_lifted_out_of_the_water() {
         use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
-        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
         let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
-        for q in -60..=60 {
-            for r in -60..=60 {
-                map.insert(Qrz { q, r, z: 0 }, ground);
-                map.set_water(Qrz { q, r, z: 0 }, Some(2));
+        for roofed in [false, true] {
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for q in -60..=60 {
+                for r in -60..=60 {
+                    map.insert(Qrz { q, r, z: if roofed { 60 } else { 0 } }, ground);
+                    if roofed {
+                        map.insert_under(q, r, common::grid::Floor { ground: 0.into(), roof: 57, water: None }, ground);
+                    }
+                    map.set_water(Qrz { q, r, z: 0 }, Some(8));
+                }
             }
+            lifted_out_of(&map);
         }
+    }
+
+    /// Holds the camera of one in the water of `map` at the origin to what
+    /// [`the_camera_is_lifted_out_of_the_water`] says of it.
+    fn lifted_out_of(map: &Map) {
         let origin = RenderOrigin::default();
-        let feet = map.convert(Qrz { q: 0, r: 0, z: 0 });
+        let (surface, draft) = (height_y(7.5), 1.5);
+        let feet = Vec3::Y * (surface - draft);
         let eye = feet + Vec3::Y * EYE_HEIGHT;
         let level = Pose { elevation: 0.0, ..Pose::ceiling(0.0) };
-        assert!(!sightline_is_clear(&level, eye, Vec2::ZERO, 1.0, &map, &origin), "level with the eye, the camera stands in the water");
-        let up = lifted(level, eye, Vec2::ZERO, &map, &origin);
+        assert!(!sightline_is_clear(&level, eye, Vec2::ZERO, 1.0, map, &origin), "level with the eye, the camera stands in the water");
+        let up = lifted(level, eye, Vec2::ZERO, map, &origin);
         let camera = up.transform(eye, Vec2::ZERO).translation + up.shift(up.boom());
         assert!(up.elevation > 0.0 && up.boom() == level.boom(), "{up:?}");
-        assert!(!submerged(camera, &map, &origin), "the camera stands at {} over water at {}", camera.y, height_y(1.5));
+        assert!(camera.y >= surface + BOOM_CLEARANCE, "the camera stands at {} over water at {surface}", camera.y);
     }
 
     /// Facing down ground that rises behind the player more steeply than
