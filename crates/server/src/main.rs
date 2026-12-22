@@ -137,7 +137,7 @@ fn main() {
             crate::systems::gathering::try_drop,
             crate::systems::building::try_build,
             crate::systems::building::try_site,
-            crate::systems::building::finish_building,
+            (crate::systems::building::finish_building, crate::systems::gathering::spill).chain(),
             crate::systems::building::interrupt_building,
             crate::systems::building::try_use,
             crate::systems::building::house,
@@ -220,6 +220,7 @@ fn main() {
     app.init_resource::<crate::systems::dens::Dens>();
     app.add_message::<crate::systems::dens::EngagementEnded>();
     app.add_message::<crate::systems::gathering::TileChanged>();
+    app.add_message::<crate::systems::gathering::Spilled>();
     app.add_message::<crate::systems::economy::Moved>();
 
     // The schedule runner's loop, and then the world freed a part at a

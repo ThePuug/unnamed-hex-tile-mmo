@@ -547,6 +547,26 @@ impl Looters<'_, '_> {
     }
 }
 
+/// What came loose about the tile stood on at `at`, to lie on the ground
+/// there: each stack, and who held it until then.
+#[derive(Message, Clone, Debug)]
+pub struct Spilled {
+    pub at: Qrz,
+    pub held: Vec<(common::Stack, Holder)>,
+}
+
+/// Lays what came loose as a drop is laid ([`Looters::lay`]), anyone's.
+/// What nowhere there takes is lost.
+pub fn spill(mut reader: MessageReader<Spilled>, mut looters: Looters) {
+    for Spilled { at, held } in reader.read() {
+        for &(stack, from) in held {
+            let to = looters.lay(stack, *at, (at.q, at.r), Vec2::ZERO, None).map_or(Holder::World, |(tile, slot)| Holder::Pile(tile, slot));
+            looters.moved(stack, from, to, Cause::TakeDown);
+            info!("spill: {} {:?} of {from:?} is with {to:?} now", stack.count, stack.kind);
+        }
+    }
+}
+
 /// Answers each gather a player asks for: the slot must lie in its reach,
 /// and the player be on its feet, not swimming and not gliding.
 /// A pile there opens the player's window on its tile at once, where the

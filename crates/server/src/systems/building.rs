@@ -35,7 +35,8 @@ use crate::systems::{
     characters::Character,
     dens::Dens,
     economy::{Cause, Holder, Moved},
-    gathering::{Ground, Piles, Stance, Working},
+    gathering::{Ground, Piles, Spilled, Stance, Working},
+    haul::{totals, Depots},
     settlers::{what_of, Camps, Settling},
 };
 
@@ -342,6 +343,8 @@ fn stop(ent: Entity, commands: &mut Commands) {
 pub fn finish_building(
     mut site: Site,
     mut camps: ResMut<Camps>,
+    mut depots: ResMut<Depots>,
+    mut spilled: MessageWriter<Spilled>,
     settling: Res<Settling>,
     time: Res<Time>,
     runtime: Res<combat::RunTime>,
@@ -413,17 +416,17 @@ pub fn finish_building(
                 let Some(ground) = site.ground.open(tile.0, tile.1) else { continue };
                 let Some((_, stack)) = site.ground.on(ground).and_then(building::razed) else { continue };
                 // A hub goes with the hearth its founder takes down, and
-                // its camp: what the settler held is the world's again,
-                // and what it raised stands, no one's
+                // its camp: what it held lies about its hearth's tile, and
+                // what it raised stands until a hub comes to hold the ground
                 let hub = site.hubs.of_hearth(tile).filter(|&id| site.hubs.hearth(id) == Some(tile));
                 site.constructs.fell(tile);
                 if let Some(id) = hub {
                     site.hubs.razed(id);
-                    let (held, settler) = camps.razed((id.0, id.1));
-                    for stack in held {
-                        site.moved.write(Moved::stack(stack, Holder::Camp(id.0, id.1), Holder::World, Cause::TakeDown));
-                    }
-                    if let Some(settler) = settler {
+                    let (camp, settlers) = camps.gone((id.0, id.1));
+                    let camp = camp.map_or(Vec::new(), |camp| camp.holds()).into_iter().map(|stack| (stack, Holder::Camp(id.0, id.1)));
+                    let depot = totals(&depots.gone((id.0, id.1))).into_iter().map(|stack| (stack, Holder::Depot(id.0, id.1)));
+                    spilled.write(Spilled { at: ground + Qrz::Z, held: camp.chain(depot).collect() });
+                    for settler in settlers {
                         commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
                     }
                 }

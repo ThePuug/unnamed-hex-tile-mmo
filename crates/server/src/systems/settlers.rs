@@ -341,6 +341,14 @@ impl Camp {
         Self { arrives, arrived: false, joined: 0, rising: Vec::new(), stock: Vec::new(), credit: Needs::default(), clearing: Vec::new(), worked: arrives, load: Vec::new(), trip: None }
     }
 
+    /// Everything it holds, a stack to a kind: its materials, and what is
+    /// loaded on its wagon, at home or on the road.
+    pub fn holds(&self) -> Vec<Stack> {
+        let stock = self.stock.iter().map(|&stack| Owned { who: None, stack });
+        let cargo = self.trip.iter().flat_map(|trip| &trip.cargo);
+        totals(&stock.chain(self.load.iter().chain(cargo).copied()).collect::<Vec<_>>())
+    }
+
     /// What the planner of `zone` has begun and not yet finished.
     pub fn rising_of(&self, zone: Zone) -> Option<(Step, (i32, i32), Duration)> {
         self.rising.iter().copied().find(|(step, ..)| step.zone() == zone)
@@ -414,18 +422,13 @@ impl Camps {
         self.camps.entry(hearth).or_insert(camp);
     }
 
-    /// The hearth on `hearth` came down: its camp is no more. Returns
-    /// what it held and the settler it had in the world.
-    pub fn razed(&mut self, hearth: (i32, i32)) -> (Vec<Stack>, Option<Entity>) {
-        self.changed.push(hearth);
-        (self.camps.remove(&hearth).map_or(Vec::new(), |camp| camp.stock), self.settlers.remove(&hearth))
-    }
-
-    /// The camp known by `key` is no more, its hub taken in: the camp
-    /// as it was, and the settler it had in the world.
-    fn taken(&mut self, key: (i32, i32)) -> (Option<Camp>, Option<Entity>) {
+    /// The camp known by `key` is no more, its hub razed or taken in: the
+    /// camp as it was, and the settlers it had in the world.
+    pub fn gone(&mut self, key: (i32, i32)) -> (Option<Camp>, Vec<Entity>) {
         self.changed.push(key);
-        (self.camps.remove(&key), self.settlers.remove(&key))
+        let others = self.others.extract_if(|(of, _), _| *of == key).map(|(_, settler)| settler);
+        let settlers = self.settlers.remove(&key).into_iter().chain(others).collect();
+        (self.camps.remove(&key), settlers)
     }
 
     /// The hearths whose camp changed since the last call.
@@ -1993,8 +1996,8 @@ pub fn try_plan(
             continue;
         }
         for taken in plan.taken.iter().map(|id| (id.0, id.1)) {
-            let (camp, settler) = camps.taken(taken);
-            if let Some(settler) = settler {
+            let (camp, settlers) = camps.gone(taken);
+            for settler in settlers {
                 commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
             }
             let Some(camp) = camp else { continue };

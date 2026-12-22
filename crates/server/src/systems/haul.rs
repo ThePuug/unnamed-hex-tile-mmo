@@ -276,14 +276,21 @@ impl Depots {
         Some(Stack { kind: asked.kind, count: asked.count - left })
     }
 
-    /// The hub known by `from` was taken in by the hub known by `into`:
-    /// all its depot held is in that hub's, each stack still its
-    /// player's. Returns what moved.
+    /// The depot at `hub` is no more. Returns all it held.
+    pub fn gone(&mut self, hub: (i32, i32)) -> Vec<Owned> {
+        let held = self.held.remove(&hub).unwrap_or_default();
+        if !held.is_empty() {
+            self.changed.push(hub);
+        }
+        held
+    }
+
+    /// All the depot at `from` held is in the one at `into`, each stack
+    /// still its player's. Returns what moved.
     pub fn join(&mut self, from: (i32, i32), into: (i32, i32)) -> Vec<Owned> {
-        let moved = self.held.remove(&from).unwrap_or_default();
+        let moved = self.gone(from);
         if !moved.is_empty() {
             self.leave(into, &moved);
-            self.changed.push(from);
         }
         moved
     }
