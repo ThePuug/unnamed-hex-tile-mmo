@@ -72,20 +72,18 @@
 //! The ground within a way's width is level across and its tiles are
 //! kept clear.
 //!
-//! **Water.** A spring is a point too. Its water runs from plateau to
-//! plateau, each time to the lowest beside it, down to the sea, in a
-//! bed a level deep. Over flat ground it winds about its line
-//! ([`WINDS`]), and it meets a face straight and falls where the land
-//! does. It never climbs: it runs at the lowest land it has crossed, in
-//! a cut through any that stands higher, and it wears away a slab that
-//! juts over its fall. Where no plateau beside it lies lower the water stands: a
-//! lake rises over the plateaus round it, lowest first, until one has
-//! lower ground beside it, and runs on from there. A river crossing a
-//! way fords it.
+//! **Water.** A spring is a point too. Its water is poured over the
+//! solved tiles and runs over the lowest ground first, winding where the
+//! ground is level ([`WINDS`]), down to the sea: a river in a bed a level
+//! deep that falls where the land does. Where no lower ground lies beside
+//! it the water stands, a lake as high as its brim, and runs on from
+//! there. The land is never cut for it ([`Island::flooded`]). A river
+//! crossing a way fords it.
 //!
 //! The sea is the ground below zero, with its surface at zero.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::f64::consts::PI;
 
 use common::den::{Habitat, Site as Den};
@@ -290,16 +288,22 @@ const SPRINGS: [usize; 2] = [1, 3];
 const SPRING_HIGH: [f64; 2] = [12.0, 60.0];
 const SPRING_WIDE: [f64; 2] = [4.0, 6.0];
 
-/// How far to either side of its line a river lies, in tiles, and how
-/// far under the land it runs over its surface lies, in levels.
-const RIVER: f64 = 1.6;
+/// How far under the land it runs over a river's surface lies, in levels.
 const BANK: f64 = 0.3;
 
-/// How far a river winds off its line to either side at the most, in
-/// tiles, far from any face, and how long a bend is: long enough that
-/// no bend folds back over the line.
-const WINDS: f64 = 6.0;
-const WOUND: f64 = 40.0;
+/// How much longer a step over level ground is to running water off the
+/// lines a noise stands at nought along, at its highest and lowest, and
+/// over how many tiles that noise turns. Those lines are long bending
+/// curves, and a river winds as it takes the shortest way over ground so
+/// stretched, along one and across to the next.
+const WINDS: f64 = 9.0;
+const WOUND: f64 = 26.0;
+
+/// What a step over level ground counts as where nothing stretches it:
+/// ways are told apart by whole numbers, the same on every machine. How
+/// many tiles further down its course a river's run is taken to.
+const STEP: f64 = 1000.0;
+const AHEAD: usize = 4;
 
 /// What a cell draws of its own, each from a channel of its hash: where
 /// its seat stands, the seed its island's noises take, whether it is
@@ -318,8 +322,8 @@ mod draw {
 
 /// What an island's seed is turned by for each noise of its land: the
 /// roll of its ground, the edge of its flats, the country that slopes,
-/// the wander of its treads, long and short, its brows, where a tread's edge strays to along x and y, and
-/// where a river winds to.
+/// the wander of its treads, long and short, its brows, where a tread's edge
+/// strays to along x and y, and how a river winds.
 mod noise {
     pub const ROLL: u64 = 5;
     pub const EDGE: u64 = 6;
@@ -327,7 +331,7 @@ mod noise {
     pub const WANDER: [u64; 2] = [8, 9];
     pub const BROWS: u64 = 11;
     pub const STRAY: [u64; 2] = [12, 13];
-    pub const WINDS: [u64; 2] = [14, 15];
+    pub const WINDS: u64 = 14;
 }
 
 /// What a point of the cloud is.
@@ -397,8 +401,14 @@ struct Stood {
     y: f64,
     z: f64,
     far: f64,
-    /// Which of the ground's plateaus it is.
-    of: u32,
+}
+
+/// The water over a tile: the level it stands at, and the way it runs,
+/// nowhere where it stands still.
+#[derive(Clone, Copy)]
+struct Over {
+    level: i32,
+    run: (f64, f64),
 }
 
 /// A tile of an island.
@@ -423,6 +433,12 @@ pub struct Spot {
 impl Spot {
     pub fn sea(&self) -> bool {
         self.level < 0
+    }
+
+    /// The level water runs over it at: its own, in a bed, or a level
+    /// over it where the rock over a way beneath is too thin for one.
+    fn runs_at(&self) -> i32 {
+        self.level + i32::from(self.under.iter().any(|&(_, roof)| roof >= self.level - 1))
     }
 }
 
@@ -499,93 +515,11 @@ impl Ground {
     /// floor lies level.
     fn by(&self, x: f64, y: f64) -> Vec<Stood> {
         let Some(found) = self.buckets.get(&((x / PLOT).floor() as i32, (y / PLOT).floor() as i32)) else { return Vec::new() };
-        let mut by: Vec<Stood> = found.iter().map(|&k| Stood { of: k, ..self.runs[k as usize].by(x, y) }).collect();
+        let mut by: Vec<Stood> = found.iter().map(|&k| self.runs[k as usize].by(x, y)).collect();
         let reach = by.iter().map(|stood| stood.far).fold(f64::INFINITY, f64::min) + 3.0 * WIDEST;
         by.retain(|stood| stood.far <= reach);
         by.sort_by(|a, b| a.far.total_cmp(&b.far));
         by
-    }
-
-    /// Where water runs and where it stands on this ground, risen at each
-    /// of `springs`, the first `shore` plateaus the sea's bed: the course
-    /// of each spring's river, its legs in order and whether each runs
-    /// through a lake, at that lake's level; and the level of each lake
-    /// by the plateaus it lies over.
-    ///
-    /// Water runs from a plateau to the lowest beside it, crossing from
-    /// one to the next midway between their sites, down to the sea. On a
-    /// plateau with none lower beside it the water stands, and rises
-    /// over the plateaus round it, lowest first, until one of them has
-    /// lower ground beside it: the lake stands at that one's height and
-    /// runs on from it. A river that comes to ground another already
-    /// runs over joins it there.
-    fn watered(&self, shore: usize, springs: impl Iterator<Item = (f64, f64)>) -> (Vec<Vec<([Site; 2], bool)>>, HashMap<u32, f64>) {
-        let at = |k: usize| self.runs[k].from;
-        // Which plateaus lie beside which: no two sites share a place
-        // and no four a circle, each moved by a part of a tile its own
-        // count gives.
-        let places: Vec<(f64, f64)> = (0..self.runs.len()).map(|k| (at(k).x + 0.37 * (k as f64 * 0.618).fract(), at(k).y + 0.37 * (k as f64 * 0.414).fract())).collect();
-        let mut beside = vec![Vec::new(); self.runs.len()];
-        for [a, b, c] in triangulate(&places) {
-            for (i, j) in [(a, b), (b, c), (c, a)] {
-                beside[i].push(j);
-                beside[j].push(i);
-            }
-        }
-        let lower = |k: usize, than: f64, but: &std::collections::BTreeSet<usize>| beside[k].iter().copied().filter(|n| !but.contains(n) && at(*n).z < than).min_by(|a, b| at(*a).z.total_cmp(&at(*b).z));
-        let midway = |a: usize, b: usize| Site { x: (at(a).x + at(b).x) / 2.0, y: (at(a).y + at(b).y) / 2.0, z: at(b).z };
-        let (mut courses, mut lakes) = (Vec::new(), HashMap::new());
-        // Where the river over each plateau leaves it.
-        let mut left: HashMap<usize, Site> = HashMap::new();
-        let none = std::collections::BTreeSet::new();
-        for (x, y) in springs {
-            let Some(mut here) = (0..self.runs.len()).min_by(|a, b| (at(*a).x - x).span(at(*a).y - y).total_cmp(&(at(*b).x - x).span(at(*b).y - y))) else { continue };
-            let mut from = at(here);
-            let mut legs = Vec::new();
-            for _ in 0..self.runs.len() {
-                if let Some(&joined) = left.get(&here) {
-                    legs.push(([from, joined], false));
-                    break;
-                }
-                if here < shore {
-                    legs.extend([([from, at(here)], false), ([at(here), self.runs[here].to], false)]);
-                    break;
-                }
-                if let Some(next) = lower(here, at(here).z, &none) {
-                    let to = midway(here, next);
-                    legs.push(([from, to], false));
-                    left.insert(here, to);
-                    (from, here) = (to, next);
-                    continue;
-                }
-                // A hollow: the water stands and rises to where it runs
-                // out.
-                legs.push(([from, at(here)], false));
-                // In order, so the lowest of the rim is the same one
-                // however often the island is solved.
-                let mut under = std::collections::BTreeSet::from([here]);
-                let mut level = at(here).z;
-                let out = loop {
-                    let rim = under.iter().flat_map(|&k| beside[k].iter().copied()).filter(|n| !under.contains(n)).min_by(|a, b| at(*a).z.total_cmp(&at(*b).z));
-                    let Some(rim) = rim else { break None };
-                    level = level.max(at(rim).z);
-                    if rim < shore || lower(rim, level, &under).is_some() {
-                        break Some(rim);
-                    }
-                    under.insert(rim);
-                };
-                for &k in &under {
-                    let stands: &mut f64 = lakes.entry(k as u32).or_insert(level);
-                    *stands = stands.max(level);
-                }
-                let Some(out) = out else { break };
-                // Through the lake to where it runs out, at its level.
-                legs.push(([Site { z: level, ..at(here) }, at(out)], true));
-                (from, here) = (at(out), out);
-            }
-            courses.push(legs);
-        }
-        (courses, lakes)
     }
 
     /// The height of the ground through the cloud at a place, its faces
@@ -601,7 +535,7 @@ impl Run {
         let (dx, dy) = (self.to.x - self.from.x, self.to.y - self.from.y);
         let along = (((x - self.from.x) * dx + (y - self.from.y) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
         let (sx, sy) = (self.from.x + dx * along, self.from.y + dy * along);
-        Stood { x: sx, y: sy, z: self.from.z + (self.to.z - self.from.z) * along, far: (x - sx).span(y - sy), of: 0 }
+        Stood { x: sx, y: sy, z: self.from.z + (self.to.z - self.from.z) * along, far: (x - sx).span(y - sy) }
     }
 }
 
@@ -736,10 +670,8 @@ pub struct Island {
     /// the buckets they reach.
     lanes: HashMap<(i32, i32), Vec<[Site; 2]>>,
     burrows: HashMap<(i32, i32), Vec<[Site; 2]>>,
-    /// The legs of its rivers, by the buckets they reach, and the level
-    /// each of its lakes stands at, by the plateaus it lies over.
-    rivers: HashMap<(i32, i32), Vec<[Site; 2]>>,
-    lakes: HashMap<u32, f64>,
+    /// The water over its tiles, by the tile.
+    water: HashMap<(i32, i32), Over>,
 }
 
 impl Cloud {
@@ -944,45 +876,9 @@ impl Island {
             }
         }
 
-        let springs = cloud.points.iter().filter(|p| p.kind == Kind::Spring).map(|p| (p.x, p.y));
-        let (courses, lakes) = ground.watered(count, springs);
-        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), rivers: HashMap::new(), lakes };
-        island.rivers = bucketed(island.levelled(&courses));
+        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new() };
+        island.water = island.flooded();
         island
-    }
-
-    /// The legs of the rivers along `courses`, each the legs of one from
-    /// its spring down and whether each runs through a lake, cut where
-    /// the land along it falls: every leg level at the height its water
-    /// runs at there, the lowest land the river has crossed so far, or
-    /// its lake's level. So a river never climbs.
-    fn levelled(&self, courses: &[Vec<([Site; 2], bool)>]) -> Vec<[Site; 2]> {
-        let mut legs = Vec::new();
-        for course in courses {
-            let mut level = f64::INFINITY;
-            for &([a, b], lake) in course {
-                if lake {
-                    level = level.min(a.z);
-                    legs.push([Site { z: level, ..a }, Site { z: level, ..b }]);
-                    continue;
-                }
-                let steps = (b.x - a.x).span(b.y - a.y).ceil().max(1.0) as usize;
-                let mut from = a;
-                for k in 0..=steps {
-                    let t = k as f64 / steps as f64;
-                    let at = Site { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: 0.0 };
-                    let land = self.land((at.x, at.y)).map_or(0.0, |(land, _)| land.round());
-                    if land < level {
-                        if k > 0 {
-                            legs.push([Site { z: level, ..from }, Site { z: level, ..at }]);
-                        }
-                        (level, from) = (land, at);
-                    }
-                }
-                legs.push([Site { z: level, ..from }, Site { z: level, ..b }]);
-            }
-        }
-        legs
     }
 
     fn local(&self, q: i32, r: i32) -> (f64, f64) {
@@ -1051,7 +947,8 @@ impl Island {
         }
         // A plateau's outline strays in the plan: the ground is read
         // whole at the place strayed to.
-        let by = self.strayed((x, y));
+        let stray = |k: u64| STRAY * simplex_2d(x / 34.0, y / 34.0, self.seed ^ k);
+        let by = self.ground.by(x + stray(noise::STRAY[0]), y + stray(noise::STRAY[1]));
         let treads = self.treads((x, y), roll);
         let land = terraced(&by, &treads, 0.0);
         // A slab juts no further than half as far as the place lies off
@@ -1060,67 +957,6 @@ impl Island {
         let off = self.cloud.points.iter().map(|p| (p.x - x).span(p.y - y) - p.wide * EDGE[1]).fold(f64::INFINITY, f64::min);
         let jut = (JUT * simplex_2d(x / BROWS, y / BROWS, self.seed ^ noise::BROWS)).min(off / 2.0);
         Ok((land, (jut > 0.0).then(|| terraced(&by, &treads, jut)).filter(|&slab| slab > land)))
-    }
-
-    /// The plateaus by a place. A plateau's outline strays in the plan:
-    /// the ground is read whole at the place strayed to.
-    fn strayed(&self, (x, y): (f64, f64)) -> Vec<Stood> {
-        let stray = |k: u64| STRAY * simplex_2d(x / 34.0, y / 34.0, self.seed ^ k);
-        self.ground.by(x + stray(noise::STRAY[0]), y + stray(noise::STRAY[1]))
-    }
-
-    /// The water over the tile `top` at a place, and the tile as it lies
-    /// under it. A river is as wide as [`RIVER`] about its line: its bed
-    /// lies a level under the land it runs over, a way it crosses too,
-    /// and its surface a little under that land, so it falls where the
-    /// land does, and never climbs: land higher than the plateau it came
-    /// off it runs through in a cut. A lake stands level over every tile of its plateaus
-    /// that lies under it. `slab` is whether the tile is a slab over the
-    /// land, which a river wears away. At the shore's own level the sea
-    /// comes up its bed, round any flat there.
-    fn watered(&self, (x, y): (f64, f64), top: Spot, slab: bool) -> Spot {
-        if top.sea() {
-            return top;
-        }
-        let owner = || self.strayed((x, y)).first().map(|stood| stood.of);
-        if let Some(level) = (!self.lakes.is_empty()).then(owner).flatten().and_then(|owner| self.lakes.get(&owner)).map(|level| level.round() as i32).filter(|&level| level > top.level) {
-            return Spot { water: Some((level, level as f64, (0.0, 0.0))), ..top };
-        }
-        // A river winds about its line over flat ground: it is read
-        // where the place wanders to, no further than half as far as the
-        // place lies from the nearest face, the edge of a plateau at
-        // another height, so it meets a face straight and never winds
-        // up or down one.
-        let by = self.strayed((x, y));
-        let faces = by.split_first().into_iter().flat_map(|(own, rest)| rest.iter().filter(move |other| (other.z - own.z).abs() >= JUMP as f64).map(move |other| up(own, other, (other.x - own.x).span(other.y - own.y).max(1e-9))));
-        let inside = faces.fold(f64::INFINITY, f64::min);
-        let wind = |k: u64| WINDS.min(inside / 2.0) * simplex_2d(x / WOUND, y / WOUND, self.seed ^ k);
-        let flat = || self.flat((x, y)).is_some();
-        let (x, y) = (x + wind(noise::WINDS[0]), y + wind(noise::WINDS[1]));
-        let legs = self.rivers.get(&(bucket(x), bucket(y))).into_iter().flatten();
-        let nearest = legs.map(|&[a, b]| (beside_leg((x, y), (a.x, a.y, a.z), (b.x, b.y, b.z)).0, a.z, (b.x - a.x, b.y - a.y))).min_by(|a, b| a.0.total_cmp(&b.0));
-        let Some((_, source, run)) = nearest.filter(|&(far, ..)| far <= RIVER) else { return top };
-        let source = source.round() as i32;
-        // A river wears a slab away: where it runs the land under the
-        // slab is the tile, open to the sky, and the water falls to it.
-        let top = match top.under.split_first() {
-            Some((&(land, _), under)) if slab => Spot { level: land.round().max(1.0) as i32, surface: land, road: false, under: under.to_vec(), water: None },
-            _ => top,
-        };
-        // Over a way under the land it runs only where the rock is
-        // thick enough for its bed.
-        if top.under.iter().any(|&(_, roof)| roof >= top.level.min(source) - 1) {
-            return top;
-        }
-        // Water never stands higher than the lowest land its river has
-        // crossed: over higher land it runs in a cut down to that.
-        let level = top.level.min(source);
-        if level <= 1 {
-            // At the shore's own level its bed is the sea's, but for a
-            // point's flat, which it crosses dry.
-            return if flat() { top } else { Spot { level: -1, surface: -1.0, road: false, ..top } };
-        }
-        Spot { level: level - 1, surface: top.surface.min(level as f64) - 1.0, road: false, water: Some((level, level as f64 - BANK, run)), ..top }
     }
 
     /// How the land at a place, the ground there rolling by `roll`,
@@ -1133,8 +969,138 @@ impl Island {
         Treads { risen: ((country - SLOPED) / MELT).clamp(0.0, 1.0), wander, roll }
     }
 
-    /// The tile at (q, r): its ground, a way's where one runs over it,
-    /// and the floors of the ways under it, each with its headroom and
+    /// The water of the island, risen at each spring of its cloud and
+    /// poured over its dry tiles: lowest ground first, and over level
+    /// ground by the shortest way, winding, until it comes to the sea or
+    /// to the course of a spring before. It crosses a way, and goes down
+    /// one, or its shoulder, only once it has found no other ground so
+    /// low: a way is often the gentlest descent there is, and would be a
+    /// river's bed from end to end.
+    ///
+    /// The water over a tile flooded so stood as high as the highest
+    /// ground flooded after it, which it had to rise over to go on. Its
+    /// course is the way out: where the water stood no higher than the
+    /// ground there it is a river, over the course and the tiles beside it
+    /// at that height, and where it stood higher, a lake as high as its
+    /// brim. A hollow the course does not come to is dry, though the flood
+    /// went over it. So water never lies in a cut, and none stands but
+    /// where a river feeds it and runs on.
+    fn flooded(&self) -> HashMap<(i32, i32), Over> {
+        // The level water runs over each tile at, and whether that is a
+        // way's ground.
+        let mut grounds = HashMap::new();
+        let mut ground = |tile: (i32, i32)| {
+            *grounds.entry(tile).or_insert_with(|| {
+                let way = Self::beside(&self.lanes, self.local(tile.0, tile.1), ROAD + SHOULDER);
+                (self.dry(tile.0, tile.1).runs_at(), !way.is_empty())
+            })
+        };
+        let beside = |(q, r): (i32, i32)| DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr));
+        let mut water: HashMap<(i32, i32), Over> = HashMap::new();
+        let mut courses = HashSet::new();
+        for spring in self.cloud.points.iter().filter(|p| p.kind == Kind::Spring) {
+            let spring = self.tile_at(spring.x, spring.y);
+            // The tiles the water may go on to, each with how high it
+            // stands to do so, whether that is down a way, how far it has
+            // come and the tile it comes from; and those it has gone over,
+            // in order. The tiles themselves settle two alike, so the
+            // flood is one flood on every machine.
+            let mut ahead = BinaryHeap::from([Reverse((ground(spring).0, false, 0, spring, spring))]);
+            let mut from = HashMap::new();
+            let mut over = Vec::new();
+            let mut end = spring;
+            while let Some(Reverse((high, _, far, tile, before))) = ahead.pop() {
+                if from.contains_key(&tile) {
+                    continue;
+                }
+                from.insert(tile, before);
+                end = tile;
+                let level = ground(tile).0;
+                if level < 0 || courses.contains(&tile) {
+                    break;
+                }
+                over.push((tile, level, high));
+                for next in beside(tile).into_iter().filter(|next| !from.contains_key(next)) {
+                    let (x, y) = self.local(next.0, next.1);
+                    let step = 1.0 + WINDS * simplex_2d(x / WOUND, y / WOUND, self.seed ^ noise::WINDS).abs();
+                    let (lies, way) = ground(next);
+                    let down = way && lies < level;
+                    ahead.push(Reverse((if down { level } else { lies }, down, far + (STEP * step) as i64, next, tile)));
+                }
+            }
+            // The way out, from the end back up to the spring.
+            let mut course = vec![end];
+            let mut last = end;
+            while from[&last] != last {
+                last = from[&last];
+                course.push(last);
+            }
+            // How high the water stood over each tile as it went on.
+            let mut high = water.get(&end).map_or(0, |over| over.level);
+            let mut stood = HashMap::new();
+            for (tile, level, on) in over.into_iter().rev() {
+                high = high.max(level);
+                stood.insert(tile, high);
+                high = high.max(on);
+            }
+            let mut wet = Vec::new();
+            for k in 1..course.len() {
+                let (tile, on) = (course[k], course[k.saturating_sub(AHEAD)]);
+                let level = stood[&tile];
+                let run = if ground(tile).0 < level { (0.0, 0.0) } else { hex_to_world(on.0 - tile.0, on.1 - tile.1) };
+                water.insert(tile, Over { level, run });
+                wet.push(tile);
+            }
+            // The tiles beside it that hold its water: none lower beside
+            // them but what is wet or fills. From the end up, so what a
+            // river falls to is wet before what it falls from is asked.
+            for &tile in &course[1..] {
+                let over = water[&tile];
+                for side in beside(tile) {
+                    let mut held = |tile: (i32, i32)| {
+                        let lies = ground(tile).0;
+                        lies >= over.level || water.contains_key(&tile) || stood.get(&tile).is_some_and(|&high| high > lies)
+                    };
+                    if over.run != (0.0, 0.0) && !water.contains_key(&side) && beside(side).into_iter().all(&mut held) && ground(side).0 == over.level {
+                        water.insert(side, over);
+                        wet.push(side);
+                    }
+                }
+            }
+            // Out from the river over the hollows it comes to.
+            while let Some(tile) = wet.pop() {
+                for side in beside(tile) {
+                    let Some(&level) = stood.get(&side).filter(|&&level| ground(side).0 < level) else { continue };
+                    if !water.contains_key(&side) {
+                        water.insert(side, Over { level, run: (0.0, 0.0) });
+                        wet.push(side);
+                    }
+                }
+            }
+            courses.extend(course);
+        }
+        water
+    }
+
+    /// The tile at (q, r) as it lies under its water. A river lies in a
+    /// bed a level deep, its surface a little under the land it runs
+    /// over, a way it crosses too; a lake, or a river over rock too thin
+    /// for a bed, stands over its ground as that is. At the shore's own
+    /// level the sea comes up a river's bed.
+    pub fn at(&self, q: i32, r: i32) -> Spot {
+        let dry = self.dry(q, r);
+        let Some(&Over { level, run }) = self.water.get(&(q, r)) else { return dry };
+        if dry.level < level {
+            return Spot { water: Some((level, level as f64, run)), ..dry };
+        }
+        if level <= 1 {
+            return Spot { level: -1, surface: -1.0, road: false, ..dry };
+        }
+        Spot { level: level - 1, surface: dry.surface.min(level as f64) - 1.0, road: false, water: Some((level, level as f64 - BANK, run)), ..dry }
+    }
+
+    /// The tile at (q, r) with no water over it: its ground, a way's
+    /// where one runs over it, and the floors of the ways under it, each with its headroom and
     /// more beneath what stands over it, the rock over it arched from the
     /// way's sides to its middle and never thinner than a level. Where
     /// the land stands less than a headroom over the highest such way,
@@ -1142,7 +1108,7 @@ impl Island {
     /// tile; a way too near under another has no floor of its own there.
     /// Under a slab's brow the tile is the slab's top and the land is
     /// the first floor beneath it.
-    pub fn at(&self, q: i32, r: i32) -> Spot {
+    fn dry(&self, q: i32, r: i32) -> Spot {
         let (x, y) = self.local(q, r);
         let on = |height: f64| Spot { level: height.round().max(1.0) as i32, surface: height, road: true, under: Vec::new(), water: None };
         let open = |height: f64| Spot { level: height.round().max(1.0) as i32, surface: height, road: false, under: Vec::new(), water: None };
@@ -1175,7 +1141,7 @@ impl Island {
         // Under a brow the tile is the slab's, and what stood here lies
         // beneath it with the slab's foot for its roof.
         let slab = slab.map(open).filter(|slab| top.under.is_empty() && slab.level as f64 - top.level as f64 >= SPAN);
-        if let Some(slab) = slab.clone() {
+        if let Some(slab) = slab {
             top = Spot { under: vec![(top.surface, slab.level - THICK)], ..slab };
         }
         let mut floors = Self::beside(&self.burrows, (x, y), ROAD);
@@ -1198,7 +1164,7 @@ impl Island {
                 over = level;
             }
         }
-        self.watered((x, y), top, slab.is_some())
+        top
     }
 
     /// The rock at the surface of ground at `level`: soft by the shore,
@@ -1238,7 +1204,10 @@ impl Island {
         let dens = self.cloud.points.iter().filter(|p| p.kind == Kind::Den);
         let (nth, den) = dens.enumerate().find(|(_, p)| self.tile_at(p.x, p.y) == (q, r))?;
         let peaks = self.cloud.points.iter().filter(|p| p.kind == Kind::Peak);
-        let waterside = self.rivers.values().flatten().any(|&[a, b]| beside_leg((den.x, den.y), (a.x, a.y, a.z), (b.x, b.y, b.z)).0 <= WATERSIDE);
+        let waterside = self.water.iter().any(|(&(q, r), over)| {
+            let (x, y) = self.local(q, r);
+            over.run != (0.0, 0.0) && (x - den.x).span(y - den.y) <= WATERSIDE
+        });
         let habitat = if waterside {
             Habitat::River
         } else if den.z >= 30.0 {
@@ -1611,7 +1580,7 @@ pub const DIRECTIONS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::VecDeque;
 
     const S: u64 = 0x9E3779B97F4A7C15;
     const CELLS: [CellId; 8] = [(0, 0), (1, 0), (-3, 2), (7, -5), (12, 9), (-8, -8), (4, 4), (-2, 6)];
@@ -1703,26 +1672,69 @@ mod tests {
         assert!(hollow > 0 && mouths > 0, "{hollow} tiles over a way and {mouths} of them at its mouth");
     }
 
-    /// Every island with a spring has water, and all of it lies over
-    /// its tile: a river's surface a level over its bed, a lake's over
-    /// every tile it covers.
+    /// Every island with a spring has water, and all of it lies over its
+    /// tile. A river runs on over water that never climbs until it comes
+    /// to the sea; a lake stands over no lower dry ground; and whoever
+    /// wades into a river gets out of it at a jump, to the island's
+    /// lowest point, with no swim through the sea.
     #[test]
     fn a_spring_waters_its_island() {
-        for island in islands() {
-            if !island.cloud.points.iter().any(|p| p.kind == Kind::Spring) {
-                continue;
+        std::thread::scope(|scope| {
+            for island in islands().filter(|island| island.cloud.points.iter().any(|p| p.kind == Kind::Spring)) {
+                scope.spawn(move || watered(&island));
             }
-            let mut wet = 0;
-            for q in (-300..300).step_by(2) {
-                for r in (-300..300).step_by(2) {
-                    let spot = island.at(island.centre.0 + q, island.centre.1 + r);
-                    if let Some((level, surface, _)) = spot.water {
-                        assert!(level > spot.level && (surface - level as f64).abs() <= 0.5, "water at {level} ({surface}) over ground at {}", spot.level);
-                        wet += 1;
+        });
+    }
+
+    /// Holds the water of `island` to what
+    /// [`a_spring_waters_its_island`] says of it.
+    fn watered(island: &Island) {
+        let mut tiles: HashMap<(i32, i32), Spot> = HashMap::new();
+        for q in -REACH..=REACH {
+            for r in (-REACH).max(-REACH - q)..=REACH.min(REACH - q) {
+                let tile = (island.centre.0 + q, island.centre.1 + r);
+                tiles.insert(tile, island.at(tile.0, tile.1));
+            }
+        }
+        let beside = |(q, r): (i32, i32)| DIRECTIONS.into_iter().filter_map(|(dq, dr)| tiles.get_key_value(&(q + dq, r + dr))).map(|(&tile, spot)| (tile, spot)).collect::<Vec<_>>();
+        // Every tile come to from `starts`, each stepped to from one
+        // `step` allows it from.
+        let spread = |starts: Vec<(i32, i32)>, step: &dyn Fn(&Spot, &Spot) -> bool| {
+            let mut seen: HashSet<(i32, i32)> = starts.iter().copied().collect();
+            let mut queue = VecDeque::from(starts);
+            while let Some(here) = queue.pop_front() {
+                for (next, spot) in beside(here) {
+                    if step(&tiles[&here], spot) && seen.insert(next) {
+                        queue.push_back(next);
                     }
                 }
             }
-            assert!(wet > 0, "the island at {:?} has a spring and no water", island.centre);
+            seen
+        };
+        let water = |spot: &Spot| if spot.sea() { Some(0) } else { spot.water.map(|water| water.0) };
+        let sea = tiles.iter().filter(|(_, spot)| spot.sea()).map(|(&tile, _)| tile).collect();
+        let runs_on = spread(sea, &|here, up| !up.sea() && water(up).is_some_and(|up| Some(up) >= water(here)));
+        // Where one stands: the ground, or afloat a level under the
+        // water.
+        let stands = |spot: &Spot| spot.water.map_or(spot.level, |water| spot.level.max(water.0 - 1));
+        let low = island.cloud.points.iter().min_by(|a, b| a.z.total_cmp(&b.z)).expect("a point");
+        let left = spread(vec![island.tile_at(low.x, low.y)], &|here, from| !from.sea() && stands(here) - stands(from) <= JUMP as i32);
+        let mut rivers = 0;
+        for (&(q, r), spot) in &tiles {
+            let Some((level, surface, run)) = spot.water else { continue };
+            assert!(level > spot.level && (surface - level as f64).abs() <= 0.5, "water at {level} ({surface}) over ground at {}", spot.level);
+            if run == (0.0, 0.0) {
+                assert!(beside((q, r)).iter().all(|(_, side)| side.water.is_some() || side.level >= level), "a lake at ({q}, {r}) stands at {level} over dry ground");
+                continue;
+            }
+            rivers += 1;
+            assert!(runs_on.contains(&(q, r)), "the river at ({q}, {r}) runs nowhere");
+            assert!(left.contains(&(q, r)), "no way out of the river at ({q}, {r}), its water at {level}");
         }
+        assert!(rivers > 0, "the island at {:?} has a spring and no river", island.centre);
     }
+
+    /// How far from its seat an island's tiles are read, in tiles: past
+    /// its furthest shore.
+    const REACH: i32 = 430;
 }

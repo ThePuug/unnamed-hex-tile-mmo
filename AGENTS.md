@@ -686,9 +686,12 @@ while it rides. Shallower it wades the bed, slowed; deeper it swims, at
 the bed at any depth. Water at zero is never built: the sea is the client's one plane, and a
 channel or lake surface at zero is under it. The sea lies over the ground
 below zero round every island. Inland, water rises at an island's
-springs, points of its cloud, and the solver runs it down the plateaus
-to the sea, standing as a lake where no lower ground lies beside it
-(`world::island`).
+springs, points of its cloud, and the solver pours it over the solved
+tiles, lowest first, to the sea (`Island::flooded`): a river in a bed a
+level deep where the ground lets it down, a lake as high as its brim where
+it does not. The land is never cut for it. Water routed over anything but
+the tiles themselves, the points or the plateaus, crosses ground it does
+not know of, and is buried by it or trenches it.
 
 **Shade.** The ground casts into no shadow map: its meshes are
 `NotShadowCaster`, and its shadows are drawn from its heights. The

@@ -206,7 +206,7 @@ mod tests {
 
     /// Every island has dens and a crag, each found on its own tile: a
     /// den's site names its island and its number, and a crag's middle
-    /// is rock.
+    /// is rock, but where a lake lies over it.
     #[test]
     fn dens_and_crags_stand_where_their_points_do() {
         let world = World::new(crate::WORLD_SEED);
@@ -223,6 +223,9 @@ mod tests {
                         (nth, dens) = (nth + 1, dens + 1);
                     }
                     island::Kind::Crag => {
+                        if world.tile(q, r).water.is_some() {
+                            continue;
+                        }
                         let stones = (-6..=6).flat_map(|dq| (-6..=6).map(move |dr| (dq, dr))).filter(|&(dq, dr)| !world.tile(q + dq, r + dr).cover.is_empty()).count();
                         assert!(stones > 0, "no stone at the crag at ({q}, {r})");
                         crags += 1;
@@ -277,5 +280,5 @@ mod tests {
         assert_ne!(given.known(q + px, r + py), before, "the point raised and the ground as it was");
     }
 
-    const FINGERPRINT: u64 = 0xacab43584ce5a326;
+    const FINGERPRINT: u64 = 0x30f93446cb7c060d;
 }
