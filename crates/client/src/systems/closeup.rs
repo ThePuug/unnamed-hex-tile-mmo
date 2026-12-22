@@ -59,8 +59,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The whole of it, a little over it and under.
-    pub const BODY: Frame = Frame { height: FIGURE_HEIGHT, middle: 0.5 * FIGURE_HEIGHT };
+    /// The whole of it, with room over it for the tallest helm.
+    pub const BODY: Frame = Frame { height: 1.2 * FIGURE_HEIGHT, middle: 0.58 * FIGURE_HEIGHT };
     /// Its head and shoulders.
     pub const HEAD: Frame = Frame { height: 0.55 * FIGURE_HEIGHT, middle: 0.76 * FIGURE_HEIGHT };
 
@@ -131,7 +131,9 @@ pub fn setup(
     commands.spawn((
         crate::resources::OffWorld,
         DirectionalLight { illuminance: 6000.0, shadow_maps_enabled: false, ..default() },
-        Transform::from_translation(STAGE + Vec3::new(-2.0, 4.0, -3.0) * r).looking_at(at, Vec3::Y),
+        // From before the figure and a little over it: a stepped light from
+        // the side cuts a face of many facets into shards of shadow
+        Transform::from_translation(STAGE + Vec3::new(-1.6, 3.6, -5.0) * r).looking_at(at, Vec3::Y),
         RenderLayers::layer(LAYER),
     ));
 }

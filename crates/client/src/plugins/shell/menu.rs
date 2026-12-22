@@ -115,7 +115,10 @@ pub fn route_keys(
         return;
     }
     if creator.is_open() {
-        Creator::work(&mut creator, &mut keys, &mut said, &mut writer);
+        // A look taken, the next thing is to play
+        if Creator::work(&mut creator, &mut keys, &mut said, &mut writer) {
+            menu.row = 0;
+        }
         return;
     }
     let stage = *stage.get();

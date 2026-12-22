@@ -344,25 +344,29 @@ impl Creator {
     /// anew each time it is written. Confirmed, the look is asked of the
     /// server, and is `said` to be the character's until the server
     /// answers, which fits a look by the rule this one was made by.
-    pub fn work(creator: &mut ResMut<Creator>, keys: &mut Keys, said: &mut ResMut<Said>, writer: &mut MessageWriter<Try>) {
-        let Some(mut draft) = creator.draft else { return };
+    /// Whether one was confirmed.
+    pub fn work(creator: &mut ResMut<Creator>, keys: &mut Keys, said: &mut ResMut<Said>, writer: &mut MessageWriter<Try>) -> bool {
+        let Some(mut draft) = creator.draft else { return false };
         let enter = |keys: &mut Keys, does: &'static str| keys.pressed(KeyCode::Enter, does) | keys.pressed(KeyCode::NumpadEnter, does);
         if draft.confirming {
             if keys.pressed(KeyCode::Escape, "Go on choosing") {
                 creator.draft = Some(Draft { confirming: false, ..draft });
-            } else if enter(keys, "Look like this") {
-                let look = draft.look.fitted();
-                writer.write(Try { event: Event::SetLook { look } });
-                if let Some((_, looks)) = &mut said.0 {
-                    *looks = Some(look);
-                }
-                creator.draft = None;
+                return false;
             }
-            return;
+            if !enter(keys, "Look like this") {
+                return false;
+            }
+            let look = draft.look.fitted();
+            writer.write(Try { event: Event::SetLook { look } });
+            if let Some((_, looks)) = &mut said.0 {
+                *looks = Some(look);
+            }
+            creator.draft = None;
+            return true;
         }
         if keys.pressed(KeyCode::Escape, "Leave the look as it was") {
             creator.draft = None;
-            return;
+            return false;
         }
         let was = draft;
         if enter(keys, "Take this look, once it is asked again") {
@@ -392,6 +396,7 @@ impl Creator {
         if draft != was {
             creator.draft = Some(draft);
         }
+        false
     }
 }
 
