@@ -56,8 +56,11 @@
 //! two ends are far enough apart for their heights, in legs across the
 //! line between them where they are not, and where neither runs clear,
 //! wound inside the rock under the higher end, each lap under the last.
-//! With every point joined, one more way comes down to the shore, so the
-//! whole island is walked to from the sea.
+//! A way may wall off a point none comes to yet: the tree of ways is
+//! grown again from that point, and the one that joins the most stands.
+//! Two points may be drawn too close for a way to both, and one is left
+//! without. From the tree one more way comes down to the shore, so all
+//! that is joined is walked to from the sea.
 //! A way runs clear of the ways laid before it, but where one passes a
 //! headroom and more over the other ([`APART`]), and of every flat but
 //! the one it ends on, but where it passes that far under.
@@ -847,14 +850,15 @@ impl Island {
             let under = through.iter().filter(|&&stride| deep(stride)).count();
             if SLACK * need <= far && 2 * under > through.len() { far } else { 1e6 + asks(a, b) }
         };
-        // Each way is the first, of those asking the least way made,
-        // that is long enough for its climb and runs clear of every way
-        // laid before it and of every point but its own ends: none where
-        // no way does, and a way is never laid through another.
+        // Each way is the first of `joins`, those asking the least way
+        // made before the rest, that is long enough for its climb and runs
+        // clear of every way laid before it and of every point but its own
+        // ends: none where no way does, and a way is never laid through
+        // another.
         type At = (f64, f64, f64);
-        let mut lines: Vec<Vec<At>> = Vec::new();
-        let lay = |lines: &[Vec<At>], ends: &mut dyn Iterator<Item = (At, At)>| {
-            for (a, b) in ends {
+        let lay = |lines: &[Vec<At>], mut joins: Vec<(f64, At, At)>| {
+            joins.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, a, b) in joins {
                 for shape in 0..SHAPES + 2 {
                     let way = if shape < SHAPES { climb(a, b, shape, kept) } else { wound(a, b, shape % 2 == 0, kept) };
                     if GRADE * long(&way.iter().copied().map(flat).collect::<Vec<_>>()) >= (b.2 - a.2).abs() && clear(&way, lines, &cloud.points) {
@@ -864,34 +868,41 @@ impl Island {
             }
             None
         };
-        let mut ways: Vec<Vec<At>> = Vec::new();
-        let mut joints: Vec<At> = Vec::new();
-        let mut on: Vec<usize> = Vec::from_iter(cloud.points.first().map(|_| 0));
-        let mut ashore = false;
-        while !ashore {
-            // To each point not yet on the tree, and with every one on it
-            // to the shore, from a point that is or from anywhere along a
-            // way.
-            let mut joins: Vec<(f64, At, At)> = Vec::new();
-            for i in (0..cloud.points.len()).filter(|i| !on.contains(i)) {
-                let to = spot(&cloud.points[i]);
-                joins.extend(on.iter().map(|&j| (apart(&(i, j)), spot(&cloud.points[j]), to)));
-                joins.extend(joints.iter().map(|&from: &At| (asks(from, to), from, to)));
+        // The tree grown from one point: its ways, the points on it and the
+        // places along its ways. To each point not yet on it, from a point
+        // that is or from anywhere along a way.
+        let grown = |root: usize| {
+            let (mut lines, mut on, mut joints) = (Vec::new(), vec![root], Vec::<At>::new());
+            loop {
+                let mut joins: Vec<(f64, At, At)> = Vec::new();
+                for i in (0..cloud.points.len()).filter(|i| !on.contains(i)) {
+                    let to = spot(&cloud.points[i]);
+                    joins.extend(on.iter().map(|&j| (apart(&(i, j)), spot(&cloud.points[j]), to)));
+                    joins.extend(joints.iter().map(|&from| (asks(from, to), from, to)));
+                }
+                let Some(line) = lay(&lines, joins) else { break (lines, on, joints) };
+                on.extend(line.last().and_then(|end| cloud.points.iter().position(|p| spot(p) == *end)));
+                let way = strides(&line);
+                joints.extend(&way[1..way.len() - 1]);
+                lines.push(line);
             }
-            ashore = joins.is_empty();
-            if ashore {
-                let from = on.iter().map(|&i| spot(&cloud.points[i])).chain(joints.iter().copied());
-                joins.extend(from.flat_map(|from| cloud.shore.iter().map(move |&(x, y)| (x, y, STRAND)).map(move |to| (asks(from, to), from, to))));
+        };
+        // A way may wall off a point none comes to yet. The tree is grown
+        // again from that point, whose way is then laid with nothing in
+        // its room, and the one that comes to the most points stands.
+        let (mut lines, mut on, mut joints, mut roots) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        while let Some(root) = (0..cloud.points.len()).find(|i| !on.contains(i) && !roots.contains(i)) {
+            roots.push(root);
+            let tree = grown(root);
+            if tree.1.len() >= on.len() {
+                (lines, on, joints) = tree;
             }
-            joins.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let Some(line) = lay(&lines, &mut joins.iter().map(|&(_, from, to)| (from, to))) else { break };
-            let reached = line.last().and_then(|end| cloud.points.iter().position(|p| spot(p) == *end));
-            on.extend(reached);
-            let way = strides(&line);
-            joints.extend(&way[1..way.len() - 1]);
-            ways.push(way);
-            lines.push(line);
         }
+        // And from anywhere on it one more way, to the shore.
+        let from = on.iter().map(|&i| spot(&cloud.points[i])).chain(joints);
+        let shore = lay(&lines, from.flat_map(|from| cloud.shore.iter().map(move |&(x, y)| (x, y, STRAND)).map(move |to| (asks(from, to), from, to))).collect());
+        lines.extend(shore);
+        let ways: Vec<Vec<At>> = lines.iter().map(|line| strides(line)).collect();
 
         // A stride runs under the land where the land stands a roof and
         // more over it, or another way passes that far over it, right
@@ -1772,7 +1783,8 @@ mod tests {
     use super::*;
 
     const S: u64 = 0x9E3779B97F4A7C15;
-    const CELLS: [CellId; 8] = [(0, 0), (1, 0), (-3, 2), (7, -5), (12, 9), (-8, -8), (4, 4), (-2, 6)];
+    /// A way walls a point off on the last, grown from its first.
+    const CELLS: [CellId; 9] = [(0, 0), (1, 0), (-3, 2), (7, -5), (12, 9), (-8, -8), (4, 4), (-2, 6), (34, 6)];
 
     fn islands() -> impl Iterator<Item = Island> {
         let lattice = HexLattice::new(ISLAND_CELL);
