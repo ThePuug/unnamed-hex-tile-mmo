@@ -20,6 +20,7 @@ use common_bevy::{
         equipment::{Equipment, Inventory, Lot},
         heading::Heading,
         position::Position,
+        resources::RespawnTimer,
         Loc,
     },
     message::{Do, Event, Outcome, Try},
@@ -789,10 +790,10 @@ pub fn try_take(mut reader: MessageReader<Try>, mut looters: Looters, mut player
     }
 }
 
-/// Breaks off what each player is at as it leaves its stance, its work and
-/// its loot window. A window closes too as its player asks, and as it
+/// Breaks off what each player is at as it leaves its stance or falls, its
+/// work and its loot window. A window closes too as its player asks, and as it
 /// takes up a work elsewhere.
-pub fn leave_off(mut reader: MessageReader<Try>, mut looters: Looters, time: Res<Time>, players: Query<(&Position, &Heading)>) {
+pub fn leave_off(mut reader: MessageReader<Try>, mut looters: Looters, time: Res<Time>, players: Query<(&Position, &Heading, Has<RespawnTimer>)>) {
     let now = Moment::ZERO + time.elapsed();
     let mut closing: Vec<Entity> = reader
         .read()
@@ -802,8 +803,8 @@ pub fn leave_off(mut reader: MessageReader<Try>, mut looters: Looters, time: Res
         })
         .collect();
     for (ent, mut hands) in &mut looters.hands {
-        let Ok((position, heading)) = players.get(ent) else { continue };
-        let left = hands.stance.as_mut().is_some_and(|stance| !stance.kept(*position, *heading, now));
+        let Ok((position, heading, fallen)) = players.get(ent) else { continue };
+        let left = hands.stance.as_mut().is_some_and(|stance| fallen || !stance.kept(*position, *heading, now));
         if left {
             (hands.work, hands.stance) = (None, None);
         }

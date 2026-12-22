@@ -384,6 +384,27 @@ fn read(bytes: &[u8]) -> Result<Try, bincode::error::DecodeError> {
     bincode::serde::borrow_decode_from_slice(bytes, bincode::config::legacy()).map(|(asked, _)| asked)
 }
 
+/// Whether what `event` asks is done with the hands, which one that has
+/// fallen does none of until it stands again.
+fn by_hand(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Gather { .. }
+            | Event::Take { .. }
+            | Event::Drop { .. }
+            | Event::Build { .. }
+            | Event::Raise { .. }
+            | Event::Hail { .. }
+            | Event::Plan { .. }
+            | Event::Draw { .. }
+            | Event::Load { .. }
+            | Event::Store { .. }
+            | Event::Send { .. }
+            | Event::Wear { .. }
+            | Event::Mount { .. }
+    )
+}
+
 /// Reads what each client asks for onto the message bus.
 ///
 /// What a client asks of its character is asked for the character the
@@ -397,6 +418,7 @@ pub fn write_try(
     lobby: Res<Lobby>,
     characters: Query<(), With<PlayerControlled>>,
     arriving: Query<(), With<Arriving>>,
+    fallen: Query<(), With<RespawnTimer>>,
     time: Res<Time>,
     runtime: Res<RunTime>,
 ) {
@@ -452,7 +474,7 @@ pub fn write_try(
                 | Event::Wear { .. }
                 | Event::Mount { .. }
                 | Event::Teleport { .. } => {
-                    let Some(character) = character else { continue };
+                    let Some(character) = character.filter(|&ent| !(by_hand(&event) && fallen.contains(ent))) else { continue };
                     // Its client says it has loaded; one that acts has,
                     // whatever is said, or it would act unseen
                     let idle = matches!(event, Event::Input { key_bits, .. } if key_bits.same_input(&KeyBits::default()));
