@@ -89,15 +89,16 @@ fn drawing(mesh: &Mesh, kept: Vec<u32>) -> Mesh {
     out
 }
 
-/// `mesh` with the triangles numbered in `faces` left out.
+/// `mesh` with the triangles numbered in `faces` left out, or none where
+/// that leaves nothing.
 fn without_faces(mesh: &Mesh, faces: &BTreeSet<u32>) -> Option<Mesh> {
-    let kept = triangles(mesh)?
+    let kept: Vec<u32> = triangles(mesh)?
         .chunks_exact(3)
         .enumerate()
         .filter(|(t, _)| !faces.contains(&(*t as u32)))
         .flat_map(|(_, tri)| tri.iter().copied())
         .collect();
-    Some(drawing(mesh, kept))
+    (!kept.is_empty()).then(|| drawing(mesh, kept))
 }
 
 /// The actor's worn set changed: hiding is recomputed once every piece is
@@ -112,9 +113,9 @@ pub struct Shipped(Handle<Mesh>);
 
 /// Copies with faces hidden, by the shipped mesh and the faces hidden,
 /// shared by every actor whose pieces cover those: few, whatever seeds and
-/// maps are worn.
+/// maps are worn. None where every face is hidden.
 #[derive(Default, Resource)]
-pub struct HiddenMeshes(HashMap<(AssetId<Mesh>, BTreeSet<u32>), Handle<Mesh>>);
+pub struct HiddenMeshes(HashMap<(AssetId<Mesh>, BTreeSet<u32>), Option<Handle<Mesh>>>);
 
 /// Reads what each newly spawned node declares: what of the body it
 /// covers, the socket it hangs from, and the loop a pull closes round it.
@@ -167,15 +168,14 @@ fn redraw(
     let handle = match cache.0.get(&key) {
         Some(handle) => handle.clone(),
         None => {
-            let Some(copy) = meshes.get(&shipped).and_then(|mesh| without_faces(mesh, covered)) else { return };
-            let handle = meshes.add(copy);
+            let Some(copy) = meshes.get(&shipped).map(|mesh| without_faces(mesh, covered)) else { return };
+            let handle = copy.map(|copy| meshes.add(copy));
             cache.0.insert(key, handle.clone());
             handle
         }
     };
-    let empty = meshes.get(&handle).and_then(|m| m.indices()).is_some_and(|i| i.is_empty());
-    *visibility = if empty { Visibility::Hidden } else { Visibility::Inherited };
-    mesh3d.0 = handle;
+    *visibility = if handle.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+    mesh3d.0 = handle.unwrap_or(shipped);
 }
 
 /// Redraws the actor's own mesh without the faces its pieces cover, once
@@ -239,6 +239,7 @@ mod tests {
         let gone = BTreeSet::from([1]);
         let out = without_faces(&mesh, &gone).expect("indexed mesh");
         assert_eq!(out.indices(), Some(&Indices::U32(vec![0, 1, 2, 2, 3, 0])));
+        assert!(without_faces(&mesh, &BTreeSet::from([0, 1, 2])).is_none(), "nothing left is nothing to draw");
     }
 
     /// A copy holds the vertices it draws and no other, and each keeps
