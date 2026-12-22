@@ -51,7 +51,7 @@ pub enum Presence {
 /// A character whose client is still loading the world: it is spawned,
 /// so the world streams to its client, and stands in no one's reach or
 /// sight, since it is not in the `NNTree` everything finds a body by.
-/// Its client's `Event::Arrive` puts it there.
+/// Its client's `Event::Arrive` puts it there, or the first thing it does.
 #[derive(Component)]
 pub struct Arriving;
 
@@ -391,6 +391,7 @@ pub fn write_try(
     mut conn: ResMut<ServerNet>,
     lobby: Res<Lobby>,
     characters: Query<(), With<PlayerControlled>>,
+    arriving: Query<(), With<Arriving>>,
     time: Res<Time>,
     runtime: Res<RunTime>,
 ) {
@@ -446,7 +447,14 @@ pub fn write_try(
                 | Event::Wear { .. }
                 | Event::Mount { .. }
                 | Event::Teleport { .. } => {
-                    let (Some(character), Some(ent)) = (character, event.ent_mut()) else { continue };
+                    let Some(character) = character else { continue };
+                    // Its client says it has loaded; one that acts has,
+                    // whatever is said, or it would act unseen
+                    let idle = matches!(event, Event::Input { key_bits, .. } if key_bits.same_input(&KeyBits::default()));
+                    if !idle && arriving.contains(character) {
+                        commands.trigger(Presence::Arrive { client_id });
+                    }
+                    let Some(ent) = event.ent_mut() else { continue };
                     *ent = character;
                     writer.write(Try { event });
                 }
