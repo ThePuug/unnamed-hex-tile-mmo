@@ -216,6 +216,12 @@ impl Piles {
         self.0.insert(key, Pile { lot: lot.into(), kept_for: None });
     }
 
+    /// Takes up every pile on the tile at `tile`, each with its slot. The
+    /// tile's cover is the caller's to change.
+    pub fn taken_up(&mut self, tile: Qrz) -> Vec<(usize, Lot)> {
+        (0..common::TILE_SLOTS as usize).filter_map(|slot| Some((slot, self.0.remove(&(tile, slot))?.lot))).collect()
+    }
+
     /// Lays a kept pile holding `lot` at `key`, anyone's, where none
     /// lies already.
     pub fn recall(&mut self, key: PileKey, lot: Lot) {
@@ -549,22 +555,27 @@ impl Looters<'_, '_> {
     }
 }
 
-/// What came loose about the tile stood on at `at`, to lie on the ground
-/// there: each stack, and who held it until then.
+/// What came loose about the tile stood on at `at` by `cause`, to lie on
+/// the ground there: each lot, and who held it until then.
 #[derive(Message, Clone, Debug)]
 pub struct Spilled {
     pub at: Qrz,
-    pub held: Vec<(common::Stack, Holder)>,
+    pub held: Vec<(Lot, Holder)>,
+    pub cause: Cause,
 }
 
 /// Lays what came loose as a drop is laid ([`Looters::lay`]), anyone's.
-/// What nowhere there takes is lost.
+/// What nowhere there takes is lost. A window on a tile whose piles it
+/// was shows them no more.
 pub fn spill(mut reader: MessageReader<Spilled>, mut looters: Looters) {
-    for Spilled { at, held } in reader.read() {
-        for &(stack, from) in held {
-            let to = looters.lay(stack, *at, (at.q, at.r), Vec2::ZERO, None).map_or(Holder::World, |(tile, slot)| Holder::Pile(tile, slot));
-            looters.moved(stack, from, to, Cause::TakeDown);
-            info!("spill: {} {:?} of {from:?} is with {to:?} now", stack.count, stack.kind);
+    for Spilled { at, held, cause } in reader.read() {
+        for &(lot, from) in held {
+            let to = looters.lay(lot, *at, (at.q, at.r), Vec2::ZERO, None).map_or(Holder::World, |(tile, slot)| Holder::Pile(tile, slot));
+            looters.moved(lot, from, to, *cause);
+            info!("spill: {lot:?} of {from:?} is with {to:?} now");
+            if let Holder::Pile(tile, _) = from {
+                looters.refresh(tile, None);
+            }
         }
     }
 }

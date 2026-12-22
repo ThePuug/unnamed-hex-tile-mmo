@@ -2222,7 +2222,7 @@ mod tests {
         let refused = |y: f32| is_tile_blocked(Qrz { q: 0, r: 0, z: 1 }, floor, next, y, f32::INFINITY, &map, &nntree);
         wooded(&map, 1, 0, 2);
         assert!(refused(0.0) && refused(1.0) && !refused(100.0));
-        let built = common::building::annexed(common::Cover::NONE).unwrap();
+        let built = common::building::annexed_to(common::Cover::NONE, (1, 0), (2, 0)).and_then(common::building::annexed).unwrap();
         map.insert(Qrz { q: 1, r: 0, z: 0 }, EntityType::Decorator(Decorator { cover: built, is_solid: false }));
         assert!(refused(0.0) && refused(100.0), "over a building");
         // Come down in a wood, one walks out of it

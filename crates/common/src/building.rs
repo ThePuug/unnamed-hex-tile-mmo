@@ -524,25 +524,26 @@ pub fn turning(cover: Cover, turn: u8) -> Cover {
     cover.faced(Some((turn % 6) as usize * 2))
 }
 
-/// `cover` as a tile of a building that stands beside it, its brush
-/// cleared, or None where a slot of it holds more than brush. It faces
-/// no way: [`annexed_to`] says where its building stands.
-pub fn annexed(cover: Cover) -> Option<Cover> {
-    let free = |k: usize| matches!(cover.content(k), Content::Empty | Content::Brush);
-    (0..TILE_SLOTS as usize).all(free).then(|| stood(cover, Content::Annex).faced(None))
-}
-
-/// `cover`, on `tile`, as a tile of the building that stands on
-/// `holder`: it faces the tile of that building next toward it, which is
+/// `cover`, on `tile`, as a tile of the building begun on `holder`, its
+/// brush cleared and filled once that is raised ([`annexed`]): it faces the tile of that building next toward it, which is
 /// the holder itself or another of its tiles, so [`holder`] finds the
-/// building from any of them by steps and no search. None where the tile
-/// cannot be one, or lies further off than any building's tile does.
+/// building from any of them by steps and no search. None where a slot of
+/// the tile holds more than brush, or it lies further off than any
+/// building's tile does.
 pub fn annexed_to(cover: Cover, tile: (i32, i32), holder: (i32, i32)) -> Option<Cover> {
     let (q, r) = (holder.0 - tile.0, holder.1 - tile.1);
     // Two tiles off in a line, the tile between is the building's too
     let step = if q % 2 == 0 && r % 2 == 0 { (q / 2, r / 2) } else { (q, r) };
     let toward = crate::cover::FACINGS.iter().position(|&facing| facing == step)?;
-    Some(annexed(cover)?.faced(Some(toward)))
+    let free = |k: usize| matches!(cover.content(k), Content::Empty | Content::Brush);
+    let cleared = || (0..TILE_SLOTS as usize).fold(cover, |cover, k| cover.with_content(k, Content::Empty));
+    (0..TILE_SLOTS as usize).all(free).then(|| cleared().with_content(SLOT, Content::AnnexBegun).faced(Some(toward)))
+}
+
+/// `cover` filled by the building it was a tile of from its begun, now
+/// raised; None where it is no such tile.
+pub fn annexed(cover: Cover) -> Option<Cover> {
+    (cover.content(SLOT) == Content::AnnexBegun).then(|| stood(cover, Content::Annex))
 }
 
 /// The tile the building `tile` is one of stands on, read through
@@ -560,9 +561,9 @@ pub fn holder(cover_at: impl Fn((i32, i32)) -> Cover, tile: (i32, i32)) -> (i32,
 }
 
 /// Whether a tile with `cover` is one of a building that stands beside
-/// it.
+/// it, raised or begun.
 pub fn annex(cover: Cover) -> bool {
-    cover.content(SLOT) == Content::Annex
+    matches!(cover.content(SLOT), Content::Annex | Content::AnnexBegun)
 }
 
 /// `cover` with the horse tied at its hitching post led away, the post
@@ -652,7 +653,7 @@ pub fn razed(cover: Cover) -> Option<(Cover, Stack)> {
 /// took. None where nothing built stands there.
 pub fn cleared(cover: Cover) -> Option<(Cover, Needs)> {
     let back = match cover.content(SLOT) {
-        Content::Annex => Needs::default(),
+        Content::Annex | Content::AnnexBegun => Needs::default(),
         Content::PostEmpty => Fixture::Post.needs(),
         Content::Raising(fixture, _) => fixture.needs(),
         _ => match (fixture(cover), standing(cover)) {
@@ -801,8 +802,12 @@ mod tests {
             assert!(DOORS.iter().any(|(stem, doors)| *stem == fixture.stem() && !doors.is_empty()), "{fixture:?}'s model declares its door");
         }
         assert_eq!(Fixture::Pavilion.lies(&[(0, 0), (1, 0), (2, 0)], None), None, "three in a row is no pavilion");
-        let held = annexed(Cover::NONE).unwrap();
-        assert!(annex(held) && held.fullness() == TILE_SLOTS && cleared(held) == Some((Cover::NONE, Needs::default())));
+        // Begun it is in no one's way and takes nothing else built, and raised it is full
+        let begun = annexed_to(Cover::NONE, (1, 0), (0, 0)).unwrap();
+        let held = annexed(begun).unwrap();
+        assert!(begun.fullness() < TILE_SLOTS && !begun.content(SLOT).is_solid() && Fixture::Tent.begun(begun).is_none());
+        assert!(held.fullness() == TILE_SLOTS && held.facing() == begun.facing() && annexed(held).is_none());
+        assert!([begun, held].into_iter().all(|cover| annex(cover) && Cover::from_bits(cover.bits()) == cover && cleared(cover) == Some((Cover::NONE, Needs::default()))));
         // Every tile of a building, however it is turned, leads to the one that holds it
         for fixture in Fixture::ALL {
             for turn in 0..6 {

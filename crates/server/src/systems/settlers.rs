@@ -740,7 +740,7 @@ fn begin(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i32, 
     if let Some(begun) = begun {
         site.constructs.raise(at, Built { by: Owner::Camp(hearth.0, hearth.1) });
         site.ground.set(&mut site.writer, at.0, at.1, begun);
-        // The other tiles it lies on are its own from now, and the hub's
+        // The other tiles it lies on are its own from now, and the hub's, filled once it is raised
         for tile in beside {
             if let Some(held) = site.ground.cover(tile.0, tile.1).and_then(|cover| building::annexed_to(cover, tile, at)) {
                 site.constructs.raise(tile, Built { by: Owner::Camp(hearth.0, hearth.1) });
@@ -755,12 +755,30 @@ fn begin(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i32, 
 /// What a spell of work on what a camp has begun came to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Worked {
-    /// Nothing: someone stands on the tile what is raised would fill.
+    /// Nothing: someone stands on a tile what is raised would fill.
     Waiting,
     /// It stands a stage further.
     Further,
     /// It is raised, or was no longer there to raise.
     Raised,
+}
+
+/// The other tiles of what the camp known by `hearth` has begun on `at`,
+/// each with its cover once that is raised.
+fn annexes(site: &Site, hearth: (i32, i32), at: (i32, i32)) -> Vec<((i32, i32), common::Cover)> {
+    let item = site.hubs.of_hearth(hearth).and_then(|id| site.hubs.item_on(id, at));
+    let tiles = item.into_iter().flat_map(|item| item.tiles.iter().copied());
+    tiles.filter_map(|tile| Some((tile, building::annexed(site.ground.cover(tile.0, tile.1)?)?))).collect()
+}
+
+/// Where a settler of the camp known by `hearth` stands to work on what
+/// goes on `at`, and how near is near enough: beside it; or, for what
+/// lies on more tiles than one, where its front opens, since a tile
+/// beside `at` may be another of them.
+fn worked_from(site: &Site, hearth: (i32, i32), at: (i32, i32)) -> Option<(Qrz, i32)> {
+    let item = site.hubs.of_hearth(hearth).and_then(|id| site.hubs.item_on(id, at)).filter(|item| item.tiles.len() > 1);
+    let (tile, within) = item.and_then(|item| item.front).map_or((at, 1), |front| (front, 0));
+    Some((site.ground.open(tile.0, tile.1)?, within))
 }
 
 /// Carries what the planner of `zone` of the camp round `hearth` has
@@ -781,8 +799,7 @@ fn advance(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i32
         }
         return Worked::Raised;
     }
-    let next = site.ground.lies(at.0, at.1).and_then(|(z, cover)| Some((z, building::advanced(cover)?)));
-    let Some((z, next)) = next else {
+    let Some(next) = site.ground.cover(at.0, at.1).and_then(building::advanced) else {
         camps.change(hearth).expect("its camp stands").finished(zone);
         return Worked::Raised;
     };
@@ -791,12 +808,18 @@ fn advance(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i32
         site.ground.set(&mut site.writer, at.0, at.1, next);
         return Worked::Further;
     }
-    // What fills its tile waits for whoever stands there to step off
-    if matches!(step.task(), Task::Raise(fixture) if fixture.fills()) && occupied(&site.nntree, at, z) {
-        return Worked::Waiting;
+    // What fills its tiles waits for whoever stands there to step off
+    if matches!(step.task(), Task::Raise(fixture) if fixture.fills()) {
+        let filled = std::iter::once((at, next)).chain(annexes(site, hearth, at));
+        let filled: Vec<((i32, i32), common::Cover)> = filled.collect();
+        if filled.iter().any(|&((q, r), _)| site.ground.lies(q, r).is_some_and(|(z, _)| occupied(&site.nntree, (q, r), z))) {
+            return Worked::Waiting;
+        }
+        filled.into_iter().for_each(|(tile, cover)| site.fill(tile, cover));
+    } else {
+        site.ground.set(&mut site.writer, at.0, at.1, next);
     }
     camps.change(hearth).expect("its camp stands").finished(zone);
-    site.ground.set(&mut site.writer, at.0, at.1, next);
     info!("settlers: a planner of {hearth:?} raised {step:?} on {at:?}");
     Worked::Raised
 }
@@ -845,7 +868,7 @@ fn caught_up(site: &mut Site, camps: &mut Camps, settling: &Settling, hearth: (i
     loop {
         let Some((step, to)) = work_for(site, camps, hearth, zone, at, &unreached) else { return at };
         let begun = camps.on(hearth).is_some_and(|camp| camp.rising_of(zone).is_some());
-        let way = site.ground.map().get_by_qr(at.0, at.1).zip(site.ground.map().get_by_qr(to.0, to.1)).and_then(|((from, _), (goal, _))| path::find(site.ground.map(), from, goal, 1));
+        let way = site.ground.open(at.0, at.1).zip(worked_from(site, hearth, to)).and_then(|(from, (goal, within))| path::find(site.ground.map(), from, goal, within));
         // What is begun is raised from wherever the way to it starts
         let Some(way) = way.or_else(|| begun.then(Vec::new)) else {
             unreached.insert(to);
@@ -1290,8 +1313,8 @@ pub fn settle(
                 }
                 // What its own zones want done next
                 let work = mine.iter().find_map(|&zone| work_for(&site, camps, hearth, zone, here, &settler.unreached)).and_then(|(step, at)| {
-                    let (z, _) = site.ground.lies(at.0, at.1)?;
-                    Some((step, at, path::walk(site.ground.map(), floor, Qrz { q: at.0, r: at.1, z }, 1)))
+                    let (goal, within) = worked_from(&site, hearth, at)?;
+                    Some((step, at, path::walk(site.ground.map(), floor, goal, within)))
                 });
                 let arrived = camps.on(hearth).is_some_and(|camp| camp.arrived);
                 settler.errand = match work {
@@ -1347,7 +1370,7 @@ pub fn settle(
                         settler.errand = match goal {
                             Goal::Hearth | Goal::Road(_) => Errand::Idle { think: now },
                             Goal::Stroll => Errand::Idle { think: now + LINGER },
-                            // Beside its site: it begins what goes there,
+                            // Come to its site: it begins what goes there,
                             // where the camp has not, and sets to work
                             Goal::Site(step, at) => {
                                 let begun = camps.on(hearth).and_then(|camp| camp.rising_of(step.zone())).is_some_and(|(of, on, _)| (of, on) == (step, at));

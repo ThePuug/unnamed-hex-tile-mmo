@@ -55,6 +55,9 @@ pub enum Content {
     /// A tile of a building that stands on a tile beside it: full, and
     /// drawn as nothing of its own.
     Annex,
+    /// A tile of a building begun on a tile beside it and not yet raised:
+    /// in no one's way, and no one else's to build on.
+    AnnexBegun,
     /// A fixture begun and not yet raised, in the tile's centre, at a
     /// stage of `crate::building::STAGES` from 1: in no one's way, and
     /// the tile no one else's to build on.
@@ -67,7 +70,7 @@ impl Content {
     pub fn slots(self) -> u8 {
         match self {
             Content::Empty | Content::Spanned | Content::Filled => 0,
-            Content::Brush | Content::Reed | Content::Boulder | Content::PineStump | Content::DeciduousStump | Content::Wagon | Content::Raising(..) => 1,
+            Content::Brush | Content::Reed | Content::Boulder | Content::PineStump | Content::DeciduousStump | Content::Wagon | Content::Raising(..) | Content::AnnexBegun => 1,
             Content::Hearth(_) | Content::Blockade(_) | Content::Stakes | Content::Storehouse | Content::Tent | Content::Post | Content::PostEmpty => TILE_SLOTS,
             Content::Pavilion | Content::House | Content::Tenement | Content::Annex => TILE_SLOTS,
             Content::Pile(_) | Content::Bundle => 1,
@@ -79,7 +82,7 @@ impl Content {
     /// boulder's and a stump's do, and every slot of a hearth, a
     /// blockade or stakes; brush's, a reed's and a pile's do not.
     pub fn is_solid(self) -> bool {
-        !matches!(self, Content::Empty | Content::Brush | Content::Reed | Content::Raising(..)) && !self.is_pile()
+        !matches!(self, Content::Empty | Content::Brush | Content::Reed | Content::Raising(..) | Content::AnnexBegun) && !self.is_pile()
     }
 
     /// Whether it is a pile lying there, of a material or of a piece in a
@@ -135,6 +138,7 @@ impl Content {
             Content::House => 141,
             Content::Tenement => 142,
             Content::Annex => 143,
+            Content::AnnexBegun => 144,
         }
     }
 
@@ -182,6 +186,7 @@ impl Content {
             141 => Content::House,
             142 => Content::Tenement,
             143 => Content::Annex,
+            144 => Content::AnnexBegun,
             _ => Content::Empty,
         }
     }

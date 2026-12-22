@@ -164,6 +164,7 @@ pub struct Site<'w, 's> {
     dens: Res<'w, Dens>,
     pub(crate) nntree: Res<'w, NNTree>,
     pub(crate) moved: MessageWriter<'w, Moved>,
+    spilled: MessageWriter<'w, Spilled>,
     islands: Res<'w, Islands>,
 }
 
@@ -178,6 +179,18 @@ impl Site<'_, '_> {
     /// names `tile`: the one that holds that tile, or else its own ground.
     fn raised_for(&self, loc: Qrz, tile: (i32, i32)) -> Option<HubId> {
         self.hubs.holding(tile).or_else(|| self.hubs.holding((loc.q, loc.r)))
+    }
+
+    /// Fills `tile` with what is raised there, its cover `cover` from then:
+    /// what lay on it lies on the ground round it.
+    pub(crate) fn fill(&mut self, tile: (i32, i32), cover: common::Cover) {
+        if let Some(ground) = self.ground.open(tile.0, tile.1) {
+            let held: Vec<_> = self.piles.taken_up(ground).into_iter().map(|(slot, lot)| (lot, Holder::Pile(ground, slot))).collect();
+            if !held.is_empty() {
+                self.spilled.write(Spilled { at: ground + Qrz::Z, held, cause: Cause::Build });
+            }
+        }
+        self.ground.set(&mut self.writer, tile.0, tile.1, cover);
     }
 
     /// Where a player standing at `loc` raises `fixture` when it names
@@ -352,7 +365,6 @@ pub fn finish_building(
     mut site: Site,
     mut camps: ResMut<Camps>,
     mut depots: ResMut<Depots>,
-    mut spilled: MessageWriter<Spilled>,
     settling: Res<Settling>,
     time: Res<Time>,
     runtime: Res<combat::RunTime>,
@@ -435,9 +447,9 @@ pub fn finish_building(
                 if let Some(id) = hub {
                     site.hubs.razed(id);
                     let (camp, settlers) = camps.gone((id.0, id.1));
-                    let camp = camp.map_or(Vec::new(), |camp| camp.holds()).into_iter().map(|stack| (stack, Holder::Camp(id.0, id.1)));
-                    let depot = totals(&depots.gone((id.0, id.1))).into_iter().map(|stack| (stack, Holder::Depot(id.0, id.1)));
-                    spilled.write(Spilled { at: ground + Qrz::Z, held: camp.chain(depot).collect() });
+                    let camp = camp.map_or(Vec::new(), |camp| camp.holds()).into_iter().map(|stack| (stack.into(), Holder::Camp(id.0, id.1)));
+                    let depot = totals(&depots.gone((id.0, id.1))).into_iter().map(|stack| (stack.into(), Holder::Depot(id.0, id.1)));
+                    site.spilled.write(Spilled { at: ground + Qrz::Z, held: camp.chain(depot).collect(), cause: Cause::TakeDown });
                     for settler in settlers {
                         commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
                     }
