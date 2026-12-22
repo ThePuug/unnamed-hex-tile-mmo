@@ -1,9 +1,9 @@
 //! The admin console: a program of its own, apart from the dev console a
 //! client draws over the game, and the one thing that starts a server
-//! (`child`). It has a page for each process publishing metrics to its
-//! kind's multicast group (`common::metrics`) and, last, a page for the
-//! server's control, its settings as the store keeps them, the server
-//! itself and the launching of a client (`control`),
+//! (`child`). It has first a page for the server's control, its settings
+//! as the store keeps them, the server itself and the launching of a
+//! client (`control`), and then one for each process publishing metrics to
+//! its kind's multicast group (`common::metrics`),
 //! switched with a click on the strip at the top. The console is driven
 //! by the mouse alone, but for a setting's value being typed.
 //! A process's page is panels (`panel`): a summary of them all, and one
@@ -310,6 +310,8 @@ impl eframe::App for Console {
         }
         self.forget_silent();
         self.settle(before);
+        // The next is started as the one stopping goes, whatever page shows
+        self.server.state();
         ctx.request_repaint_after(Duration::from_millis(250));
 
         egui::CentralPanel::default().frame(frame()).show(ctx, |ui| {
