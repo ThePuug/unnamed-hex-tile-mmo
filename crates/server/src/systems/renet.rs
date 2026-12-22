@@ -520,6 +520,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Activity { ent, .. }
         | Event::Respawn { ent, .. }
         | Event::Teleport { ent, .. }
+        | Event::Displace { ent, .. }
         | Event::Activate { ent, .. }
         | Event::RespecAttributes { ent, .. }
         | Event::Resolved { ent, .. } => Some(Route::Seen(*ent)),
@@ -547,7 +548,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::EvictChunks { ent, .. }
         | Event::CoverChanged { ent, .. }
         | Event::Cloud { ent, .. } => Some(Route::Streamed(*ent)),
-        Event::MovementIntent { ent, .. } | Event::Displace { ent, .. } => Some(Route::Moving(*ent)),
+        Event::MovementIntent { ent, .. } => Some(Route::Moving(*ent)),
         Event::Calendar { .. } | Event::Settings { .. } => Some(Route::Everyone),
         _ => None,
     }
@@ -614,7 +615,7 @@ mod tests {
         assert_eq!(route(&Event::Recharge { ent, ability: AbilityType::Frenzy, began: Moment::ZERO, length: default() }), Some(Route::Owner(ent)));
         assert_eq!(route(&Event::UseAbility { ent, ability: AbilityType::Frenzy, target: None }), None, "a skill is asked for, never told as asked");
         assert_eq!(route(&Event::Despawn { ent, died: true }), Some(Route::Seen(ent)));
-        assert_eq!(route(&Event::Displace { ent, destination: Qrz::default(), duration_ms: 0, around: None }), Some(Route::Moving(ent)));
+        assert_eq!(route(&Event::Displace { ent, destination: Qrz::default(), duration_ms: 0, around: None }), Some(Route::Seen(ent)), "a player's own client draws its slide");
     }
 
     #[test]

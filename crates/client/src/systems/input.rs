@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use qrz::Convert;
 
-use crate::*;
+use crate::{components::Displacing, *};
 use common_bevy::{
     components::{
         keybits::*,
@@ -70,6 +70,7 @@ pub fn update_keybits(
     mut look: ResMut<crate::systems::camera::Look>,
     mut settling: ResMut<Settling>,
     mut used: Local<Option<AbilityType>>,
+    sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
 ) {
     // The menu and the console's world clock, whose arrows scrub the
     // clock, are modal: while one is open every gameplay key reads as
@@ -151,8 +152,9 @@ pub fn update_keybits(
     }
 
     // A new input opens when the keys change, behind a press that settles,
-    // or after INPUT_ROLL_MS so the server confirms at least that often.
-    let opens = std::mem::take(&mut settling.opens);
+    // as a slide begins, since the one open began before it, or after
+    // INPUT_ROLL_MS so the server confirms at least that often.
+    let opens = std::mem::take(&mut settling.opens) || !sliding.is_empty();
     if opens || !keybits0.same_input(&keybits) || keybits0.accumulator >= INPUT_ROLL_MS * 1_000_000 {
         *keybits0 = keybits;
         let Some(buffer) = buffers.get_mut(&ent) else { return };

@@ -231,6 +231,7 @@ pub fn write_do(
                 Event::Confirm { .. }
                 | Event::Respawn { .. }
                 | Event::Teleport { .. }
+                | Event::Displace { .. }
                 | Event::Incremental { .. }
                 | Event::Inventory { .. }
                 | Event::Loot { .. }
@@ -282,7 +283,7 @@ pub fn write_do(
 
         match message {
             // An intent for an entity not yet spawned is dropped: the next one repairs it.
-            Do { event: mut event @ (Event::MovementIntent { .. } | Event::Displace { .. }) } => {
+            Do { event: mut event @ Event::MovementIntent { .. } } => {
                 let Some(ent) = event.ent_mut() else { continue };
                 let Some(&local) = l2r.get_by_right(ent) else { continue };
                 *ent = local;
