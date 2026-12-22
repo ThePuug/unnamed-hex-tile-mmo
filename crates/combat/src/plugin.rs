@@ -4,8 +4,8 @@ use common_bevy::message::{Do, Try};
 use crate::{self as combat, behaviour, targeting};
 
 /// Combat as the server runs it, with no networking: every ability through
-/// one gate, activations, recharges and what lands, NPC targeting,
-/// auto-attacks, runes, resources, combat state, death and respawn.
+/// one gate, activations, recharges, what lands and how long it lasts, NPC
+/// targeting, auto-attacks, runes, resources, combat state, death and respawn.
 ///
 /// Both the live server and the balance arena install it, so the arena
 /// fights by the rules players meet. Movement, behaviour (`BehaviourPlugin`)
@@ -32,6 +32,7 @@ impl Plugin for CombatPlugin {
         app.add_observer(combat::abilities::stepped);
 
         app.add_systems(FixedUpdate, (
+            common_bevy::components::status::tick_status,
             common_bevy::systems::combat::resources::regenerate_resources,
             common_bevy::systems::combat::state::update_combat_state,
             combat::landing::tick_wounds,
@@ -62,7 +63,6 @@ impl Plugin for BehaviourPlugin {
         app.add_systems(
             FixedUpdate,
             (
-                common_bevy::components::status::tick_status,
                 behaviour::hex_assignment::assign_hexes,
                 behaviour::chase::chase,
             )

@@ -27,7 +27,8 @@ use common_bevy::tuning::Tuning;
 pub const WAIT: f32 = 0.35;
 
 /// The considerations a mind may tune ([`super::mind`]): those with a
-/// curve to shape, where a condition only holds or fails.
+/// curve to shape, but for a skill's cost and a strike's worth, which are
+/// authored; a condition only holds or fails.
 pub const TUNABLE: &[&str] = &[
     "worth_answering", "leash_left", "effect_added",
 ];
@@ -499,8 +500,8 @@ mod tests {
         }
     }
 
-    /// `view` with its foe `secs` into activating a strike at it that
-    /// would land `damage`, `left` seconds from landing
+    /// `view` with its foe just begun activating a strike at it that would
+    /// land `damage`, `left` seconds from landing
     fn struck_at(mut view: View, damage: f32, left: f32) -> View {
         let activation = Activation { ability: AbilityType::Overpower, target: None, began: NOW, length: Duration::from_secs_f32(left) };
         view.foe = Some(Foe { activation: Some(activation), strike: damage, ..view.foe.unwrap() });

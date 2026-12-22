@@ -1,6 +1,6 @@
 //! The numbers an NPC's decisions are shaped by, apart from the
-//! considerations that read the fight: each continuous consideration's
-//! bounds and floor, each channel's threshold and the movement channel's
+//! considerations that read the fight: each tunable consideration's bounds
+//! and floor, each channel's threshold and the movement channel's
 //! momentum, set for every archetype or for one. The curve's shape is the
 //! consideration's own and is not set here.
 //!

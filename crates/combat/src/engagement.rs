@@ -81,12 +81,12 @@ impl LastPlayerProximity {
         }
     }
 
-    /// Update last seen time
     pub fn update(&mut self, current_time: Moment) {
         self.last_seen = current_time;
     }
 
-    /// Check if abandoned (no players for given duration)
+    /// Whether no player has been near for `abandonment_duration` up to
+    /// `current_time`, on the server's clock
     pub fn is_abandoned(&self, current_time: Moment, abandonment_duration: std::time::Duration) -> bool {
         current_time.since(self.last_seen) >= abandonment_duration
     }

@@ -1,11 +1,12 @@
 //! Every ability an actor uses goes through one gate, [`Abilities::cast`].
 //! The gate asks, in order and the same of every ability: is the caster
-//! alive and unheld; is it on the bar, for a player (`Loadout`); is the
-//! caster activating nothing, which a stance alone need not wait for; is
-//! the skill recharged; does the caster hold
-//! its endurance; does a pin hold it, for a skill that is only a move; is
-//! its target a living hostile within the skill's reach and the caster's
-//! arc, for one with a reach (`AbilityType::reach`). An auto-attack asks its own
+//! alive; is it on the bar, for a player (`Loadout`); is the caster unheld,
+//! and neither swimming nor gliding; is it activating nothing, which a
+//! stance alone need not wait for; is the skill recharged; does the caster
+//! hold its endurance; does a pin hold it, for a skill that is only a move;
+//! is its target a living hostile within the skill's reach and the caster's
+//! arc, for one with a reach (`AbilityType::reach`); and has it room, a move
+//! its landing and a rune its tile ahead. An auto-attack asks its own
 //! clock in place of a recharge, and costs nothing.
 //!
 //! Let through, a skill is paid for and its activation starts
