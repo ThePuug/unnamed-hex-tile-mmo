@@ -6,7 +6,7 @@ use common_bevy::archetype::EnemyArchetype;
 use qrz::Qrz;
 use serde::{Deserialize, Serialize};
 
-use crate::systems::dens::{Den, GROUPS};
+use crate::systems::dens::{Den, Out, GROUPS};
 
 #[derive(Serialize, Deserialize)]
 struct State {
@@ -32,14 +32,13 @@ pub fn recalled(state: serde_json::Value) -> Option<Den> {
         archetype: EnemyArchetype::kept_as(state.archetype)?,
         groups: state.groups.clamp(GROUPS.0, GROUPS.1),
         at: Some(state.at),
-        out: None,
+        out: Out::default(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::systems::dens::Out;
 
     #[test]
     fn a_den_is_recalled_where_it_stood_with_nothing_out() {
@@ -48,11 +47,11 @@ mod tests {
             archetype: EnemyArchetype::Flanker,
             groups: 3,
             at: Some(Qrz { q: 4, r: -9, z: 12 }),
-            out: Some(Out { nest, groups: [Some(nest), None, None, None], refill: None }),
+            out: Out { nest: Some(nest), groups: [Some(nest), None, None, None], refill: None },
         };
         let text = kept(&den).unwrap();
         let back = recalled(serde_json::from_str(&text).unwrap()).unwrap();
-        assert_eq!(back, Den { out: None, ..den }, "its pack is not kept");
+        assert_eq!(back, Den { out: Out::default(), ..den }, "its pack is not kept");
         assert!(kept(&Den { at: None, ..den }).is_none(), "one that has not stood is not kept");
     }
 

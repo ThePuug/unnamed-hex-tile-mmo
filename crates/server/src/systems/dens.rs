@@ -152,17 +152,17 @@ pub struct Den {
     /// Where its nest stands, on dry ground near the site; none until it
     /// has first stood
     pub at: Option<Qrz>,
-    /// What of it is out in the world: nothing while no player is near,
-    /// or its nest is broken
-    pub out: Option<Out>,
+    /// What of it is out in the world
+    pub out: Out,
 }
 
-/// A den's nest and pack out in the world.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a den has out in the world: nothing while no player is near.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Out {
-    pub nest: Entity,
-    /// Each group's engagement, the nest a member of the first; none for
-    /// a group with no one left of it
+    /// Its nest, a member of its first group's engagement; none once it
+    /// is broken, or gone with that group
+    pub nest: Option<Entity>,
+    /// Each group's engagement; none for a group with no one left of it
     pub groups: [Option<Entity>; GROUPS.1 as usize],
     /// When the nest began on bringing back one of its dead, while it is
     /// short of any
@@ -338,15 +338,15 @@ impl Dens {
         self.sites.get(&loc_to_chunk(tile))?.iter().find(|site| site.tile == tile)?.den.filter(|den| den.at.is_some())
     }
 
-    /// Notes that `engagement` is gone from the world. The one a nest
-    /// stands with goes only abandoned, so its den has nothing out, to
-    /// come back whole; any other is a group with no one left of it.
+    /// Notes that `engagement` is gone from the world, and the group that
+    /// was it. The one a nest stands with goes only abandoned, and takes
+    /// the nest with it.
     pub fn ended(&mut self, engagement: Entity) {
         for den in self.sites.values_mut().flatten().filter_map(|site| site.den.as_mut()) {
-            match den.out.and_then(|out| out.groups.iter().position(|group| *group == Some(engagement))) {
-                Some(0) => den.out = None,
-                Some(group) => den.out.as_mut().expect("it has a group out").groups[group] = None,
-                None => {}
+            let Some(group) = den.out.groups.iter().position(|group| *group == Some(engagement)) else { continue };
+            den.out.groups[group] = None;
+            if group == 0 {
+                den.out.nest = None;
             }
         }
     }
@@ -354,10 +354,10 @@ impl Dens {
     /// Notes that `actor` died at `now`: the nest of a den, that nest is
     /// broken from then, and what lives of its pack is the last of it.
     pub fn died(&mut self, actor: Entity, now: When) {
-        let Some(site) = self.sites.values_mut().flatten().find(|site| site.den.is_some_and(|den| den.out.is_some_and(|out| out.nest == actor))) else { return };
+        let Some(site) = self.sites.values_mut().flatten().find(|site| site.den.is_some_and(|den| den.out.nest == Some(actor))) else { return };
         let place = site.place;
         if let Some(den) = site.den.as_mut() {
-            den.out = None;
+            (den.out.nest, den.out.refill) = (None, None);
         }
         let colony = self.colonies.entry(place.colony).or_insert_with(|| Colony::whole(self.found.get(&place.colony).cloned().unwrap_or_default(), now));
         colony.breaks(place.nth);
@@ -461,8 +461,8 @@ pub fn age_hubs(mut hubs: ResMut<Hubs>, settings: Res<Settings>, runtime: Res<co
 /// Hears every frame which engagements left the world and which nests
 /// were broken, and each [`TEND`] raises the broken nests that are due,
 /// takes the den off every site near a player that has come to lie on
-/// quiet ground, brings out the nest and pack of a den that stands with
-/// nothing out, and brings back one of a short pack's dead when its time
+/// quiet ground, brings out the nest of a den that stands without it and
+/// each group its pack is without, and brings back one of a short pack's dead when its time
 /// comes. A pack stands on the ground the map holds, never read from the
 /// world's generator, which may be busy building elsewhere for longer
 /// than a frame.
@@ -515,7 +515,7 @@ pub fn tend_dens(
                 if hubs.quiet(tile) {
                     if let Some(den) = site.den.take() {
                         info!("den gone from quiet ground at ({}, {})", tile.0, tile.1);
-                        quieted.extend(den.out.iter().flat_map(|out| out.groups).flatten());
+                        quieted.extend(den.out.groups.iter().flatten());
                         changed.push(site.tile);
                     }
                     if colonies.entry(place.colony).or_insert_with(|| Colony::whole(found.get(&place.colony).cloned().unwrap_or_default(), when)).breaks(place.nth) {
@@ -531,15 +531,17 @@ pub fn tend_dens(
                     // Rolled by the site, so a seed packs the same dens
                     groups: GROUPS.0 + dice.roll(("pack", site.tile)).pick((GROUPS.1 - GROUPS.0 + 1) as usize) as u8,
                     at: None,
-                    out: None,
+                    out: Out::default(),
                 });
                 let level = hubs.level(tile);
                 let below = level.saturating_sub(PACK_BELOW);
                 // A member on a tile the map does not hold yet stands level
                 // with its post.
                 let elevation = |post: Qrz| move |q: i32, r: i32| map.get_by_qr(q, r).map_or(post.z - 1, |(floor, _)| floor.z);
-                if let (Some(mut out), Some(at)) = (den.out, den.at) {
-                    let nest = out.nest;
+                // An engagement with no member left is on its way out
+                let held = |group: Option<Entity>| group.filter(|&group| engagements.get(group).is_ok_and(|members| members.is_some()));
+                let mut out = den.out;
+                if let (Some(nest), Some(at)) = (out.nest, den.at) {
                     let living = |group: Option<Entity>| {
                         group.and_then(|group| engagements.get(group).ok()).map_or(0, |members| members.map_or(0, |members| members.all().filter(|&member| member != nest).count()))
                     };
@@ -549,8 +551,7 @@ pub fn tend_dens(
                         (Some(_), None) => Some(now),
                         (Some(group), Some(began)) if now.since(began) >= settings.lasts(Setting::PackReturn) => {
                             let post = post(map, site.tile, at, group, den.groups);
-                            // An engagement with no member left is on its way out
-                            match out.groups[group].filter(|&held| engagements.get(held).is_ok_and(|members| members.is_some())) {
+                            match held(out.groups[group]) {
                                 Some(held) => {
                                     combat::engagement::spawn_member(&tuning, held, post, living(Some(held)), den.archetype, Side::WILD, below, NOTICE, elevation(post), &mut commands, &time);
                                 }
@@ -562,7 +563,7 @@ pub fn tend_dens(
                         }
                         (_, waiting) => waiting,
                     };
-                    den.out = Some(out);
+                    den.out = out;
                     continue;
                 }
                 let Some(at) = den.at.or_else(|| dry_ground_near(map, site.tile, &taken)) else { continue };
@@ -572,13 +573,15 @@ pub fn tend_dens(
                 }
                 info!("den of {} groups of {:?} at level {level} on {:?} ground at ({}, {})", den.groups, den.archetype, place.habitat, at.q, at.r);
                 den.at = Some(at);
-                let mut groups = [None; GROUPS.1 as usize];
-                for (group, held) in groups.iter_mut().enumerate().take(den.groups as usize) {
-                    let post = post(map, site.tile, at, group, den.groups);
-                    *held = Some(combat::engagement::spawn_engagement(&tuning, post, den.archetype, Side::WILD, below, NOTICE, GROUP, elevation(post), &mut commands, &time));
+                // What still lives of its pack stands on in it
+                for group in 0..den.groups as usize {
+                    if held(out.groups[group]).is_none() {
+                        let post = post(map, site.tile, at, group, den.groups);
+                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, den.archetype, Side::WILD, below, NOTICE, GROUP, elevation(post), &mut commands, &time));
+                    }
                 }
-                let nest = spawn_nest(&tuning, groups[0].expect("a den has a first group"), at, den.archetype, level, &mut commands, &time);
-                den.out = Some(Out { nest, groups, refill: None });
+                out.nest = Some(spawn_nest(&tuning, out.groups[0].expect("a den has a first group"), at, den.archetype, level, &mut commands, &time));
+                den.out = out;
             }
         }
     }
@@ -772,30 +775,34 @@ mod tests {
             archetype: EnemyArchetype::Berserker,
             groups: 2,
             at: Some(site),
-            out: Some(Out { nest, groups: [Some(groups[0]), Some(groups[1]), None, None], refill: None }),
+            out: Out { nest: Some(nest), groups: [Some(groups[0]), Some(groups[1]), None, None], refill: None },
         });
         (site, nest, groups)
     }
 
     #[test]
-    fn a_group_wiped_is_one_group_gone_and_a_nest_abandoned_waits_whole() {
+    fn a_den_has_out_what_is_left_of_it() {
         let mut dens = Dens::default();
         let (site, nest, groups) = out(&mut dens, (0, 0), 0, 2, 7);
-        let den = |dens: &Dens| dens.den_on(site).unwrap();
+        let out = |dens: &Dens| dens.den_on(site).unwrap().out;
+        let whole = out(&dens);
 
         dens.ended(groups[1]);
-        assert_eq!(den(&dens).out.unwrap().groups, [Some(groups[0]), None, None, None], "its nest stands, and brings the group back");
+        assert_eq!(out(&dens), Out { groups: [Some(groups[0]), None, None, None], ..whole }, "its nest stands, and brings the group back");
         dens.died(groups[1], When(5));
         assert!(!dens.broken(place((0, 0), 0, 2)), "a creature dead, its nest stands");
 
         dens.ended(groups[0]);
-        assert_eq!(den(&dens).out, None, "abandoned, it stands with nothing out");
+        assert_eq!(out(&dens), Out::default(), "abandoned, it stands with nothing out");
         assert!(!dens.broken(place((0, 0), 0, 2)));
 
-        dens.sites.get_mut(&loc_to_chunk(site)).unwrap().iter_mut().find(|held| held.tile == site).unwrap().den.as_mut().unwrap().out = Some(Out { nest, groups: [Some(groups[0]), None, None, None], refill: None });
+        dens.sites.get_mut(&loc_to_chunk(site)).unwrap().iter_mut().find(|held| held.tile == site).unwrap().den.as_mut().unwrap().out = whole;
         dens.died(nest, When(10_000));
         assert!(dens.broken(place((0, 0), 0, 2)), "its nest broken, it is broken");
-        assert_eq!(den(&dens).out, None);
+        assert_eq!(out(&dens), Out { nest: None, ..whole }, "and has what still lives of its pack out");
+        dens.ended(groups[1]);
+        dens.ended(groups[0]);
+        assert_eq!(out(&dens), Out::default());
         assert!(!dens.stands_within(site, 5), "and stands no more");
         assert_eq!(dens.take_changed_colonies(), vec![(0, 0)]);
     }
