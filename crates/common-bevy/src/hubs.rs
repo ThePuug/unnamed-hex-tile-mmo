@@ -274,6 +274,11 @@ impl Plan {
         self.after.iter().flat_map(|after| after.hub.claim())
     }
 
+    /// The thing standing on `tile` as the plan leaves the hub it is for.
+    pub fn leaves_on(&self, tile: Tile) -> Option<&Item> {
+        self.after.iter().find(|after| after.id == self.hub)?.hub.on(tile)
+    }
+
     /// The hubs the plan parts off.
     pub fn parted(&self) -> impl Iterator<Item = HubId> + '_ {
         self.after.iter().map(|after| after.id).filter(move |id| *id != self.hub)

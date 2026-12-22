@@ -212,9 +212,7 @@ impl Site<'_, '_> {
                     What::Home => !self.hubs.hired(hub).any(|zone| zone == Zone::Residential),
                     _ => false,
                 };
-                if !mine || self.hubs.raised_at(hub, what, tile).is_none() {
-                    return Err(Refusal::NoPlace);
-                }
+                let plan = self.hubs.raised_at(hub, what, tile).filter(|_| mine).ok_or(Refusal::NoPlace)?;
                 let mut raised = fixture.begun(cover).ok_or(Refusal::NoRoom)?;
                 while let Some(next) = building::advanced(raised) {
                     raised = next;
@@ -225,7 +223,9 @@ impl Site<'_, '_> {
                 if occupied(&self.nntree, tile, z) {
                     return Err(Refusal::Occupied);
                 }
-                Ok(raised)
+                // It is turned to open where the hub's plan has its front
+                let turn = plan.leaves_on(tile).and_then(|item| fixture.lies(&item.tiles, item.front)).map_or(0, |(_, turn)| turn);
+                Ok(building::turning(raised, turn))
             }
             Job::Build(construct) => {
                 let raised = construct.raised(cover).ok_or(Refusal::NoRoom)?;
@@ -401,9 +401,7 @@ pub fn finish_building(
                 site.writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
                 carry(&mut site, &mut camps, &mut depots, camp, &plan, runtime.when(&time), &homes, &mut commands);
                 site.constructs.raise(tile, Built { by: Owner::Camp(hub.0, hub.1) });
-                // It is turned to open where the hub's plan has its front
-                let turn = site.hubs.item_on(hub, tile).and_then(|item| fixture.lies(&item.tiles, item.front)).map_or(0, |(_, turn)| turn);
-                site.ground.set(&mut site.writer, tile.0, tile.1, building::turning(cover, turn));
+                site.ground.set(&mut site.writer, tile.0, tile.1, cover);
                 info!("build: {ent} raised a {} on {tile:?} for {hub:?}", fixture.name());
                 if what == What::Post {
                     camps.posted(camp, runtime.when(&time) + settling.arrives);
@@ -461,8 +459,8 @@ fn lacking(bag: &Inventory, job: Job) -> Vec<common::Stack> {
 }
 
 /// Answers each player asking where a fixture it would raise by hand
-/// would stand: the tile [`try_build`] would stand it on, where it would
-/// raise it at all.
+/// would stand: the tile [`try_build`] would stand it on and the way it
+/// would be turned there, where it would raise it at all.
 pub fn try_site(mut reader: MessageReader<Try>, settings: Res<common_bevy::settings::Settings>, mut site: Site, mut commands: Commands, players: Query<(&Loc, &Inventory, &Character)>) {
     for message in reader.read() {
         let Try { event: Event::Sited { ent, fixture, q, r, .. } } = message else { continue };
@@ -476,9 +474,9 @@ pub fn try_site(mut reader: MessageReader<Try>, settings: Res<common_bevy::setti
         if crate::systems::settlers::provided(&settings) {
             lacking(bag, Job::Raise(fixture)).into_iter().for_each(|stack| with.add(stack));
         }
-        let at = site.snapped(**loc, named, fixture).filter(|&at| site.planned(who, **loc, at, Job::Raise(fixture), &with).is_ok());
-        let (q, r) = at.unwrap_or(named);
-        commands.write_message(Do { event: Event::Sited { ent, fixture, q, r, stands: at.is_some() } });
+        let stands = site.snapped(**loc, named, fixture).and_then(|at| Some((at, site.planned(who, **loc, at, Job::Raise(fixture), &with).ok()?)));
+        let ((q, r), turn) = stands.map_or((named, None), |(at, cover)| (at, Some(building::turn(cover))));
+        commands.write_message(Do { event: Event::Sited { ent, fixture, q, r, turn } });
     }
 }
 

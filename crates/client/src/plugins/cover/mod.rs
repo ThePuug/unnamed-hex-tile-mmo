@@ -128,7 +128,7 @@ fn facing_yaw(toward: usize) -> f32 {
 /// sixths of a turn (`common::building::turned`): the way that lays the
 /// tiles it was built on over the ones it stands on. An instance's turn
 /// runs the other way about the vertical from a rotation about +y.
-fn turn_yaw(turn: u8) -> f32 {
+pub fn turn_yaw(turn: u8) -> f32 {
     let along = |(q, r): (i32, i32)| {
         let (x, z) = flat_top_tile_center(q, r, 1.0);
         z.atan2(x)

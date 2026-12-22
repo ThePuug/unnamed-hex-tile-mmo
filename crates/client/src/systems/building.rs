@@ -349,7 +349,7 @@ pub fn request(
         if ghosts.asked != Some((tile.q, tile.r)) {
             ghosts.asked = Some((tile.q, tile.r));
             for fixture in [Fixture::Post, Fixture::Tent] {
-                writer.write(Try { event: Event::Sited { ent, fixture, q: tile.q, r: tile.r, stands: false } });
+                writer.write(Try { event: Event::Sited { ent, fixture, q: tile.q, r: tile.r, turn: None } });
             }
         }
         offered.extend(raised(bag).into_iter().filter(|choice| matches!(choice, Choice::Raise(fixture) if ghosts.site(*fixture).is_some())));
@@ -411,18 +411,24 @@ pub fn request(
     }
 }
 
-/// Where each fixture the local player may raise by hand would stand,
-/// as the server last said of the tile last asked about.
+/// Where each fixture the local player may raise by hand would stand, and
+/// how many sixths of a turn it would be turned, as the server last said of
+/// the tile last asked about.
 #[derive(Resource, Default)]
 pub struct Ghosts {
     asked: Option<(i32, i32)>,
-    sites: Vec<(Fixture, (i32, i32))>,
+    sites: Vec<(Fixture, (i32, i32), u8)>,
 }
 
 impl Ghosts {
     /// Where `fixture` would stand.
     pub fn site(&self, fixture: Fixture) -> Option<(i32, i32)> {
-        self.sites.iter().find(|(of, _)| *of == fixture).map(|&(_, at)| at)
+        self.sites.iter().find(|(of, ..)| *of == fixture).map(|&(_, at, _)| at)
+    }
+
+    /// How `fixture` would be turned.
+    fn turn(&self, fixture: Fixture) -> u8 {
+        self.sites.iter().find(|(of, ..)| *of == fixture).map_or(0, |&(.., turn)| turn)
     }
 
     /// Where the first fixture `choices` offers would stand.
@@ -437,13 +443,13 @@ impl Ghosts {
 /// Keeps where each fixture would stand as the server says.
 pub fn do_sited(mut reader: MessageReader<Do>, mut ghosts: ResMut<Ghosts>, player: Query<(), With<Actor>>) {
     for message in reader.read() {
-        let Do { event: Event::Sited { ent, fixture, q, r, stands } } = message else { continue };
+        let Do { event: Event::Sited { ent, fixture, q, r, turn } } = message else { continue };
         if !player.contains(*ent) {
             continue;
         }
-        ghosts.sites.retain(|(of, _)| of != fixture);
-        if *stands {
-            ghosts.sites.push((*fixture, (*q, *r)));
+        ghosts.sites.retain(|(of, ..)| of != fixture);
+        if let Some(turn) = *turn {
+            ghosts.sites.push((*fixture, (*q, *r), turn));
         }
     }
 }
@@ -496,17 +502,17 @@ pub struct GhostStand;
 #[allow(clippy::too_many_arguments)]
 pub fn draw_ghost(
     mut commands: Commands,
-    panel: Res<BuildPanel>,
+    (panel, ghosts): (Res<BuildPanel>, Res<Ghosts>),
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
     kit: Option<Res<crate::plugins::cover::CoverKit>>,
     predicted: crate::systems::movement::Predicted,
     mut stands: Query<(Entity, &mut Transform), With<GhostStand>>,
-    mut shown: Local<Option<((i32, i32), Choice)>>,
+    mut shown: Local<Option<((i32, i32), Choice, u8)>>,
 ) {
-    use crate::plugins::cover::{CoverInstance, Kind};
-    let ghost = panel.ghost();
-    let (Some(((q, r), choice)), Some(kit), Some(position)) = (ghost, kit, predicted.position()) else {
+    use crate::plugins::cover::{turn_yaw, CoverInstance, Kind};
+    let ghost = panel.ghost().map(|(at, choice)| (at, choice, if let Choice::Raise(fixture) = choice { ghosts.turn(fixture) } else { 0 }));
+    let (Some(((q, r), choice, turn)), Some(kit), Some(position)) = (ghost, kit, predicted.position()) else {
         for (stand, _) in &stands {
             commands.entity(stand).despawn();
         }
@@ -533,9 +539,9 @@ pub fn draw_ghost(
             Choice::Raise(fixture) => Kind::Raised(fixture, 0),
             Choice::TakeDown(_) | Choice::Draw { .. } => return,
         };
-        let sway = common::cover::boulder_sway(q, r, building::SLOT);
-        let yaw = if matches!(choice, Choice::Raise(_)) { sway.yaw as f32 } else { 0.0 };
-        let instance = CoverInstance { translation: Vec3::ZERO, yaw, tilt: Quat::IDENTITY, growth: 1.0, kind, variation: 0 };
+        // The model that stands on the tile, as it is drawn once it does
+        let variation = if matches!(choice, Choice::Raise(_)) { building::variation((q, r)) } else { 0 };
+        let instance = CoverInstance { translation: Vec3::ZERO, yaw: turn_yaw(turn), tilt: Quat::IDENTITY, growth: 1.0, kind, variation };
         crate::plugins::cover::spawn_models(&mut commands, stand, &[instance], &kit);
         *shown = ghost;
     }

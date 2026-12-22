@@ -232,8 +232,9 @@ pub enum Event {
     Layout { ent: Entity, layout: Option<common::building::Layout> },
     /// A player asks where raising `fixture` would stand it were it to
     /// name tile `(q, r)`, and the server answers its owner with the tile
-    /// it would stand on; `stands` false where it would stand nowhere.
-    Sited { ent: Entity, fixture: common::building::Fixture, q: i32, r: i32, stands: bool },
+    /// it would stand on and how many sixths of a turn it would be turned
+    /// (`building::turn`); none where it would stand nowhere.
+    Sited { ent: Entity, fixture: common::building::Fixture, q: i32, r: i32, turn: Option<u8> },
     /// Server → Client: what comes of the `order` that `ent` asked after
     /// or asked done. Sent to its owner only.
     Planned { ent: Entity, order: common::building::Order, answer: common::building::Answer },
