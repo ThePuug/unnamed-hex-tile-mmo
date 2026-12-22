@@ -77,17 +77,17 @@
 //! ground is level ([`WINDS`]), down to the sea: a river in a bed a level
 //! deep that falls where the land does. Where no lower ground lies beside
 //! it the water stands, a lake as high as its brim, and runs on from
-//! there. The land is never cut for it ([`Island::flooded`]). A river
-//! crossing a way fords it.
+//! there, as it does from wherever a river falls. The land is never cut
+//! for it ([`Island::flooded`]). A river crossing a way fords it.
 //!
 //! The sea is the ground below zero, with its surface at zero.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
 
 use common::den::{Habitat, Site as Den};
-use common::grid::{HEADROOM, JUMP};
+use common::grid::{walked, HEADROOM, JUMP};
 use common::{Cover, HexLattice, Rock, TILE_SLOTS};
 
 use crate::exact::Exact;
@@ -983,8 +983,10 @@ impl Island {
     /// ground there it is a river, over the course and the tiles beside it
     /// at that height, and where it stood higher, a lake as high as its
     /// brim. A hollow the course does not come to is dry, though the flood
-    /// went over it. So water never lies in a cut, and none stands but
-    /// where a river feeds it and runs on.
+    /// went over it. Where a river falls to dry ground beside its course,
+    /// over the same lip, the water there runs on as a spring's does. So
+    /// water never lies in a cut, none stands but where a river feeds it
+    /// and runs on, and none falls but to water.
     fn flooded(&self) -> HashMap<(i32, i32), Over> {
         // The level water runs over each tile at, and whether that is a
         // way's ground.
@@ -998,17 +1000,23 @@ impl Island {
         let beside = |(q, r): (i32, i32)| DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr));
         let mut water: HashMap<(i32, i32), Over> = HashMap::new();
         let mut courses = HashSet::new();
-        for spring in self.cloud.points.iter().filter(|p| p.kind == Kind::Spring) {
-            let spring = self.tile_at(spring.x, spring.y);
+        // Where water comes to the ground: at each spring, and then
+        // wherever a river falls to ground its own course does not take.
+        let springs = self.cloud.points.iter().filter(|p| p.kind == Kind::Spring);
+        let mut sources: VecDeque<(i32, i32)> = springs.map(|spring| self.tile_at(spring.x, spring.y)).collect();
+        while let Some(source) = sources.pop_front() {
+            if water.contains_key(&source) {
+                continue;
+            }
             // The tiles the water may go on to, each with how high it
             // stands to do so, whether that is down a way, how far it has
             // come and the tile it comes from; and those it has gone over,
             // in order. The tiles themselves settle two alike, so the
             // flood is one flood on every machine.
-            let mut ahead = BinaryHeap::from([Reverse((ground(spring).0, false, 0, spring, spring))]);
+            let mut ahead = BinaryHeap::from([Reverse((ground(source).0, false, 0, source, source))]);
             let mut from = HashMap::new();
             let mut over = Vec::new();
-            let mut end = spring;
+            let mut end = source;
             while let Some(Reverse((high, _, far, tile, before))) = ahead.pop() {
                 if from.contains_key(&tile) {
                     continue;
@@ -1028,7 +1036,7 @@ impl Island {
                     ahead.push(Reverse((if down { level } else { lies }, down, far + (STEP * step) as i64, next, tile)));
                 }
             }
-            // The way out, from the end back up to the spring.
+            // The way out, from the end back up to the source.
             let mut course = vec![end];
             let mut last = end;
             while from[&last] != last {
@@ -1076,6 +1084,14 @@ impl Island {
                         wet.push(side);
                     }
                 }
+            }
+            for &tile in &course[1..] {
+                let over = water[&tile];
+                let falls = |side: &(i32, i32)| {
+                    let lies = self.dry(side.0, side.1).level;
+                    lies < over.level && !walked(lies, over.level) && !water.contains_key(side)
+                };
+                sources.extend(beside(tile).into_iter().filter(falls));
             }
             courses.extend(course);
         }
@@ -1580,7 +1596,6 @@ pub const DIRECTIONS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
 
     const S: u64 = 0x9E3779B97F4A7C15;
     const CELLS: [CellId; 8] = [(0, 0), (1, 0), (-3, 2), (7, -5), (12, 9), (-8, -8), (4, 4), (-2, 6)];
@@ -1674,9 +1689,9 @@ mod tests {
 
     /// Every island with a spring has water, and all of it lies over its
     /// tile. A river runs on over water that never climbs until it comes
-    /// to the sea; a lake stands over no lower dry ground; and whoever
-    /// wades into a river gets out of it at a jump, to the island's
-    /// lowest point, with no swim through the sea.
+    /// to the sea, and falls to no dry ground; a lake stands over no lower
+    /// dry ground; and whoever wades into a river gets out of it at a jump,
+    /// to the island's lowest point, with no swim through the sea.
     #[test]
     fn a_spring_waters_its_island() {
         std::thread::scope(|scope| {
@@ -1728,6 +1743,7 @@ mod tests {
                 continue;
             }
             rivers += 1;
+            assert!(beside((q, r)).iter().all(|(_, side)| side.water.is_some() || side.sea() || side.level + 1 >= level), "the river at ({q}, {r}) falls from {level} to dry ground");
             assert!(runs_on.contains(&(q, r)), "the river at ({q}, {r}) runs nowhere");
             assert!(left.contains(&(q, r)), "no way out of the river at ({q}, {r}), its water at {level}");
         }
