@@ -197,7 +197,8 @@ fn main() {
 
     app.add_systems(Update, (
         world::do_init,
-        world::do_calendar,
+        // The recorder's calendar is its script's
+        world::do_calendar.run_if(not(recorder::holds_clock)),
         world::do_settings,
         // Told once as the character enters, while the world still loads
         (crate::systems::building::do_home, crate::systems::building::do_sheltered, crate::systems::building::do_sited),

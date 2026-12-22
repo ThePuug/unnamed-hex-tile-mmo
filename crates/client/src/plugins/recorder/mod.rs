@@ -6,7 +6,10 @@
 //! While a shot rolls the game is stepped exactly one frame's time per
 //! frame and never faster than the wall clock, so the video runs at game
 //! speed and what the server times — a felling's work — keeps its length
-//! on screen. Frames are read back from the window and piped to ffmpeg,
+//! on screen. The calendar is the script's: the client holds it at each
+//! frame's own moment and takes none from the server meanwhile, so the sky
+//! a frame shows and the camera that frame are of one moment, and the
+//! server is told the same. Frames are read back from the window and piped to ffmpeg,
 //! which must be on the PATH. No HUD, console or gizmo is drawn from the
 //! moment the recorder starts until the client quits, but for a shot that
 //! views a fighter it staged: the client sees as the fighter, as an admin
@@ -50,7 +53,7 @@ use crate::{
         settings::{Display, Resolution, VideoSettings},
         shell::{self, Entered, Stage},
     },
-    resources::{LoadedChunks, RenderOrigin, SummaryMeshes},
+    resources::{LoadedChunks, RenderOrigin, Server, SummaryMeshes},
     systems::{closeup::CloseupCamera, input},
 };
 use script::{camera_at, clock_at, handover, key_code, Anchor, CameraPath, Press, Script, Shot};
@@ -76,7 +79,7 @@ impl Plugin for RecorderPlugin {
         app.add_systems(Startup, move |mut diagnostics: ResMut<DiagnosticsState>| diagnostics.weather = weather);
         app.insert_resource(Recorder { script, shots, year, index: 0, phase: Phase::Enter, keys: Keys::default(), sink: None, held: None });
         app.init_resource::<Captured>();
-        app.add_systems(PreUpdate, press_keys.after(bevy::input::InputSystems).before(input::update_keybits));
+        app.add_systems(PreUpdate, (hold_clock, press_keys.after(bevy::input::InputSystems).before(input::update_keybits)));
         // The path is laid over what the gameplay camera placed, so a shot
         // that hands over to it blends from the path into this frame's pose.
         app.add_systems(Update, (
@@ -96,6 +99,13 @@ impl Plugin for RecorderPlugin {
 /// player, so it is where play would have it when it takes over.
 pub fn camera_free(recorder: Option<Res<Recorder>>) -> bool {
     recorder.is_some_and(|r| matches!(r.shot().map(|s| &s.camera), Some(CameraPath::Path { follow_at: None, .. })))
+}
+
+/// Whether the recorder holds the calendar: whenever it runs. The
+/// server's word of the calendar is not taken meanwhile, which is the
+/// recorder's own of some frames ago.
+pub fn holds_clock(recorder: Option<Res<Recorder>>) -> bool {
+    recorder.is_some()
 }
 
 #[derive(Resource)]
@@ -128,6 +138,12 @@ impl Recorder {
             Phase::Roll(roll) | Phase::Drain(roll) => roll.fighter,
             _ => None,
         }
+    }
+
+    /// The calendar's moment this frame of the shot is for.
+    fn moment(&self) -> Option<u128> {
+        let hours = clock_at(&self.shot()?.clock, self.t());
+        Some((self.year + (hours * HOUR_MS as f64) as u128).max(common_bevy::systems::EARLIEST))
     }
 
     /// Seconds into the rolling shot, or zero before it rolls.
@@ -326,8 +342,7 @@ fn advance(
     // The light is the shot's through all of it, so the world settles
     // under the light it is recorded in, and holds it while a view has no
     // player
-    let hours = clock_at(&shot.clock, recorder.t());
-    let moment = recorder.year + (hours * HOUR_MS as f64) as u128;
+    let moment = recorder.moment().expect("a shot has a moment");
     if recorder.held.replace(moment) != Some(moment) {
         writer.write(Try { event: Event::ChangeCalendar { change: common_bevy::systems::CalendarChange::HoldAt(moment) } });
     }
@@ -485,6 +500,14 @@ fn roll(script: &Script, shot: &Shot, position: &Position, fighter: Option<Entit
 
 fn is_npc(kind: &EntityType) -> bool {
     matches!(kind, EntityType::Actor(actor) if matches!(actor.identity, ActorIdentity::Npc(_)))
+}
+
+/// Holds the client's calendar at this frame's moment, before anything
+/// reads it.
+fn hold_clock(recorder: Res<Recorder>, mut server: ResMut<Server>) {
+    if let Some(moment) = recorder.moment() {
+        server.calendar.held = Some(moment);
+    }
 }
 
 /// Presses and lets go of the keys the script holds, fires and taps.
