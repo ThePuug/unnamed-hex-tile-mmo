@@ -14,7 +14,6 @@ use common_bevy::{
         position::Position, resources::{Endurance, Health, RespawnTimer}, status::Status, *,
     },
     message::{Event, *},
-    plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
     systems::movement::{calculate_movement, press, MovementInput, MOVEMENT_SPEED},
 };
@@ -239,7 +238,6 @@ pub fn apply(
     mut buffers: ResMut<InputQueues>,
     mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
-    nntree: Res<NNTree>,
     settings: Res<common_bevy::settings::Settings>,
 ) {
     for message in reader.read() {
@@ -294,7 +292,7 @@ pub fn apply(
             collides: true,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             settings: *settings,
-        }, dt as i16, &map, &nntree);
+        }, dt as i16, &map);
         let walked = key_bits.moving() && out.position.offset.xz() != position.offset.xz();
         if walked {
             commands.trigger(combat::Stepped { ent });

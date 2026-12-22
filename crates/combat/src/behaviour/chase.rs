@@ -192,7 +192,7 @@ pub fn chase(
             if from_home <= HOME {
                 returns(&mut commands, npc, false);
             } else if let Some((floor, next)) = floor.and_then(|floor| Some((floor, step(&map, &nntree, floor, *home)?))) {
-                body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings);
+                body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
             }
             continue;
         }
@@ -225,11 +225,11 @@ pub fn chase(
         amble(&mut commands, npc, status, held.is_none());
         let Some(held) = held else {
             match floor.and_then(|floor| Some((floor, stroll(&map, &nntree, floor, spot(&dice, npc, *home, now))?))) {
-                Some((floor, next)) => body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings),
+                Some((floor, next)) => body.step_toward(floor, next, own, pace, dt_ms, &map, &settings),
                 // Standing, it still comes down from a step it was on
                 None if body.airtime.state.airborne() => {
                     let facing = *body.heading;
-                    body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &nntree, &settings);
+                    body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &settings);
                 }
                 None => {}
             }
@@ -319,7 +319,7 @@ pub fn chase(
             **under_way = chosen;
         }
         let Some(next) = step.map(|step| step.tile).filter(|&next| next != floor) else {
-            body.face(loc, *target_loc, pace, dt_ms, &map, &nntree, &settings);
+            body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
             continue;
         };
         // A step of its own ends its chain of queued skills, as a
@@ -330,9 +330,9 @@ pub fn chase(
         // A step that gives ground it takes backing away, facing its
         // target, so it never turns its back or costs it a swing
         if next.flat_distance(&target_loc) > floor.flat_distance(&target_loc) {
-            body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &nntree, &settings);
+            body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &settings);
         } else {
-            body.step_toward(floor, next, own, pace, dt_ms, &map, &nntree, &settings);
+            body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
         }
     }
 }

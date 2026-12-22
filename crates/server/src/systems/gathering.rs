@@ -602,7 +602,6 @@ pub fn try_gather(
     mut reader: MessageReader<Try>,
     mut looters: Looters,
     time: Res<Time>,
-    nntree: Res<common_bevy::plugins::nntree::NNTree>,
     mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, Option<&EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
 ) {
     let now = Moment::ZERO + time.elapsed();
@@ -646,7 +645,7 @@ pub fn try_gather(
         };
         let position = activity
             .filter(|_| !working)
-            .and_then(|activity| stand_point(position.tile, position.offset, facing, (q, r), slot, activity, &looters.ground.map, &nntree))
+            .and_then(|activity| stand_point(position.tile, position.offset, facing, (q, r), slot, activity, &looters.ground.map))
             .map_or(position, |stand| stepped(position, stand, &looters.ground.map));
         if cover.content(slot).is_pile() {
             if looters.piles.cells(tile, ent).iter().all(Option::is_none) {

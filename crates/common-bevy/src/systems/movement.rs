@@ -14,13 +14,11 @@ use qrz::{Convert, Qrz};
 
 use crate::{
     components::{
-        entity_type::{decorator::*, EntityType},
         heading::Heading,
         position::Position,
-        Air, Loc,
+        Air,
     },
     components::status::Status,
-    plugins::nntree::NNTree,
     resources::map::Map,
     settings::{Setting, Settings},
 };
@@ -118,9 +116,6 @@ pub fn turn_interval_ms(pace: f32) -> Option<u16> {
 /// every interval, so a tap after a rest steps at once at any pace, though
 /// the slow landed during the rest. The longest `dt` the physics takes.
 pub const TURN_RESTED_MS: u16 = i16::MAX as u16;
-
-/// Maximum entity count per tile before considering it solid
-pub const MAX_ENTITIES_PER_TILE: usize = 7;
 
 /// The fullness at which a tile refuses entry: more than half its
 /// [`common::TILE_SLOTS`] held by solid things, so two trees close it.
@@ -329,15 +324,10 @@ fn levels(here_floor: Option<Qrz>, next_floor: Option<Qrz>, draft: f32, map: &Ma
     Some((standing_level(here_floor?, draft, map), standing_level(next_floor?, draft, map)))
 }
 
-/// Whether what stands in `next` keeps out feet `y` over the level of
-/// `tile`: a solid decorator with no floor, a tile at its entity capacity,
-/// or a full tile that is [`closed`] to them.
-fn barred(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, next_floor: Option<Qrz>, y: f32, map: &Map, nntree: &NNTree) -> bool {
-    let solid = match map.get(next) {
-        Some(EntityType::Decorator(Decorator { is_solid, .. })) => is_solid,
-        _ => nntree.locate_all_at_point(&Loc::new(next)).count() >= MAX_ENTITIES_PER_TILE,
-    };
-    (solid && next_floor.is_none()) || next_floor.is_some_and(|floor| is_full(map, floor) && closed(tile, here_floor, floor, y, map))
+/// Whether what stands on `next_floor` keeps out feet `y` over the level of
+/// `tile`: a full tile that is [`closed`] to them.
+fn barred(tile: Qrz, here_floor: Option<Qrz>, next_floor: Option<Qrz>, y: f32, map: &Map) -> bool {
+    next_floor.is_some_and(|floor| is_full(map, floor) && closed(tile, here_floor, floor, y, map))
 }
 
 /// Whether the full tile at `floor` is closed to feet `y` over the level of
@@ -369,11 +359,10 @@ pub fn is_tile_blocked(
     y: f32,
     draft: f32,
     map: &Map,
-    nntree: &NNTree,
 ) -> bool {
     let next_floor = map.stood(next);
     let cliff = levels(here_floor, next_floor, draft, map).is_some_and(|(here, there)| !walked(here, there) && there > here && y < (there + 1 - tile.z) as f32 * map.rise());
-    cliff || barred(tile, here_floor, next, next_floor, y, map, nntree)
+    cliff || barred(tile, here_floor, next_floor, y, map)
 }
 
 /// How far short of a refused face a walk stops, in world units: a hair, so
@@ -436,7 +425,6 @@ fn walk(
     draft: f32,
     settings: &Settings,
     map: &Map,
-    nntree: &NNTree,
 ) -> Walked {
     let footprints = |here: Qrz| if collides { footprints(tile, here, map) } else { Vec::new() };
     let drops = |from: Option<Qrz>, to: Option<Qrz>| match levels(from, to, draft, map) {
@@ -455,7 +443,7 @@ fn walk(
         let next_floor = map.stood(next);
         qrz::DIRECTIONS.iter().map(|&d| here + d).filter(|beside| beside.flat_distance(&next) == 1).any(|beside| {
             let (normal, mid) = map.face(next - tile, beside - tile);
-            (mid - at).dot(normal) < PINCH && is_tile_blocked(tile, next_floor, beside, y, draft, map, nntree)
+            (mid - at).dot(normal) < PINCH && is_tile_blocked(tile, next_floor, beside, y, draft, map)
         })
     };
     let mut leaves: Option<(f32, f32)> = None;
@@ -533,7 +521,7 @@ fn walk(
             let at = Qrz { q: tile.q + rel.q, r: tile.r + rel.r, z: here.z };
             if (at.q, at.r) != (here.q, here.r) {
                 // Round into a tile it may not enter, it stands at the contact.
-                if is_tile_blocked(tile, floor, at, y, draft, map, nntree) {
+                if is_tile_blocked(tile, floor, at, y, draft, map) {
                     break;
                 }
                 // Where the round passes the face is not solved for, so a
@@ -576,7 +564,7 @@ fn walk(
         let normal = map.face(here - tile, next - tile).0;
         let short = (to_face - FACE_MARGIN / dir.dot(normal)).max(0.0);
         let held = run >= short - FACE_MARGIN * 1e-2
-            && (is_tile_blocked(tile, floor, next, y, draft, map, nntree) || pinched(pos + dir * to_face, here, next, y));
+            && (is_tile_blocked(tile, floor, next, y, draft, map) || pinched(pos + dir * to_face, here, next, y));
         if let Some(edge) = off(perch, pos, dir, floor, if held { short } else { run.min(to_face) }) {
             leaves = leaves.or(Some((reach - left + edge / speed, y)));
             perch = None;
@@ -744,7 +732,6 @@ pub fn stand_point(
     k: usize,
     activity: common::gathering::Activity,
     map: &Map,
-    nntree: &NNTree,
 ) -> Option<Vec2> {
     let here: Qrz = tile + map.convert(from);
     // What it works stands on the tile it meets in that column.
@@ -761,7 +748,7 @@ pub fn stand_point(
     let at = Qrz { q: tile.q + rel.q, r: tile.r + rel.r, z: here.z };
     if (at.q, at.r) != (here.q, here.r) {
         let floor = map.stood(here);
-        if is_tile_blocked(tile, floor, at, from.y, f32::INFINITY, map, nntree) {
+        if is_tile_blocked(tile, floor, at, from.y, f32::INFINITY, map) {
             return None;
         }
     }
@@ -894,7 +881,6 @@ pub fn calculate_movement(
     input: MovementInput,
     mut dt0: i16,
     map: &Map,
-    nntree: &NNTree,
 ) -> MovementOutput {
     let tile = input.position.tile;
     let mut offset = input.position.offset;
@@ -980,7 +966,7 @@ pub fn calculate_movement(
         let dir = dir.to_world_dir();
         if input.moving || airtime == Air::Gliding {
             let per_ms = input.movement_speed * pace;
-            let step = |dt: i16| walk(tile, offset.xz(), dir, per_ms * dt as f32, here, floor, offset.y, airtime, input.collides, about.clone(), input.draft, &input.settings, map, nntree);
+            let step = |dt: i16| walk(tile, offset.xz(), dir, per_ms * dt as f32, here, floor, offset.y, airtime, input.collides, about.clone(), input.draft, &input.settings, map);
             let mut walked = step(dt);
             if let Some((spent, edge)) = walked.leaves {
                 // Split at the first whole millisecond past the edge, so the
@@ -1024,14 +1010,11 @@ pub fn calculate_movement(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::entity_type::{decorator::Decorator, EntityType};
 
     /// The game's grid: the surface the feet are held to reads its rise.
     fn create_test_map() -> Map {
         Map::new(qrz::Map::new(common::grid::HEX_RADIUS, RISE))
-    }
-
-    fn create_test_nntree() -> NNTree {
-        NNTree::new_for_test()
     }
 
     fn flat_ground(map: &Map, radius: i32) {
@@ -1075,23 +1058,22 @@ mod tests {
                 map.insert_under(Qrz { q, r, z: 0 }, ground, 17);
             }
         }
-        let nntree = create_test_nntree();
-        let below = calculate_movement(walking(Heading::NORTH, true), 400, &map, &nntree);
+        let below = calculate_movement(walking(Heading::NORTH, true), 400, &map);
         assert_eq!(below.airtime, Air::Grounded);
         assert!(below.position.offset.y.abs() < 1e-4, "left the floor: {:?}", below.position);
         let above = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 21 }), ..walking(Heading::NORTH, true) };
-        let above = calculate_movement(above, 400, &map, &nntree);
+        let above = calculate_movement(above, 400, &map);
         assert_eq!(above.airtime, Air::Grounded);
         assert!(above.position.offset.y.abs() < 1e-4, "left the roof: {:?}", above.position);
         assert!((above.position.offset.xz() - below.position.offset.xz()).length() < 1e-4);
 
         // The cave ends a tile north: nothing there but the rock's top.
         map.remove(Qrz { q: 0, r: -1, z: 0 });
-        let stopped = calculate_movement(walking(Heading::NORTH, true), 2000, &map, &nntree);
+        let stopped = calculate_movement(walking(Heading::NORTH, true), 2000, &map);
         let reached: Qrz = map.convert(stopped.position.offset);
         assert_eq!((reached.q, reached.r), (0, 0), "walked into the rock: {:?}", stopped.position);
         let over = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 21 }), ..walking(Heading::NORTH, true) };
-        let over = calculate_movement(over, 400, &map, &nntree);
+        let over = calculate_movement(over, 400, &map);
         let reached: Qrz = map.convert(over.position.offset);
         assert!(reached.r < 0 && over.airtime.grounded(), "stopped on the roof: {:?}", over.position);
     }
@@ -1101,10 +1083,9 @@ mod tests {
     fn a_burden_slows_a_walk() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
-        let free = calculate_movement(walking(Heading::NORTH, true), 200, &map, &nntree);
+        let free = calculate_movement(walking(Heading::NORTH, true), 200, &map);
         let slow = MovementInput { pace: Status { burden: true, ..default() }.pace(&Settings::default()), ..walking(Heading::NORTH, true) };
-        let slow = calculate_movement(slow, 200, &map, &nntree);
+        let slow = calculate_movement(slow, 200, &map);
         let (free, slow) = (free.position.offset.xz(), slow.position.offset.xz());
         assert!(slow.length() > 0.0 && slow.length() < free.length());
         assert!(slow.normalize().dot(free.normalize()) > 0.999);
@@ -1112,13 +1093,13 @@ mod tests {
 
     /// Flat open ground with `cover` on the tile north of the walker's, and
     /// the point in slot `k` of it from the walker's tile.
-    fn wood(cover: common::Cover, k: usize) -> (Map, NNTree, Vec2) {
+    fn wood(cover: common::Cover, k: usize) -> (Map, Vec2) {
         let map = create_test_map();
         flat_ground(&map, 3);
         let north = Qrz { q: 0, r: -1, z: 0 };
         map.insert(north, EntityType::Decorator(Decorator { cover, is_solid: false }));
         let (x, z) = crate::geometry::slot_point(cover, (north.q, north.r), k, (0, 0));
-        (map, create_test_nntree(), Vec2::new(x, z))
+        (map, Vec2::new(x, z))
     }
 
     /// A walker heading north from `at`, from the walker's tile's centre.
@@ -1141,8 +1122,8 @@ mod tests {
     fn a_trunk_stands_a_walk_into_it() {
         let site = common::SITE_SLOTS[0][0];
         let cover = common::Cover::NONE.with(0, common::Content::Pine);
-        let (map, nntree, trunk) = wood(cover, site);
-        let out = calculate_movement(walking_from(trunk + Vec2::new(0.0, 2.0)), 800, &map, &nntree);
+        let (map, trunk) = wood(cover, site);
+        let out = calculate_movement(walking_from(trunk + Vec2::new(0.0, 2.0)), 800, &map);
         let d = out.position.offset.xz().distance(trunk);
         assert!((d - trunk_keep(cover)).abs() < 1e-3, "stood {d} from the trunk's centre");
     }
@@ -1153,11 +1134,11 @@ mod tests {
     fn a_chop_stands_the_player_where_the_axe_meets_the_trunk() {
         let site = common::SITE_SLOTS[0][0];
         let cover = common::Cover::NONE.with(0, common::Content::Pine);
-        let (map, nntree, trunk) = wood(cover, site);
+        let (map, trunk) = wood(cover, site);
         let from = trunk + Vec2::new(0.4, 2.5);
         let facing = Heading::facing(from, trunk).unwrap();
         let chop = common::gathering::Activity::Work(common::gathering::Work::Chop);
-        let stand = stand_point(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y), facing, (0, -1), site, chop, &map, &nntree).unwrap();
+        let stand = stand_point(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y), facing, (0, -1), site, chop, &map).unwrap();
         let (radius, _) = solid_extent(cover, 0, -1, site).unwrap();
         assert!((stand.distance(trunk) - (common::gathering::CHOP_REACH + radius)).abs() < 1e-4);
         let along = (trunk - stand).normalize();
@@ -1169,15 +1150,15 @@ mod tests {
     fn a_stand_in_a_full_tile_is_none() {
         let site = common::SITE_SLOTS[0][0];
         let cover = common::Cover::NONE.with(0, common::Content::Pine);
-        let (map, nntree, trunk) = wood(cover, site);
+        let (map, trunk) = wood(cover, site);
         let from = trunk + Vec2::new(0.0, 3.0);
         let chop = common::gathering::Activity::Work(common::gathering::Work::Chop);
-        let stand = stand_point(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y), Heading::NORTH, (0, -1), site, chop, &map, &nntree).unwrap();
+        let stand = stand_point(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y), Heading::NORTH, (0, -1), site, chop, &map).unwrap();
         let rel = map.convert(Vec3::new(stand.x, 0.0, stand.y));
         let full = common::Cover::NONE.with(0, common::Content::Pine).with(1, common::Content::Pine);
         map.insert(Qrz { q: rel.q, r: rel.r, z: 0 }, EntityType::Decorator(Decorator { cover: full, is_solid: false }));
         if (rel.q, rel.r) != (0, 0) {
-            assert_eq!(stand_point(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y), Heading::NORTH, (0, -1), site, chop, &map, &nntree), None);
+            assert_eq!(stand_point(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y), Heading::NORTH, (0, -1), site, chop, &map), None);
         }
     }
 
@@ -1185,9 +1166,9 @@ mod tests {
     #[test]
     fn only_a_pill_goes_round_a_trunk() {
         let site = common::SITE_SLOTS[0][0];
-        let (map, nntree, trunk) = wood(common::Cover::NONE.with(0, common::Content::Pine), site);
+        let (map, trunk) = wood(common::Cover::NONE.with(0, common::Content::Pine), site);
         let input = MovementInput { collides: false, ..walking_from(trunk + Vec2::new(0.0, 2.0)) };
-        let out = calculate_movement(input, 800, &map, &nntree);
+        let out = calculate_movement(input, 800, &map);
         assert!(out.position.offset.z < trunk.y - 0.5, "walked through to {:?}", out.position.offset);
     }
 
@@ -1197,10 +1178,10 @@ mod tests {
     fn a_grazing_walk_goes_round_a_trunk() {
         let site = common::SITE_SLOTS[0][0];
         let cover = common::Cover::NONE.with(0, common::Content::Pine);
-        let (map, nntree, trunk) = wood(cover, site);
+        let (map, trunk) = wood(cover, site);
         let keep = trunk_keep(cover);
         let input = walking_from(trunk + Vec2::new(keep * 0.5, 2.0));
-        let whole = calculate_movement(input, 800, &map, &nntree);
+        let whole = calculate_movement(input, 800, &map);
         let end = whole.position.offset.xz();
         assert!(end.y < trunk.y - 0.3, "the walker got past: {end:?} vs trunk {trunk:?}");
         assert!(end.distance(trunk) >= keep - 1e-3);
@@ -1208,7 +1189,7 @@ mod tests {
             let (mut sliced, mut out, mut left) = (input, whole, 800);
             while left > 0 {
                 let step = dt.min(left);
-                out = calculate_movement(sliced, step, &map, &nntree);
+                out = calculate_movement(sliced, step, &map);
                 sliced = carried(sliced, &out);
                 left -= step;
             }
@@ -1223,17 +1204,16 @@ mod tests {
     fn a_dens_tall_circle_stands_a_walk_and_a_low_one_is_stepped_over() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let anchor = (1, -2);
         let home = map.convert(Qrz { q: anchor.0, r: anchor.1, z: 0 }).xz();
         let centre = Vec2::new(0.0, -3.0);
         map.set_solids(anchor, &[(centre - home, 0.8, 2.0)]);
-        let out = calculate_movement(walking_from(Vec2::ZERO), 2000, &map, &nntree);
+        let out = calculate_movement(walking_from(Vec2::ZERO), 2000, &map);
         let d = out.position.offset.xz().distance(centre);
         assert!((d - (0.8 + WALKER_RADIUS)).abs() < 1e-3, "stood {d} from the circle's centre");
 
         map.set_solids(anchor, &[(centre - home, 0.8, WAIST * 0.5)]);
-        let out = calculate_movement(walking_from(Vec2::ZERO), 2000, &map, &nntree);
+        let out = calculate_movement(walking_from(Vec2::ZERO), 2000, &map);
         assert!(out.position.offset.z < centre.y - 0.8, "a low circle stood the walker at {:?}", out.position.offset);
     }
 
@@ -1242,14 +1222,14 @@ mod tests {
     fn what_stands_below_the_waist_is_stepped_over() {
         let site = common::SITE_SLOTS[0][0];
         let felled = common::gathering::harvest(common::Cover::NONE.with(0, common::Content::Pine), site).unwrap().cover;
-        let (map, nntree, stump) = wood(felled, site);
-        let out = calculate_movement(walking_from(stump + Vec2::new(0.0, 1.0)), 500, &map, &nntree);
+        let (map, stump) = wood(felled, site);
+        let out = calculate_movement(walking_from(stump + Vec2::new(0.0, 1.0)), 500, &map);
         assert!(out.position.offset.z < stump.y - 0.5, "a stump stood the walker at {:?}", out.position.offset);
 
         let stone = common::Cover::NONE.with_boulder(0).with_rock(common::Rock::Sandstone);
         assert!(common::cover::BOULDER_HEIGHT * common::cover::boulder_scale(common::cover::boulder_growth(stone, 0, -1, 0)) <= WAIST);
-        let (map, nntree, boulder) = wood(stone, 0);
-        let out = calculate_movement(walking_from(boulder + Vec2::new(0.0, 1.0)), 500, &map, &nntree);
+        let (map, boulder) = wood(stone, 0);
+        let out = calculate_movement(walking_from(boulder + Vec2::new(0.0, 1.0)), 500, &map);
         assert!(out.position.offset.z < boulder.y - 0.5, "a low boulder stood the walker at {:?}", out.position.offset);
     }
 
@@ -1262,13 +1242,12 @@ mod tests {
     fn a_tap_turns_at_once_and_a_held_key_repeats() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let held = MovementInput { turn: 1, ..walking(Heading::NORTH, false) };
-        let tap = calculate_movement(held, 1, &map, &nntree);
+        let tap = calculate_movement(held, 1, &map);
         assert_eq!(tap.heading, Heading::NORTH.turned(1), "a rested key steps on the first millisecond");
-        let long = calculate_movement(held, TURN_REPEAT_MS as i16 * 2 + 10, &map, &nntree);
+        let long = calculate_movement(held, TURN_REPEAT_MS as i16 * 2 + 10, &map);
         assert_eq!(long.heading, Heading::NORTH.turned(3), "then once per repeat");
-        let left = calculate_movement(MovementInput { turn: -1, ..held }, 1, &map, &nntree);
+        let left = calculate_movement(MovementInput { turn: -1, ..held }, 1, &map);
         assert_eq!(left.heading, Heading::NORTH.turned(-1));
     }
 
@@ -1276,12 +1255,11 @@ mod tests {
     fn a_hammered_key_turns_no_faster_than_a_held_one() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let mut input = MovementInput { turn: 1, ..walking(Heading::NORTH, false) };
         let (mut steps, mut elapsed) = (0, 0);
         while elapsed < 800 {
             for turn in [1, 0] {
-                let out = calculate_movement(MovementInput { turn, ..input }, 10, &map, &nntree);
+                let out = calculate_movement(MovementInput { turn, ..input }, 10, &map);
                 if out.heading != input.heading { steps += 1; }
                 input = carried(input, &out);
                 elapsed += 10;
@@ -1296,9 +1274,8 @@ mod tests {
     fn turning_while_walking_is_partition_independent() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let input = MovementInput { turn: -1, since_step_ms: 30, ..walking(Heading::from_slot(6), true) };
-        let whole = calculate_movement(input, 300, &map, &nntree);
+        let whole = calculate_movement(input, 300, &map);
         assert_ne!(whole.heading, input.heading);
         assert!(whole.position.offset.xz().length() > 0.0);
         for dt in [7, 50, 125] {
@@ -1307,7 +1284,7 @@ mod tests {
             let mut left = 300;
             while left > 0 {
                 let step = dt.min(left);
-                out = calculate_movement(sliced, step, &map, &nntree);
+                out = calculate_movement(sliced, step, &map);
                 sliced = carried(sliced, &out);
                 left -= step;
             }
@@ -1323,16 +1300,15 @@ mod tests {
     fn a_slowed_turn_steps_at_its_pace() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let pace = 0.5;
         let interval = turn_interval_ms(pace).unwrap();
         assert!(interval > TURN_REPEAT_MS, "slower than at whole pace");
         let held = MovementInput { turn: 1, turn_pace: pace, ..walking(Heading::NORTH, false) };
-        let short = calculate_movement(held, interval as i16, &map, &nntree);
+        let short = calculate_movement(held, interval as i16, &map);
         assert_eq!(short.heading, Heading::NORTH.turned(1), "one step, the rested one, before a whole interval passes");
-        let long = calculate_movement(held, interval as i16 * 2 + 1, &map, &nntree);
+        let long = calculate_movement(held, interval as i16 * 2 + 1, &map);
         assert_eq!(long.heading, Heading::NORTH.turned(3), "then once per interval at its pace");
-        let whole = calculate_movement(MovementInput { turn_pace: 1.0, ..held }, interval as i16 * 2 + 1, &map, &nntree);
+        let whole = calculate_movement(MovementInput { turn_pace: 1.0, ..held }, interval as i16 * 2 + 1, &map);
         assert!(whole.heading.turn_toward(Heading::NORTH).1 > long.heading.turn_toward(Heading::NORTH).1, "at whole pace it turns further");
     }
 
@@ -1342,14 +1318,13 @@ mod tests {
     fn a_rooted_actor_does_not_turn() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let rooted = Status { root: Some(crate::components::status::Timed { pace: 0.0, remaining: 1.0 }), ..default() }.pace(&Settings::default());
         assert_eq!(turn_interval_ms(rooted), None);
         let input = MovementInput { turn: 1, since_step_ms: 0, pace: rooted, turn_pace: rooted, ..walking(Heading::NORTH, true) };
-        let out = calculate_movement(input, 500, &map, &nntree);
+        let out = calculate_movement(input, 500, &map);
         assert_eq!(out.heading, Heading::NORTH);
         assert_eq!(out.position.offset.xz(), Vec2::ZERO);
-        let freed = calculate_movement(MovementInput { pace: 1.0, turn_pace: 1.0, ..carried(input, &out) }, 1, &map, &nntree);
+        let freed = calculate_movement(MovementInput { pace: 1.0, turn_pace: 1.0, ..carried(input, &out) }, 1, &map);
         assert_eq!(freed.heading, Heading::NORTH.turned(1));
     }
 
@@ -1359,15 +1334,14 @@ mod tests {
     fn a_slowed_turn_is_partition_independent() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let input = MovementInput { turn: 1, since_step_ms: 30, pace: 0.7, turn_pace: 0.7, ..walking(Heading::from_slot(6), true) };
-        let whole = calculate_movement(input, 500, &map, &nntree);
+        let whole = calculate_movement(input, 500, &map);
         assert_ne!(whole.heading, input.heading);
         for dt in [7, 50, 125] {
             let (mut sliced, mut out, mut left) = (input, whole, 500);
             while left > 0 {
                 let step = dt.min(left);
-                out = calculate_movement(sliced, step, &map, &nntree);
+                out = calculate_movement(sliced, step, &map);
                 sliced = carried(sliced, &out);
                 left -= step;
             }
@@ -1381,10 +1355,9 @@ mod tests {
     fn walking_back_travels_opposite_the_heading_slower_and_keeps_it() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let east = Heading::from_degrees(90.0);
-        let forward = calculate_movement(walking(east, true), 100, &map, &nntree);
-        let back = calculate_movement(MovementInput { back: true, ..walking(east, true) }, 100, &map, &nntree);
+        let forward = calculate_movement(walking(east, true), 100, &map);
+        let back = calculate_movement(MovementInput { back: true, ..walking(east, true) }, 100, &map);
         assert!(forward.position.offset.xz().dot(back.position.offset.xz()) < 0.0, "{:?} vs {:?}", forward.position.offset, back.position.offset);
         assert!(back.position.offset.xz().length() < forward.position.offset.xz().length(), "backing away is slower than running");
         assert_eq!(back.heading, east);
@@ -1394,10 +1367,9 @@ mod tests {
     fn a_move_travels_along_its_heading() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         for slot in 0..crate::components::heading::HEADING_SLOTS {
             let heading = Heading::from_slot(slot);
-            let out = calculate_movement(walking(heading, true), 100, &map, &nntree);
+            let out = calculate_movement(walking(heading, true), 100, &map);
             let travelled = out.position.offset.xz();
             let expected = heading.to_world_dir() * MOVEMENT_SPEED * 100.0;
             assert!(travelled.abs_diff_eq(expected, 1e-4), "slot {slot}: {travelled} vs {expected}");
@@ -1408,10 +1380,9 @@ mod tests {
     fn standing_still_stays_put() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let start = Position::new(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(0.4, 0.0, -0.3));
         let input = MovementInput { position: start, ..walking(Heading::from_slot(5), false) };
-        let out = calculate_movement(input, 500, &map, &nntree);
+        let out = calculate_movement(input, 500, &map);
         assert_eq!(out.position.offset.xz(), start.offset.xz(), "nothing pulls an idle entity anywhere");
     }
 
@@ -1444,13 +1415,12 @@ mod tests {
     /// the same however the time is sliced; two trees make a wall.
     #[test]
     fn a_wood_short_of_full_is_walked_and_two_trees_stop_it() {
-        let nntree = create_test_nntree();
         let heading = Heading::from_slot(0);
         let input = walking(heading, true);
         let open = {
             let map = create_test_map();
             flat_ground(&map, 6);
-            calculate_movement(input, 1000, &map, &nntree).position.offset.xz().length()
+            calculate_movement(input, 1000, &map).position.offset.xz().length()
         };
         let map = create_test_map();
         flat_ground(&map, 6);
@@ -1459,10 +1429,10 @@ mod tests {
                 wooded(&map, q, r, 1);
             }
         }
-        let whole = calculate_movement(input, 1000, &map, &nntree);
+        let whole = calculate_movement(input, 1000, &map);
         let mut sliced = input;
         for _ in 0..40 {
-            sliced = carried(sliced, &calculate_movement(sliced, 25, &map, &nntree));
+            sliced = carried(sliced, &calculate_movement(sliced, 25, &map));
         }
         assert!(whole.position.offset.abs_diff_eq(sliced.position.offset, 1e-3), "whole {:?} vs sliced {:?}", whole.position.offset, sliced.position.offset);
         let went = whole.position.offset.xz().length();
@@ -1475,12 +1445,12 @@ mod tests {
 
         let map = create_test_map();
         flat_ground(&map, 6);
-        let out = calculate_movement(input, 2000, &map, &nntree);
+        let out = calculate_movement(input, 2000, &map);
         let far: Qrz = Qrz { q: 0, r: 0, z: 1 } + map.convert(out.position.offset);
         let first: Qrz = Qrz { q: 0, r: 0, z: 1 } + map.convert(out.position.offset / 20.0 * 3.0);
         assert!((first.q, first.r) != (0, 0) && (first.q, first.r) != (far.q, far.r), "the walk should cross more than one tile");
         wooded(&map, first.q, first.r, 2);
-        let out = calculate_movement(input, 2000, &map, &nntree);
+        let out = calculate_movement(input, 2000, &map);
         let here: Qrz = Qrz { q: 0, r: 0, z: 1 } + map.convert(out.position.offset);
         assert_eq!((here.q, here.r), (0, 0), "walked into a full tile");
         assert!(out.position.offset.xz().length() > 0.5, "stopped short of the face");
@@ -1492,16 +1462,15 @@ mod tests {
     fn result_is_independent_of_partition() {
         let map = create_test_map();
         flat_ground(&map, 6);
-        let nntree = create_test_nntree();
         let input = walking(Heading::from_slot(7), true);
 
-        let whole = calculate_movement(input, 1000, &map, &nntree);
+        let whole = calculate_movement(input, 1000, &map);
 
         let mut sliced = input;
         let mut left = 1000;
         while left > 0 {
             let dt = left.min(16);
-            let out = calculate_movement(sliced, dt, &map, &nntree);
+            let out = calculate_movement(sliced, dt, &map);
             sliced.position = out.position;
             sliced.airtime = out.airtime;
             left -= dt;
@@ -1518,13 +1487,12 @@ mod tests {
     fn jump_is_independent_of_partition() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
         let input = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..walking(Heading::NORTH, false) };
 
-        let whole = calculate_movement(input, 500, &map, &nntree);
+        let whole = calculate_movement(input, 500, &map);
         let mut sliced = input;
         for _ in 0..50 {
-            let out = calculate_movement(sliced, 10, &map, &nntree);
+            let out = calculate_movement(sliced, 10, &map);
             sliced.position = out.position;
             sliced.airtime = out.airtime;
         }
@@ -1544,11 +1512,10 @@ mod tests {
                 map.insert(Qrz { q, r, z: -2 * q.max(0) }, ground);
             }
         }
-        let nntree = create_test_nntree();
         let mut input = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..walking(Heading::from_degrees(90.0), true) };
         let mut landed_at = None;
         for step in 1..=40 {
-            let out = calculate_movement(input, 50, &map, &nntree);
+            let out = calculate_movement(input, 50, &map);
             input.position = out.position;
             input.airtime = out.airtime;
             if out.airtime.grounded() {
@@ -1567,11 +1534,11 @@ mod tests {
     /// never at the step that crosses the face.
     #[test]
     fn a_walk_off_a_ledge_falls() {
-        let (map, nntree, input) = ledge();
+        let (map, input) = ledge();
         let mut input = input;
         let (mut airborne, mut y) = (0, input.position.offset.y);
         for tick in 0..80 {
-            let out = calculate_movement(input, 16, &map, &nntree);
+            let out = calculate_movement(input, 16, &map);
             if out.airtime.airborne() {
                 airborne += 1;
             }
@@ -1589,11 +1556,11 @@ mod tests {
     /// however the time is sliced.
     #[test]
     fn a_fall_off_a_ledge_is_independent_of_partition() {
-        let (map, nntree, start) = ledge();
+        let (map, start) = ledge();
         let at = |slice: i16| {
             let mut input = start;
             for _ in 0..400 / slice {
-                let out = calculate_movement(input, slice, &map, &nntree);
+                let out = calculate_movement(input, slice, &map);
                 input.position = out.position;
                 input.airtime = out.airtime;
             }
@@ -1610,7 +1577,7 @@ mod tests {
 
     /// Ground four levels high to the west of q = 1 and low past it, and a
     /// walk east from the high ground's centre.
-    fn ledge() -> (Map, NNTree, MovementInput) {
+    fn ledge() -> (Map, MovementInput) {
         let map = create_test_map();
         let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
         for q in -3..=6 {
@@ -1620,7 +1587,7 @@ mod tests {
         }
         let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
         let input = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 5 }), ..walking(east, true) };
-        (map, create_test_nntree(), input)
+        (map, input)
     }
 
     /// A fall gathers speed and then holds it: each equal slice drops more
@@ -1655,19 +1622,18 @@ mod tests {
                 map.insert(Qrz { q, r, z: q }, ground);
             }
         }
-        let nntree = create_test_nntree();
         // The corner is the centroid of the three cells meeting there.
         let centre: Vec3 = map.convert(Qrz { q: 0, r: 0, z: 0 });
         let corner = (centre + map.convert(Qrz { q: 1, r: 0, z: 0 }) + map.convert(Qrz { q: 1, r: -1, z: 0 })) / 3.0;
         let toward = (corner - centre) * 0.85;
         let start = Position::new(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(toward.x, 0.0, toward.z));
         let mut input = MovementInput { position: start, ..walking(Heading::NORTH, false) };
-        let settled = calculate_movement(input, CLIENT_TICK_MS, &map, &nntree);
+        let settled = calculate_movement(input, CLIENT_TICK_MS, &map);
         input.position = settled.position;
         input.airtime = settled.airtime;
         assert_eq!(settled.airtime, Air::Grounded, "on the ground once the feet find the surface");
         for tick in 0..60 {
-            let out = calculate_movement(input, CLIENT_TICK_MS, &map, &nntree);
+            let out = calculate_movement(input, CLIENT_TICK_MS, &map);
             assert_eq!(out.airtime, Air::Grounded, "fell at tick {tick}");
             assert!((out.position.offset.y - settled.position.offset.y).abs() < 1e-5, "moved at tick {tick}: {} from {}", out.position.offset.y, settled.position.offset.y);
             input.position = out.position;
@@ -1697,7 +1663,6 @@ mod tests {
         let run = |at: Qrz| {
             let map = create_test_map();
             lay(&map, at);
-            let nntree = create_test_nntree();
             let mut input = MovementInput {
                 position: Position::new(Qrz { z: at.z + 1, ..at }, Vec3::new(0.3, 0.0, -0.2)),
                 turn: 1,
@@ -1707,7 +1672,7 @@ mod tests {
             let mut trace = Vec::new();
             for tick in 0..120 {
                 if tick == 60 { input.airtime = Air::Rising(JUMP_DURATION_MS); }
-                let out = calculate_movement(input, 16, &map, &nntree);
+                let out = calculate_movement(input, 16, &map);
                 input.position = out.position;
                 input.heading = out.heading;
                 input.since_step_ms = out.since_step_ms;
@@ -1743,9 +1708,8 @@ mod tests {
         for (q, z) in [(0, 0), (1, 1), (-1, 2), (2, 3)] {
             map.insert(Qrz { q, r: 0, z }, ground);
         }
-        let nntree = create_test_nntree();
         let (tile, floor) = (Qrz { q: 0, r: 0, z: 1 }, Some(Qrz { q: 0, r: 0, z: 0 }));
-        let refused = |q: i32, y: f32| is_tile_blocked(tile, floor, Qrz { q, r: 0, z: 1 }, y, f32::INFINITY, &map, &nntree);
+        let refused = |q: i32, y: f32| is_tile_blocked(tile, floor, Qrz { q, r: 0, z: 1 }, y, f32::INFINITY, &map);
         assert!(!refused(1, 0.0), "a level up is refused on foot");
         assert!(refused(-1, 0.0), "two levels up are walked");
         assert!(!refused(-1, common::grid::JUMP as f32 * RISE), "a jump's height does not top two levels");
@@ -1778,7 +1742,6 @@ mod tests {
                 map.insert(Qrz { q, r, z: level(q, r) }, ground);
             }
         }
-        let nntree = create_test_nntree();
         let (mut crossed, mut jumped) = (0, 0);
         for start in [(0, 0), (3, -2), (-4, 1), (2, 5), (-1, -6)] {
             for slot in 0..24 {
@@ -1789,7 +1752,7 @@ mod tests {
                     if tick % 40 == 0 && input.airtime.grounded() {
                         input.airtime = Air::Rising(JUMP_DURATION_MS);
                     }
-                    let out = calculate_movement(input, 8, &map, &nntree);
+                    let out = calculate_movement(input, 8, &map);
                     let now: Qrz = out.position.tile + map.convert(out.position.offset);
                     if now.flat_distance(&Qrz { q: 0, r: 0, z: 0 }) >= R {
                         break;
@@ -1814,8 +1777,7 @@ mod tests {
     fn feet_stay_on_the_surface() {
         let map = create_test_map();
         flat_ground(&map, 3);
-        let nntree = create_test_nntree();
-        let out = calculate_movement(walking(Heading::from_slot(9), true), 300, &map, &nntree);
+        let out = calculate_movement(walking(Heading::from_slot(9), true), 300, &map);
         let centre: Vec3 = map.convert(Qrz { q: 0, r: 0, z: 1 });
         let world = centre + out.position.offset;
         let here: Qrz = map.convert(world);
@@ -1829,7 +1791,7 @@ mod tests {
     /// Flat ground at z = 0 out to `radius`, water standing at the z-level
     /// `w` over every tile with `q` at or below `shore`, and a walker of
     /// [`DRAFT`] standing on the ground at the centre.
-    fn lake(w: i32, shore: i32) -> (Map, NNTree, MovementInput) {
+    fn lake(w: i32, shore: i32) -> (Map, MovementInput) {
         let map = create_test_map();
         flat_ground(&map, 6);
         for q in -6..=shore {
@@ -1837,13 +1799,13 @@ mod tests {
                 map.set_water(q, r, Some(w));
             }
         }
-        (map, create_test_nntree(), MovementInput { draft: DRAFT, ..walking(Heading::NORTH, false) })
+        (map, MovementInput { draft: DRAFT, ..walking(Heading::NORTH, false) })
     }
 
     /// Runs `input` `ms` milliseconds in `slice` millisecond steps.
-    fn run(mut input: MovementInput, ms: i16, slice: i16, map: &Map, nntree: &NNTree) -> MovementInput {
+    fn run(mut input: MovementInput, ms: i16, slice: i16, map: &Map) -> MovementInput {
         for _ in 0..ms / slice {
-            let out = calculate_movement(input, slice, map, nntree);
+            let out = calculate_movement(input, slice, map);
             input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
         }
         input
@@ -1854,15 +1816,15 @@ mod tests {
     /// feet on the bed.
     #[test]
     fn deep_water_floats_a_body_and_shallow_water_is_waded() {
-        let (map, nntree, input) = lake(3, 6);
-        let out = calculate_movement(input, 16, &map, &nntree);
+        let (map, input) = lake(3, 6);
+        let out = calculate_movement(input, 16, &map);
         let water = water_y_from(input.position.tile, map.get_by_qr(0, 0).unwrap().0, &map).unwrap();
         assert!((out.position.offset.y - (water - DRAFT)).abs() < 1e-5, "held at {}, the water at {water}", out.position.offset.y);
         assert_eq!(out.airtime, Air::Grounded, "the water holds it up");
         assert!(swimming(out.position, DRAFT, &map));
 
-        let (map, nntree, input) = lake(1, 6);
-        let out = calculate_movement(input, 16, &map, &nntree);
+        let (map, input) = lake(1, 6);
+        let out = calculate_movement(input, 16, &map);
         assert!(out.position.offset.y.abs() < 1e-5, "wading stands on the bed: {}", out.position.offset.y);
         assert!(!swimming(out.position, DRAFT, &map));
     }
@@ -1891,9 +1853,9 @@ mod tests {
     /// A body that declares no draft walks the bed at any depth.
     #[test]
     fn a_body_that_never_floats_walks_the_bed() {
-        let (map, nntree, input) = lake(6, 6);
+        let (map, input) = lake(6, 6);
         let input = MovementInput { draft: f32::INFINITY, ..input };
-        let out = calculate_movement(input, 16, &map, &nntree);
+        let out = calculate_movement(input, 16, &map);
         assert!(out.position.offset.y.abs() < 1e-5, "{}", out.position.offset.y);
         assert!(!swimming(out.position, f32::INFINITY, &map));
     }
@@ -1903,8 +1865,8 @@ mod tests {
     #[test]
     fn the_deeper_the_water_the_slower_until_it_swims() {
         let reach = |w: Option<i32>| {
-            let (map, nntree, input) = lake(w.unwrap_or(0), if w.is_some() { 6 } else { -7 });
-            calculate_movement(MovementInput { moving: true, ..input }, 400, &map, &nntree).position.offset.xz().length()
+            let (map, input) = lake(w.unwrap_or(0), if w.is_some() { 6 } else { -7 });
+            calculate_movement(MovementInput { moving: true, ..input }, 400, &map).position.offset.xz().length()
         };
         let (dry, wading, swum, deeper) = (reach(None), reach(Some(1)), reach(Some(3)), reach(Some(6)));
         assert!(dry > wading && wading > swum, "dry {dry}, wading {wading}, swimming {swum}");
@@ -1914,12 +1876,12 @@ mod tests {
     /// A swimmer jumps from the water and comes back down onto it.
     #[test]
     fn a_jump_from_the_water_lands_back_on_it() {
-        let (map, nntree, input) = lake(3, 6);
-        let floating = calculate_movement(input, 16, &map, &nntree);
+        let (map, input) = lake(3, 6);
+        let floating = calculate_movement(input, 16, &map);
         let input = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..carried(input, &floating) };
-        let up = calculate_movement(input, JUMP_DURATION_MS, &map, &nntree);
+        let up = calculate_movement(input, JUMP_DURATION_MS, &map);
         assert!(up.position.offset.y > floating.position.offset.y + 1.0, "rose to {}", up.position.offset.y);
-        let down = run(MovementInput { airtime: up.airtime, ..carried(input, &up) }, 2000, 16, &map, &nntree);
+        let down = run(MovementInput { airtime: up.airtime, ..carried(input, &up) }, 2000, 16, &map);
         assert_eq!(down.airtime, Air::Grounded, "still in the air");
         assert!((down.position.offset.y - floating.position.offset.y).abs() < 1e-5, "came down to {}", down.position.offset.y);
     }
@@ -1928,14 +1890,14 @@ mod tests {
     /// bed under it.
     #[test]
     fn a_fall_into_deep_water_lands_on_it() {
-        let (map, nntree, input) = ledge();
+        let (map, input) = ledge();
         for q in 1..=6 {
             for r in -3..=3 {
                 map.set_water(q, r, Some(2));
             }
         }
         let input = MovementInput { draft: DRAFT, ..input };
-        let out = run(input, 2000, 16, &map, &nntree);
+        let out = run(input, 2000, 16, &map);
         let here: Qrz = out.position.tile + map.convert(out.position.offset);
         let water = water_y_from(out.position.tile, map.get_by_qr(here.q, here.r).unwrap().0, &map).expect("in the water");
         assert_eq!(out.airtime, Air::Grounded);
@@ -1949,7 +1911,7 @@ mod tests {
         let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
         let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
         let out_onto = |bank: i32, jump: bool| {
-            let (map, nntree, input) = lake(3, 0);
+            let (map, input) = lake(3, 0);
             for q in 1..=6 {
                 for r in -6..=6 {
                     map.insert(Qrz { q, r, z: bank }, ground);
@@ -1958,9 +1920,9 @@ mod tests {
             // Floating near the bank, so a jump meets it high.
             let near = east.to_world_dir() * 0.55;
             let input = MovementInput { position: Position::new(input.position.tile, Vec3::new(near.x, 0.0, near.y)), ..input };
-            let input = MovementInput { airtime: Air::Grounded, ..carried(input, &calculate_movement(input, 16, &map, &nntree)) };
+            let input = MovementInput { airtime: Air::Grounded, ..carried(input, &calculate_movement(input, 16, &map)) };
             let input = MovementInput { heading: east, moving: true, airtime: if jump { Air::Rising(JUMP_DURATION_MS) } else { Air::Grounded }, ..input };
-            let out = run(input, 400, 16, &map, &nntree);
+            let out = run(input, 400, 16, &map);
             let here: Qrz = out.position.tile + map.convert(out.position.offset);
             here.q
         };
@@ -1974,7 +1936,7 @@ mod tests {
     /// the time is sliced.
     #[test]
     fn swimming_is_independent_of_partition() {
-        let (map, nntree, input) = lake(2, -1);
+        let (map, input) = lake(2, -1);
         for q in 0..=6 {
             for r in -6..=6 {
                 map.set_water(q, r, Some(1));
@@ -1982,10 +1944,10 @@ mod tests {
         }
         let west = Heading::from_hex(Qrz { q: -1, r: 0, z: 0 });
         let input = MovementInput { heading: west, moving: true, position: Position::at_tile(Qrz { q: 2, r: 0, z: 1 }), ..input };
-        let whole = run(input, 1000, 1000, &map, &nntree);
+        let whole = run(input, 1000, 1000, &map);
         assert!(swimming(whole.position, DRAFT, &map), "never swam: {:?}", whole.position);
         for slice in [8, 10, 20, 25, 40, 50, 125] {
-            let sliced = run(input, 1000, slice, &map, &nntree);
+            let sliced = run(input, 1000, slice, &map);
             assert!((whole.position.offset - sliced.position.offset).length() < 1e-3, "{slice} ms slices: {:?}, whole: {:?}", sliced.position, whole.position);
         }
     }
@@ -2005,7 +1967,6 @@ mod tests {
         let map = create_test_map();
         flat_ground(&map, 3);
         cliff(&map, 1, 0);
-        let nntree = create_test_nntree();
         let here = Qrz { q: 0, r: 0, z: 1 };
         let wall = Qrz { q: 1, r: 0, z: 1 };
         let (normal, mid) = map.face(here, wall);
@@ -2016,7 +1977,7 @@ mod tests {
         let run = |slot: u8| {
             let position = Position::new(here, Vec3::new(start.x, 0.0, start.y));
             let input = MovementInput { position, ..walking(Heading::from_slot(slot), true) };
-            let out = calculate_movement(input, 50, &map, &nntree);
+            let out = calculate_movement(input, 50, &map);
             let ended: Qrz = map.convert(centre + out.position.offset);
             assert_ne!((ended.q, ended.r), (wall.q, wall.r), "slot {slot} entered the wall");
             let moved = out.position.offset.xz() - start;
@@ -2039,15 +2000,14 @@ mod tests {
         let map = create_test_map();
         flat_ground(&map, 6);
         cliff(&map, 1, 0);
-        let nntree = create_test_nntree();
         let input = walking(Heading::from_slot(9), true);
 
-        let whole = calculate_movement(input, 1000, &map, &nntree);
+        let whole = calculate_movement(input, 1000, &map);
         let mut sliced = input;
         let mut left = 1000;
         while left > 0 {
             let dt = left.min(16);
-            let out = calculate_movement(sliced, dt, &map, &nntree);
+            let out = calculate_movement(sliced, dt, &map);
             sliced.position = out.position;
             sliced.airtime = out.airtime;
             left -= dt;
@@ -2068,13 +2028,12 @@ mod tests {
         flat_ground(&map, 3);
         cliff(&map, 1, 0);
         cliff(&map, 0, 1);
-        let nntree = create_test_nntree();
         let into_corner = Heading::from_slot(10);
         let centre: Vec3 = map.convert(Qrz { q: 0, r: 0, z: 1 });
 
-        let first = calculate_movement(walking(into_corner, true), 250, &map, &nntree);
+        let first = calculate_movement(walking(into_corner, true), 250, &map);
         let input = MovementInput { position: first.position, ..walking(into_corner, true) };
-        let more = calculate_movement(input, 250, &map, &nntree);
+        let more = calculate_movement(input, 250, &map);
 
         let ended: Qrz = map.convert(centre + more.position.offset);
         assert_eq!((ended.q, ended.r), (0, 0), "held in the corner: {:?}", more.position.offset);
@@ -2119,7 +2078,6 @@ mod tests {
     fn a_glide_sinks_slowly_and_carries_ahead_whatever_the_partition() {
         let map = create_test_map();
         flat_ground(&map, 26);
-        let nntree = create_test_nntree();
         for end in [|setting: Setting| setting.default(), |setting: Setting| setting.range().0, |setting: Setting| setting.range().1] {
             let mut settings = Settings::default();
             for setting in [Setting::GlidePace, Setting::GlideSink, Setting::GlideTurn] {
@@ -2128,7 +2086,7 @@ mod tests {
             let at = |air: Air, slice: i16| {
                 let mut input = MovementInput { settings, ..aloft(air) };
                 for _ in 0..1000 / slice {
-                    let out = calculate_movement(input, slice, &map, &nntree);
+                    let out = calculate_movement(input, slice, &map);
                     input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
                 }
                 input
@@ -2152,27 +2110,26 @@ mod tests {
     fn landing_ends_a_glide_and_letting_go_falls_on_at_its_speed() {
         let map = create_test_map();
         flat_ground(&map, 40);
-        let nntree = create_test_nntree();
         let mut input = aloft(Air::Gliding);
         input.position.offset.y = 2.0 * RISE;
-        let landed = run(input, 4000, 16, &map, &nntree);
+        let landed = run(input, 4000, 16, &map);
         assert_eq!(landed.airtime, Air::Grounded);
-        let still = run(landed, 500, 16, &map, &nntree);
+        let still = run(landed, 500, 16, &map);
         assert_eq!(still.position.offset.xz(), landed.position.offset.xz(), "it glided on along the ground");
 
         let let_go = MovementInput { airtime: press(Air::Gliding, &mut Status::default(), &Settings::default()), ..aloft(Air::Gliding) };
-        let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map, &nntree), calculate_movement(let_go, 16, &map, &nntree));
+        let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map), calculate_movement(let_go, 16, &map));
         let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
         assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
     }
     /// Ground with one tall circle standing in the way north, its centre
     /// and its top over the level a walker there is measured from.
-    fn pillar() -> (Map, NNTree, Vec2, f32) {
+    fn pillar() -> (Map, Vec2, f32) {
         let map = create_test_map();
         flat_ground(&map, 12);
         let centre = Vec2::new(0.0, -3.0);
         map.set_solids((0, 0), &[(centre, 0.8, 2.0)]);
-        (map, create_test_nntree(), centre, 2.0)
+        (map, centre, 2.0)
     }
 
     /// Nothing past the rings read reaches a walker, or it would stand
@@ -2195,12 +2152,12 @@ mod tests {
     fn a_glide_passes_over_what_it_is_above_and_goes_round_what_it_is_not() {
         let site = common::SITE_SLOTS[0][0];
         let cover = common::Cover::NONE.with(0, common::Content::Pine);
-        let (map, nntree, trunk) = wood(cover, site);
+        let (map, trunk) = wood(cover, site);
         let height = solid_extent(cover, 0, -1, site).unwrap().1;
         let past = |y: f32| {
             let mut input = MovementInput { airtime: Air::Gliding, ..walking_from(trunk + Vec2::new(0.1, 1.5)) };
             input.position.offset.y = y;
-            run(input, 320, 16, &map, &nntree).position.offset.xz()
+            run(input, 320, 16, &map).position.offset.xz()
         };
         let over = past(height + 2.0);
         assert!((over.x - trunk.x - 0.1).abs() < 1e-4 && over.y < trunk.y, "turned aside over the tree: {over:?} against {trunk:?}");
@@ -2212,11 +2169,10 @@ mod tests {
     /// above it, and one that is built on is closed at any height.
     #[test]
     fn a_full_tile_is_passed_over_from_above_unless_it_is_built_on() {
-        let nntree = create_test_nntree();
         let map = create_test_map();
         flat_ground(&map, 3);
         let (floor, next) = (Some(Qrz { q: 0, r: 0, z: 0 }), Qrz { q: 1, r: 0, z: 1 });
-        let refused = |y: f32| is_tile_blocked(Qrz { q: 0, r: 0, z: 1 }, floor, next, y, f32::INFINITY, &map, &nntree);
+        let refused = |y: f32| is_tile_blocked(Qrz { q: 0, r: 0, z: 1 }, floor, next, y, f32::INFINITY, &map);
         wooded(&map, 1, 0, 2);
         assert!(refused(0.0) && refused(1.0) && !refused(100.0));
         let built = common::building::annexed_to(common::Cover::NONE, (1, 0), (2, 0)).and_then(common::building::annexed).unwrap();
@@ -2234,24 +2190,24 @@ mod tests {
     /// moment however the time is sliced.
     #[test]
     fn coming_down_on_something_lands_on_its_top_and_walking_off_falls() {
-        let (map, nntree, centre, top) = pillar();
+        let (map, centre, top) = pillar();
         let mut input = MovementInput { airtime: Air::Falling(0), ..walking_from(centre) };
         input.moving = false;
         input.position.offset.y = top + 2.0;
-        let stood = run(input, 2000, 16, &map, &nntree);
+        let stood = run(input, 2000, 16, &map);
         assert_eq!(stood.airtime, Air::Grounded);
         assert!((stood.position.offset.y - top).abs() < 1e-3, "stood at {} on a top at {top}", stood.position.offset.y);
         assert_eq!(stood.position.offset.xz(), centre, "it was put aside");
 
         let off = MovementInput { moving: true, ..stood };
-        let whole = run(off, 400, 400, &map, &nntree);
+        let whole = run(off, 400, 400, &map);
         assert!(matches!(whole.airtime, Air::Falling(_)), "never left the top: {:?}", whole.airtime);
         for slice in [8, 10, 16, 25, 40, 50, 80] {
-            let sliced = run(off, 400, slice, &map, &nntree);
+            let sliced = run(off, 400, slice, &map);
             assert_eq!(sliced.airtime, whole.airtime, "{slice} ms slices");
             assert!(sliced.position.offset.distance(whole.position.offset) < 1e-3, "{slice} ms slices: {:?} against {:?}", sliced.position.offset, whole.position.offset);
         }
-        let down = run(whole, 1008, 16, &map, &nntree);
+        let down = run(whole, 1008, 16, &map);
         assert_eq!((down.airtime, down.position.offset.y), (Air::Grounded, 0.0));
     }
 
@@ -2260,7 +2216,6 @@ mod tests {
     /// it in the rock or shuts it in.
     #[test]
     fn a_crag_is_come_down_on_and_walked_off() {
-        let nntree = create_test_nntree();
         let map = create_test_map();
         flat_ground(&map, 16);
         let rock = (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |cover, k| cover.with_boulder(k)).with_rock(common::Rock::Shale);
@@ -2281,7 +2236,7 @@ mod tests {
                 if tick % 60 == 59 && input.airtime == Air::Grounded {
                     input.airtime = press(input.airtime, &mut Status::default(), &input.settings);
                 }
-                let next = run(input, 16, 16, &map, &nntree);
+                let next = run(input, 16, 16, &map);
                 let moved = next.position.offset.xz().distance(input.position.offset.xz());
                 assert!(moved <= farthest, "start {n}, tick {tick}: thrown {moved} from {:?} to {:?}", input.position.offset, next.position.offset);
                 input = next;
@@ -2290,7 +2245,7 @@ mod tests {
                 }
             }
             assert!(input.position.offset.xz().length() > 10.0, "start {n} never left the crag: {:?}", input.position.offset);
-            let stood = run(MovementInput { moving: false, airtime: Air::Falling(0), ..input }, 1600, 16, &map, &nntree);
+            let stood = run(MovementInput { moving: false, airtime: Air::Falling(0), ..input }, 1600, 16, &map);
             assert_eq!((stood.airtime, stood.position.offset.y), (Air::Grounded, 0.0), "start {n}");
         }
     }
@@ -2301,15 +2256,14 @@ mod tests {
     fn a_walk_between_two_circles_is_never_carried_into_one() {
         let map = create_test_map();
         flat_ground(&map, 8);
-        let nntree = create_test_nntree();
         let keeps = [(Vec2::new(-0.7, -3.0), 0.8 + WALKER_RADIUS), (Vec2::new(0.6, -3.3), 0.6 + WALKER_RADIUS)];
         map.set_solids((0, 0), &keeps.map(|(centre, keep)| (centre, keep - WALKER_RADIUS, 2.0)));
         for slot in [21, 22, 23, 0, 1, 2, 3] {
             for x in -8..=8 {
                 let mut input = MovementInput { heading: Heading::from_slot(slot), ..walking_from(Vec2::new(x as f32 * 0.25, 0.0)) };
-                let whole = run(input, 1600, 1600, &map, &nntree);
+                let whole = run(input, 1600, 1600, &map);
                 for tick in 0..100 {
-                    let next = run(input, 16, 16, &map, &nntree);
+                    let next = run(input, 16, 16, &map);
                     let (from, to) = (input.position.offset.xz(), next.position.offset.xz());
                     assert!(from.distance(to) <= MOVEMENT_SPEED * 16.0 + 1e-3, "slot {slot}, x {x}, tick {tick}: thrown from {from:?} to {to:?}");
                     assert!(keeps.iter().all(|(centre, keep)| to.distance(*centre) >= keep - 1e-3), "slot {slot}, x {x}, tick {tick}: in it at {to:?}");

@@ -21,7 +21,6 @@ use common_bevy::{
     },
     message::{Component, Event, *},
     moment::Moment,
-    plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
     settings::Settings,
     systems::movement::{calculate_movement, press, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
@@ -57,7 +56,6 @@ pub fn predict_local_player(
     origin: Res<RenderOrigin>,
     mut query: Query<(&Position, &Turn, &mut Heading, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>), Without<Displacing>>,
     map: Res<Map>,
-    nntree: Res<NNTree>,
     buffers: Res<InputQueues>,
     settings: Res<Settings>,
 ) {
@@ -68,7 +66,7 @@ pub fn predict_local_player(
         let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, status, typ)) = query.get_mut(ent) else { continue; };
         let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
 
-        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, status, typ, &map, &nntree, &settings);
+        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, status, typ, &map, &settings);
         if *heading != out.heading { *heading = out.heading; }
         airtime.step = out.airtime;
         let predicted = origin.render(&map, &out.position);
@@ -90,14 +88,13 @@ fn replayed(
     status: Option<&Status>,
     typ: Option<&EntityType>,
     map: &Map,
-    nntree: &NNTree,
     settings: &Settings,
 ) -> MovementOutput {
     let mut status = status.copied().unwrap_or_default();
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
     queue.iter().rev().fold(start, |at, input| {
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
-        replay(input, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, nntree, settings)
+        replay(input, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
     })
 }
 
@@ -110,7 +107,6 @@ pub struct Predicted<'w, 's> {
     player: Query<'w, 's, (Entity, &'static Position, &'static Turn, &'static AirTime, Option<&'static ActorAttributes>, Option<&'static Status>, Option<&'static EntityType>), With<common_bevy::components::Actor>>,
     buffers: Res<'w, InputQueues>,
     map: Res<'w, Map>,
-    nntree: Res<'w, NNTree>,
     settings: Res<'w, Settings>,
 }
 
@@ -121,7 +117,7 @@ impl Predicted<'_, '_> {
         let (ent, position, turn, airtime, attrs, status, typ) = self.player.single().ok()?;
         let Some(buffer) = self.buffers.get(&ent) else { return Some(*position) };
         let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, status, typ, &self.map, &self.nntree, &self.settings).position)
+        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, status, typ, &self.map, &self.settings).position)
     }
 }
 
@@ -138,7 +134,6 @@ pub fn replay(
     status: &mut Status,
     typ: Option<&EntityType>,
     map: &Map,
-    nntree: &NNTree,
     settings: &Settings,
 ) -> MovementOutput {
     let Event::Input { key_bits, dt, .. } = input else { unreachable!() };
@@ -159,7 +154,7 @@ pub fn replay(
         collides: true,
         draft: ActorIdentity::draft_of(typ, Some(&*status)),
         settings: *settings,
-    }, *dt as i16, map, nntree)
+    }, *dt as i16, map)
 }
 
 /// Advances every remote entity by the fixed tick with the physics the
@@ -172,7 +167,6 @@ pub fn simulate_remote(
     mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>), Without<Displacing>>,
     buffers: Res<InputQueues>,
     map: Res<Map>,
-    nntree: Res<NNTree>,
     settings: Res<Settings>,
 ) {
     let delta_us = time.delta().as_micros() as u32;
@@ -205,7 +199,7 @@ pub fn simulate_remote(
                 collides: player,
                 draft: ActorIdentity::draft_of(typ, status),
                 settings: *settings,
-            }, dt as i16, &map, &nntree);
+            }, dt as i16, &map);
             position.offset = out.position.offset;
             airtime.state = out.airtime;
             airtime.step = out.airtime;
@@ -372,7 +366,7 @@ pub fn do_teleport(
 mod tests {
     use super::*;
     use common::grid::{HEX_RADIUS, RISE};
-    use common_bevy::{components::entity_type::decorator::Decorator, plugins::nntree::NNTreePlugin};
+    use common_bevy::components::entity_type::decorator::Decorator;
     use qrz::Qrz;
 
     /// Each queued input is replayed on what the one before it left: a
@@ -381,9 +375,6 @@ mod tests {
     /// said so.
     #[test]
     fn a_rider_is_replayed_afoot_from_the_press_that_opens_its_glider() {
-        let mut app = App::new();
-        app.add_plugins(NNTreePlugin);
-        let nntree = app.world().resource::<NNTree>();
         let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
         for (q, r) in (-20..=20).flat_map(|q| (-20..=20).map(move |r| (q, r))) {
             map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
@@ -394,7 +385,7 @@ mod tests {
             let queue = keys.iter().enumerate().rev().map(|(seq, &key_bits)| Event::Input {
                 ent: Entity::PLACEHOLDER, key_bits: KeyBits { key_bits, accumulator: 0 }, dt: 120, seq: seq as u8,
             }).collect();
-            replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, status, None, &map, nntree, &Settings::default())
+            replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, status, None, &map, &Settings::default())
         };
         let riding = Status { mounted: true, ..default() };
 

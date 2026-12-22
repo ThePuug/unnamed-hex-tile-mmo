@@ -16,7 +16,6 @@ use common_bevy::{
         ActorAttributes, AirTime, Turn,
     },
     message::{Event, *},
-    plugins::nntree::NNTree,
     resources::{map::Map, *},
     systems::movement::MOVEMENT_SPEED,
 };
@@ -217,7 +216,6 @@ pub fn do_confirm(
     mut buffers: ResMut<InputQueues>,
     mut query: Query<(&mut Position, &mut AirTime, &mut Turn, Option<&ActorAttributes>, Option<&Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
-    nntree: Res<NNTree>,
     settings: Res<common_bevy::settings::Settings>,
     mut corrections: ResMut<crate::systems::movement::Corrections>,
 ) {
@@ -238,7 +236,7 @@ pub fn do_confirm(
         if let Ok((mut pos, mut air, mut turn0, attrs, status, typ)) = query.get_mut(ent) {
             let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
             let mut status = status.copied().unwrap_or_default();
-            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, &map, &nntree, &settings).position;
+            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, &map, &settings).position;
             let off = map.convert(position.tile - predicted.tile) + position.offset - predicted.offset;
             corrections.furthest = corrections.furthest.max(off.length());
             *pos = *position;

@@ -2,7 +2,6 @@ use bevy::prelude::*;
 
 use crate::{
     components::{heading::Heading, position::Position, Air, Turn},
-    plugins::nntree::*,
     resources::map::*,
     settings::Settings,
     systems::movement,
@@ -42,7 +41,6 @@ pub fn steer(
     draft: f32,
     dt: i16,
     map: &Map,
-    nntree: &NNTree,
     settings: &Settings,
 ) -> (Vec3, Air) {
     let (mut position, mut airtime, mut left) = (position, airtime, dt);
@@ -71,7 +69,7 @@ pub fn steer(
             collides: false,
             draft,
             settings: *settings,
-        }, slice, map, nntree);
+        }, slice, map);
         position.offset = output.position.offset;
         airtime = output.airtime;
         turn.heading = output.heading;
@@ -100,15 +98,11 @@ mod tests {
         map
     }
 
-    fn create_test_nntree() -> NNTree {
-        NNTree::new_for_test()
-    }
-
     /// An NPC already facing its goal, rested, for `dt`.
     #[allow(clippy::too_many_arguments)]
-    fn apply(position: Position, heading: Heading, walk: bool, airtime: Air, movement_speed: f32, dt: i16, map: &Map, nntree: &NNTree) -> (Vec3, Air) {
+    fn apply(position: Position, heading: Heading, walk: bool, airtime: Air, movement_speed: f32, dt: i16, map: &Map) -> (Vec3, Air) {
         let mut turn = Turn { heading, ..Turn::default() };
-        steer(position, &mut turn, heading, if walk { Walk::Forward } else { Walk::Still }, airtime, movement_speed, 1.0, f32::INFINITY, dt, map, nntree, &Settings::default())
+        steer(position, &mut turn, heading, if walk { Walk::Forward } else { Walk::Still }, airtime, movement_speed, 1.0, f32::INFINITY, dt, map, &Settings::default())
     }
 
     fn standing() -> Position {
@@ -123,9 +117,9 @@ mod tests {
     /// time, and a fall's age counts on.
     #[test]
     fn a_fall_gathers_speed() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
-        let (fresh, _) = apply(high_up(), Heading::NORTH, false, Air::Falling(0), MOVEMENT_SPEED, 125, &map, &nntree);
-        let (old, airtime) = apply(high_up(), Heading::NORTH, false, Air::Falling(100), MOVEMENT_SPEED, 125, &map, &nntree);
+        let map = create_test_map();
+        let (fresh, _) = apply(high_up(), Heading::NORTH, false, Air::Falling(0), MOVEMENT_SPEED, 125, &map);
+        let (old, airtime) = apply(high_up(), Heading::NORTH, false, Air::Falling(100), MOVEMENT_SPEED, 125, &map);
         assert!(fresh.y < 5.0, "a fresh fall drops: {}", fresh.y);
         assert!(old.y < fresh.y, "an older fall drops further: {} vs {}", old.y, fresh.y);
         assert_eq!(airtime, Air::Falling(225));
@@ -133,8 +127,8 @@ mod tests {
 
     #[test]
     fn jump_ascends_and_counts_down() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
-        let (offset, airtime) = apply(standing(), Heading::NORTH, false, Air::Rising(JUMP_DURATION_MS), MOVEMENT_SPEED, 125, &map, &nntree);
+        let map = create_test_map();
+        let (offset, airtime) = apply(standing(), Heading::NORTH, false, Air::Rising(JUMP_DURATION_MS), MOVEMENT_SPEED, 125, &map);
         let expected = JUMP_ASCENT * 125.0;
         assert!((offset.y - expected).abs() < 0.01, "ascent is JUMP_ASCENT per ms: {} vs {expected}", offset.y);
         assert_eq!(airtime, Air::Falling(0));
@@ -142,62 +136,62 @@ mod tests {
 
     #[test]
     fn past_the_apex_the_entity_falls() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         let start = Position::new(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(0.0, 2.0, 0.0));
-        let (offset, airtime) = apply(start, Heading::NORTH, false, Air::Falling(0), MOVEMENT_SPEED, 125, &map, &nntree);
+        let (offset, airtime) = apply(start, Heading::NORTH, false, Air::Falling(0), MOVEMENT_SPEED, 125, &map);
         assert!(matches!(airtime, Air::Falling(age) if age > 0), "{airtime:?}");
         assert!(offset.y < 2.0);
     }
 
     #[test]
     fn the_air_always_runs_on() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         let start = Position::new(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(0.0, 10.0, 0.0));
         for age in [0, 100, 500] {
-            let (_, airtime) = apply(start, Heading::NORTH, false, Air::Falling(age), MOVEMENT_SPEED, 125, &map, &nntree);
+            let (_, airtime) = apply(start, Heading::NORTH, false, Air::Falling(age), MOVEMENT_SPEED, 125, &map);
             assert!(matches!(airtime, Air::Falling(after) if after > age), "a fall of {age} to {airtime:?}");
         }
         for left in [50, 125, 200] {
-            let (_, airtime) = apply(start, Heading::NORTH, false, Air::Rising(left), MOVEMENT_SPEED, 125, &map, &nntree);
+            let (_, airtime) = apply(start, Heading::NORTH, false, Air::Rising(left), MOVEMENT_SPEED, 125, &map);
             assert!(matches!(airtime, Air::Falling(_)) || matches!(airtime, Air::Rising(after) if after < left), "a rise of {left} to {airtime:?}");
         }
     }
 
     #[test]
     fn idle_stays_and_moving_travels_the_heading() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
-        let (idle, _) = apply(standing(), Heading::from_degrees(90.0), false, Air::Grounded, MOVEMENT_SPEED, 125, &map, &nntree);
+        let map = create_test_map();
+        let (idle, _) = apply(standing(), Heading::from_degrees(90.0), false, Air::Grounded, MOVEMENT_SPEED, 125, &map);
         assert!(idle.xz().length() < 1e-6, "{idle:?}");
-        let (moved, _) = apply(standing(), Heading::from_degrees(90.0), true, Air::Grounded, MOVEMENT_SPEED, 125, &map, &nntree);
+        let (moved, _) = apply(standing(), Heading::from_degrees(90.0), true, Air::Grounded, MOVEMENT_SPEED, 125, &map);
         assert!(moved.x > 0.0 && moved.z.abs() < 1e-4, "east is +x: {moved:?}");
     }
 
     #[test]
     fn a_step_is_bounded_by_speed_and_time() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
-        let (moved, _) = apply(standing(), Heading::from_slot(11), true, Air::Grounded, MOVEMENT_SPEED, 125, &map, &nntree);
+        let map = create_test_map();
+        let (moved, _) = apply(standing(), Heading::from_slot(11), true, Air::Grounded, MOVEMENT_SPEED, 125, &map);
         assert!(moved.xz().length() <= MOVEMENT_SPEED * 125.0 + 1e-4);
     }
 
     #[test]
     fn running_from_what_it_faces_costs_the_turn() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         let mut turn = Turn::default();
-        let (moved, _) = steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 125, &map, &nntree, &Settings::default());
+        let (moved, _) = steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 125, &map, &Settings::default());
         assert!(moved.xz().length() < 1e-6, "turns on the spot: {moved:?}");
         assert_ne!(turn.heading, Heading::NORTH, "and has begun to turn");
     }
 
     #[test]
     fn an_npc_turns_no_faster_than_a_held_key() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         for dt in [1, 79, 80, 81, 400, 1000] {
             let mut turn = Turn::default();
-            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, dt, &map, &nntree, &Settings::default());
+            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, dt, &map, &Settings::default());
             let held = movement::calculate_movement(movement::MovementInput {
                 position: standing(), heading: Heading::NORTH, moving: false, back: false, turn: 1,
                 since_step_ms: movement::TURN_REPEAT_MS, airtime: Air::Grounded, movement_speed: MOVEMENT_SPEED, pace: 1.0, turn_pace: 1.0, collides: false, draft: f32::INFINITY, settings: Settings::default(),
-            }, dt, &map, &nntree);
+            }, dt, &map);
             let goal_steps = HEADING_SLOTS / 2;
             assert_eq!(turn.heading.slot(), held.heading.slot().min(goal_steps), "after {dt}ms, stopping at the goal");
         }
@@ -207,35 +201,35 @@ mod tests {
     /// at all, as a player does.
     #[test]
     fn an_npc_turns_at_its_pace() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         for (pace, dt) in [(0.5, 400), (0.5, 1000), (0.0, 1000)] {
             let mut turn = Turn::default();
-            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, pace, f32::INFINITY, dt, &map, &nntree, &Settings::default());
+            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, pace, f32::INFINITY, dt, &map, &Settings::default());
             let held = movement::calculate_movement(movement::MovementInput {
                 position: standing(), heading: Heading::NORTH, moving: false, back: false, turn: 1,
                 since_step_ms: movement::TURN_REPEAT_MS, airtime: Air::Grounded, movement_speed: MOVEMENT_SPEED, pace, turn_pace: pace, collides: false, draft: f32::INFINITY, settings: Settings::default(),
-            }, dt, &map, &nntree);
+            }, dt, &map);
             assert_eq!(turn.heading.slot(), held.heading.slot().min(HEADING_SLOTS / 2), "pace {pace}, after {dt}ms");
         }
     }
 
     #[test]
     fn the_turn_stops_at_the_goal_and_the_walk_follows() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         let east = Heading::from_degrees(90.0);
         let mut turn = Turn::default();
-        let (moved, _) = steer(standing(), &mut turn, east, Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 1000, &map, &nntree, &Settings::default());
+        let (moved, _) = steer(standing(), &mut turn, east, Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 1000, &map, &Settings::default());
         assert_eq!(turn.heading, east);
         assert!(Heading::from_world_dir(moved.xz()).is_some_and(|went| went.turn_toward(east).1 <= WALK_ARC), "walked toward the goal: {moved:?}");
     }
 
     #[test]
     fn backing_away_keeps_the_facing_and_gives_ground_slower() {
-        let (map, nntree) = (create_test_map(), create_test_nntree());
+        let map = create_test_map();
         let east = Heading::from_degrees(90.0);
         let mut turn = Turn { heading: east, ..Turn::default() };
-        let (backed, _) = steer(standing(), &mut turn, east, Walk::Backward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 125, &map, &nntree, &Settings::default());
-        let (walked, _) = apply(standing(), east, true, Air::Grounded, MOVEMENT_SPEED, 125, &map, &nntree);
+        let (backed, _) = steer(standing(), &mut turn, east, Walk::Backward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 125, &map, &Settings::default());
+        let (walked, _) = apply(standing(), east, true, Air::Grounded, MOVEMENT_SPEED, 125, &map);
         assert_eq!(turn.heading, east, "still faces the goal");
         assert!(backed.xz().dot(east.to_world_dir()) < 0.0, "gave ground: {backed:?}");
         assert!(backed.xz().length() < walked.xz().length(), "slower than walking");

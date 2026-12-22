@@ -1251,7 +1251,7 @@ pub fn settle(
                     }
                     match way.first().copied() {
                         Some(next) if floor.flat_distance(&next) <= path::LOOK as i32 && now.since(since) <= STUCK => {
-                            body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &site.nntree, &settings);
+                            body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
                             Errand::Going { goal: Goal::Road(to), way, since }
                         }
                         _ => Errand::Idle { think: now + THINK },
@@ -1415,14 +1415,14 @@ pub fn settle(
                         settler.errand = Errand::Idle { think: now };
                     }
                     Some(next) => {
-                        body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &site.nntree, &settings);
+                        body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
                         settler.errand = Errand::Going { goal, way, since };
                     }
                 }
             }
             Errand::Raising { site: at, zone } => {
                 let Some((z, _)) = site.ground.lies(at.0, at.1) else { continue };
-                body.face(loc, Qrz { q: at.0, r: at.1, z: z + 1 }, 1.0, dt, site.ground.map(), &site.nntree, &settings);
+                body.face(loc, Qrz { q: at.0, r: at.1, z: z + 1 }, 1.0, dt, site.ground.map(), &settings);
                 // The daytime just gone comes off the work its stage wants
                 let left = camps.camps.get_mut(&hearth).and_then(|camp| camp.rising.iter_mut().find(|(step, ..)| step.zone() == zone)).map_or(Duration::ZERO, |(.., left)| {
                     *left = left.saturating_sub(settling.does(gap));
