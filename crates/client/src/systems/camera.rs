@@ -1089,7 +1089,7 @@ mod tests {
         for q in -60..=60 {
             for r in -60..=60 {
                 map.insert(Qrz { q, r, z: 0 }, ground);
-                map.set_water(q, r, Some(2));
+                map.set_water(Qrz { q, r, z: 0 }, Some(2));
             }
         }
         let origin = RenderOrigin::default();

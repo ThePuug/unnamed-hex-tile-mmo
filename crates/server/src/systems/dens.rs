@@ -937,7 +937,7 @@ mod tests {
             map.insert(Qrz { q, r: 0, z: 0 }, Default::default());
         }
         for q in -3..=1 {
-            map.set_water(q, 0, Some(1));
+            map.set_water(Qrz { q, r: 0, z: 0 }, Some(1));
         }
         let loud = |_| false;
         assert_eq!(dry_ground_near(&map, Qrz { q: -2, r: 0, z: 0 }, &[], loud), Some(Qrz { q: 2, r: 0, z: 1 }), "a site under water stands its den on the shore");

@@ -299,14 +299,12 @@ pub fn read_stream(
                 for (&(q, r), (ground, typ, water)) in columns.iter().zip(tiles) {
                     let qrz = Qrz { q, r, z: ground.z };
                     map.insert(qrz, typ);
-                    map.set_water(q, r, water);
+                    map.set_water(qrz, water);
                     map.set_fine(qrz, ground.fine);
                 }
-                for (column, ground, typ, roof) in under {
+                for (column, floor, typ) in under {
                     let Some(&(q, r)) = columns.get(column as usize) else { continue };
-                    let qrz = Qrz { q, r, z: ground.z };
-                    map.insert_under(qrz, typ, roof);
-                    map.set_fine(qrz, ground.fine);
+                    map.insert_under(q, r, floor, typ);
                 }
                 loaded_chunks.insert(chunk_id);
             }

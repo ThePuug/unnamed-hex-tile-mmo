@@ -27,12 +27,12 @@ pub enum Event {
     /// ground, type, and the water over it, its surface and the way it
     /// runs, or None where dry. `under` is the tiles beneath those, where
     /// the ground is hollow: each the place of its column in that order,
-    /// its ground, what it is, and the level the rock over it begins at.
+    /// how it lies there, and what it is.
     ChunkData {
         ent: Entity,
         chunk_id: ChunkId,
         tiles: ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>,
-        under: Vec<(u16, common::grid::Ground, EntityType, i32)>,
+        under: Vec<(u16, common::grid::Floor, EntityType)>,
     },
     /// Server → Client: the client's actor, the game clock `dt` as it was
     /// sent, the world's calendar, which the date, the sky and the weather

@@ -92,7 +92,7 @@ fn stroll(map: &Map, nntree: &NNTree, from: Qrz, spot: Qrz) -> Option<Qrz> {
     map.neighbors(from)
         .into_iter()
         .map(|(neighbor, _)| neighbor)
-        .find(|neighbor| neighbor.flat_distance(&spot) < left && map.water_at(neighbor.q, neighbor.r).is_none() && uncrowded(nntree, *neighbor))
+        .find(|neighbor| neighbor.flat_distance(&spot) < left && map.water_over(*neighbor).is_none() && uncrowded(nntree, *neighbor))
 }
 
 /// Holds `npc` to a walk, or lets it run, where `status` has it otherwise.
@@ -466,7 +466,7 @@ mod tests {
         assert_eq!((next.flat_distance(&from), next.flat_distance(&to)), (1, 2), "one tile closer");
         assert_eq!(stroll(map, tree, Qrz { z: 0, ..to }, to), None, "there, it stands");
         for (q, r) in [(1, 0), (1, -1), (0, 1)] {
-            map.set_water(q, r, Some(1));
+            map.set_water(map.get_by_qr(q, r).unwrap().0, Some(1));
         }
         assert!(stroll(map, tree, from, to).is_none_or(|next| map.water_at(next.q, next.r).is_none()), "it keeps its feet dry");
     }

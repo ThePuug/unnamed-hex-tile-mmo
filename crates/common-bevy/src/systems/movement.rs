@@ -228,9 +228,12 @@ pub fn water_y_under(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> Option<f32> 
 /// centre and the corners of `floor`; None where it is dry.
 fn water_fan(tile: Qrz, floor: Qrz, map: &Map) -> Option<(f32, [f32; 6])> {
     let from = |g: common::grid::Ground| common::grid::Ground { z: g.z - tile.z, ..g };
-    let own = from(map.water_over(floor)?).above(0);
+    let water = map.water_over(floor)?;
+    let own = from(water).above(0);
     let y = |z: f32| crate::surface::height_y(crate::surface::water_under(z, -(tile.z as f32)));
-    let corners = crate::surface::cell_corner_zs((floor.q, floor.r), |q, r| map.water_through_at(q, r).map(from));
+    // Beside it, the water of the tile one afloat here has to do with.
+    let beside = |q: i32, r: i32| map.stood(Qrz { q, r, z: water.z }).and_then(|tile| map.water_over(tile)).map(from);
+    let corners = crate::surface::cell_corner_zs((floor.q, floor.r), beside);
     Some((y(own), corners.map(|z| y(z.unwrap_or(own)))))
 }
 
@@ -1235,7 +1238,7 @@ mod tests {
         for q in -3..=3 {
             for r in -3..=3 {
                 map.insert(Qrz { q, r, z: 20 }, ground);
-                map.insert_under(Qrz { q, r, z: 0 }, ground, 17);
+                map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(0), roof: 17, water: None }, ground);
             }
         }
         let below = calculate_movement(walking(Heading::NORTH, true), 400, &map);
@@ -1978,7 +1981,7 @@ mod tests {
         flat_ground(&map, 6);
         for q in -6..=shore {
             for r in -6..=6 {
-                map.set_water(q, r, Some(w));
+                map.set_water(Qrz { q, r, z: 0 }, Some(w));
             }
         }
         (map, MovementInput { draft: DRAFT, ..walking(Heading::NORTH, false) })
@@ -2018,8 +2021,8 @@ mod tests {
     fn a_body_rides_a_rivers_slope() {
         let map = create_test_map();
         flat_ground(&map, 6);
-        map.set_water(0, 0, Some(common::grid::Ground::through(4.3)));
-        map.set_water(1, 0, Some(common::grid::Ground::through(3.6)));
+        map.set_water(Qrz { q: 0, r: 0, z: 0 }, Some(common::grid::Ground::through(4.3)));
+        map.set_water(Qrz { q: 1, r: 0, z: 0 }, Some(common::grid::Ground::through(3.6)));
         let tile = Qrz { q: 0, r: 0, z: 0 };
         let across: Vec3 = map.convert(Qrz { q: 1, r: 0, z: 0 });
         let edge = across.xz() / 2.0;
@@ -2075,7 +2078,7 @@ mod tests {
         let (map, input) = ledge();
         for q in 1..=6 {
             for r in -3..=3 {
-                map.set_water(q, r, Some(2));
+                map.set_water(map.get_by_qr(q, r).unwrap().0, Some(2));
             }
         }
         let input = MovementInput { draft: DRAFT, ..input };
@@ -2084,6 +2087,29 @@ mod tests {
         let water = water_y_from(out.position.tile, map.get_by_qr(here.q, here.r).unwrap().0, &map).expect("in the water");
         assert_eq!(out.airtime, Air::Grounded);
         assert!((out.position.offset.y - (water - DRAFT)).abs() < 1e-5, "landed at {}, the water at {water}", out.position.offset.y);
+    }
+
+    /// A swimmer swims on under a roof the lake runs under, held at one
+    /// height, and the water over a pool on that roof is none of its.
+    #[test]
+    fn a_swimmer_swims_on_under_a_roof() {
+        let (map, input) = lake(3, 6);
+        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
+        for q in 1..=6 {
+            for r in -6..=6 {
+                let over = Qrz { q, r, z: 20 };
+                map.insert(over, ground);
+                map.set_water(over, Some(22));
+                map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(0), roof: 17, water: Some(3.into()) }, ground);
+            }
+        }
+        let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
+        let floating = calculate_movement(input, 16, &map);
+        let out = run(MovementInput { heading: east, moving: true, airtime: Air::Grounded, ..carried(input, &floating) }, 1200, 16, &map);
+        let here: Qrz = out.position.tile + map.convert(out.position.offset);
+        assert!(here.q >= 2, "never swam under it: {here:?}");
+        assert!(swimming(out.position, DRAFT, &map));
+        assert!((out.position.offset.y - floating.position.offset.y).abs() < 1e-5, "left the surface: {} from {}", out.position.offset.y, floating.position.offset.y);
     }
 
     /// A swimmer walks out onto a bank one level above the water's, and
@@ -2121,7 +2147,7 @@ mod tests {
         let (map, input) = lake(2, -1);
         for q in 0..=6 {
             for r in -6..=6 {
-                map.set_water(q, r, Some(1));
+                map.set_water(Qrz { q, r, z: 0 }, Some(1));
             }
         }
         let west = Heading::from_hex(Qrz { q: -1, r: 0, z: 0 });
@@ -2480,7 +2506,7 @@ mod tests {
                 };
                 map.insert(Qrz { q, r, z }, EntityType::Decorator(Decorator { cover, is_solid: false }));
                 if drawn(q, r, 3) % 7 == 0 {
-                    map.set_water(q, r, Some(z + 2));
+                    map.set_water(Qrz { q, r, z }, Some(z + 2));
                 }
             }
         }

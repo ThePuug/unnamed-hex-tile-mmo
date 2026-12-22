@@ -684,18 +684,23 @@ from the world or to it where it enters or leaves play, and the store
 appends each to its ledger in the write that carries the holders. A path
 that gives, takes or moves an item without one unbalances the ledger.
 
-**Water.** A tile's water is one surface: the height it runs through, a
+**Water.** Water lies over a tile, never over a column: a lake runs on
+under a brow and a river under a bridge, and the ground over them is
+dry. A tile's water is one surface: the height it runs through, a
 river's falling as its floor does, and the level that rounds to, which
-its tile carries (`world::Tile::water`). Surface and ground round to
+its tile carries (`world::Tile::water`, `common::grid::Floor::water`). Surface and ground round to
 the same steps, a surface's step covers the tiles below it and leaves the
 tiles at it dry, so a dry tile has none; what is wet and what water covers
 are the level's. The wire and the `Map` carry the height beside the level
-(`Map::water_through_at`), apart from the
+(`Map::water_over`), apart from the
 ground so either may arrive first, and the surface is drawn and floated on
 through it: its corners met between tiles by the corner rule as the
 ground's are, so a river slopes from one level to the next and stands a
 face only where it falls further (`summary_mesh::build_water_mesh_region`,
-`movement::water_y_under`). A second rule for where the water's surface
+`movement::water_y_under`). Beside it in each column is the tile one
+afloat on it has to do with (`common::grid::stood`, at the water's
+level): water met with the column's open ground instead falls off at
+every roof's edge. A second rule for where the water's surface
 lies puts a swimmer off the water drawn. Past the tiles each island's
 water is drawn with its far ground, by the same corners (`relief`), solid,
 as the tiles' water has become by their edge. Movement reads it as a floor to a

@@ -195,7 +195,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainC
         tiles.push((qrz, typ, water, ground.fine));
         // Ground under ground is bare: the world grows nothing there.
         let bare = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true });
-        under.extend(registry.under_at(q, r).into_iter().map(|(floor, roof)| (tiles.len() as u16 - 1, Qrz { q, r, z: floor.z }, bare, floor.fine, roof)));
+        under.extend(registry.under_at(q, r).into_iter().map(|floor| (tiles.len() as u16 - 1, floor, bare)));
         if let Some(site) = registry.den_at(q, r) {
             dens.push((qrz, site));
         }
@@ -205,7 +205,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainC
 }
 
 /// A chunk's tiles as sent: those open to the sky, and those under them.
-type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>, Vec<(u16, common::grid::Ground, EntityType, i32)>);
+type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>, Vec<(u16, common::grid::Floor, EntityType)>);
 
 /// Merge a chunk's tiles into the server Map for physics, collision and AI,
 /// leaving ground already there alone, and build the tiles as sent: each
@@ -214,17 +214,18 @@ fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Pa
     for &(qrz, typ, water, fine) in &chunk.tiles {
         if map.get(qrz).is_none() {
             map.insert(qrz, changes.laid_over(qrz, typ));
-            map.set_water(qrz.q, qrz.r, water);
+            map.set_water(qrz, water);
             map.set_fine(qrz, fine);
         }
     }
-    for &(_, qrz, typ, fine, roof) in &chunk.under {
+    let under = chunk.under.iter().map(|&(place, floor, typ)| {
+        let qrz = Qrz { z: floor.ground.z, ..chunk.tiles[place as usize].0 };
+        let typ = changes.laid_over(qrz, typ);
         if map.get(qrz).is_none() {
-            map.insert_under(qrz, changes.laid_over(qrz, typ), roof);
-            map.set_fine(qrz, fine);
+            map.insert_under(qrz.q, qrz.r, floor, typ);
         }
-    }
-    let under = chunk.under.iter().map(|&(place, qrz, typ, fine, roof)| (place, common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), roof)).collect();
+        (place, floor, typ)
+    }).collect();
     (chunk.tiles.iter().map(|&(qrz, typ, water, fine)| (common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), water)).collect(), under)
 }
 

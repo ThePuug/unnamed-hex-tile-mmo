@@ -1499,7 +1499,7 @@ fn collect_and_build_summary_mesh(
         };
     };
     let mut result = smr_to_result(ground);
-    let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height);
+    let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height, Some(&hollow));
     result.water = crate::resources::WaterGeometry { positions: w.positions, normals: w.normals, falls: w.falls, courses: w.courses, indices: w.indices, fall_indices: w.fall_indices };
     result.cover = crate::plugins::cover::place_cover(0, region_key, map, &height);
     result.cover.extend(crate::plugins::cover::place_dens(0, region_key, dens, map, &height));

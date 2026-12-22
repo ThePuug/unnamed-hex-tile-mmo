@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use common::grid::Floor;
 use qrz::{self, Convert, Qrz};
 
 use crate::{
@@ -73,7 +74,7 @@ impl Column {
 /// `flat` answers which tiles a column holds in one shard probe, the hot
 /// path of physics; `chunks` holds what each tile is, by chunk, for
 /// meshing and for evicting a chunk tile by tile. Each tile's surface, the
-/// rock over it and the water on its column are kept beside them.
+/// rock over it and the water on it are kept beside them.
 ///
 /// A clone shares what the map holds.
 #[derive(Clone, Resource)]
@@ -84,7 +85,7 @@ pub struct Map {
     flat: Arc<DashMap<(i32, i32), Column>>,
     /// Flooded tiles only: the water over each, its surface and the way it
     /// runs. A tile absent here is dry.
-    water: Arc<DashMap<(i32, i32), common::grid::Water>>,
+    water: Arc<DashMap<(i32, i32, i32), common::grid::Water>>,
     /// How far each tile's surface runs from its level
     /// (`common::grid::Ground::fine`), where it is off it at all.
     fine: Arc<DashMap<(i32, i32, i32), i8>>,
@@ -137,6 +138,7 @@ impl Map {
             bucket.remove(&(qrz.q, qrz.r, z));
             self.fine.remove(&(qrz.q, qrz.r, z));
             self.roofs.remove(&(qrz.q, qrz.r, z));
+            self.water.remove(&(qrz.q, qrz.r, z));
         }
         bucket.insert((qrz.q, qrz.r, qrz.z), typ);
         drop(bucket);
@@ -147,10 +149,10 @@ impl Map {
     /// surface that level's height runs through, or that and the way it
     /// runs. Independent of `insert`, so a tile's ground and its water may
     /// arrive in either order.
-    pub fn set_water(&self, q: i32, r: i32, water: Option<impl Into<common::grid::Water>>) {
+    pub fn set_water(&self, tile: Qrz, water: Option<impl Into<common::grid::Water>>) {
         match water {
-            Some(w) => { self.water.insert((q, r), w.into()); }
-            None => { self.water.remove(&(q, r)); }
+            Some(w) => { self.water.insert((tile.q, tile.r, tile.z), w.into()); }
+            None => { self.water.remove(&(tile.q, tile.r, tile.z)); }
         }
         self.touch();
     }
@@ -165,14 +167,17 @@ impl Map {
         self.touch();
     }
 
-    /// Stands a tile at `qrz` under another in its column, as [`insert`]
-    /// does, the rock over it beginning at the level `roof`: the bottom
-    /// of the mass the tile above it is the top of.
+    /// Stands `floor` under another tile in the column `(q, r)`, as
+    /// [`insert`] does the open ground: the rock over it is the mass the
+    /// tile above it is the top of.
     ///
     /// [`insert`]: Map::insert
-    pub fn insert_under(&self, qrz: Qrz, typ: EntityType, roof: i32) {
+    pub fn insert_under(&self, q: i32, r: i32, floor: Floor, typ: EntityType) {
+        let qrz = Qrz { q, r, z: floor.ground.z };
         self.insert(qrz, typ);
-        self.roofs.insert((qrz.q, qrz.r, qrz.z), roof);
+        self.roofs.insert((qrz.q, qrz.r, qrz.z), floor.roof);
+        self.set_fine(qrz, floor.ground.fine);
+        self.set_water(qrz, floor.water);
     }
 
     /// Whether the tile at `tile` is its column's ground open to the sky.
@@ -246,27 +251,20 @@ impl Map {
         self.flat.iter().map(|e| (e.key().0, e.key().1, e.value().top)).collect()
     }
 
-    /// The level water stands at over a tile, or None where it is dry:
-    /// what it covers and what is wet are the level's.
+    /// The level water stands at over a column's open ground, or None
+    /// where it is dry: what it covers and what is wet are the level's.
     pub fn water_at(&self, q: i32, r: i32) -> Option<i32> {
-        self.water.get(&(q, r)).map(|w| w.surface.z)
+        self.water_running_at(q, r).map(|w| w.surface.z)
     }
 
-    /// The water over a tile, its level and the height its surface runs
-    /// through, a river's sloping between one level and the next: what the
-    /// surface is drawn and floated on. None where it is dry.
-    pub fn water_through_at(&self, q: i32, r: i32) -> Option<common::grid::Ground> {
-        self.water.get(&(q, r)).map(|w| w.surface)
-    }
-
-    /// The water over a tile whole: its surface and the way it runs. None
-    /// where it is dry.
+    /// The water over a column's open ground whole: its surface and the
+    /// way it runs. None where it is dry.
     pub fn water_running_at(&self, q: i32, r: i32) -> Option<common::grid::Water> {
-        self.water.get(&(q, r)).map(|w| *w)
+        let z = self.flat.get(&(q, r))?.top;
+        self.water.get(&(q, r, z)).map(|w| *w)
     }
 
-    /// Takes the tile at `qrz` away, and its column's water with the
-    /// last of its tiles.
+    /// Takes the tile at `qrz` away, and its water with it.
     pub fn remove(&self, qrz: Qrz) -> Option<EntityType> {
         let key = (qrz.q, qrz.r);
         let chunk_id = loc_to_chunk(qrz);
@@ -274,12 +272,10 @@ impl Map {
         self.chunks.remove_if(&chunk_id, |_, bucket| bucket.is_empty());
         self.fine.remove(&(qrz.q, qrz.r, qrz.z));
         self.roofs.remove(&(qrz.q, qrz.r, qrz.z));
+        self.water.remove(&(qrz.q, qrz.r, qrz.z));
         match self.flat.get(&key).and_then(|column| column.without(qrz.z)) {
             Some(left) => { self.flat.insert(key, left); }
-            None => {
-                self.flat.remove(&key);
-                self.water.remove(&key);
-            }
+            None => { self.flat.remove(&key); }
         }
         self.touch();
         Some(removed)
@@ -290,7 +286,7 @@ impl Map {
         if let Some((_, bucket)) = self.chunks.remove(&chunk_id) {
             for &(q, r, z) in bucket.keys() {
                 self.flat.remove(&(q, r));
-                self.water.remove(&(q, r));
+                self.water.remove(&(q, r, z));
                 self.fine.remove(&(q, r, z));
                 self.roofs.remove(&(q, r, z));
             }
@@ -316,10 +312,10 @@ impl Map {
         common::grid::stood(column.levels().map(|level| (level, roof(level))), at.z - 1).map(|z| Qrz { z, ..at })
     }
 
-    /// The tiles under a column's open ground, highest first: each its
-    /// ground and the level the rock over it begins at.
-    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Ground, i32)> {
-        self.column(q, r).into_iter().filter_map(|tile| Some((self.ground_of(tile), self.roof_over(tile)?))).collect()
+    /// The tiles under a column's open ground, highest first.
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<Floor> {
+        let floor = |tile: Qrz| Some(Floor { ground: self.ground_of(tile), roof: self.roof_over(tile)?, water: self.water.get(&(q, r, tile.z)).map(|w| *w) });
+        self.column(q, r).into_iter().filter_map(floor).collect()
     }
 
     /// Every tile of a column, highest first.
@@ -341,10 +337,11 @@ impl Map {
     }
 
     /// The water over the tile at `tile`, its level and the height its
-    /// surface runs through: its column's, where the tile is the one open
-    /// to the sky. Nothing under ground is flooded.
+    /// surface runs through, a river's sloping between one level and the
+    /// next: what the surface is drawn and floated on. None where it is
+    /// dry.
     pub fn water_over(&self, tile: Qrz) -> Option<common::grid::Ground> {
-        self.water_through_at(tile.q, tile.r).filter(|_| self.open(tile))
+        self.water.get(&(tile.q, tile.r, tile.z)).map(|w| w.surface)
     }
 
     /// What stands in the slots of a column's open ground
@@ -554,7 +551,7 @@ mod tests {
         let map = make_flat_map();
         let (roof, cave) = (Qrz { q: 1, r: 0, z: 20 }, Qrz { q: 1, r: 0, z: 0 });
         map.insert(roof, EntityType::Decorator(default()));
-        map.insert_under(cave, EntityType::Decorator(default()), common::grid::HEADROOM);
+        map.insert_under(cave.q, cave.r, Floor { ground: common::grid::Ground::level(cave.z), roof: common::grid::HEADROOM, water: None }, EntityType::Decorator(default()));
         assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(roof));
         assert!(map.open(roof) && !map.open(cave));
         assert_eq!((map.roof_over(roof), map.roof_over(cave)), (None, Some(common::grid::HEADROOM)));
@@ -567,6 +564,24 @@ mod tests {
         assert!(beside.contains(&cave) && !beside.contains(&roof));
         map.remove(roof);
         assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(cave));
+    }
+
+    /// Water lies over one tile of a column: a cave is flooded under dry
+    /// ground, and dry under a pool, and a tile's water goes with it.
+    #[test]
+    fn water_lies_over_one_tile_of_its_column() {
+        let map = make_flat_map();
+        let (roof, cave) = (Qrz { q: 1, r: 0, z: 20 }, Qrz { q: 1, r: 0, z: 0 });
+        let floor = Floor { ground: common::grid::Ground::level(0), roof: 17, water: Some(3.into()) };
+        map.insert(roof, EntityType::Decorator(default()));
+        map.insert_under(1, 0, floor, EntityType::Decorator(default()));
+        assert_eq!((map.water_over(cave).map(|w| w.z), map.water_over(roof), map.water_at(1, 0)), (Some(3), None, None));
+        assert_eq!(map.under_at(1, 0), vec![floor]);
+        map.set_water(cave, None::<i32>);
+        map.set_water(roof, Some(22));
+        assert_eq!((map.water_over(cave), map.water_at(1, 0)), (None, Some(22)));
+        map.remove(roof);
+        assert_eq!(map.water_at(1, 0), None, "the pool stayed when its bed went");
     }
 
     #[test]

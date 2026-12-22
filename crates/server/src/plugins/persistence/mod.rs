@@ -768,7 +768,7 @@ fn receive(
         if registry.ground_at(tile.q, tile.r).z == tile.z {
             Some((registry.cover_at(tile.q, tile.r), true))
         } else {
-            registry.under_at(tile.q, tile.r).iter().any(|(floor, _)| floor.z == tile.z).then_some((common::Cover::NONE, false))
+            registry.under_at(tile.q, tile.r).iter().any(|floor| floor.ground.z == tile.z).then_some((common::Cover::NONE, false))
         }
     };
     for (chunks, mut task) in std::mem::take(&mut keeper.recalls) {

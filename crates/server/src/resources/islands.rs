@@ -29,7 +29,7 @@ impl Islands {
     }
 
     /// The tiles under a column's ground, highest first.
-    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Ground, i32)> {
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<common::grid::Floor> {
         self.world.tile(q, r).under
     }
 

@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
-use common::grid::Ground;
+use common::grid::{Floor, Ground};
 use crate::{
     chunk::{self, ChunkId},
     geometry::{flat_top_tile_center, hex_ball_tiles},
@@ -41,6 +41,7 @@ impl MeshRegionKey {
 }
 
 /// Result of building a mesh region.
+#[derive(Default)]
 pub struct SummaryMeshResult {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -182,8 +183,7 @@ impl<'a> LevelSurface<'a> {
 /// A fan to a cell, its corners met by the corner rule, and a face down
 /// each edge the rule leaves standing.
 ///
-/// `hollow` gives the tiles under a column's ground, highest first, each
-/// its ground and the level the rock over it begins at.
+/// `hollow` gives the tiles under a column's ground, highest first.
 ///
 /// Built only once every cell of the region and of the ring around it has
 /// a height, the ring being what the perimeter corners are made of, and
@@ -192,7 +192,7 @@ pub fn build_summary_mesh_region(
     radius: u32,
     region_key: MeshRegionKey,
     height: &dyn Fn(i32, i32) -> Option<Ground>,
-    hollow: Option<&dyn Fn(i32, i32) -> Vec<(Ground, i32)>>,
+    hollow: Option<&dyn Fn(i32, i32) -> Vec<Floor>>,
 ) -> Option<SummaryMeshResult> {
     let lattice = summary_lattice(radius);
     let region_lat = mesh_region_lattice();
@@ -204,7 +204,7 @@ pub fn build_summary_mesh_region(
     let region_cells: Vec<(i32, i32)> = region_lat.tiles_in_cell(region_id).collect();
     let mut heights: HashMap<(i32, i32), Ground> = HashMap::new();
     // What is hollow under each of those columns, where anything is.
-    let mut hollows: HashMap<(i32, i32), Vec<(Ground, i32)>> = HashMap::new();
+    let mut hollows: HashMap<(i32, i32), Vec<Floor>> = HashMap::new();
     for &(sq, sr) in &region_cells {
         for (dq, dr) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)] {
             let cell = (sq + dq, sr + dr);
@@ -232,9 +232,7 @@ pub fn build_summary_mesh_region(
     let met = |q: i32, r: i32, feet: i32| -> Option<(Ground, Option<i32>)> {
         let top = heights.get(&(q, r)).copied()?;
         let under = hollows.get(&(q, r)).map_or(&[][..], Vec::as_slice);
-        let tiles = std::iter::once((top.z, None)).chain(under.iter().map(|&(floor, roof)| (floor.z, Some(roof))));
-        let level = common::grid::stood(tiles, feet)?;
-        if level == top.z { Some((top, None)) } else { under.iter().find(|(floor, _)| floor.z == level).map(|&(floor, roof)| (floor, Some(roof))) }
+        Some(stood_under(top, under, feet).map_or((top, None), |floor| (floor.ground, Some(floor.roof))))
     };
 
     // A cell's own height at the corner it shares with two others.
@@ -281,7 +279,7 @@ pub fn build_summary_mesh_region(
     // over it from beneath, and the rock beside it where no tile it meets
     // in that column leaves the way open.
     for (&cell, column) in region_cells.iter().filter_map(|cell| Some((cell, hollows.get(cell)?))) {
-        for &(ground, roof) in column {
+        for &Floor { ground, roof, .. } in column {
             // The tile one standing on this floor meets in the column
             // `d` off, and the level the rock over that begins at.
             let near = |d: (i32, i32)| met(cell.0 + d.0, cell.1 + d.1, ground.z);
@@ -291,7 +289,7 @@ pub fn build_summary_mesh_region(
             // open to this tile.
             let tops = |d: (i32, i32), level: i32| {
                 let beside = (cell.0 + d.0, cell.1 + d.1);
-                let floors = hollows.get(&beside).into_iter().flatten().map(|(floor, _)| floor.z);
+                let floors = hollows.get(&beside).into_iter().flatten().map(|floor| floor.ground.z);
                 floors.chain(heights.get(&beside).map(|top| top.z)).filter(|&z| z > level).min()
             };
             let fan = cell_fan(&lattice, cell, origin, |q, r| if (q, r) == cell { Some(ground) } else { met(q, r, ground.z).map(|(floor, _)| floor) })?;
@@ -313,7 +311,7 @@ pub fn build_summary_mesh_region(
             built.fan(centre, floor, false);
             built.fan(middle, over, true);
 
-            let deeper: Vec<(Ground, i32)> = column.iter().copied().filter(|(floor, _)| floor.z < ground.z).collect();
+            let deeper: Vec<Floor> = column.iter().copied().filter(|floor| floor.ground.z < ground.z).collect();
             for i in 0..6 {
                 let j = (i + 1) % 6;
                 let Some((there, lid_there)) = near(CORNER_NEIGHBOURS[i][0]) else { continue };
@@ -351,6 +349,15 @@ pub fn build_summary_mesh_region(
         indices: built.indices,
         fall_indices: Vec::new(),
     })
+}
+
+/// The tile under the ground `top` of its column that one with its feet on
+/// the level `feet` beside the column meets, of those there, `under`; none
+/// where that is the ground itself.
+fn stood_under(top: Ground, under: &[Floor], feet: i32) -> Option<&Floor> {
+    let tiles = std::iter::once((top.z, None)).chain(under.iter().map(|floor| (floor.ground.z, Some(floor.roof))));
+    let level = common::grid::stood(tiles, feet).filter(|&level| level != top.z)?;
+    under.iter().find(|floor| floor.ground.z == level)
 }
 
 /// The tiles' mesh as it is built: its vertices, each with how far rock
@@ -406,14 +413,13 @@ fn fan_corners(fan: &Fan, offsets: &[Vec2; 6], bias: f32) -> [Vec3; 6] {
 /// tile `facing` it there, whose own heights at those two corners are
 /// `low`: its two feet and the way it faces, none where that tile's
 /// corners stand no lower. `below` is the tiles under the tile in its
-/// column, each its ground and the level the rock over it begins at:
-/// where the facing tile stands under the rock over one of them, the air
+/// column: where the facing tile stands under the rock over one of them, the air
 /// over it is the hollow's, and the face stops at the foot of that rock.
 /// An end the neighbour stands over is the neighbour's to draw, and the
 /// face closes on its own corner there.
-fn face_down(top: (Vec3, Vec3), low: (f32, f32), facing: Ground, below: &[(Ground, i32)], bias: f32) -> Option<(Vec3, Vec3, Vec3)> {
-    let mouth = below.iter().find(|(_, roof)| facing.z < *roof);
-    let lintel = mouth.map_or(f32::MIN, |&(_, roof)| height_y(roof as f32) - bias);
+fn face_down(top: (Vec3, Vec3), low: (f32, f32), facing: Ground, below: &[Floor], bias: f32) -> Option<(Vec3, Vec3, Vec3)> {
+    let mouth = below.iter().find(|floor| facing.z < floor.roof);
+    let lintel = mouth.map_or(f32::MIN, |floor| height_y(floor.roof as f32) - bias);
     let foot = ((height_y(low.0) - bias).max(lintel), (height_y(low.1) - bias).max(lintel));
     let over = (top.0.y > foot.0 + 1e-4, top.1.y > foot.1 + 1e-4);
     if !over.0 && !over.1 {
@@ -435,10 +441,11 @@ pub const FOAM_CELLS: i32 = 2;
 /// edge, so the two never fight for the same pixels.
 pub const DROP_OFFSET: f32 = 0.05;
 
-/// Build the water of a mesh region at `radius`: a fan over every cell
-/// with water, from its surface at its centre to its corners, each met
-/// with the water of the cells sharing it by the corner rule as the
-/// ground's are, so a river slopes from one level to the next and stands
+/// Build the water of a mesh region at `radius`: a fan over every tile
+/// with water, a column's ground and what is hollow under it alike, from
+/// its surface at its centre to its corners, each met with the water of
+/// the tiles sharing it, those of the columns round it that one afloat on
+/// it has to do with, by the corner rule as the ground's are, so a river slopes from one level to the next and stands
 /// a face only where it falls further than that; and a face down each edge
 /// where what lies beyond is lower than the surface, the neighbour's water
 /// or, where it is dry, its ground: the surface carried out over the edge to a foot
@@ -451,9 +458,10 @@ pub const DROP_OFFSET: f32 = 0.05;
 /// vertex says how it stands by a fall ([`SummaryMeshResult::falls`]): a
 /// face's how far down it and how high, a surface's how much of a fall
 /// landing near it reaches it, spreading out from where the water lands.
-/// `running(sq, sr)` is the water over a cell, its surface and the way it
-/// runs, `ground(sq, sr)` its ground, each None where unknown, and water
-/// None where the cell is dry. Every vertex carries the way its water runs
+/// `running(sq, sr)` is the water over a cell's ground, its surface and the
+/// way it runs, `ground(sq, sr)` that ground, each None where unknown, and
+/// water None where it is dry; `hollow(sq, sr)` is the tiles under it,
+/// highest first. Every vertex carries the way its water runs
 /// ([`SummaryMeshResult::courses`]). Water at zero is not built: the sea is one plane drawn to the
 /// horizon. Sinks by the level's depth bias with the ground, and is empty
 /// where nothing is flooded.
@@ -462,11 +470,17 @@ pub fn build_water_mesh_region(
     region_key: MeshRegionKey,
     running: &dyn Fn(i32, i32) -> Option<common::grid::Water>,
     ground: &dyn Fn(i32, i32) -> Option<Ground>,
+    hollow: Option<&dyn Fn(i32, i32) -> Vec<Floor>>,
 ) -> SummaryMeshResult {
-    let water = |q: i32, r: i32| running(q, r).map(|w| w.surface);
-    // The way a cell's water runs, on the ground; nowhere where it is
+    /// A tile as the water beside it finds it: its ground, where that is
+    /// known, and its water, where it is wet.
+    type Tile = (Option<Ground>, Option<common::grid::Water>);
+    /// What the water over one tile finds in each cell about it.
+    type Look<'a> = &'a dyn Fn((i32, i32)) -> Tile;
+    let level = |tile: Tile| tile.1.map(|w| w.surface);
+    // The way a tile's water runs, on the ground; nowhere where it is
     // still or dry.
-    let way_of = |cell: (i32, i32)| running(cell.0, cell.1).and_then(|w| w.way()).map_or(Vec2::ZERO, |(x, z)| Vec2::new(x, z));
+    let way_of = |tile: Tile| tile.1.and_then(|w| w.way()).map_or(Vec2::ZERO, |(x, z)| Vec2::new(x, z));
     let lattice = summary_lattice(radius);
     let region_lat = mesh_region_lattice();
     let region_id = (region_key.mn, region_key.mm);
@@ -478,11 +492,11 @@ pub fn build_water_mesh_region(
     // A surface at a step lies between that step's ground and the one
     // below it: the tiles below the step are under it, the tiles at it dry.
     let surface_y = |z: f32| height_y(crate::surface::water_under(z, 0.0)) - bias;
-    // A wet cell's own surface at a corner it shares with `others`: met
-    // with what water they hold. None where the cell is dry.
-    let own_at = |at: (i32, i32), others: [(i32, i32); 2]| -> Option<f32> {
-        let own = water(at.0, at.1)?;
-        let waters = [Some(own), water(others[0].0, others[0].1), water(others[1].0, others[1].1)];
+    // A wet tile's own surface at a corner it shares with `others`: met
+    // with what water they hold. None where the tile is dry.
+    let own_at = |look: Look, at: (i32, i32), others: [(i32, i32); 2]| -> Option<f32> {
+        let own = level(look(at))?;
+        let waters = [Some(own), level(look(others[0])), level(look(others[1]))];
         own_corner_z(waters, crate::surface::tile_walks(waters)).map(surface_y)
     };
     // How far apart two heights at one corner are told: the same corner
@@ -506,29 +520,54 @@ pub fn build_water_mesh_region(
 
     // Where water lands from a fall, about the region and as far past it
     // as foam reaches: the corner it lands on, the surface there, and how
-    // far it fell.
+    // far it fell, from each tile it falls from.
     let centre_of = |cell: (i32, i32)| {
         let (cq, cr) = lattice.cell_center(cell);
         let (x, z) = flat_top_tile_center(cq - origin.q, cr - origin.r, 1.0);
         Vec2::new(x, z)
     };
+    // A fall lands on the cells beside the one it leaves.
     let mut near: HashSet<(i32, i32)> = region_lat.tiles_in_cell(region_id).collect();
-    for _ in 0..FOAM_CELLS {
+    for _ in 0..=FOAM_CELLS {
         let edge: Vec<(i32, i32)> = near.iter().flat_map(|&(q, r)| [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)].map(|(dq, dr)| (q + dq, r + dr))).collect();
         near.extend(edge);
     }
+    let hollows: HashMap<(i32, i32), Vec<Floor>> = hollow.map_or(HashMap::new(), |hollow| near.iter().map(|&cell| (cell, hollow(cell.0, cell.1))).filter(|(_, under)| !under.is_empty()).collect());
+    let open = |cell: (i32, i32)| -> Tile { (ground(cell.0, cell.1), running(cell.0, cell.1)) };
+    // Every tile of a cell with water to draw over it, each with the level
+    // that stands at: the sea is not drawn here.
+    let wet = |cell: (i32, i32)| -> Vec<(Tile, i32)> {
+        let under = hollows.get(&cell).into_iter().flatten().map(|floor| (Some(floor.ground), floor.water));
+        std::iter::once(open(cell)).chain(under).filter_map(|tile| Some((tile, level(tile)?.z))).filter(|&(_, z)| z > 0).collect()
+    };
+    // What water at the level `at` over the tile `own` of `cell` finds in
+    // another cell: the tile one afloat on it has to do with there.
+    let looked = |cell: (i32, i32), own: Tile, at: i32, other: (i32, i32)| -> Tile {
+        if other == cell {
+            return own;
+        }
+        let top = open(other);
+        let floor = hollows.get(&other).zip(top.0).and_then(|(under, top)| stood_under(top, under, at - 1));
+        floor.map_or(top, |floor| (Some(floor.ground), floor.water))
+    };
+    let drawn: Vec<((i32, i32), Tile, i32)> = region_lat.tiles_in_cell(region_id).flat_map(|cell| wet(cell).into_iter().map(move |(own, z)| (cell, own, z))).collect();
+    if drawn.is_empty() {
+        return SummaryMeshResult::default();
+    }
     let mut landings: Vec<(Vec2, f32, f32)> = Vec::new();
     for &cell in &near {
-        if water(cell.0, cell.1).is_none_or(|w| w.z <= 0) {
-            continue;
-        }
-        for k in 0..6 {
-            let [a, b] = CORNER_NEIGHBOURS[k];
-            let (a, b) = ((cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1));
-            let Some(mine) = own_at(cell, [a, b]) else { continue };
-            let fell = [own_at(a, [cell, b]), own_at(b, [cell, a])].into_iter().flatten().map(|top| top - mine).fold(0.0, f32::max);
-            if fell > TOLD {
-                landings.push((centre_of(cell) + offsets[k], mine, fell));
+        for (own, z) in wet(cell) {
+            let look: Look = &|other| looked(cell, own, z, other);
+            for k in 0..6 {
+                let [a, b] = CORNER_NEIGHBOURS[k];
+                let (a, b) = ((cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1));
+                let Some(top) = own_at(look, cell, [a, b]) else { continue };
+                for (to, third) in [(a, b), (b, a)] {
+                    let Some(low) = own_at(look, to, [cell, third]).filter(|low| top - low > TOLD) else { continue };
+                    if level(look(to)).is_some_and(|w| w.z > 0) {
+                        landings.push((centre_of(cell) + offsets[k], low, top - low));
+                    }
+                }
             }
         }
     }
@@ -544,46 +583,47 @@ pub fn build_water_mesh_region(
             .fold(0.0, f32::max)
     };
 
-    // A cell's top at a corner it shares with `others`, as it is drawn
+    // A tile's top at a corner it shares with `others`, as it is drawn
     // there: its water's surface where it is wet, as it meets theirs;
     // else its ground's corner by the corner rule, as the ground's mesh
     // places it; over everything where unknown.
-    let top_at = |at: (i32, i32), others: [(i32, i32); 2]| -> f32 {
-        if let Some(top) = own_at(at, others) {
+    let top_at = |look: Look, at: (i32, i32), others: [(i32, i32); 2]| -> f32 {
+        if let Some(top) = own_at(look, at, others) {
             return top;
         }
-        let cells = [ground(at.0, at.1), ground(others[0].0, others[0].1), ground(others[1].0, others[1].1)];
+        let cells = [look(at).0, look(others[0]).0, look(others[1]).0];
         match cells {
             [Some(_), Some(_), Some(_)] => own_corner_z(cells, crate::surface::tile_walks(cells)).map_or(f32::INFINITY, |z| height_y(z) - bias),
             _ => f32::INFINITY,
         }
     };
     // Whether water goes over the edge between two cells, at either end.
-    let goes_over = |from: (i32, i32), to: (i32, i32)| -> bool {
+    let goes_over = |look: Look, from: (i32, i32), to: (i32, i32)| -> bool {
         CORNER_NEIGHBOURS.iter().any(|&[a, b]| {
             let (a, b) = ((from.0 + a.0, from.1 + a.1), (from.0 + b.0, from.1 + b.1));
             let Some(third) = (a == to).then_some(b).or((b == to).then_some(a)) else { return false };
-            own_at(from, [to, third]).is_some_and(|top| top_at(to, [from, third]) < top - TOLD)
+            own_at(look, from, [to, third]).is_some_and(|top| top_at(look, to, [from, third]) < top - TOLD)
         })
     };
 
-    for cell in region_lat.tiles_in_cell(region_id) {
-        let Some(w) = water(cell.0, cell.1).filter(|w| w.z > 0) else { continue };
+    for (cell, own, z) in drawn {
+        let look: Look = &|other| looked(cell, own, z, other);
+        let Some(w) = level(own) else { continue };
         let (cq, cr) = lattice.cell_center(cell);
         let (wx, wz) = flat_top_tile_center(cq - origin.q, cr - origin.r, 1.0);
         let y = surface_y(w.above(0));
-        let way = way_of(cell);
+        let way = way_of(own);
         let ci = push(&mut positions, &mut normals, &mut falls, Vec3::new(wx, y, wz), [0.0, foamed(Vec3::new(wx, y, wz))], way);
         let corners: [Vec3; 6] = std::array::from_fn(|k| {
             let [a, b] = CORNER_NEIGHBOURS[k];
-            let at = own_at(cell, [(cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1)]).unwrap_or(y);
+            let at = own_at(look, cell, [(cell.0 + a.0, cell.1 + a.1), (cell.0 + b.0, cell.1 + b.1)]).unwrap_or(y);
             Vec3::new(wx + offsets[k].x, at, wz + offsets[k].y)
         });
         let mut idx = [0u32; 6];
         for i in 0..6 {
             // The cells sharing the corner run between them there.
             let [a, b] = CORNER_NEIGHBOURS[i];
-            let between = (way + way_of((cell.0 + a.0, cell.1 + a.1)) + way_of((cell.0 + b.0, cell.1 + b.1))).normalize_or_zero();
+            let between = (way + way_of(look((cell.0 + a.0, cell.1 + a.1))) + way_of(look((cell.0 + b.0, cell.1 + b.1)))).normalize_or_zero();
             idx[i] = push(&mut positions, &mut normals, &mut falls, corners[i], [0.0, foamed(corners[i])], between);
         }
         for i in 0..6 {
@@ -600,7 +640,7 @@ pub fn build_water_mesh_region(
         // first, ties by position, alike from each of them.
         let ranked = |k: usize| -> [((i32, i32), f32); 3] {
             let [a, b, c] = about(k);
-            let mut tops = [(a, top_at(a, [b, c])), (b, top_at(b, [a, c])), (c, top_at(c, [a, b]))];
+            let mut tops = [(a, top_at(look, a, [b, c])), (b, top_at(look, b, [a, c])), (c, top_at(look, c, [a, b]))];
             tops.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)));
             tops
         };
@@ -632,7 +672,7 @@ pub fn build_water_mesh_region(
         let goes_on = |k: usize, beyond: (i32, i32)| -> bool {
             let [_, a, b] = about(k);
             let third = if a == beyond { b } else { a };
-            !goes_over(cell, third) && goes_over(third, beyond)
+            !goes_over(look, cell, third) && goes_over(look, third, beyond)
         };
         // Edge (i, i+1) faces the neighbour listed first for corner i and
         // second for corner i+1. Where what that neighbour shows at either
@@ -643,7 +683,7 @@ pub fn build_water_mesh_region(
         for i in 0..6 {
             let j = (i + 1) % 6;
             let (ai, aj) = (about(i), about(j));
-            let beyond = [top_at(ai[1], [cell, ai[2]]), top_at(aj[2], [cell, aj[1]])];
+            let beyond = [top_at(look, ai[1], [cell, ai[2]]), top_at(look, aj[2], [cell, aj[1]])];
             let (yi, yj) = (corners[i].y, corners[j].y);
             if beyond[0] >= yi - TOLD && beyond[1] >= yj - TOLD {
                 continue;
@@ -768,6 +808,11 @@ pub fn visible_mesh_regions_in_band_ungated(
 mod tests {
     use super::*;
 
+    /// A dry tile under another, at the level `z` with rock from `roof`.
+    fn floor(z: i32, roof: i32) -> Floor {
+        Floor { ground: Ground::level(z), roof, water: None }
+    }
+
     const REGION: MeshRegionKey = MeshRegionKey { r: 1, mn: 0, mm: 0 };
 
     /// The world vector of a region's origin tile.
@@ -834,15 +879,35 @@ mod tests {
     fn water_is_flat_at_its_surface() {
         let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
         let unknown = |_: i32, _: i32| None;
-        assert_eq!(build_water_mesh_region(0, key, &|_, _| None, &unknown).tri_count, 0);
-        let sea = build_water_mesh_region(0, key, &|_, _| Some(0.into()), &unknown);
+        assert_eq!(build_water_mesh_region(0, key, &|_, _| None, &unknown, None).tri_count, 0);
+        let sea = build_water_mesh_region(0, key, &|_, _| Some(0.into()), &unknown, None);
         assert_eq!(sea.tri_count, 0, "the sea is the plane's, not the region's");
-        let built = build_water_mesh_region(0, key, &|q, r| ((q, r) == (0, 0)).then_some(common::grid::Water::from(4)), &|_, _| Some(Ground::level(9)));
+        let built = build_water_mesh_region(0, key, &|q, r| ((q, r) == (0, 0)).then_some(common::grid::Water::from(4)), &|_, _| Some(Ground::level(9)), None);
         assert_eq!(built.tri_count, 6, "a fan, and nothing down an edge to a higher bank");
         let expect = height_y(4.0 - 0.5);
         assert!(built.positions.iter().all(|p| (p[1] - expect).abs() < 1e-4));
         assert!(built.normals.iter().all(|n| n[1] > 0.999), "every face shades as the surface");
         assert!(expect < height_y(4.0) && expect > height_y(3.0), "a surface at a step sits between that step's ground and the one below");
+    }
+
+    /// A lake that runs on under a roof is one surface with the open lake
+    /// beside it: a fan over each tile and no fall between them. Dry under
+    /// that roof, the lake falls in to the floor.
+    #[test]
+    fn a_lake_runs_on_under_a_roof() {
+        let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
+        let water = |q: i32, r: i32| ((q, r) == (0, 0)).then_some(common::grid::Water::from(6));
+        let ground = |q: i32, r: i32| Some(Ground::level(match (q, r) { (0, 0) => 2, (1, 0) => 20, _ => 9 }));
+        let built = |under: Option<common::grid::Water>| {
+            let hollow = |q: i32, r: i32| if (q, r) == (1, 0) { vec![Floor { water: under, ..floor(2, 17) }] } else { Vec::new() };
+            build_water_mesh_region(0, key, &water, &ground, Some(&hollow))
+        };
+        let (on, dry) = (built(Some(6.into())), built(None));
+        assert_eq!((on.tri_count, on.fall_indices.len()), (12, 0), "two fans and no fall");
+        let level = height_y(6.0 - 0.5);
+        assert!(on.positions.iter().all(|p| (p[1] - level).abs() < 1e-4));
+        let foot = dry.fall_indices.iter().map(|&i| dry.positions[i as usize][1]).fold(f32::MAX, f32::min);
+        assert!((foot - height_y(2.0)).abs() < 1e-4, "it falls to {foot}");
     }
 
     /// A face goes down each edge where what lies beyond is lower than the
@@ -862,7 +927,7 @@ mod tests {
             _ => None,
         };
         let ground = |q: i32, r: i32| Some(Ground::level(if (q, r) == (0, 1) { 2 } else { 6 }));
-        let built = build_water_mesh_region(0, key, &water, &ground);
+        let built = build_water_mesh_region(0, key, &water, &ground, None);
         // Three fans; from (0, 0) a drop to the lower water and one to the
         // lower ground; from (1, 0) one to that same lower ground, which
         // borders it too; from (-1, 0) none. A drop is its lip and its fall.
@@ -913,7 +978,7 @@ mod tests {
     fn a_fall_knows_its_sides() {
         let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
         let courses = |water: &dyn Fn(i32, i32) -> Option<common::grid::Water>, ground: &dyn Fn(i32, i32) -> Option<Ground>| {
-            let built = build_water_mesh_region(0, key, water, ground);
+            let built = build_water_mesh_region(0, key, water, ground, None);
             built.fall_indices.iter().map(|&i| built.courses[i as usize]).collect::<Vec<[f32; 2]>>()
         };
         // Between banks, water at 20 falling to water at 8 on the row
@@ -943,11 +1008,11 @@ mod tests {
             (1, 0) => Some(Ground::through(3.6).into()),
             _ => None,
         };
-        let built = build_water_mesh_region(0, key, &water, &|_, _| Some(Ground::level(9)));
+        let built = build_water_mesh_region(0, key, &water, &|_, _| Some(Ground::level(9)), None);
         assert_eq!(built.tri_count, 2 * 6, "two fans and no face between them");
         assert!(built.courses.iter().all(|c| *c == [0.0, 0.0]), "water told no course runs nowhere");
         let east = |q: i32, r: i32| water(q, r).map(|w: common::grid::Water| common::grid::Water::running(w.surface, (1.0, 0.0)));
-        let run = build_water_mesh_region(0, key, &east, &|_, _| Some(Ground::level(9)));
+        let run = build_water_mesh_region(0, key, &east, &|_, _| Some(Ground::level(9)), None);
         assert!(run.courses.iter().all(|c| (c[0] - 1.0).abs() < 1e-3 && c[1].abs() < 1e-3), "every vertex runs its river's way: {:?}", run.courses);
         let origin = key.origin();
         let centre = |q: i32, r: i32| {
@@ -986,7 +1051,7 @@ mod tests {
         let tiles = [27, 27, 26].map(|z| Some(Ground::level(z)));
         let drawn = own_corner_z(tiles, crate::surface::tile_walks(tiles)).expect("all three");
         assert!(drawn < 27.0, "the corner rule draws it lower there: {drawn}");
-        let built = build_water_mesh_region(0, key, &water, &ground);
+        let built = build_water_mesh_region(0, key, &water, &ground, None);
         let reaches = built.positions.iter().any(|p| (p[1] - height_y(drawn)).abs() < 1e-4);
         assert!(reaches, "the drop reaches the ground as it is drawn at that corner, {}", height_y(drawn));
     }
@@ -1018,34 +1083,34 @@ mod tests {
         let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
         let ground = |_: i32, _: i32| Some(Ground::level(20));
         let centre = key.origin();
-        let built = |under: &dyn Fn(i32, i32) -> Vec<(Ground, i32)>| build_summary_mesh_region(0, key, &ground, Some(under)).unwrap();
+        let built = |under: &dyn Fn(i32, i32) -> Vec<Floor>| build_summary_mesh_region(0, key, &ground, Some(under)).unwrap();
         let solid = built(&|_, _| Vec::new());
         // Triangles facing up, level or down, by `y` over, at or under none.
         let facing = |result: &SummaryMeshResult, y: f32| result.indices.chunks(3).filter(|t| t.iter().all(|i| { let n = result.normals[*i as usize][1]; if y == 0.0 { n.abs() < 1e-3 } else { n * y > 1e-3 } })).count();
 
-        let one = built(&|q, r| if (q, r) == (centre.q, centre.r) { vec![(Ground::level(5), 12)] } else { Vec::new() });
+        let one = built(&|q, r| if (q, r) == (centre.q, centre.r) { vec![floor(5, 12)] } else { Vec::new() });
         assert_eq!(facing(&one, 1.0), facing(&solid, 1.0) + 6, "its floor");
         assert_eq!(facing(&one, -1.0), 6, "the rock over it");
         assert_eq!(facing(&one, 0.0), facing(&solid, 0.0) + 12, "the rock on its six sides");
         let lid = one.positions.iter().zip(&one.normals).filter(|(_, n)| n[1] < -0.5).map(|(p, _)| p[1]).fold(f32::MIN, f32::max);
         assert!((lid - height_y(12.0)).abs() < 1e-4, "the rock begins at {lid}");
 
-        let two = built(&|q, r| if (q, r) == (centre.q, centre.r) || (q, r) == (centre.q + 1, centre.r) { vec![(Ground::level(5), 12)] } else { Vec::new() });
+        let two = built(&|q, r| if (q, r) == (centre.q, centre.r) || (q, r) == (centre.q + 1, centre.r) { vec![floor(5, 12)] } else { Vec::new() });
         assert_eq!(facing(&two, 0.0), facing(&solid, 0.0) + 20, "two side by side keep five sides each");
 
         // Open ground beside it that stands inside its height, over its
         // floor and under the rock over it: that ground's face runs down
         // to the floor, though the column's own ground stands far over.
         let step = |q: i32, r: i32| Some(Ground::level(if (q, r) == (centre.q + 1, centre.r) { 9 } else { 20 }));
-        let beside = build_summary_mesh_region(0, key, &step, Some(&|q, r| if (q, r) == (centre.q, centre.r) { vec![(Ground::level(5), 12)] } else { Vec::new() })).unwrap();
+        let beside = build_summary_mesh_region(0, key, &step, Some(&|q, r| if (q, r) == (centre.q, centre.r) { vec![floor(5, 12)] } else { Vec::new() })).unwrap();
         let spans = |t: &[u32]| { let ys: Vec<f32> = t.iter().map(|i| beside.positions[*i as usize][1]).collect(); ys.iter().any(|y| (y - height_y(9.0)).abs() < 1e-3) && ys.iter().any(|y| (y - height_y(5.0)).abs() < 1e-3) };
         assert!(beside.indices.chunks(3).any(spans), "no face from the ground beside it down to its floor");
 
         // One of the two standing a ledge over the other: the face down
         // it is drawn, as it is between two tiles of the open ground.
         let ledge = built(&|q, r| match (q - centre.q, r - centre.r) {
-            (0, 0) => vec![(Ground::level(5), 16)],
-            (1, 0) => vec![(Ground::level(9), 16)],
+            (0, 0) => vec![floor(5, 16)],
+            (1, 0) => vec![floor(9, 16)],
             _ => Vec::new(),
         });
         assert_eq!(facing(&ledge, 0.0), facing(&solid, 0.0) + 22, "the face down a ledge under the ground");
@@ -1055,8 +1120,8 @@ mod tests {
         // it is open.
         let low = |q: i32, r: i32| Some(Ground::level(if (q, r) == (centre.q + 1, centre.r) { 14 } else { 20 }));
         let window = build_summary_mesh_region(0, key, &low, Some(&|q, r| match (q - centre.q, r - centre.r) {
-            (0, 0) => vec![(Ground::level(5), 18)],
-            (1, 0) => vec![(Ground::level(5), 11)],
+            (0, 0) => vec![floor(5, 18)],
+            (1, 0) => vec![floor(5, 11)],
             _ => Vec::new(),
         })).unwrap();
         let rises = |t: &[u32], from: f32, to: f32| [from, to].iter().all(|&level| t.iter().any(|i| (window.positions[*i as usize][1] - height_y(level)).abs() < 1e-3));
@@ -1074,7 +1139,7 @@ mod tests {
         // A floor under the ground that the open ground beside it, a
         // ledge inside its height, looks into.
         let ground = |q: i32, r: i32| Some(Ground::level(if (q, r) == (centre.q + 1, centre.r) { 5 } else { 20 }));
-        let under = |q: i32, r: i32| if (q, r) == (centre.q, centre.r) || (q, r) == (centre.q - 1, centre.r) { vec![(Ground::level(5), 12)] } else { Vec::new() };
+        let under = |q: i32, r: i32| if (q, r) == (centre.q, centre.r) || (q, r) == (centre.q - 1, centre.r) { vec![floor(5, 12)] } else { Vec::new() };
         let built = build_summary_mesh_region(0, key, &ground, Some(&under)).unwrap();
         assert_eq!(built.shut.len(), built.positions.len());
         let shut = |low: bool| built.positions.iter().zip(&built.shut).filter(move |(p, _)| (p[1] < height_y(13.0)) == low).map(|(_, shut)| *shut);

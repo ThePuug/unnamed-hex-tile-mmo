@@ -6,11 +6,11 @@ use std::sync::Arc;
 use dashmap::DashMap;
 
 use common::den::Site;
-use common::grid::{Ground, Water};
+use common::grid::{Floor, Ground, Water};
 use common::{Cover, HexLattice, Rock};
 
 use crate::exact::Exact;
-use crate::island::{self, Cloud, Island, ISLAND_CELL};
+use crate::island::{self, Cloud, Island, Spot, ISLAND_CELL};
 use crate::CellId;
 
 /// A tile of the world.
@@ -18,9 +18,8 @@ use crate::CellId;
 pub struct Tile {
     /// Its ground, open to the sky: the sea's floor where the sea lies.
     pub ground: Ground,
-    /// The tiles under it in its column, highest first: each its ground
-    /// and the level the rock over it begins at.
-    pub under: Vec<(Ground, i32)>,
+    /// The tiles under it in its column, highest first.
+    pub under: Vec<Floor>,
     /// The water over it: the sea's, over ground below nought, a river's
     /// or a lake's.
     pub water: Option<Water>,
@@ -148,25 +147,24 @@ impl World {
         if let Some(tile) = self.tiles.get(&(q, r)) {
             return Some(tile.clone());
         }
-        let sea = |level: i32| Tile { ground: Ground::level(level), under: Vec::new(), water: Some(Water::still(Ground::level(0))), cover: Cover::NONE, den: None, road: false, rock: None };
+        let sea = |ground: Ground| Tile { ground, under: Vec::new(), water: Some(SEA), cover: Cover::NONE, den: None, road: false, rock: None };
         let tile = match self.cell_of(q, r) {
-            None => sea(island::SEA_FLOOR as i32),
+            None => sea(Ground::level(island::SEA_FLOOR as i32)),
             Some(cell) => {
                 let island = self.island(cell)?;
-                let spot = island.at(q, r);
-                if spot.sea() {
-                    sea(spot.level)
+                let column = island.at(q, r);
+                let (ground, water) = lies(&column.top);
+                if column.top.sea() {
+                    sea(ground)
                 } else {
-                    let mut under: Vec<(Ground, i32)> = spot.under.iter().map(|&(floor, roof)| (through(floor.round() as i32, floor), roof)).collect();
-                    under.sort_by(|a, b| b.0.z.cmp(&a.0.z));
                     Tile {
-                        ground: through(spot.level, spot.surface),
-                        under,
-                        water: spot.water.map(|(level, surface, run)| Water::running(through(level, surface), run)),
-                        cover: island.cover_at(q, r, &spot),
+                        ground,
+                        under: column.under.iter().map(|floor| (lies(&floor.spot), floor.roof)).map(|((ground, water), roof)| Floor { ground, roof, water }).collect(),
+                        water,
+                        cover: island.cover_at(q, r, &column.top),
                         den: island.den_at(q, r),
-                        road: spot.road,
-                        rock: Some(island.rock_at(spot.level)),
+                        road: column.top.road,
+                        rock: Some(island.rock_at(column.top.level)),
                     }
                 }
             }
@@ -177,6 +175,18 @@ impl World {
         self.tiles.insert((q, r), tile.clone());
         Some(tile)
     }
+}
+
+/// The sea's water, the same everywhere.
+const SEA: Water = Water::still(Ground::level(0));
+
+/// The ground of a tile of an island and the water over it, the sea's
+/// where it is the sea's floor.
+fn lies(spot: &Spot) -> (Ground, Option<Water>) {
+    if spot.sea() {
+        return (Ground::level(spot.level), Some(SEA));
+    }
+    (through(spot.level, spot.surface), spot.water.map(|(level, surface, run)| Water::running(through(level, surface), run)))
 }
 
 /// Ground at level `z` whose surface runs through `fine`, held to within
@@ -289,5 +299,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xa0bc0edd97bf7e77), ((1, 2), 0x1a71300d4f5ac182), ((-14, 3), 0xc66c14c664cdb0d6)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x283cd49fdf0ca0c0), ((1, 2), 0xd01db111809a6842), ((-14, 3), 0x36f720429be17dd6)];
 }

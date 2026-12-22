@@ -70,14 +70,14 @@
 //! it, the stride is under ground: a tile of its own in its column
 //! beneath the one above, with its headroom and an arch of rock over it.
 //! Where such a way comes out from under, the land stands open over it.
-//! And where the land lies a span's height under a stride ([`SPAN`]),
-//! the way stands over it as a span of rock with the land open beneath,
-//! or a strand where that is the sea.
+//! And where the land or the sea lies a span's height under a stride
+//! ([`SPAN`]), the way stands over it as a span of rock, open beneath.
 //! The ground within a way's width is level across and its tiles are
 //! kept clear.
 //!
 //! **Water.** A spring is a point too. Its water is poured over the
-//! solved tiles and runs over the lowest ground first, winding where the
+//! solved tiles, under a roof as in the open but never into a way through
+//! the rock, and runs over the lowest ground first, winding where the
 //! ground is level ([`WINDS`]), down to the sea: a river in a bed a level
 //! deep that falls where the land does. Where no lower ground lies beside
 //! it the water stands, a lake as high as its brim, and runs on from
@@ -87,6 +87,7 @@
 //!
 //! The sea is the ground below zero, with its surface at zero.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
@@ -418,7 +419,7 @@ struct Over {
 }
 
 /// A tile of an island.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Spot {
     /// The level it stands at: under zero is the sea's floor.
     pub level: i32,
@@ -426,13 +427,9 @@ pub struct Spot {
     pub surface: f64,
     /// Whether a way runs over it.
     pub road: bool,
-    /// The floors of the ways under it, where any pass beneath, highest
-    /// first, each a tile of its own in the column under this one: the
-    /// height it runs through, and the level the rock over it begins at.
-    pub under: Vec<(f64, i32)>,
-    /// The water over it, where any lies: the level its surface stands
-    /// at, the height that surface runs through, and the way it runs,
-    /// nowhere where it stands still.
+    /// The water over it, where any lies but the sea's: the level its
+    /// surface stands at, the height that surface runs through, and the
+    /// way it runs, nowhere where it stands still.
     pub water: Option<(i32, f64, (f64, f64))>,
 }
 
@@ -441,11 +438,74 @@ impl Spot {
         self.level < 0
     }
 
-    /// The level water runs over it at: its own, in a bed, or a level
-    /// over it where the rock over a way beneath is too thin for one.
-    fn runs_at(&self) -> i32 {
-        self.level + i32::from(self.under.iter().any(|&(_, roof)| roof >= self.level - 1))
+    /// The sea's floor at the height `surface`: it lies from the first
+    /// level down, as land stands from the first up, and nothing lies in
+    /// the sea's own plane.
+    fn bed(surface: f64) -> Self {
+        Spot { level: ((surface - 1.5).round() as i32).max(-DEPTH as i32), surface, road: false, water: None }
     }
+
+    /// Land at the height `surface`.
+    fn land(surface: f64) -> Self {
+        Spot { level: surface.round().max(1.0) as i32, surface, road: false, water: None }
+    }
+
+    /// A way at the height `surface`.
+    fn way(surface: f64) -> Self {
+        Spot { road: true, ..Self::land(surface) }
+    }
+}
+
+/// A column of an island's tiles.
+#[derive(Clone, Debug)]
+pub struct Column {
+    /// The tile open to the sky.
+    pub top: Spot,
+    /// The tiles under it, highest first: the land under a brow or a
+    /// span, and the floors of the ways that pass beneath.
+    pub under: Vec<Floor>,
+}
+
+/// A tile under another in its column.
+#[derive(Clone, Copy, Debug)]
+pub struct Floor {
+    pub spot: Spot,
+    /// The level the rock over it begins at.
+    pub roof: i32,
+    /// Whether it is a way's through the rock, which no water runs into,
+    /// and not land with the air under a brow or a span over it.
+    pub bored: bool,
+}
+
+impl Column {
+    /// Its tiles, highest first, as if the first had a roof no level
+    /// comes to.
+    fn tiles(&self) -> impl Iterator<Item = Floor> + '_ {
+        std::iter::once(Floor { spot: self.top, roof: i32::MAX, bored: false }).chain(self.under.iter().copied())
+    }
+
+    /// The level water runs over its tile `k` at, counted from the top:
+    /// the tile's own, in a bed, or a level over it where the rock over
+    /// the next beneath is too thin for one.
+    fn runs_at(&self, k: usize) -> i32 {
+        let level = if k == 0 { self.top.level } else { self.under[k - 1].spot.level };
+        level + i32::from(self.under[k..].iter().any(|floor| floor.roof >= level - 1))
+    }
+}
+
+/// A tile of an island by its column and its place in it, counted from
+/// the top.
+type Place = (i32, i32, usize);
+
+/// What water finds of a tile: the level it runs over it at, the level
+/// the rock over it begins at, whether it is a way's ground, and whether
+/// that way is bored through the rock ([`Floor::bored`]).
+#[derive(Clone, Copy)]
+struct Lies {
+    level: i32,
+    roof: i32,
+    way: bool,
+    bored: bool,
 }
 
 /// A seat beside an island's own: where it stands from the island's, in
@@ -677,9 +737,11 @@ pub struct Island {
     lanes: HashMap<(i32, i32), Vec<[Site; 2]>>,
     burrows: HashMap<(i32, i32), Vec<[Site; 2]>>,
     /// The water over its tiles, by the tile.
-    water: HashMap<(i32, i32), Over>,
+    water: HashMap<Place, Over>,
+    /// The mouths of the ways under ground that water stands over.
+    drowned: HashSet<Place>,
     /// The level of each tile of a way that comes down to a ford.
-    fords: HashMap<(i32, i32), i32>,
+    fords: HashMap<Place, i32>,
 }
 
 impl Cloud {
@@ -893,8 +955,8 @@ impl Island {
             }
         }
 
-        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new() };
-        island.water = island.flooded();
+        let mut island = Island { centre, cell, seed, cloud, ways, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), drowned: HashSet::new(), fords: HashMap::new() };
+        (island.water, island.drowned) = island.flooded();
         island.fords = island.forded();
         island
     }
@@ -1009,12 +1071,12 @@ impl Island {
     }
 
     /// The water of the island, risen at each spring of its cloud and
-    /// poured over its dry tiles: lowest ground first, and over level
-    /// ground by the shortest way, winding, until it comes to the sea or
-    /// to the course of a spring before. It crosses a way, and goes down
-    /// one, or its shoulder, only once it has found no other ground so
-    /// low: a way is often the gentlest descent there is, and would be a
-    /// river's bed from end to end.
+    /// poured over its dry tiles, under a roof as in the open: lowest
+    /// ground first, and over level ground by the shortest way, winding,
+    /// until it comes to the sea or to the course of a spring before. It
+    /// crosses a way, and goes down one, or its shoulder, only once it has
+    /// found no other ground so low: a way is often the gentlest descent
+    /// there is, and would be a river's bed from end to end.
     ///
     /// The water over a tile flooded so stood as high as the highest
     /// ground flooded after it, which it had to rise over to go on. Its
@@ -1026,23 +1088,40 @@ impl Island {
     /// over the same lip, the water there runs on as a spring's does. So
     /// water never lies in a cut, none stands but where a river feeds it
     /// and runs on, and none falls but to water.
-    fn flooded(&self) -> HashMap<(i32, i32), Over> {
-        // The level water runs over each tile at, and whether that is a
-        // way's ground.
-        let mut grounds = HashMap::new();
-        let mut ground = |tile: (i32, i32)| {
-            *grounds.entry(tile).or_insert_with(|| {
-                let way = Self::beside(&self.lanes, self.local(tile.0, tile.1), ROAD + SHOULDER);
-                (self.dry(tile.0, tile.1).runs_at(), !way.is_empty())
-            })
+    ///
+    /// No water runs into a way under ground: one that did would drain a
+    /// lake through the way and leave its basin with no way out. Given
+    /// beside the water are the mouths of such ways it stands more than a
+    /// jump over.
+    fn flooded(&self) -> (HashMap<Place, Over>, HashSet<Place>) {
+        // What each tile is to water, read a column at a time.
+        let columns: RefCell<HashMap<(i32, i32), Vec<Lies>>> = RefCell::default();
+        let lies = |(q, r, k): Place| -> Option<Lies> {
+            let mut columns = columns.borrow_mut();
+            let column = columns.entry((q, r)).or_insert_with(|| {
+                let ways = Self::beside(&self.lanes, self.local(q, r), ROAD + SHOULDER);
+                let dry = self.dry(q, r);
+                let way = |spot: Spot| spot.road || ways.iter().any(|&(_, height)| (height - spot.surface).abs() < SPAN);
+                dry.tiles().enumerate().map(|(k, Floor { spot, roof, bored })| Lies { level: dry.runs_at(k), roof, way: way(spot), bored }).collect()
+            });
+            column.get(k).copied()
         };
-        let beside = |(q, r): (i32, i32)| DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr));
-        let mut water: HashMap<(i32, i32), Over> = HashMap::new();
+        let ground = |place: Place| lies(place).expect("a tile of its column");
+        // The tiles beside one with air open between the two, and those
+        // of them water goes on to.
+        let open = |place: Place| {
+            let here = ground(place);
+            let columns = DIRECTIONS.map(|(dq, dr)| (place.0 + dq, place.1 + dr));
+            let tiles = columns.into_iter().flat_map(|(q, r)| (0..).map(move |k| (q, r, k)).map_while(|side| Some((side, lies(side)?))));
+            tiles.filter(|(_, there)| here.level.max(there.level) < here.roof.min(there.roof)).collect::<Vec<(Place, Lies)>>()
+        };
+        let beside = |place: Place| open(place).into_iter().filter(|(_, there)| !there.bored).map(|(side, _)| side).collect::<Vec<Place>>();
+        let mut water: HashMap<Place, Over> = HashMap::new();
         let mut courses = HashSet::new();
         // Where water comes to the ground: at each spring, and then
         // wherever a river falls to ground its own course does not take.
         let springs = self.cloud.points.iter().filter(|p| p.kind == Kind::Spring);
-        let mut sources: VecDeque<(i32, i32)> = springs.map(|spring| self.tile_at(spring.x, spring.y)).collect();
+        let mut sources: VecDeque<Place> = springs.map(|spring| self.tile_at(spring.x, spring.y)).map(|(q, r)| (q, r, 0)).collect();
         while let Some(source) = sources.pop_front() {
             if water.contains_key(&source) {
                 continue;
@@ -1052,7 +1131,7 @@ impl Island {
             // come and the tile it comes from; and those it has gone over,
             // in order. The tiles themselves settle two alike, so the
             // flood is one flood on every machine.
-            let mut ahead = BinaryHeap::from([Reverse((ground(source).0, false, 0, source, source))]);
+            let mut ahead = BinaryHeap::from([Reverse((ground(source).level, false, 0, source, source))]);
             let mut from = HashMap::new();
             let mut over = Vec::new();
             let mut end = source;
@@ -1062,7 +1141,7 @@ impl Island {
                 }
                 from.insert(tile, before);
                 end = tile;
-                let level = ground(tile).0;
+                let level = ground(tile).level;
                 if level < 0 || courses.contains(&tile) {
                     break;
                 }
@@ -1070,7 +1149,7 @@ impl Island {
                 for next in beside(tile).into_iter().filter(|next| !from.contains_key(next)) {
                     let (x, y) = self.local(next.0, next.1);
                     let step = 1.0 + WINDS * simplex_2d(x / WOUND, y / WOUND, self.seed ^ noise::WINDS).abs();
-                    let (lies, way) = ground(next);
+                    let Lies { level: lies, way, .. } = ground(next);
                     let down = way && lies < level;
                     ahead.push(Reverse((if down { level } else { lies }, down, far + (STEP * step) as i64, next, tile)));
                 }
@@ -1094,7 +1173,7 @@ impl Island {
             for k in 1..course.len() {
                 let (tile, on) = (course[k], course[k.saturating_sub(AHEAD)]);
                 let level = stood[&tile];
-                let run = if ground(tile).0 < level { (0.0, 0.0) } else { hex_to_world(on.0 - tile.0, on.1 - tile.1) };
+                let run = if ground(tile).level < level { (0.0, 0.0) } else { hex_to_world(on.0 - tile.0, on.1 - tile.1) };
                 water.insert(tile, Over { level, run });
                 wet.push(tile);
             }
@@ -1104,11 +1183,11 @@ impl Island {
             for &tile in &course[1..] {
                 let over = water[&tile];
                 for side in beside(tile) {
-                    let mut held = |tile: (i32, i32)| {
-                        let lies = ground(tile).0;
+                    let held = |tile: Place| {
+                        let lies = ground(tile).level;
                         lies >= over.level || water.contains_key(&tile) || stood.get(&tile).is_some_and(|&high| high > lies)
                     };
-                    if over.run != (0.0, 0.0) && !water.contains_key(&side) && beside(side).into_iter().all(&mut held) && ground(side).0 == over.level {
+                    if over.run != (0.0, 0.0) && !water.contains_key(&side) && beside(side).into_iter().all(held) && ground(side).level == over.level {
                         water.insert(side, over);
                         wet.push(side);
                     }
@@ -1117,7 +1196,7 @@ impl Island {
             // Out from the river over the hollows it comes to.
             while let Some(tile) = wet.pop() {
                 for side in beside(tile) {
-                    let Some(&level) = stood.get(&side).filter(|&&level| ground(side).0 < level) else { continue };
+                    let Some(&level) = stood.get(&side).filter(|&&level| ground(side).level < level) else { continue };
                     if !water.contains_key(&side) {
                         water.insert(side, Over { level, run: (0.0, 0.0) });
                         wet.push(side);
@@ -1126,15 +1205,17 @@ impl Island {
             }
             for &tile in &course[1..] {
                 let over = water[&tile];
-                let falls = |side: &(i32, i32)| {
-                    let lies = self.dry(side.0, side.1).level;
+                let falls = |side: &Place| {
+                    let lies = self.dry(side.0, side.1).tiles().nth(side.2).expect("a tile of its column").spot.level;
                     lies < over.level && !walked(lies, over.level) && !water.contains_key(side)
                 };
                 sources.extend(beside(tile).into_iter().filter(falls));
             }
             courses.extend(course);
         }
-        water
+        let over = |(&tile, &Over { level, .. }): (&Place, &Over)| open(tile).into_iter().filter(move |(_, there)| there.bored && level - 1 - there.level > JUMP as i32).map(|(mouth, _)| mouth).collect::<Vec<Place>>();
+        let drowned = water.iter().flat_map(over).collect();
+        (water, drowned)
     }
 
     /// The tiles of the ways that come down to their fords, and the level
@@ -1142,35 +1223,37 @@ impl Island {
     /// where the way climbs from the water the cut and the climb are more
     /// than a walk: the way steps down to the bed a level a tile, from as
     /// far up as it stands over that.
-    fn forded(&self) -> HashMap<(i32, i32), i32> {
+    fn forded(&self) -> HashMap<Place, i32> {
         let mut fords = HashMap::new();
-        let mut come: Vec<((i32, i32), i32)> = self.water.keys().map(|&tile| (tile, self.at(tile.0, tile.1).level)).filter(|&((q, r), bed)| bed < self.dry(q, r).level).collect();
-        while let Some(((q, r), level)) = come.pop() {
-            let here = self.dry(q, r);
+        let dry = |(q, r, k): Place| self.dry(q, r).tiles().nth(k).expect("a tile of its column").spot;
+        let mut come: Vec<(Place, i32)> = self.water.keys().map(|&place| (place, dry(place))).map(|(place, dry)| (place, self.wet(place, dry).level, dry.level)).filter(|&(_, bed, level)| bed < level).map(|(place, bed, _)| (place, bed)).collect();
+        while let Some((place, level)) = come.pop() {
+            let here = dry(place);
             if !here.road {
                 continue;
             }
-            for side in DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr)) {
-                let way = self.dry(side.0, side.1);
-                let stands = fords.get(&side).copied().unwrap_or(way.level);
-                if way.road && !self.water.contains_key(&side) && walked(here.level, way.level) && stands > level + 1 {
-                    fords.insert(side, level + 1);
-                    come.push((side, level + 1));
+            for (q, r) in DIRECTIONS.map(|(dq, dr)| (place.0 + dq, place.1 + dr)) {
+                for (k, Floor { spot: way, .. }) in self.dry(q, r).tiles().enumerate() {
+                    let side = (q, r, k);
+                    let stands = fords.get(&side).copied().unwrap_or(way.level);
+                    if way.road && !self.water.contains_key(&side) && walked(here.level, way.level) && stands > level + 1 {
+                        fords.insert(side, level + 1);
+                        come.push((side, level + 1));
+                    }
                 }
             }
         }
         fords
     }
 
-    /// The tile at (q, r) as it lies under its water. A river lies in a
-    /// bed a level deep, its surface a little under the land it runs
+    /// The tile `dry` at `place` as it lies under its water. A river lies
+    /// in a bed a level deep, its surface a little under the land it runs
     /// over, a way it crosses too, which comes down to it; a lake, or a
     /// river over rock too thin for a bed, stands over its ground as that
     /// is. At the shore's own level the sea comes up a river's bed.
-    pub fn at(&self, q: i32, r: i32) -> Spot {
-        let dry = self.dry(q, r);
-        let Some(&Over { level, run }) = self.water.get(&(q, r)) else {
-            return match self.fords.get(&(q, r)) {
+    fn wet(&self, place: Place, dry: Spot) -> Spot {
+        let Some(&Over { level, run }) = self.water.get(&place) else {
+            return match self.fords.get(&place) {
                 Some(&level) => Spot { level, surface: level as f64, ..dry },
                 None => dry,
             };
@@ -1181,80 +1264,88 @@ impl Island {
         if level <= 1 {
             return Spot { level: -1, surface: -1.0, road: false, ..dry };
         }
-        Spot { level: level - 1, surface: dry.surface.min(level as f64) - 1.0, road: false, water: Some((level, level as f64 - BANK, run)), ..dry }
+        Spot { level: level - 1, surface: dry.surface.min(level as f64) - 1.0, road: false, water: Some((level, level as f64 - BANK, run)) }
     }
 
-    /// The tile at (q, r) with no water over it: its ground, a way's
-    /// where one runs over it, and the floors of the ways under it, each with its headroom and
-    /// more beneath what stands over it, the rock over it arched from the
-    /// way's sides to its middle and never thinner than a level. Where
-    /// the land stands less than a headroom over the highest such way,
-    /// or under it, that way is open to the sky and its floor is the
-    /// tile; a way too near under another has no floor of its own there.
-    /// Under a slab's brow the tile is the slab's top and the land is
-    /// the first floor beneath it.
-    fn dry(&self, q: i32, r: i32) -> Spot {
+    /// The column at (q, r), its water over its tiles. Where water leaves
+    /// a swimmer no headroom under a roof, and at the mouth of a way that
+    /// water stands over, the rock comes down to the ground and no tile
+    /// lies there.
+    pub fn at(&self, q: i32, r: i32) -> Column {
+        let dry = self.dry(q, r);
+        let under = dry.under.iter().zip(1..).filter(|&(_, k)| !self.drowned.contains(&(q, r, k)));
+        let under = under.map(|(&floor, k)| Floor { spot: self.wet((q, r, k), floor.spot), ..floor });
+        let under = under.filter(|floor| floor.spot.water.is_none_or(|(level, ..)| floor.roof - (level - 1) >= HEADROOM)).collect();
+        Column { top: self.wet((q, r, 0), dry.top), under }
+    }
+
+    /// The column at (q, r) with no water over it: its ground, a way's
+    /// where one runs over it, and under it the land beneath a brow or a
+    /// span and the floors of the ways that pass there, each with its
+    /// headroom and more beneath what stands over it, the rock over it
+    /// arched from the way's sides to its middle and never thinner than a
+    /// level. Where the land stands less than a headroom over the highest
+    /// such way, or under it, that way is open to the sky and its floor is
+    /// the ground; a way too near under another has no floor of its own
+    /// there.
+    fn dry(&self, q: i32, r: i32) -> Column {
         let (x, y) = self.local(q, r);
-        let on = |height: f64| Spot { level: height.round().max(1.0) as i32, surface: height, road: true, under: Vec::new(), water: None };
-        let open = |height: f64| Spot { level: height.round().max(1.0) as i32, surface: height, road: false, under: Vec::new(), water: None };
         let near = Self::beside(&self.lanes, (x, y), ROAD + SHOULDER);
         let (land, slab) = match self.land((x, y)) {
             Ok((land, slab)) => (Ok(land), slab),
             Err(floor) => (Err(floor), None),
         };
         let mut top = match (near.first().filter(|way| way.0 <= ROAD), land) {
-            (Some(&(_, height)), _) => on(height),
+            (Some(&(_, height)), _) => Spot::way(height),
             // Beside a way the land runs to the way's height as a
             // shoulder: the whole way where that is a slope to walk, and
             // less the further it stands off it, to nothing where the way
             // is a span over it. A shoulder that ended at one height
             // would wall in the tiles it left.
-            (None, Ok(height)) => open(near.first().map_or(height, |&(far, way)| {
+            (None, Ok(height)) => Spot::land(near.first().map_or(height, |&(far, way)| {
                 let off = height - way;
                 let run = off.clamp(-SHOULDER, SHOULDER) * ((SPAN - off.abs()) / (SPAN - SHOULDER)).clamp(0.0, 1.0);
                 height - run * (1.0 - (far - ROAD) / SHOULDER)
             })),
-            // Land stands from the first level up and the sea's floor from
-            // the first down: nothing lies in the sea's own plane.
-            (None, Err(surface)) => return Spot { level: ((surface - 1.5).round() as i32).max(-DEPTH as i32), surface, road: false, under: Vec::new(), water: None },
+            (None, Err(floor)) => return Column { top: Spot::bed(floor), under: Vec::new() },
         };
-        // A way that stands a span's height over the land is a span of
-        // rock, and the land lies beneath it: over the sea a strand, as
-        // no tile holds water under a roof, and a span solid to the sea
-        // would dam the bay it crosses.
+        let mut under: Vec<Floor> = Vec::new();
+        // A way that stands a span's height over the land, or over the
+        // sea, is a span of rock with the land or the sea's floor beneath
+        // it: one solid to the sea would dam the bay it crosses.
         if top.road {
-            let land = land.unwrap_or(STRAND);
-            if top.level as f64 - open(land).level as f64 >= SPAN {
-                top.under = vec![(land, top.level - THICK)];
+            let land = land.map_or_else(Spot::bed, Spot::land);
+            if (top.level - land.level.max(0)) as f64 >= SPAN {
+                under.push(Floor { spot: land, roof: top.level - THICK, bored: false });
             }
         }
-        // Under a brow the tile is the slab's, and what stood here lies
+        // Under a brow the ground is the slab's, and what stood here lies
         // beneath it with the slab's foot for its roof.
-        let slab = slab.map(open).filter(|slab| top.under.is_empty() && slab.level as f64 - top.level as f64 >= SPAN);
-        if let Some(slab) = slab {
-            top = Spot { under: vec![(top.surface, slab.level - THICK)], ..slab };
+        if let Some(slab) = slab.map(Spot::land).filter(|slab| under.is_empty() && (slab.level - top.level) as f64 >= SPAN) {
+            under.push(Floor { spot: top, roof: slab.level - THICK, bored: false });
+            top = slab;
         }
         let mut floors = Self::beside(&self.burrows, (x, y), ROAD);
         floors.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut over = top.under.last().map_or(top.level, |&(floor, _)| on(floor).level);
-        let jutting = !top.under.is_empty();
+        let mut over = under.last().map_or(top.level, |land| land.spot.level);
+        let jutting = !under.is_empty();
         for (k, (off, floor)) in floors.into_iter().enumerate() {
-            let level = on(floor).level;
-            if over - level > HEADROOM {
+            let floor = Spot::way(floor);
+            if over - floor.level > HEADROOM {
                 let arch = (ARCH * (1.0 - (off / ROAD) * (off / ROAD))).round() as i32;
-                top.under.push((floor, (level + HEADROOM + arch).min(over - 1)));
-                over = level;
+                under.push(Floor { spot: floor, roof: (floor.level + HEADROOM + arch).min(over - 1), bored: true });
+                over = floor.level;
             } else if k == 0 && jutting {
                 // Open to the air under the brow: the way is the ground
                 // there.
-                top.under[0].0 = floor;
-                over = level;
+                under[0].spot = floor;
+                over = floor.level;
             } else if k == 0 && !top.road {
-                top = on(floor);
-                over = level;
+                top = floor;
+                over = floor.level;
             }
         }
-        top
+        Column { top, under }
     }
 
     /// The rock at the surface of ground at `level`: soft by the shore,
@@ -1294,7 +1385,7 @@ impl Island {
         let dens = self.cloud.points.iter().filter(|p| p.kind == Kind::Den);
         let (nth, den) = dens.enumerate().find(|(_, p)| self.tile_at(p.x, p.y) == (q, r))?;
         let peaks = self.cloud.points.iter().filter(|p| p.kind == Kind::Peak);
-        let waterside = self.water.iter().any(|(&(q, r), over)| {
+        let waterside = self.water.iter().any(|(&(q, r, _), over)| {
             let (x, y) = self.local(q, r);
             over.run != (0.0, 0.0) && (x - den.x).span(y - den.y) <= WATERSIDE
         });
@@ -1688,19 +1779,15 @@ mod tests {
     /// any drop down, over the tiles `at` gives, each its place and its
     /// level: a column's ground, and the floors of the ways under it,
     /// each stepped to from under the rock over it.
-    fn walked(at: impl Fn(i32, i32) -> Spot, from: (i32, i32)) -> HashSet<(i32, i32, i32)> {
-        let tiles = |q: i32, r: i32| {
-            let spot = at(q, r);
-            let floors = spot.under.iter().map(|&(floor, roof)| (floor.round() as i32, Some(roof)));
-            (!spot.sea()).then_some((spot.level, None)).into_iter().chain(floors).collect::<Vec<_>>()
-        };
-        let start = (from.0, from.1, at(from.0, from.1).level);
+    fn walked(at: impl Fn(i32, i32) -> Column, from: (i32, i32)) -> HashSet<(i32, i32, i32)> {
+        let tiles = |q: i32, r: i32| at(q, r).tiles().filter(|floor| !floor.spot.sea()).map(|floor| (floor.spot.level, floor.roof)).collect::<Vec<_>>();
+        let start = (from.0, from.1, at(from.0, from.1).top.level);
         let mut seen = HashSet::from([start]);
         let mut queue = VecDeque::from([start]);
         while let Some((q, r, here)) = queue.pop_front() {
             for d in DIRECTIONS {
                 for (level, roof) in tiles(q + d.0, r + d.1) {
-                    if level - here <= 1 && roof.is_none_or(|roof| here < roof) && seen.insert((q + d.0, r + d.1, level)) {
+                    if level - here <= 1 && here < roof && seen.insert((q + d.0, r + d.1, level)) {
                         queue.push_back((q + d.0, r + d.1, level));
                     }
                 }
@@ -1718,7 +1805,7 @@ mod tests {
         for q in (-300..300).step_by(7) {
             for r in (-300..300).step_by(7) {
                 let (here, there) = (a.at(a.centre.0 + q, a.centre.1 + r), b.at(b.centre.0 + q, b.centre.1 + r));
-                assert_eq!((here.level, here.surface.to_bits(), here.road, here.under.iter().map(|(floor, roof)| (floor.to_bits(), *roof)).collect::<Vec<_>>()), (there.level, there.surface.to_bits(), there.road, there.under.iter().map(|(floor, roof)| (floor.to_bits(), *roof)).collect::<Vec<_>>()));
+                assert_eq!(format!("{here:?}"), format!("{there:?}"));
             }
         }
     }
@@ -1733,23 +1820,23 @@ mod tests {
             let &(x, y, _) = island.ways.last().and_then(|way| way.last()).expect("a way");
             let (eq, er) = island.tile_at(x, y);
             let near = (-4..=4).flat_map(|dq: i32| ((-4).max(-4 - dq)..=4.min(4 - dq)).map(move |dr| (eq + dq, er + dr)));
-            let swum = |&(q, r): &(i32, i32)| !island.at(q, r).sea() && island.at(q, r).level <= JUMP as i32 && DIRECTIONS.iter().any(|(dq, dr)| island.at(q + dq, r + dr).sea());
+            let swum = |&(q, r): &(i32, i32)| !island.at(q, r).top.sea() && island.at(q, r).top.level <= JUMP as i32 && DIRECTIONS.iter().any(|(dq, dr)| island.at(q + dq, r + dr).top.sea());
             let ashore = near.into_iter().find(swum).unwrap_or_else(|| panic!("no way out of the sea on the island at {:?}", island.centre));
             let walked = walked(|q, r| island.at(q, r), ashore);
             for p in &island.cloud.points {
                 let (q, r) = tile(p);
-                let stands = island.at(q, r);
+                let stands = island.at(q, r).top;
                 // Its ground, or the river that runs over it in a bed.
                 assert!((stands.surface - p.z).abs().min(stands.water.map_or(f64::INFINITY, |water| (water.1 - p.z).abs())) < 1.0, "the {:?} at ({:.0}, {:.0}) on the island at {:?} stands off its height", p.kind, p.x, p.y, island.centre);
-                assert!(walked.contains(&(q, r, island.at(q, r).level)), "no walk to the {:?} at ({:.0}, {:.0}, {:.0}) on the island at {:?}", p.kind, p.x, p.y, p.z, island.centre);
+                assert!(walked.contains(&(q, r, stands.level)), "no walk to the {:?} at ({:.0}, {:.0}, {:.0}) on the island at {:?}", p.kind, p.x, p.y, p.z, island.centre);
             }
         }
     }
 
     /// Ways run under the land: the islands hold tiles with a floor
-    /// beneath them, each with its headroom or more of air and rock over
-    /// that under the ground, and where a way comes out from under, its
-    /// floor is the ground.
+    /// beneath them, each with its headroom or more of air over it, or
+    /// over whoever swims there, and rock over that under the ground, and
+    /// where a way comes out from under, its floor is the ground.
     #[test]
     fn a_way_under_the_land_keeps_its_roof() {
         let (mut hollow, mut mouths) = (0, 0);
@@ -1758,12 +1845,12 @@ mod tests {
                 for r in (-300..300).step_by(2) {
                     let at = |q: i32, r: i32| island.at(island.centre.0 + q, island.centre.1 + r);
                     let here = at(q, r);
-                    let mut over = here.level;
-                    for &(floor, roof) in &here.under {
+                    let mut over = here.top.level;
+                    for &Floor { spot, roof, .. } in &here.under {
                         hollow += 1;
-                        assert!(roof - floor.round() as i32 >= HEADROOM && roof < over);
-                        over = floor.round() as i32;
-                        mouths += DIRECTIONS.iter().filter(|d| { let out = at(q + d.0, r + d.1); out.under.is_empty() && out.road && (out.surface - floor).abs() <= 1.0 }).count();
+                        assert!(roof - footing(&spot) >= HEADROOM && roof < over);
+                        over = spot.level;
+                        mouths += DIRECTIONS.iter().map(|d| at(q + d.0, r + d.1)).filter(|out| out.under.is_empty() && out.top.road && (out.top.surface - spot.surface).abs() <= 1.0).count();
                     }
                 }
             }
@@ -1771,69 +1858,93 @@ mod tests {
         assert!(hollow > 0 && mouths > 0, "{hollow} tiles over a way and {mouths} of them at its mouth");
     }
 
-    /// Every island with a spring has water, and all of it lies over its
-    /// tile. A river runs on over water that never climbs until it comes
-    /// to the sea, and falls to no dry ground; a lake stands over no lower
-    /// dry ground; and whoever wades into a river gets out of it at a jump,
-    /// to the island's lowest point, with no swim through the sea.
+    /// The level one stands at over a tile: its ground, or afloat a level
+    /// under its water, and in the sea at the sea's own.
+    fn footing(spot: &Spot) -> i32 {
+        if spot.sea() { 0 } else { spot.water.map_or(spot.level, |water| spot.level.max(water.0 - 1)) }
+    }
+
+    /// Every island with a spring has water, under a roof as in the open,
+    /// and all of it lies over its tile. A river runs on over water that
+    /// never climbs until it comes to the sea, and falls to no dry ground;
+    /// a lake stands over no lower dry ground, but by a jump at the mouth
+    /// of a way through the rock; and whoever wades into a river gets out
+    /// of it at a jump, to the island's lowest point, with no swim through
+    /// the sea.
     #[test]
     fn a_spring_waters_its_island() {
-        std::thread::scope(|scope| {
-            for island in islands().filter(|island| island.cloud.points.iter().any(|p| p.kind == Kind::Spring)) {
-                scope.spawn(move || watered(&island));
-            }
+        let roofed: usize = std::thread::scope(|scope| {
+            let watered = islands().filter(|island| island.cloud.points.iter().any(|p| p.kind == Kind::Spring)).map(|island| scope.spawn(move || watered(&island))).collect::<Vec<_>>();
+            watered.into_iter().map(|island| island.join().expect("watered")).sum()
         });
+        assert!(roofed > 0, "no water runs under a roof");
     }
 
     /// Holds the water of `island` to what
-    /// [`a_spring_waters_its_island`] says of it.
-    fn watered(island: &Island) {
-        let mut tiles: HashMap<(i32, i32), Spot> = HashMap::new();
+    /// [`a_spring_waters_its_island`] says of it, and gives how many of
+    /// its tiles lie under a roof.
+    fn watered(island: &Island) -> usize {
+        let mut columns: HashMap<(i32, i32), Vec<Floor>> = HashMap::new();
         for q in -REACH..=REACH {
             for r in (-REACH).max(-REACH - q)..=REACH.min(REACH - q) {
-                let tile = (island.centre.0 + q, island.centre.1 + r);
-                tiles.insert(tile, island.at(tile.0, tile.1));
+                let (q, r) = (island.centre.0 + q, island.centre.1 + r);
+                columns.insert((q, r), island.at(q, r).tiles().collect());
             }
         }
-        let beside = |(q, r): (i32, i32)| DIRECTIONS.into_iter().filter_map(|(dq, dr)| tiles.get_key_value(&(q + dq, r + dr))).map(|(&tile, spot)| (tile, spot)).collect::<Vec<_>>();
+        // The tiles beside one with air open between the two.
+        let beside = |(q, r, k): Place| {
+            let here = columns[&(q, r)][k];
+            let columns = DIRECTIONS.into_iter().filter_map(|(dq, dr)| columns.get_key_value(&(q + dq, r + dr)));
+            let tiles = columns.flat_map(|(&(q, r), tiles)| tiles.iter().enumerate().map(move |(k, &there)| ((q, r, k), there)));
+            tiles.filter(|(_, there)| here.spot.level.max(there.spot.level) < here.roof.min(there.roof)).collect::<Vec<(Place, Floor)>>()
+        };
         // Every tile come to from `starts`, each stepped to from one
         // `step` allows it from.
-        let spread = |starts: Vec<(i32, i32)>, step: &dyn Fn(&Spot, &Spot) -> bool| {
-            let mut seen: HashSet<(i32, i32)> = starts.iter().copied().collect();
+        let spread = |starts: Vec<Place>, step: &dyn Fn(&Floor, &Floor) -> bool| {
+            let mut seen: HashSet<Place> = starts.iter().copied().collect();
             let mut queue = VecDeque::from(starts);
             while let Some(here) = queue.pop_front() {
-                for (next, spot) in beside(here) {
-                    if step(&tiles[&here], spot) && seen.insert(next) {
+                for (next, floor) in beside(here) {
+                    if step(&columns[&(here.0, here.1)][here.2], &floor) && seen.insert(next) {
                         queue.push_back(next);
                     }
                 }
             }
             seen
         };
+        let tiles = || columns.iter().flat_map(|(&(q, r), tiles)| tiles.iter().enumerate().map(move |(k, floor)| ((q, r, k), floor)));
         let water = |spot: &Spot| if spot.sea() { Some(0) } else { spot.water.map(|water| water.0) };
-        let sea = tiles.iter().filter(|(_, spot)| spot.sea()).map(|(&tile, _)| tile).collect();
-        let runs_on = spread(sea, &|here, up| !up.sea() && water(up).is_some_and(|up| Some(up) >= water(here)));
-        // Where one stands: the ground, or afloat a level under the
-        // water.
-        let stands = |spot: &Spot| spot.water.map_or(spot.level, |water| spot.level.max(water.0 - 1));
+        let sea = tiles().filter(|(_, floor)| floor.spot.sea()).map(|(tile, _)| tile).collect();
+        let runs_on = spread(sea, &|here, up| !up.spot.sea() && water(&up.spot).is_some_and(|up| Some(up) >= water(&here.spot)));
         let low = island.cloud.points.iter().min_by(|a, b| a.z.total_cmp(&b.z)).expect("a point");
-        let left = spread(vec![island.tile_at(low.x, low.y)], &|here, from| !from.sea() && stands(here) - stands(from) <= JUMP as i32);
-        let mut rivers = 0;
-        for (&(q, r), spot) in &tiles {
+        let (q, r) = island.tile_at(low.x, low.y);
+        let left = spread(vec![(q, r, 0)], &|here, from| {
+            let (to, at) = (footing(&here.spot), footing(&from.spot));
+            !from.spot.sea() && to - at <= JUMP as i32 && here.roof.min(from.roof).saturating_sub(to.max(at)) >= HEADROOM
+        });
+        // Whether a way runs over a tile, dry, and the level it stands at.
+        let way = |(q, r): (i32, i32), floor: &Floor| island.dry(q, r).tiles().find(|dry| dry.roof == floor.roof).filter(|dry| dry.spot.road).map(|dry| dry.spot.level);
+        let (mut rivers, mut roofed) = (0, 0);
+        for ((q, r, k), floor) in tiles() {
+            let spot = floor.spot;
             let Some((level, surface, run)) = spot.water else { continue };
+            roofed += usize::from(k > 0);
             assert!(level > spot.level && (surface - level as f64).abs() <= 0.5, "water at {level} ({surface}) over ground at {}", spot.level);
             if run == (0.0, 0.0) {
-                assert!(beside((q, r)).iter().all(|(_, side)| side.water.is_some() || side.level >= level), "a lake at ({q}, {r}) stands at {level} over dry ground");
+                let holds = |side: &Floor| side.spot.water.is_some() || side.spot.level >= level || side.bored && level - 1 - side.spot.level <= JUMP as i32;
+                assert!(beside((q, r, k)).iter().all(|(_, side)| holds(side)), "a lake at ({q}, {r}) stands at {level} over dry ground");
                 continue;
             }
             rivers += 1;
-            let here = island.dry(q, r);
-            let on = |side: (i32, i32)| here.road && island.dry(side.0, side.1).road && common::grid::walked(here.level, island.dry(side.0, side.1).level);
-            assert!(beside((q, r)).iter().all(|&(side, up)| !on(side) || up.level <= spot.level + 1), "the way at ({q}, {r}) climbs from its ford by more than a walk");
-            assert!(beside((q, r)).iter().all(|(_, side)| side.water.is_some() || side.sea() || side.level + 1 >= level), "the river at ({q}, {r}) falls from {level} to dry ground");
-            assert!(runs_on.contains(&(q, r)), "the river at ({q}, {r}) runs nowhere");
-            assert!(left.contains(&(q, r)), "no way out of the river at ({q}, {r}), its water at {level}");
+            for ((sq, sr, _), side) in beside((q, r, k)) {
+                let ways = way((q, r), floor).zip(way((sq, sr), &side)).filter(|&(here, there)| common::grid::walked(here, there));
+                assert!(ways.is_none() || side.spot.level <= spot.level + 1, "the way at ({q}, {r}) climbs from its ford by more than a walk");
+                assert!(side.spot.water.is_some() || side.spot.sea() || side.spot.level + 1 >= level || side.bored, "the river at ({q}, {r}) falls from {level} to dry ground");
+            }
+            assert!(runs_on.contains(&(q, r, k)), "the river at ({q}, {r}) runs nowhere");
+            assert!(left.contains(&(q, r, k)), "no way out of the river at ({q}, {r}), its water at {level}");
         }
         assert!(rivers > 0, "the island at {:?} has a spring and no river", island.centre);
+        roofed
     }
 }

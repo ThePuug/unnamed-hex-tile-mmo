@@ -448,7 +448,7 @@ fn build(world: &World, centre: (i32, i32), radius: i32) -> Built {
     tiles.dedup();
     // The tiles' ground as the game draws it, and what is hollow under it.
     let mut grounds: HashMap<(i32, i32), common::grid::Ground> = HashMap::new();
-    let mut hollows: HashMap<(i32, i32), Vec<(common::grid::Ground, i32)>> = HashMap::new();
+    let mut hollows: HashMap<(i32, i32), Vec<common::grid::Floor>> = HashMap::new();
     // The rivers and lakes over the tiles: the sea is the one plane.
     let mut waters: HashMap<(i32, i32), common::grid::Water> = HashMap::new();
     for &(q, r) in &tiles {
@@ -470,7 +470,7 @@ fn build(world: &World, centre: (i32, i32), radius: i32) -> Built {
         let origin = key.origin();
         let (x, z) = flat_top_tile_center(origin.q - centre.0, origin.r - centre.1, 1.0);
         let wet = |a: i32, b: i32| waters.get(&(a, b)).copied();
-        let water = (!waters.is_empty()).then(|| build_water_mesh_region(0, key, &wet, &height)).filter(|m| !m.indices.is_empty());
+        let water = Some(build_water_mesh_region(0, key, &wet, &height, Some(&hollow))).filter(|m| !m.indices.is_empty());
         built.push(Region {
             offset: Vec3::new(x, 0.0, z),
             ground: (ground.positions, ground.normals, ground.indices),
@@ -579,12 +579,15 @@ fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
     let tile = world.tile(q, r);
     let island = world.cell_of(q, r).map_or("open sea".to_string(), |cell| format!("the island of cell ({}, {})", cell.0, cell.1));
     let mut out = format!("tile ({q}, {r}) on {island}\n  ground {} ({:+.2}){}{}\n", tile.ground.z, tile.ground.fine as f64 / common::grid::Ground::FINE, if tile.road { ", a way" } else { "" }, tile.rock.map_or(String::new(), |rock| format!(", {rock:?}")));
-    for (floor, roof) in &tile.under {
-        out.push_str(&format!("  under it a floor at {}, rock from {roof}\n", floor.z));
+    let wet = |water: common::grid::Water| {
+        let runs = water.way().map_or("still".to_string(), |(x, z)| format!("running {:.0} degrees from north", x.atan2(-z).to_degrees().rem_euclid(360.0)));
+        format!("water at {} ({:+.2}), {runs}", water.surface.z, water.surface.fine as f64 / common::grid::Ground::FINE)
+    };
+    for floor in &tile.under {
+        out.push_str(&format!("  under it a floor at {}, rock from {}{}\n", floor.ground.z, floor.roof, floor.water.map_or(String::new(), |water| format!(", {}", wet(water)))));
     }
     if let Some(water) = tile.water {
-        let runs = water.way().map_or("still".to_string(), |(x, z)| format!("running {:.0} degrees from north", x.atan2(-z).to_degrees().rem_euclid(360.0)));
-        out.push_str(&format!("  water at {} ({:+.2}), {runs}\n", water.surface.z, water.surface.fine as f64 / common::grid::Ground::FINE));
+        out.push_str(&format!("  {}\n", wet(water)));
     }
     if !tile.cover.is_empty() {
         out.push_str(&format!("  cover {:?}\n", tile.cover));

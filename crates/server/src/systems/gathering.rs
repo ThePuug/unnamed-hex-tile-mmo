@@ -977,7 +977,7 @@ mod tests {
         let bare = EntityType::Decorator(Decorator { cover: Cover::NONE, is_solid: true });
         for (q, r) in std::iter::once((0, 0)).chain(AROUND) {
             map.insert(Qrz { q, r, z: 20 }, bare);
-            map.insert_under(Qrz { q, r, z: 5 }, bare, 12);
+            map.insert_under(q, r, common::grid::Floor { ground: common::grid::Ground::level(5), roof: 12, water: None }, bare);
         }
         let mut world = World::new();
         world.insert_resource(map);
@@ -1016,7 +1016,7 @@ mod tests {
             let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
             for (q, r) in std::iter::once((0, 0)).chain(AROUND) {
                 map.insert(Qrz { q, r, z: 0 }, bare);
-                map.set_water(q, r, Some(if shallow == Some((q, r)) { 0 } else { 6 }));
+                map.set_water(Qrz { q, r, z: 0 }, Some(if shallow == Some((q, r)) { 0 } else { 6 }));
             }
             let mut world = World::new();
             world.insert_resource(map);
