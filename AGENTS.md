@@ -722,9 +722,13 @@ staircase back along every hill's shadow and darkens both at once.
 ## Pinned system ordering
 
 Ordering appears in about twenty places, most of it UI setup chaining off
-`camera::setup` and sequencing internal to one plugin. These two are the ones
+`camera::setup` and sequencing internal to one plugin. These are the ones
 that break loudly:
 
+- `actor::do_spawn.after(renet::write_do).after(rebase_origin)`, in
+  `PreUpdate` — what the server says of an actor it meets, its heading, its
+  pools, a skill part way through, comes in the frame of its `Spawn`, and
+  Update's readers lose what they find no actor for.
 - `movement::do_loc.after(movement::apply_displace)` — a `Loc` that arrives
   with a slide must see the `Displacing` marker the slide inserted, or it
   snaps. The slide ends on its own time (`end_displace`), never on the `Loc`,

@@ -160,10 +160,12 @@ fn main() {
         renet::read_stream,
         movement::advance_interpolation,
         crate::resources::rebase_origin,
+        // Update takes what the server says of an actor in the frame of its
+        // spawn, and finds it whole; placed about the origin once that has moved
+        actor::do_spawn.after(renet::write_do).after(crate::resources::rebase_origin),
     ));
 
     app.add_systems(Update, (
-        actor::do_spawn,
         movement::apply_intent,
         movement::apply_displace,
         movement::end_displace,

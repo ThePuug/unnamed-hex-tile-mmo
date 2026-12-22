@@ -130,6 +130,8 @@ pub fn do_incremental(mut commands: Commands, mut reader: MessageReader<Do>) {
     }
 }
 
+/// Dresses an actor the server has told the client of, with all that is
+/// said of one: what is told of it next is laid over this.
 pub fn do_spawn(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
@@ -150,12 +152,8 @@ pub fn do_spawn(
 
                 let attrs_val = attrs.unwrap_or_default();
 
-                // Handle entities that may have been evicted - spawn if needed
-                let mut entity_cmd = if let Ok(e) = commands.get_entity(ent) {
-                    e
-                } else {
-                    commands.spawn_empty()
-                };
+                // One gone again in the same frame is met no more
+                let Ok(mut entity_cmd) = commands.get_entity(ent) else { continue };
 
                 // Where it is drawn, about the render origin.
                 let spawn_world: Vec3 = origin.render_tile(&map, qrz);
@@ -182,7 +180,6 @@ pub fn do_spawn(
                         Turn::default(),
                         KeyBits::default(),
                         Visibility::default(),
-                        // New position and visual interpolation components
                         Position::at_tile(qrz),
                         VisualPosition::at(spawn_world),
                         // Simulated from the first frame, so one met
@@ -195,9 +192,6 @@ pub fn do_spawn(
                         common_bevy::components::AttackRange::default(), // Auto-attack range (melee default)
                     ))
                     .observe(ready);
-
-                // Health/Endurance/CombatState will be inserted by Incremental events from server
-                // (do_incremental handles inserting missing components)
             }
             // A rune lies on the ground of its tile, the shared stone with
             // its glyph hung from the stone's face, and is targeted as
@@ -207,7 +201,7 @@ pub fn do_spawn(
                 let Some(floor) = map.stood(qrz) else { continue };
                 let ground = common_bevy::systems::movement::surface_y_from(floor, Vec2::ZERO, floor, &map);
                 let at = origin.render_tile(&map, floor) + Vec3::Y * ground;
-                let mut entity_cmd = if let Ok(e) = commands.get_entity(ent) { e } else { commands.spawn_empty() };
+                let Ok(mut entity_cmd) = commands.get_entity(ent) else { continue };
                 entity_cmd.insert((
                     loc,
                     typ,
