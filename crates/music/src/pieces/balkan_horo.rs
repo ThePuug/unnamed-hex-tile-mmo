@@ -722,9 +722,9 @@ const RING_BARS: u32 = 2;
 /// The dance's tempo as its `Pace` moves it, a step at a phrase's or a
 /// pair's first bar: pressing on through the last quarter a phrase at a
 /// time; a step at every pair that plays something new; a step every
-/// pair from the first to the most at the last; or a step every pair to
-/// the most two thirds through and back down a step a pair to where it
-/// began.
+/// pair from the first to the most at the last; or a step every pair two
+/// thirds through, no further than the most, and down a step a pair from
+/// there, part of the way back.
 fn pace(score: &mut Score, form: &Form) {
     let bars = form.bars();
     let base = score.eighth_bpm;

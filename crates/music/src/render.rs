@@ -26,9 +26,7 @@
 //! the bank sounds it: a short tone of every pitch, measured once — a
 //! struck tone at its loudest moment, a sustained one at what it settles
 //! to past its attack, since a bowed or blown tone is heard at its
-//! sustain: measured at the bow or the breath, a fiddle and a harmonica
-//! sat some four decibels under the band, and a slow pad, measured
-//! before it was full, over it.
+//! sustain, and a slow pad only once it is full.
 //!
 //! The summed band goes through the mix bus (`master`) before it is
 //! kept.
@@ -57,7 +55,6 @@ use crate::voices;
 pub use audio::SAMPLE_RATE;
 const BLOCK: usize = 64;
 
-
 /// The room's level under the dry pass, for a send of 127.
 const WET: f32 = 0.25;
 
@@ -84,13 +81,6 @@ fn open(path: &Path) -> Result<Arc<SoundFont>, String> {
 /// by key and the layer struck at a hundred is not the one heard at
 /// seventy-five, and what it gives is brought to this velocity by the
 /// synthesizer's own law (`law`), so a part written softer stays softer.
-/// A tone is read over the length the part writes — the middle of its
-/// notes' lengths, at least `READ_S` and at most `READ_TO_S` — from
-/// `SETTLED_FROM_S` in where its voice sings, its attack past, so a
-/// plucked part writing long notes is heard at its mean and not its
-/// strike, and a reed is not read in its swell. A drum is read at its
-/// loudest moment over `READ_S`. The eighth note a rig's delay is timed
-/// by there.
 const MEASURED_AT: u8 = 100;
 
 /// The gain the synthesizer gives a note at `vel`, dB: twice the
@@ -99,9 +89,19 @@ const MEASURED_AT: u8 = 100;
 fn law(vel: u8) -> f32 {
     2.0 * 20.0 * (vel as f32 / 127.0).log10()
 }
+
+/// The window a tone is measured over, in seconds: the length the part
+/// writes, the middle of its notes', at least the first and at most the
+/// second, and from the third in where its voice sings, its attack past, so
+/// a plucked part writing long notes is heard at its mean and not its
+/// strike, and a reed is not read in its swell. A drum is read at its
+/// loudest moment over the first.
 const READ_S: f64 = 0.4;
 const READ_TO_S: f64 = 1.2;
 const SETTLED_FROM_S: f64 = 0.5;
+
+/// The eighth note a rig's delay is timed by while a tone is measured, in
+/// seconds.
 const MEASURED_EIGHTH_S: f64 = 0.2;
 
 /// The most a note is evened by, dB either way: past it a pitch is a
@@ -113,7 +113,8 @@ const EVEN_DB: f32 = 6.0;
 const MEASURED_FLOOR: f32 = -35.0;
 
 /// The SoundFonts that play a score — the default first, then every file
-/// `voices` names that sits beside it — and the loudness of every tone
+/// `voices` names, found beside it or in the folder banks are installed to
+/// (`banks`), whose take their place — and the loudness of every tone
 /// each has been asked for. The default stays read; the others are read
 /// when a render needs them and let go when none holds them.
 pub struct Bank {

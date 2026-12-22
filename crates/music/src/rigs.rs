@@ -142,7 +142,7 @@ const HOT: &[Stage] = &[
 const PLEXI: &[Stage] = &[Stage { low_cut_hz: 30.0, gain_db: 12.0, bias: 0.1 }, Stage { low_cut_hz: 50.0, gain_db: 12.0, bias: 0.3 }];
 
 /// The lead's: boosted into the hot head, the mids forward, a quarter
-/// and a dotted eighth either side under it.
+/// and a dotted quarter either side under it.
 pub const LEAD: Rig = Rig {
     name: "lead",
     compressor: None,

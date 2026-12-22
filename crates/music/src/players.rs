@@ -10,8 +10,10 @@
 //! on a bank recorded with vibrato is a second one beating against it.
 //! `perform` plays a score by its players' habits.
 //!
-//! A part is played by the player its role and instrument call for
-//! (`of`) unless its score casts another (`Score::cast`), so a player is
+//! A part is played by the player its score casts (`Score::cast`), else by
+//! its band's member for it (`band::Band::player`), tilted by that member's
+//! feel, else by the one its role and instrument call for (`of`), which
+//! know no style. So a player is
 //! tuned here once for every part it plays, and swapping one, a drummer
 //! for another, changes nothing written. The harness offers every habit
 //! and no part takes them all: the lead characterises — scoops, falls,
@@ -19,8 +21,6 @@
 //! plain, as a section player does. Which player a style's lead is, the
 //! style says, casting it (`Score::cast`): a village clarinet's pralls
 //! and not a state ensemble's straight tone.
-//! Unless a style casts it, a part is played by its role and its
-//! instrument alone (`of`), which know no style.
 
 use crate::score::Role;
 use crate::voices;
@@ -287,7 +287,7 @@ const PLAIN_WIND: Ornaments = Ornaments {
 
 /// A zurna player: every tone of a third of a second or more shaking at
 /// five and a half times a second, quickening by a third, wide; scooping
-/// into half its phrase openings; graced from a step over now and then;
+/// into a tone it comes to now and then, and graced from a step over;
 /// no falls, its phrases joined.
 pub const ZURNACI: Player = Player {
     name: "zurna player",

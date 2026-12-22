@@ -135,8 +135,8 @@ pub const TRACKS: &[Track] = &[
     style: Style::Bulgarian,
     settings: &[Setting::Ambient],
     brief: "A piece for a Balkan medieval fantasy overworld under Ottoman \
-            rule, for wandering, set on one of the Balkan dances — lesnoto, \
-            râčenica, pajduško, dajčovo, kopanica — with the frame drum and \
+            rule, for wandering, set on one of the slower Balkan dances — \
+            lesnoto, dajčovo, kopanica — with the frame drum and \
             the plucks playing that dance, the plucks' chords and the drum's \
             fingers on the eighths off the beat the lead moves on, bar by bar, \
             the chords a third under the lead's tones, and where the lead holds, \
@@ -251,7 +251,7 @@ pub const TRACKS: &[Track] = &[
     // the bass on every eighth — reads quiet to a loudness meter for how
     // hard it peaks.
     lufs: -21.0,
-    // A LU over the beds': the bare drum of a story that starts on it, and
+    // Wider than a bed's by the bare drum of a story that starts on it, and
     // the hit's ring at the end.
     range: 8.0,
     kin: IMPROVISED,

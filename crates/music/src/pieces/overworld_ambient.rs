@@ -59,8 +59,8 @@ const VOICE_OOHS: u8 = 53;
 const HALO_PAD: u8 = 94;
 const FRENCH_HORN: u8 = 60;
 const HARP: u8 = 46;
-/// Drum keys on General MIDI's percussion channel: the low and high conga
-/// stand in for a frame drum's dum and tek.
+/// Drum keys on General MIDI's percussion channel: the low conga and the
+/// high bongo stand in for a frame drum's dum and tek.
 const DUM: u8 = 64;
 const TEK: u8 = 60;
 
@@ -118,7 +118,7 @@ const LIFT_WEAVE: [f32; 3] = [0.0, 0.4, 0.4];
 const LIFT_LEAD: [f32; 6] = [0.0, 1.6, 3.1, 0.0, 3.8, 3.4];
 
 /// The tune's register; the lead and the second take it here, the weave
-/// an octave under. Home is the tonic a third under its middle, since
+/// an octave under. Home is the tonic a fourth under its middle, since
 /// a line moves from two degrees under home to an octave over it and
 /// never leaves the register.
 const TUNE: (u8, u8) = (62, 88);

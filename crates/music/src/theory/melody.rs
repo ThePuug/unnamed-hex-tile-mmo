@@ -29,9 +29,9 @@ pub enum Shape {
     Wave,
 }
 
-/// The shapes a Balkan tune sings in: each comes down to its finalis at
-/// the bottom of its range, and none climbs to a peak to resolve there,
-/// which is a Western tune's way.
+/// The shapes a Balkan tune sings in: none climbs to a peak to resolve
+/// there, which is a Western tune's way, and each comes down to its finalis
+/// at the bottom of its range but the circling, which turns about it.
 pub const FOLK_SHAPES: [Shape; 5] = [Shape::Arch, Shape::Descent, Shape::Circling, Shape::LeapBack, Shape::Wave];
 
 impl Shape {

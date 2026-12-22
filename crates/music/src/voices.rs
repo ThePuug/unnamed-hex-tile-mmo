@@ -11,9 +11,9 @@
 //! comes out flat, and one with each velocity recorded keeps its bite.
 //! `banks/install.py` beside musicgen fetches and names them.
 //!
-//! A bank this table names sits in the default bank's directory; a
-//! machine without it plays the program on the default bank, so a build
-//! there sounds as the table was before the bank was added.
+//! A bank this table names is found beside the default bank or in the
+//! folder banks are installed to (`banks::folder`), whose takes its place; a
+//! machine with neither plays the program on the default bank.
 
 /// A program played by another bank: its file, the bank number and
 /// preset the program is under there, the keys it sounds, and for a drum
@@ -24,7 +24,7 @@ pub struct Voice {
     /// kit's program on the percussion channel.
     pub program: u8,
     pub percussion: bool,
-    /// The bank's file name, beside the default bank's.
+    /// The bank's file name.
     pub file: &'static str,
     pub bank: u8,
     pub preset: u8,
@@ -127,10 +127,8 @@ const SWIRLY: &[(u8, u8)] = &[(50, 48)];
 /// (`banks/harmonica.py`); and Karoryfer's basses, built from their SFZ
 /// mappings (`banks/sfz.py`): the fingered is Fashionbass, a bass at the
 /// jack from its neck pickup, whose tone carries a bass's harmonics low
-/// and up the neck alike — FreePats' finger bass, nearly all
-/// fundamental, was lost on any speaker without a low end and under a
-/// horn section, and Growlybass, a Jazz Bass with both pickups open,
-/// went near a sine over the octave while it growled below; the picked
+/// and up the neck alike, so it is heard on a speaker with no low end and
+/// under a horn section; the picked
 /// is Pastabass, a Bass VI, keyed where it sounds, since its mapping
 /// names its notes as a bassist reads them, an octave over. Every bank built from
 /// a mapping reaches four semitones past its outermost recordings
@@ -138,8 +136,7 @@ const SWIRLY: &[(u8, u8)] = &[(50, 48)];
 /// than folded up an octave.
 /// The brass — the trumpet open and under the harmon mute, the tenor
 /// trombone, the tuba, the horn, each sustained — are VSCO 2 Community
-/// Edition's, built by `banks/install.py` from its SFZ mappings: the
-/// default bank's muted trumpet, a blues band's lead, was heard as bad.
+/// Edition's, built by `banks/install.py` from its SFZ mappings.
 pub const VOICES: &[Voice] = &[
     melodic(0, "upright-piano-kw.sf2", (21, 108)),
     melodic(16, "drawbar-organ.sf2", (33, 98)),
@@ -176,23 +173,17 @@ pub fn vibrato_recorded(program: u8) -> bool {
     matches!(program, 40 | 48 | 49 | 52 | 73 | 110)
 }
 
-/// The compass of a General MIDI program the default bank plays, as the
-/// instrument sounds — a trumpet from E3 to B♭5, a tenor sax from A♭2 to
-/// E5, a diatonic harp three octaves from its lowest blow — so a part is
-/// written where its player's instrument has notes
-/// (`proofs/research/blues-bands-findings.md` §9; the orchestration
-/// compasses otherwise). A program not here plays the whole keyboard.
+/// The compass of a General MIDI program no bank of [`VOICES`] plays, as the
+/// instrument sounds, so a part is written where its player's instrument has
+/// notes (the orchestration compasses). One in neither plays the whole
+/// keyboard.
 const COMPASS: &[(u8, (u8, u8))] = &[
-    (0, (21, 108)),
     (4, (28, 103)),
     (11, (53, 89)),
     (15, (48, 84)),
-    (16, (36, 96)),
     (21, (41, 93)),
     (24, (40, 88)),
     (25, (40, 88)),
-    (26, (40, 88)),
-    (27, (40, 88)),
     (32, (28, 67)),
     (40, (55, 103)),
     (42, (36, 81)),
@@ -202,13 +193,7 @@ const COMPASS: &[(u8, (u8, u8))] = &[
     (48, (28, 103)),
     (49, (28, 103)),
     (52, (48, 84)),
-    (56, (52, 82)),
-    (57, (40, 74)),
-    (58, (26, 65)),
-    (59, (52, 82)),
-    (60, (34, 77)),
     (65, (49, 80)),
-    (66, (44, 76)),
     (69, (52, 81)),
     (71, (50, 91)),
     (73, (60, 96)),

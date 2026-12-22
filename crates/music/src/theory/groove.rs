@@ -37,7 +37,7 @@ pub const BALKAN: [Groove; 5] = [
 ];
 
 /// The Balkan dances taken at a run, as a horo is danced: the quick ones'
-/// groupings at a hundred and fifty to a hundred and eighty beats, the
+/// groupings at a hundred and forty to a hundred and eighty beats, the
 /// davul's low stroke on the bar's first beat and on its long group —
 /// the limp the ear counts the dance by — its thin stick on every other
 /// group's first beat and on the pickup into a group, and the tune

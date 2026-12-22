@@ -363,8 +363,8 @@ fn ornament(out: &mut Vec<Played>, fades: &mut Vec<(f64, f64, f64)>, g: &Ornamen
         at(on, cents, out);
     }
     let base = if bent { landing } else { cents };
-    // A phrase's end: its vibrato most often; bent up a step, or slid off
-    // and fading, one time in seven each.
+    // A phrase's end, each as often as the player's `ends` has it: its
+    // vibrato, bent up a step, or slid off and fading.
     let end = if ends_phrase && !plain { rng.weighted(&g.ends) } else { 0 };
     let shake_until = match end {
         1 if !bent && arrives => {

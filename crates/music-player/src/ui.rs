@@ -457,9 +457,9 @@ impl Player {
     /// The sheet: each section's three most present voices scrolling past
     /// the playhead, one to a lane and each lane spanning its voice's
     /// pitches, what has played dimmed; the voice named where a section
-    /// changes who is in its lane. Over it, the voices in the lanes at
-    /// the playhead, and at its right the credits, the banks and anything
-    /// wrong with the sound. Returns the credits' rect, where their popover
+    /// changes who is in its lane. Over it, every part of the play
+    /// ([`Self::parts`]), and at its right the credits, the banks and
+    /// anything wrong with the sound. Returns the credits' rect, where their popover
     /// stands.
     pub fn sheet(&mut self, ui: &mut egui::Ui) -> Rect {
         let mut credits = Rect::NOTHING;

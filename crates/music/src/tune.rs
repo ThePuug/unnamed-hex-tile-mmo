@@ -141,9 +141,9 @@ impl Tune {
     /// `repair`, with the first `fixed` tones of `line` standing as they
     /// are: a line's join onto tones already written, which the repair
     /// reads but never moves — where one of them lands a leap that leaps
-    /// on, the tone after it turns back instead. A join repaired on the
-    /// last written tone alone let a leap into it and the line's opening
-    /// leap pass as two.
+    /// on, the tone after it turns back instead. Every fixed tone is read
+    /// and not the last alone, or a leap into the join and the line's
+    /// opening leap would pass as two.
     pub fn repair_from(&self, score: &Score, line: &mut [Placed], lo: u8, hi: u8, fixed: usize) {
         // Every tone is a degree of the key its bar is heard in, so a
         // borrowed tone counts as the degree it stands for.
@@ -275,7 +275,7 @@ pub fn nearest_chord_tone(key: &Key, chord: Chord, pitch: u8, lo: u8, hi: u8) ->
 }
 
 /// A tune's home in `lo..=hi`: the tonic with room for the tune's whole
-/// span — two degrees under it, an octave over — nearest a third under
+/// span — two degrees under it, an octave over — nearest a fourth under
 /// the register's middle, ties downward; the nearest tonic where none
 /// has the room.
 pub fn home_tonic(key: &Key, lo: u8, hi: u8) -> u8 {

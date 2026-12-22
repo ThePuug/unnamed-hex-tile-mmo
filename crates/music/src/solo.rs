@@ -6,19 +6,15 @@
 //!
 //! A turn is gestures: held bends and held tones with vibrato between
 //! fast runs, licks, trills, sequences, pedal-point licks and repeated
-//! cells, about a quarter of its beats held and three or four phrases to
-//! eight bars, split by held tones rather than rests. It opens on a bend
-//! about half the time, a flurry a quarter, a held tone or a short lick
-//! the rest; it ends held two times in three, else runs on into what
-//! follows. Its register climbs to a peak in its last third about half
-//! the time and arches the rest; how dense it is runs its own course —
-//! fastest in the middle, at the start, evenly or, least often, at the
-//! end — drawn apart from the register's. A fast beat's contour is drawn
-//! by how often each comes — a zigzag, a pedal, a leap, a two-note
-//! trill, a scale falling twice as often as rising — and runs on from
-//! the beat before by a step about half the time, a jump a third,
-//! a sequence or a repeat the rest, its rhythm changing about one beat in
-//! five. A turn that answers another flips at least two of how it
+//! cells, three or four phrases to
+//! eight bars, split by held tones rather than rests. It opens on a bend, a
+//! flurry, a held tone or a short lick, and ends held or runs on into what
+//! follows. Its register climbs to a peak late in it or arches; how dense it
+//! is runs its own course — fastest in the middle, at the start, evenly or
+//! at the end — drawn apart from the register's. A fast beat's contour is a
+//! zigzag, a pedal, a leap, a two-note trill or a scale, and runs on from
+//! the beat before by a step, a jump, a sequence or a repeat. How often each
+//! comes is the player's ([`Player`]). A turn that answers another flips at least two of how it
 //! opens, its main note value, its density's course and its top.
 //!
 //! Another idiom is another player: a wedding band's soloist runs

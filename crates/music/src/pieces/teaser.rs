@@ -462,11 +462,11 @@ pub fn build(params: &Params) -> Score {
     horns(&mut score, &form);
     drums(&mut score, &form, &mut rng.fork(10));
     linger(&mut score);
-    // The drops before the arrivals: before the swell the band stops after
-    // the bar's first group but for the drum's fill; before the title
-    // everything stops at the bar line but the timpani's roll and the
-    // lead, holding its tone into the hit: a whole bar of space for the
-    // hit to land out of.
+    // The drops before the arrivals, the drone and the breath holding
+    // through both: before the swell the band stops after the bar's first
+    // group but for the drum's fill; before the title at the bar line but
+    // for the timpani's roll and the lead, holding its tone into the hit: a
+    // whole bar of space for the hit to land out of.
     let first_group = score.meter.groups[0] as u32 * E;
     hush(&mut score, form.starts[4] - 1, first_group, &[CH_DRONE, CH_BREATH, CH_BREATH_AIR, CH_DRUM]);
     fill(&mut score, &form, first_group, &mut rng.fork(14));
