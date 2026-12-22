@@ -548,15 +548,15 @@ impl Hubs {
         true
     }
 
-    /// Whether a hearth may be laid on `tile`: the camp round it would
-    /// touch no hub's ground.
+    /// Whether a hearth may be laid on `tile`: no hub is known by it, and
+    /// the camp round it would touch no hub's ground.
     pub fn founds(&self, tile: Tile) -> bool {
         let camp = plan::camp(tile);
-        self.hubs.values().all(|held| !plan::touch(&held.hub, &camp))
+        self.of_hearth(tile).is_none() && self.hubs.values().all(|held| !plan::touch(&held.hub, &camp))
     }
 
-    /// A hearth was laid on `tile`: the camp round it is a hub, known by
-    /// that tile. Nothing where a hub is known by it already.
+    /// A hearth was laid on `tile`, which took one ([`Hubs::founds`]): the
+    /// camp round it is a hub, known by that tile.
     pub fn founded(&mut self, tile: Tile) -> HubId {
         let id = HubId(tile.0, tile.1);
         if self.of_hearth(tile).is_none() {
