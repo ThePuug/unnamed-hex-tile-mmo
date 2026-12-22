@@ -281,6 +281,15 @@ pub fn build_summary_mesh_region(
             // The tile one standing on this floor meets in the column
             // `d` off, and the level the rock over that begins at.
             let near = |d: (i32, i32)| met(cell.0 + d.0, cell.1 + d.1, ground.z);
+            // The level the rock over the tile at `level` in that column
+            // goes up to: that of the next tile up, whose own face it is
+            // where it stands under this one's roof, with the air over it
+            // open to this tile.
+            let tops = |d: (i32, i32), level: i32| {
+                let beside = (cell.0 + d.0, cell.1 + d.1);
+                let floors = hollows.get(&beside).into_iter().flatten().map(|(floor, _)| floor.z);
+                floors.chain(heights.get(&beside).map(|top| top.z)).filter(|&z| z > level).min()
+            };
             let fan = cell_fan(&lattice, cell, origin, |q, r| if (q, r) == cell { Some(ground) } else { met(q, r, ground.z).map(|(floor, _)| floor) })?;
             let corner = fan_corners(&fan, &offsets, bias);
             // The sky is shut out whole at the tile's middle, and at a
@@ -316,10 +325,10 @@ pub fn build_summary_mesh_region(
                 }
                 // Rock from the floor up where the tile met stands in the
                 // roof or over it; else from the rock over that tile, where
-                // it begins lower than this one's.
+                // it begins lower than this one's and goes up to it.
                 let (foot_a, foot_b) = match lid_there {
                     _ if there.z >= roof => (a.y, b.y),
-                    Some(lower) if lower < roof => (height_y(lower as f32) - bias, height_y(lower as f32) - bias),
+                    Some(lower) if lower < roof && tops(CORNER_NEIGHBOURS[i][0], there.z).is_some_and(|top| top >= roof) => (height_y(lower as f32) - bias, height_y(lower as f32) - bias),
                     _ => continue,
                 };
                 let inward = (a - b).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
@@ -990,6 +999,19 @@ mod tests {
             _ => Vec::new(),
         });
         assert_eq!(facing(&ledge, 0.0), facing(&solid, 0.0) + 22, "the face down a ledge under the ground");
+
+        // Going on under ground that stands inside its height: the rock
+        // between the two stands to that ground alone, and the air over
+        // it is open.
+        let low = |q: i32, r: i32| Some(Ground::level(if (q, r) == (centre.q + 1, centre.r) { 14 } else { 20 }));
+        let window = build_summary_mesh_region(0, key, &low, Some(&|q, r| match (q - centre.q, r - centre.r) {
+            (0, 0) => vec![(Ground::level(5), 18)],
+            (1, 0) => vec![(Ground::level(5), 11)],
+            _ => Vec::new(),
+        })).unwrap();
+        let rises = |t: &[u32], from: f32, to: f32| [from, to].iter().all(|&level| t.iter().any(|i| (window.positions[*i as usize][1] - height_y(level)).abs() < 1e-3));
+        assert!(window.indices.chunks(3).any(|t| rises(t, 11.0, 14.0)), "the rock under that ground is drawn");
+        assert!(!window.indices.chunks(3).any(|t| rises(t, 11.0, 18.0)), "rock is drawn in the open over that ground");
     }
 
     /// The sky is shut out under rock and nowhere else: whole at the
