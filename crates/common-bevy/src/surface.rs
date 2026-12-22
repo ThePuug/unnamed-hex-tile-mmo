@@ -12,9 +12,9 @@
 //! as a slope and what is jumped or refused as a cliff, in the mesh and
 //! in physics alike.
 
-use bevy::math::{Vec2, Vec3, Vec3Swizzles};
+use bevy::math::{Vec2, Vec3};
 
-use common::grid::{Ground, HEX_RADIUS, RISE};
+use common::grid::{Ground, RISE};
 
 /// Lattice offsets of the two cells sharing each corner with the cell that
 /// owns it, in flat-top corner order NE(0), E(1), SE(2), SW(3), W(4), NW(5).
@@ -148,21 +148,27 @@ pub fn fan_height(p: Vec2, centre: Vec2, outer_radius: f32, centre_y: f32, corne
     w.x * centre_y + w.y * corner_y[i] + w.z * corner_y[j]
 }
 
-/// Height (world Y) of the tile surface at world `xz`, standing on the
-/// tile at `(q, r)` whose ground is `floor`. Neighbours' ground comes from
-/// `ground(q, r)`; an absent neighbour leaves its corners to the cells that
-/// are present, exactly as the mesh does.
-pub fn surface_y<G: Into<Ground>>(
-    xz: Vec2,
-    (q, r): (i32, i32),
-    floor: Ground,
-    floor_centre: Vec3,
-    ground: impl FnMut(i32, i32) -> Option<G>,
-) -> f32 {
-    let corner_zs = cell_corner_zs((q, r), ground);
+/// How steep the steepest triangle of a fan is, a height to a distance, for
+/// a cell of the given outer radius, centre height and corner heights.
+pub fn fan_steepness(outer_radius: f32, centre_y: f32, corner_y: [f32; 6]) -> f32 {
+    let steepest = (0..6)
+        .map(|i| {
+            // A triangle of a fan has three even sides.
+            let (a, b) = (corner_y[i] - centre_y, corner_y[(i + 1) % 6] - centre_y);
+            a * a - a * b + b * b
+        })
+        .fold(0.0, f32::max);
+    (steepest * 4.0 / 3.0).sqrt() / outer_radius
+}
+
+/// The tile surface's heights (world Y) at the centre and the six corners
+/// of the tile at `(q, r)` whose ground is `floor`: the fan
+/// [`fan_height`] reads. Neighbours' ground comes from `ground(q, r)`; an
+/// absent neighbour leaves its corners to the cells that are present. The
+/// mesh is built only once all are, and is then this surface.
+pub fn surface_fan<G: Into<Ground>>((q, r): (i32, i32), floor: Ground, ground: impl FnMut(i32, i32) -> Option<G>) -> (f32, [f32; 6]) {
     let centre = floor.above(0);
-    let corner_y = corner_zs.map(|z| height_y(z.unwrap_or(centre)));
-    fan_height(xz, floor_centre.xz(), HEX_RADIUS, height_y(centre), corner_y)
+    (height_y(centre), cell_corner_zs((q, r), ground).map(|z| height_y(z.unwrap_or(centre))))
 }
 
 /// Normal of the surface at a corner: the plane through the three cell
@@ -196,6 +202,33 @@ pub fn centre_normal(centre: Vec3, corners: [Vec3; 6]) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::math::Vec3Swizzles;
+    use common::grid::HEX_RADIUS;
+
+    /// A fan rises between any two points of it by no more than its
+    /// steepness has it, and by all of that somewhere.
+    #[test]
+    fn a_fan_is_nowhere_steeper_than_its_steepness() {
+        let corners = [0.3, 1.1, -0.4, 0.9, 0.0, -1.2];
+        let steepness = fan_steepness(HEX_RADIUS, 0.2, corners);
+        let at = |p: Vec2| fan_height(p, Vec2::ZERO, HEX_RADIUS, 0.2, corners);
+        let mut steepest = 0f32;
+        for n in 0..3600 {
+            let way = Vec2::from_angle(n as f32 * 0.1_f32.to_radians());
+            for out in [0.2, 0.5, 0.7] {
+                for step in 0..72 {
+                    let along = Vec2::from_angle(step as f32 * 5_f32.to_radians()) * 0.01;
+                    steepest = steepest.max((at(way * out + along) - at(way * out)).abs() / 0.01);
+                }
+            }
+        }
+        assert!(steepest <= steepness + 1e-2 && steepest >= steepness * 0.99, "{steepest} against {steepness}");
+    }
+
+    fn surface_y<G: Into<Ground>>(at: Vec2, cell: (i32, i32), floor: Ground, floor_centre: Vec3, ground: impl FnMut(i32, i32) -> Option<G>) -> f32 {
+        let (centre, corners) = surface_fan(cell, floor, ground);
+        fan_height(at, floor_centre.xz(), HEX_RADIUS, centre, corners)
+    }
 
     fn flat_at(z: i32) -> impl FnMut(i32, i32) -> Option<i32> {
         move |_, _| Some(z)
