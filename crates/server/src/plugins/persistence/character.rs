@@ -39,6 +39,8 @@ struct State {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dormant {
     owned: Vec<Value>,
+    /// Those of `owned` it wears.
+    worn: Vec<Value>,
     stock: Vec<Value>,
 }
 
@@ -48,7 +50,7 @@ pub struct Dormant {
 pub fn state(equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, loadout: &Loadout, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
     let state = State {
         owned: inventory.items.iter().copied().map(stored::item).chain(dormant.owned.iter().cloned()).collect(),
-        worn: equipment.items().map(stored::item).collect(),
+        worn: equipment.items().map(stored::item).chain(dormant.worn.iter().cloned()).collect(),
         stock: inventory.stock.iter().copied().map(stored::stack).chain(dormant.stock.iter().cloned()).collect(),
         attrs: *attrs,
         loadout: stored::loadout(loadout),
@@ -72,7 +74,8 @@ pub fn recalled(state: Value) -> Result<(Kept, Dormant), serde_json::Error> {
     let (items, owned) = stored::items(state.owned);
     let (stock, unstocked) = stored::stacks(state.stock);
     let mut equipment = Equipment::default();
-    for item in stored::items(state.worn).0.into_iter().filter(|item| items.contains(item)) {
+    let (worn, unworn) = stored::items(state.worn);
+    for item in worn.into_iter().filter(|item| items.contains(item)) {
         equipment.wear(item);
     }
     let kept = Kept {
@@ -85,7 +88,7 @@ pub fn recalled(state: Value) -> Result<(Kept, Dormant), serde_json::Error> {
         home: state.returns.or(state.home),
         lives: state.home,
     };
-    Ok((kept, Dormant { owned, stock: unstocked }))
+    Ok((kept, Dormant { owned, worn: unworn, stock: unstocked }))
 }
 
 #[cfg(test)]
@@ -124,6 +127,7 @@ mod tests {
         assert_eq!(back.equipment, was.equipment);
         let again: Value = serde_json::from_str(&kept(&back, &dormant)).unwrap();
         assert_eq!(again["owned"].as_array().unwrap().last(), Some(&gone));
+        assert_eq!(again["worn"].as_array().unwrap().last(), Some(&gone), "still worn");
         assert_eq!(again["stock"].as_array().unwrap().last(), Some(&coin));
     }
 }

@@ -191,7 +191,7 @@ struct Keeper {
     /// Hearths whose camp changed since the last write.
     changed_camps: HashSet<(i32, i32)>,
     /// What each camp holds that this build cannot play.
-    camped: HashMap<(i32, i32), Vec<serde_json::Value>>,
+    camped: HashMap<(i32, i32), camp::Dormant>,
     /// Whether a hub changed since the last write.
     changed_hubs: bool,
     /// The leaves maps charted since the last write, each by its map's
@@ -200,6 +200,8 @@ struct Keeper {
     spent: Vec<u32>,
     /// Hubs whose depot changed since the last write.
     changed_depots: HashSet<(i32, i32)>,
+    /// What each depot holds that this build cannot play.
+    deposited: HashMap<(i32, i32), Vec<serde_json::Value>>,
     /// The calendar's moment this frame.
     when: When,
     /// The calendar as the store holds it, how far from the wall clock
@@ -255,6 +257,7 @@ impl Keeper {
             charted: HashSet::new(),
             spent: Vec::new(),
             changed_depots: HashSet::new(),
+            deposited: HashMap::new(),
             when: When(0),
             calendar: (0, None),
             changed_calendar: false,
@@ -364,8 +367,11 @@ impl Keeper {
             if claimed.insert(chunk) {
                 batch.epochs.push((chunk, epoch));
             }
-            let dormant = self.camped.get(&(q, r)).map_or(&[][..], Vec::as_slice);
-            batch.camps.push((chunk, (q, r), camps.on((q, r)).map(|camp| camp::kept(camp, dormant))));
+            let camp = camps.on((q, r)).map(|camp| camp::kept(camp, self.camped.get(&(q, r)).unwrap_or(&camp::Dormant::default())));
+            if camp.is_none() {
+                self.camped.remove(&(q, r));
+            }
+            batch.camps.push((chunk, (q, r), camp));
         }
 
         let leaves: Vec<(u32, ChunkId)> = self.charted.drain().collect();
@@ -375,7 +381,10 @@ impl Keeper {
         let hubs_left_at: Vec<(i32, i32)> = self.changed_depots.drain().collect();
         batch.depots = hubs_left_at
             .iter()
-            .map(|&hub| (hub, serde_json::to_string(&depots.on(hub).iter().copied().map(stored::owned).collect::<Vec<_>>()).expect("stacks serialize")))
+            .map(|&hub| {
+                let held: Vec<_> = depots.on(hub).iter().copied().map(stored::owned).chain(self.deposited.get(&hub).into_iter().flatten().cloned()).collect();
+                (hub, serde_json::to_string(&held).expect("stacks serialize"))
+            })
             .collect();
 
         let mut changed = std::mem::take(&mut self.changed);
@@ -526,7 +535,8 @@ fn keep(
     for (hub, held) in block_on(keeper.store.depots()).unwrap_or_else(|e| panic!("the store's depots cannot be read: {e}")) {
         let (stacks, unplayable) = stored::owneds(held);
         if !unplayable.is_empty() {
-            error!("store: the depot at {hub:?} holds {} things this build cannot play; the next wagon there writes over them", unplayable.len());
+            error!("store: the depot at {hub:?} holds {} things this build cannot play; they stay kept", unplayable.len());
+            keeper.deposited.insert(hub, unplayable);
         }
         depots.recall(hub, stacks);
     }
@@ -720,8 +730,8 @@ fn receive(
                     match camp::recalled(state) {
                         Some((camp, dormant)) => {
                             camps.recall(hearth, camp);
-                            if !dormant.is_empty() {
-                                error!("store: the camp at {hearth:?} holds {} things this build cannot play; they stay kept", dormant.len());
+                            if dormant.count() > 0 {
+                                error!("store: the camp at {hearth:?} holds {} things this build cannot play; they stay kept", dormant.count());
                                 keeper.camped.insert(hearth, dormant);
                             }
                         }

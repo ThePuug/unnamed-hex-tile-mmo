@@ -72,8 +72,28 @@ struct State {
     trip: Option<Road>,
 }
 
-/// `camp`, holding `dormant` besides, as the store keeps it.
-pub fn kept(camp: &Camp, dormant: &[Value]) -> String {
+/// What a camp holds that this build cannot play, as the store kept it,
+/// each in the list it is written back into: a stack loaded or carried
+/// keeps the player whose it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dormant {
+    stock: Vec<Value>,
+    load: Vec<Value>,
+    cargo: Vec<Value>,
+}
+
+impl Dormant {
+    /// How many things it holds.
+    pub fn count(&self) -> usize {
+        self.stock.len() + self.load.len() + self.cargo.len()
+    }
+}
+
+/// `camp`, holding `dormant` besides, as the store keeps it. What its
+/// trip carried is on its wagon once the trip is done.
+pub fn kept(camp: &Camp, dormant: &Dormant) -> String {
+    let still = |held: &[Value]| held.to_vec();
+    let landed = if camp.trip.is_none() { still(&dormant.cargo) } else { Vec::new() };
     let state = State {
         arrives: camp.arrives,
         arrived: camp.arrived,
@@ -87,9 +107,9 @@ pub fn kept(camp: &Camp, dormant: &[Value]) -> String {
         claimed: None,
         credit: (camp.credit.hide, camp.credit.wood, camp.credit.stone),
         clearing: camp.clearing.clone(),
-        stock: camp.stock.iter().copied().map(stored::stack).chain(dormant.iter().cloned()).collect(),
+        stock: camp.stock.iter().copied().map(stored::stack).chain(still(&dormant.stock)).collect(),
         worked: camp.worked,
-        load: camp.load.iter().copied().map(stored::owned).collect(),
+        load: camp.load.iter().copied().map(stored::owned).chain(still(&dormant.load)).chain(landed).collect(),
         trip: camp.trip.as_ref().map(|trip| Road {
             to: trip.to,
             way: trip.way.clone(),
@@ -97,7 +117,7 @@ pub fn kept(camp: &Camp, dormant: &[Value]) -> String {
             spare: trip.spare.as_millis() as u64,
             back: trip.back,
             counted: trip.counted,
-            cargo: trip.cargo.iter().copied().map(stored::owned).collect(),
+            cargo: trip.cargo.iter().copied().map(stored::owned).chain(still(&dormant.cargo)).collect(),
         }),
     };
     serde_json::to_string(&state).expect("a camp serializes")
@@ -107,16 +127,15 @@ pub fn kept(camp: &Camp, dormant: &[Value]) -> String {
 /// play. None where it cannot be read. One kept before hubs had sites is
 /// to take down what it stood off them and what it had begun there, and
 /// build with that again.
-pub fn recalled(state: Value) -> Option<(Camp, Vec<Value>)> {
+pub fn recalled(state: Value) -> Option<(Camp, Dormant)> {
     let state: State = serde_json::from_value(state).ok()?;
-    let (stock, mut dormant) = stored::stacks(state.stock);
-    // What the wagon holds that this build cannot play stays kept, with
-    // the camp's own
+    let mut dormant = Dormant::default();
+    let (stock, unstocked) = stored::stacks(state.stock);
     let (load, unloaded) = stored::owneds(state.load);
-    dormant.extend(unloaded);
+    (dormant.stock, dormant.load) = (unstocked, unloaded);
     let trip = state.trip.map(|road| {
         let (cargo, lost) = stored::owneds(road.cargo);
-        dormant.extend(lost);
+        dormant.cargo = lost;
         Trip { to: road.to, way: road.way, done: road.done, spare: Duration::from_millis(road.spare), stopped: false, back: road.back, counted: road.counted, cargo }
     });
     // What a camp of before hubs had sites had begun stands off them too
@@ -163,9 +182,14 @@ mod tests {
         (trip.done, trip.spare, trip.back) = (1, Duration::from_millis(700), true);
         camp.trip = Some(trip);
         let coin = serde_json::json!({"coin": 1, "count": 2});
-        let text = kept(&camp, &[coin.clone()]);
+        let anns = serde_json::json!({"coin": 1, "count": 2, "provider": "key", "name": "ab"});
+        let odd = Dormant { stock: vec![coin.clone()], load: vec![anns.clone()], cargo: vec![anns.clone(), coin] };
+        let text = kept(&camp, &odd);
         let (back, dormant) = recalled(serde_json::from_str(&text).unwrap()).unwrap();
-        assert_eq!((back, dormant), (camp, vec![coin]));
+        assert_eq!((&back, &dormant), (&camp, &odd));
+        let home = Camp { trip: None, ..camp };
+        let (_, dormant) = recalled(serde_json::from_str(&kept(&home, &odd)).unwrap()).unwrap();
+        assert_eq!((dormant.stock.len(), dormant.load.len(), dormant.cargo.len()), (1, 3, 0), "what a trip carried is on the wagon once it is done");
         assert!(recalled(serde_json::json!("no camp")).is_none());
         let old = serde_json::json!({"arrives": 5, "arrived": true, "post": [1, 2], "own": [3, -1], "spare": null, "wagon": null, "claimed": true, "fortifying": false, "stock": [], "worked": 9, "rising": [2, [4, 4], 100]});
         let (on, _) = recalled(old).unwrap();
