@@ -1976,24 +1976,20 @@ fn laid_out(site: &Site, camps: &Camps, id: common_bevy::hubs::HubId, when: When
 /// it: its zone has no planner, or the rules refuse it. A thing is
 /// upgraded or downgraded only to one a settler raises (`Step::of`).
 fn ordered(hubs: &Hubs, id: common_bevy::hubs::HubId, order: Order) -> Option<Plan> {
-    let hired = |zone: Zone| hubs.hired(id).any(|has| has == zone);
+    if asked_of(hubs, id, order).is_some_and(|zone| !hubs.hired(id).any(|has| has == zone)) {
+        return None;
+    }
     match order {
         Order::Shrink => hubs.shrunk(id),
-        Order::Residents(_) if !hired(Zone::Logistics) => None,
         Order::Residents(count) => hubs.planned(id, count.max(common_bevy::plan::CAMP)),
         Order::Wall => hubs.walling(id),
-        Order::Raise(fixture) => {
-            let what = what_of(fixture).filter(|what| hired(what.zone()))?;
-            hubs.raised(id, what)
-        }
+        Order::Raise(fixture) => hubs.raised(id, what_of(fixture)?),
         Order::Zone(zone, q, r) => hubs.zoned(id, Zone::kept_as(zone)?, (q, r)),
         Order::Upgrade(q, r) | Order::Downgrade(q, r) => {
             let kind = hubs.item_on(id, (q, r))?.kind;
             let up = matches!(order, Order::Upgrade(..));
             let to = if up { kind.next()? } else { kind.before()? };
-            if Step::of(to).is_none() || !hired(kind.what.zone()) {
-                return None;
-            }
+            Step::of(to)?;
             if up { hubs.upgraded(id, (q, r)) } else { hubs.downgraded(id, (q, r)) }
         }
         Order::Hire(_) => None,
@@ -2252,6 +2248,33 @@ mod tests {
         assert_eq!(camp.pay(tent), Some(vec![of(common::Material::Hide, tent.hide)]), "the wood it took down, the hide it was handed");
         assert_eq!((camp.credit, camp.stock.clone()), (Needs::default(), vec![of(common::Material::Hide, 1), of(common::Material::Hardwood, 2)]));
         assert!(!camp.affords(tent));
+    }
+
+    /// An order is its zone's planner's: with none hired the hub does none
+    /// of them, what its rules would allow or not.
+    #[test]
+    fn an_order_is_taken_by_its_zones_planner_alone() {
+        let mut hubs = Hubs::new((0, 0));
+        let id = hubs.founded((300, 0));
+        for what in [What::Post, What::Home] {
+            let tile = hubs.site(id, what, (300, 0), |_| true).expect("a camp has room for it");
+            let plan = hubs.raised_at(id, what, tile).expect("raised by hand");
+            hubs.carry(&plan);
+        }
+        let grown = hubs.planned(id, 60).expect("ground for more");
+        hubs.carry(&grown);
+        for _ in 0..3 {
+            let plan = hubs.raised(id, What::Home).expect("room for a home");
+            hubs.carry(&plan);
+        }
+        let home = hubs.items(id).iter().find(|item| item.kind.what == What::Home && item.settlers == 0).expect("a home no settler has").tiles[0];
+        hubs.resident(common::network::Identity::Key([1; 16]), Some(home), When(0));
+        assert!(hubs.shrunk(id).is_some(), "it holds more than its residents defend");
+        let asked = |hubs: &Hubs| [Order::Shrink, Order::Residents(80), Order::Wall].map(|order| ordered(hubs, id, order).is_some());
+        assert_eq!(asked(&hubs), [false; 3], "no planner, no plan");
+        assert!(hubs.hire(id, Zone::Logistics));
+        assert_eq!(asked(&hubs), [true; 3]);
+        assert!(ordered(&hubs, id, Order::Raise(Fixture::Tent)).is_none(), "the homes are another planner's");
     }
 
     /// Every step is kept by a number of its own, and a camp kept at the
