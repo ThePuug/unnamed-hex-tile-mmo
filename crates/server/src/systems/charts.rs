@@ -336,8 +336,9 @@ pub fn try_draw(
         // Provided, the bag is given the fibre it lacks, once the map is one it may draw
         let short = if crate::systems::settlers::provided(&settings) { cost.count.saturating_sub(bag.count(cost.kind)) } else { 0 };
         let fibre = bag.count(cost.kind) + short;
-        // The fibre spent frees its stack only where it is all the bag holds
-        let room = bag.stacks(worn) < BAG_STACKS || fibre == cost.count;
+        // The fibre spent frees a stack only where the bag held some, and
+        // is left with none
+        let room = bag.stacks(worn) < BAG_STACKS || (bag.count(cost.kind) > 0 && fibre == cost.count);
         if fibre < cost.count || !room || (copy && of.is_none()) {
             info!("charts: {ent} cannot draw a map");
             continue;
