@@ -460,14 +460,37 @@ that seed makes of the name (`plugins::cel::Dye`). `client::systems::equipment` 
 skin's joints at the actor's by name, or hangs a socket piece from the rig's
 `socket.<name>` node, and drops the GLB's copy of the rig.
 `client::systems::hiding` reads the node extras: `covers`, triangles of the
-actor's mesh the piece's leather lies over; `socket`. It swaps the actor's
-index buffer on cached copies shared by every actor in the same
-combination; no piece hides any of another. `Piece::name` is the asset
+actor's mesh the piece's leather lies over, listed by the name of the
+material they are of, each numbered in that material's own primitive;
+`socket`. It draws the actor from cached copies without them, shared by
+every actor in the same combination, each holding the vertices it draws
+and no other, since a body's morph targets say something of every one; no
+piece hides any of another. `Piece::name` is the asset
 stem, and code that needs one piece asks for it by that name
 (`Piece::named`). A piece is drawn only on a body the assets cut it for
 (`Piece::fits`). A set of kind `Base` is what a body shows where
 nothing is worn: its pieces are drawn in the slots left empty
-(`Equipment::shown`) and are never an item, worn, bagged or kept.
+(`Equipment::shown`) and are never an item, worn, bagged or kept, no
+more than the sets of kind `Hair` and `Beard` are (`Kind::is_item`).
+
+**Looks.** What a character may look like is the assets' to say:
+`common::look::PEOPLES`, baked from `actors/looks.json`, a people to a
+body. Who an actor is carries its people (`ActorIdentity::Player`,
+`Settler`), so `ActorIdentity::body` still answers alone, for the
+physics' draft and the cut of every piece as for the drawing; the rest is
+its `Look`, one of each thing its people may have by the thing's number
+and its sliders in steps. A look is laid on by name
+(`client::systems::look`): each material under the actor whose name it
+has a colour for is painted (`cel::Dye`), and each `MorphWeights` node
+under it, the body's and every piece's, stands each target where
+`Look::weight` says. So a body, a piece, a face or a slider the assets
+add needs nothing here, and a target moves skin and never a joint. Hair
+and a beard are pieces of the kit the look wears, drawn by
+`Equipment::shown` as what is worn is. A `Look` a client sent is anything
+until `Look::fitted`, which the server applies as it reads one; it is set
+only on a character out of the world (`Characters::set_look`), through
+`Event::SetLook`, and answered with `Event::Wearing`. The creator
+(`shell::creator`) lists what the people has and names nothing of it.
 
 **Kept by number.** The store keeps a piece, a material, a skill, an
 archetype and a ledger entry's cause by its `id()`, never by a name or a

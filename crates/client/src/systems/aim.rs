@@ -140,7 +140,7 @@ impl Aiming<'_, '_> {
             return None;
         }
         let (position, heading) = self.stood()?;
-        let settlers = self.others.iter().filter(|(.., typ)| matches!(typ, EntityType::Actor(actor) if matches!(actor.identity, ActorIdentity::Settler))).map(|(who, at, _)| (who, *at));
+        let settlers = self.others.iter().filter(|(.., typ)| matches!(typ, EntityType::Actor(actor) if matches!(actor.identity, ActorIdentity::Settler(_)))).map(|(who, at, _)| (who, *at));
         aim(&self.map, &position, heading, self.home.0, lives, settlers).map(|aim| (position, aim))
     }
 }

@@ -10,6 +10,7 @@ use common_bevy::{
         },
         equipment::{Equipment, Inventory},
         keybits::*,
+        look::Look,
         resources::*,
     },
     message::{ Event, * },
@@ -57,8 +58,9 @@ pub enum Presence {
 #[derive(Component)]
 pub struct Arriving;
 
-/// The haven's ground, read on a thread of its own, and the clients who
-/// asked to enter before their character was recalled. Ground no one has
+/// The haven's ground, read on a thread of its own, the clients who
+/// asked to enter before their character was recalled, and the looks
+/// clients gave a character not yet set on it. Ground no one has
 /// read yet takes the world's generator as long as routing its
 /// continent's rivers, and the server answers no client until it is
 /// read: the frames run meanwhile, so the console still hears it.
@@ -66,13 +68,14 @@ pub struct Arriving;
 pub struct Admission {
     ground: Option<std::thread::JoinHandle<Qrz>>,
     waiting: Vec<::renet::ClientId>,
+    looks: std::collections::HashMap<::renet::ClientId, Look>,
 }
 
 impl Admission {
     /// Starts reading the ground at `haven` from `registry`.
     pub fn reading(haven: Qrz, registry: crate::resources::islands::Islands) -> Self {
         let ground = std::thread::spawn(move || Qrz { z: registry.elevation_at(haven.q, haven.r) + 1, ..haven });
-        Self { ground: Some(ground), waiting: Vec::new() }
+        Self { ground: Some(ground), waiting: Vec::new(), looks: default() }
     }
 }
 
@@ -95,13 +98,53 @@ pub fn admit(mut admission: ResMut<Admission>, mut conn: ResMut<ServerNet>, mut 
     }
 }
 
+/// The first character of the player `identity`, standing at `at`, what it
+/// is made holding in the ledger.
+fn first(identity: common::network::Identity, at: Qrz, mut moved: impl FnMut(Moved)) -> Kept {
+    let fresh = Kept::fresh(at);
+    for &item in &fresh.inventory.items {
+        moved(Moved { what: Thing::Piece(item), count: 1, from: Holder::World, to: Holder::Character(identity), cause: Cause::Outfit });
+    }
+    fresh
+}
+
+/// Sets each look a client gave on its character once that is recalled,
+/// making the character of a player who has none, and has the client told
+/// ([`show_characters`]). One whose character is in the world by then
+/// keeps the look it entered with.
+pub fn set_looks(
+    conn: Res<ServerNet>,
+    lobby: Res<Lobby>,
+    spawn_point: Option<Res<SpawnPoint>>,
+    playing: Query<&Character>,
+    mut admission: ResMut<Admission>,
+    mut known: ResMut<Characters>,
+    mut shown: ResMut<Shown>,
+    mut moved: MessageWriter<Moved>,
+) {
+    let Some(spawn_point) = spawn_point else { return };
+    admission.looks.retain(|&client_id, look| {
+        let Some(identity) = conn.identity(client_id).filter(|_| !lobby.contains_left(&client_id)) else { return false };
+        if playing.iter().any(|playing| playing.0 == identity) {
+            return false;
+        }
+        if !known.knows(identity) {
+            return true;
+        }
+        known.set_look(identity, *look, || first(identity, spawn_point.0, |entry| { moved.write(entry); }));
+        shown.0.remove(&client_id);
+        false
+    });
+}
+
 /// The clients told what their character wears since they were last in
-/// the world.
+/// the world, or gave it a look.
 #[derive(Resource, Default)]
 pub struct Shown(std::collections::HashSet<::renet::ClientId>);
 
-/// Tells each client out of the world what its character wears, once its
-/// character is recalled and again each time it leaves the world.
+/// Tells each client out of the world what its character wears and how it
+/// looks, once its character is recalled, each time it leaves the world
+/// and each time its look is set.
 pub fn show_characters(mut conn: ResMut<ServerNet>, lobby: Res<Lobby>, mut known: ResMut<Characters>, mut shown: ResMut<Shown>) {
     let out: Vec<_> = conn.clients_id().into_iter().filter(|client_id| !lobby.contains_left(client_id)).collect();
     shown.0.retain(|client_id| out.contains(client_id));
@@ -113,8 +156,9 @@ pub fn show_characters(mut conn: ResMut<ServerNet>, lobby: Res<Lobby>, mut known
         if !known.knows(identity) {
             continue;
         }
-        let equipment = known.as_left(identity).map(|kept| kept.equipment).unwrap_or_default();
-        conn.send(client_id, Channel::Ordered, &Do { event: Event::Wearing { equipment }});
+        let kept = known.as_left(identity);
+        let equipment = kept.map(|kept| kept.equipment).unwrap_or_default();
+        conn.send(client_id, Channel::Ordered, &Do { event: Event::Wearing { equipment, look: kept.and_then(|kept| kept.look) }});
         shown.0.insert(client_id);
     }
 }
@@ -164,6 +208,8 @@ pub fn do_presence(
                     warn!("Client {} names no player and cannot enter", client_id);
                     return;
                 };
+                // The look it gave is set on its character first
+                let looking = admission.looks.contains_key(&client_id);
                 let mut wait = || {
                     if !admission.waiting.contains(&client_id) {
                         admission.waiting.push(client_id);
@@ -175,20 +221,19 @@ pub fn do_presence(
                     commands.trigger(Presence::Elsewhere { identity });
                     return wait();
                 }
-                let (Some(spawn_point), true) = (spawn_point, known.knows(identity)) else { return wait() };
+                let (Some(spawn_point), true) = (spawn_point, known.knows(identity) && !looking) else { return wait() };
                 info!("Player {} entered the world", client_id);
-                let Kept { equipment, inventory: bag, attrs, loadout, at: qrz, heading, home, lives } = known.as_left(identity).cloned().unwrap_or_else(|| {
-                    let fresh = Kept::fresh(spawn_point.0);
-                    for &item in &fresh.inventory.items {
-                        commands.write_message(Moved { what: Thing::Piece(item), count: 1, from: Holder::World, to: Holder::Character(identity), cause: Cause::Outfit });
-                    }
-                    fresh
+                let Kept { look, equipment, inventory: bag, attrs, loadout, at: qrz, heading, home, lives } = known.as_left(identity).cloned().unwrap_or_else(|| {
+                    first(identity, spawn_point.0, |entry| { commands.write_message(entry); })
                 });
+                // One entering with none chosen is given one, the same
+                // each time until its player chooses
+                let look = look.unwrap_or_else(|| Look::drawn(identity.name().bytes().fold(0, |seed: u64, byte| seed.wrapping_mul(31).wrapping_add(byte as u64))));
                 let typ = EntityType::Actor(ActorImpl::new(
                     Origin::Evolved,
                     Approach::Direct,
                     Resilience::Vital,
-                    ActorIdentity::Player));
+                    ActorIdentity::Player(look.people)));
                 let loc = Loc::new(qrz);
                 let fighter = Fighter::new(&tuning, attrs, Moment::ZERO + time.elapsed());
                 let (health, endurance, combat_state) = (fighter.health, fighter.endurance, fighter.combat_state);
@@ -205,7 +250,7 @@ pub fn do_presence(
                     common_bevy::components::AttackRange::default(),
                     equipment,
                     bag.clone(),
-                    (Character(identity), loadout, heading),
+                    (Character(identity), look, loadout, heading),
                 ));
                 if let Some(home) = home {
                     commands.entity(ent).insert(common_bevy::components::Home(home));
@@ -231,6 +276,7 @@ pub fn do_presence(
                     ent,
                     typ,
                     qrz,
+                    Some(&look),
                     Some(attrs),
                     Some(&PlayerControlled),
                     Some(&common_bevy::components::behaviour::Side::PLAYERS),
@@ -338,6 +384,7 @@ pub fn do_presence(
 /// leaves.
 type Playing = (
     &'static Character,
+    &'static Look,
     &'static Equipment,
     &'static Inventory,
     &'static ActorAttributes,
@@ -352,10 +399,10 @@ type Playing = (
 /// Keeps `ent` as it stands, where it is a character, for when its player
 /// next enters; one that lies dead, as it would have stood again.
 fn remember(ent: Entity, playing: &Query<Playing>, spawn_point: Option<&SpawnPoint>, map: &common_bevy::resources::map::Map, known: &mut Characters) {
-    let Ok((&Character(identity), equipment, inventory, attrs, loadout, loc, heading, home, lives, dead)) = playing.get(ent) else { return };
+    let Ok((&Character(identity), look, equipment, inventory, attrs, loadout, loc, heading, home, lives, dead)) = playing.get(ent) else { return };
     let at = spawn_point.filter(|_| dead).map_or(**loc, |spawn_point| common_bevy::systems::combat::resources::stands_again(spawn_point, home, Some(map)));
     let (home, lives) = (home.map(|home| home.0), lives.map(|lives| lives.0));
-    known.leave(identity, Kept { equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, at, heading: *heading, home, lives });
+    known.leave(identity, Kept { look: Some(*look), equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, at, heading: *heading, home, lives });
 }
 
 /// Takes `ent`, a lobby entry its client just left, out of the client's
@@ -421,6 +468,7 @@ pub fn write_try(
     fallen: Query<(), With<RespawnTimer>>,
     time: Res<Time>,
     runtime: Res<RunTime>,
+    mut admission: ResMut<Admission>,
 ) {
     for client_id in conn.clients_id() {
         // What the client controls: its character, never an actor it views
@@ -444,6 +492,9 @@ pub fn write_try(
                 Event::Play => commands.trigger(Presence::Enter { client_id }),
                 Event::Arrive => commands.trigger(Presence::Arrive { client_id }),
                 Event::Leave => commands.trigger(Presence::Leave { client_id }),
+                Event::SetLook { look } => {
+                    admission.looks.insert(client_id, look.fitted());
+                }
                 Event::View { ent, .. } => commands.trigger(Presence::View { client_id, ent }),
                 // An admin's party stands ahead of whichever actor it names,
                 // and an admin's calendar is the world's

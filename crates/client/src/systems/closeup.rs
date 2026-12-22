@@ -5,9 +5,11 @@
 //! The stage is a second scene of the player's model on a render layer of
 //! its own, far under the world, with its own light and a camera drawing
 //! into a texture every `CloseupView` shows. The figure stands there
-//! from the moment the server says what the character wears
-//! (`Event::Wearing`), never before, and carries the player's Equipment
-//! while there is a player, so the one dressing pipeline dresses it.
+//! from the moment the server says what the character wears and how it
+//! looks (`Event::Wearing`), never before, and carries the player's
+//! Equipment and Look while there is a player, so the one pipeline that
+//! dresses and draws an actor does it. While a look is being chosen
+//! (`shell::creator`) it is that look, bare.
 
 use bevy::{
     camera::{visibility::RenderLayers, ClearColorConfig, RenderTarget},
@@ -17,13 +19,13 @@ use bevy::{
 use std::f32::consts::PI;
 
 use common_bevy::{
-    components::{entity_type::EntityType, equipment::Equipment, Actor},
+    components::{entity_type::EntityType, equipment::Equipment, look::{Look, People}, Actor},
     message::{Do, Event},
     resources::map::Map,
 };
 
 use crate::{
-    plugins::{settings::SettingsPanel, shell::Stage},
+    plugins::{settings::SettingsPanel, shell::{creator::Creator, Stage}},
     systems::{
         actor, animator,
         character_panel::{CharacterPanelState, PanelTab},
@@ -45,6 +47,38 @@ const FIGURE_HEIGHT: f32 = 2.0;
 const TURN: f32 = PI / 3.0;
 const TURN_SPEED: f32 = 12.0;
 const FOV: f32 = 25.0 * PI / 180.0;
+/// How fast the camera moves from one frame of the figure to another.
+const FRAME_SPEED: f32 = 9.0;
+
+/// What of the figure the camera frames, in the figure's own units: how
+/// much of its height, and the middle of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    height: f32,
+    middle: f32,
+}
+
+impl Frame {
+    /// The whole of it, a little over it and under.
+    pub const BODY: Frame = Frame { height: FIGURE_HEIGHT, middle: 0.5 * FIGURE_HEIGHT };
+    /// Its head and shoulders.
+    pub const HEAD: Frame = Frame { height: 0.55 * FIGURE_HEIGHT, middle: 0.76 * FIGURE_HEIGHT };
+
+    /// Where the camera stands to hold it, `r` world units to one of the
+    /// figure's. Its front faces -z, so the camera stands there, looking
+    /// back at it.
+    fn seen(self, r: f32) -> Transform {
+        let distance = 0.6 * self.height * r / (FOV / 2.0).tan();
+        let at = STAGE + Vec3::Y * self.middle * r;
+        Transform::from_translation(at + Vec3::new(0.0, 0.02 * FIGURE_HEIGHT * r, -distance)).looking_at(at, Vec3::Y)
+    }
+}
+
+/// The character as the server last said it is: what it wears, and how it
+/// looks, none where its player has yet to choose. None until the server
+/// has said.
+#[derive(Default, Resource)]
+pub struct Said(pub Option<(Equipment, Option<Look>)>);
 
 /// The stage's figure: a copy of the player's model.
 #[derive(Component)]
@@ -73,13 +107,8 @@ pub fn setup(
     let target = images.add(Image::new_target_texture(WIDTH, HEIGHT, TextureFormat::Rgba8UnormSrgb, None));
     commands.insert_resource(Closeup(target.clone()));
 
-    // The figure fills the frame's height with a little over it and under.
-    // Its front faces -z, so the camera stands there, looking back at it.
     let r = map.radius();
-    let height = FIGURE_HEIGHT * r;
-    let distance = 0.6 * height / (FOV / 2.0).tan();
-    let eye = STAGE + Vec3::new(0.0, height * 0.52, -distance);
-    let at = STAGE + Vec3::new(0.0, height * 0.5, 0.0);
+    let at = STAGE + Vec3::Y * Frame::BODY.middle * r;
     commands.spawn((
         CloseupCamera,
         crate::resources::OffWorld,
@@ -92,7 +121,7 @@ pub fn setup(
         },
         RenderTarget::from(target),
         Projection::from(PerspectiveProjection { fov: FOV, near: 0.1, far: 100.0 * r, ..default() }),
-        Transform::from_translation(eye).looking_at(at, Vec3::Y),
+        Frame::BODY.seen(r),
         RenderLayers::layer(LAYER),
         // The figure wears the world's look.
         bevy::core_pipeline::prepass::DepthPrepass,
@@ -124,42 +153,61 @@ fn on_screen(panel: &CharacterPanelState, stage: Stage) -> bool {
     }
 }
 
-/// Keeps the figure wearing what the player wears.
-pub fn sync_figure(
-    player: Query<&Equipment, (With<Actor>, Changed<Equipment>)>,
-    mut figure: Query<&mut Equipment, (With<Figure>, Without<Actor>)>,
+/// Takes what the server says of the character, out of the world and in
+/// it.
+pub fn hear(
+    mut reader: MessageReader<Do>,
+    player: Query<(&Equipment, &Look), (With<Actor>, Or<(Changed<Equipment>, Changed<Look>)>)>,
+    mut said: ResMut<Said>,
 ) {
-    let (Ok(worn), Ok(mut figure)) = (player.single(), figure.single_mut()) else { return };
-    if *figure != *worn {
-        *figure = *worn;
+    for Do { event } in reader.read() {
+        if let Event::Wearing { equipment, look } = event {
+            said.0 = Some((*equipment, *look));
+        }
+    }
+    if let Ok((equipment, look)) = player.single() {
+        said.0 = Some((*equipment, Some(*look)));
     }
 }
 
-/// Dresses the figure in what the server says the character wears out
-/// of the world, and stands it on the stage the first time it is said.
-pub fn do_wearing(
+/// Keeps the figure on the stage as the character is, or as the look
+/// being chosen for it would have it, and stands another in its place
+/// where that is of another people, whose body is its own.
+pub fn stand(
     mut commands: Commands,
-    mut reader: MessageReader<Do>,
-    mut figure: Query<&mut Equipment, With<Figure>>,
+    said: Res<Said>,
+    creator: Res<Creator>,
+    mut figure: Query<(Entity, &mut Equipment, &mut Look), With<Figure>>,
     asset_server: Res<AssetServer>,
     map: Res<Map>,
     turn: Res<Turn>,
+    mut bodies: Local<Vec<Handle<Gltf>>>,
 ) {
-    let Some(&equipment) = reader.read().filter_map(|Do { event }| match event {
-        Event::Wearing { equipment } => Some(equipment),
-        _ => None,
-    }).last() else { return };
-    if let Ok(mut worn) = figure.single_mut() {
-        worn.set_if_neq(equipment);
-        return;
+    let Some((worn, looks)) = said.0 else { return };
+    let (equipment, look) = match creator.draft() {
+        Some(draft) => (Equipment::default(), draft),
+        None => (worn, looks.unwrap_or_else(|| Look::plain(People::default()))),
+    };
+    if creator.draft().is_some() && bodies.is_empty() {
+        // Held, so one people's body stands as soon as it is chosen
+        bodies.extend(People::all().map(|people| asset_server.load(format!("actors/{}-basic.glb", people.body()))));
     }
-    let typ: EntityType = crate::plugins::shell::preview_body();
+    if let Ok((standing, mut wears, mut looks)) = figure.single_mut() {
+        if looks.people == look.people {
+            wears.set_if_neq(equipment);
+            looks.set_if_neq(look);
+            return;
+        }
+        commands.entity(standing).despawn();
+    }
+    let typ: EntityType = crate::plugins::shell::preview_body(look.people);
     commands
         .spawn((
             Figure,
             crate::resources::OffWorld,
             typ,
             equipment,
+            look,
             WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(actor::get_asset(typ)))),
             animator::Rig(asset_server.load(actor::get_asset(typ))),
             Transform {
@@ -174,7 +222,8 @@ pub fn do_wearing(
 
 /// Takes the figure off the stage as the server is lost: what the next
 /// connection's character wears is not known until it says.
-pub fn clear(mut commands: Commands, figure: Query<Entity, With<Figure>>) {
+pub fn clear(mut commands: Commands, figure: Query<Entity, With<Figure>>, mut said: ResMut<Said>) {
+    said.0 = None;
     for figure in &figure {
         commands.entity(figure).despawn();
     }
@@ -207,6 +256,19 @@ pub fn activate(
     }
     let Ok(mut camera) = camera.single_mut() else { return };
     camera.is_active = on_screen(&state, *stage.get());
+}
+
+/// Moves the camera to what is to be seen of the figure: the head where a
+/// face or hair is being chosen, the whole of it otherwise.
+pub fn frame(creator: Res<Creator>, map: Res<Map>, time: Res<Time>, mut camera: Query<&mut Transform, With<CloseupCamera>>) {
+    let wanted = creator.frame().seen(map.radius());
+    let Ok(mut camera) = camera.single_mut() else { return };
+    if camera.translation == wanted.translation && camera.rotation == wanted.rotation {
+        return;
+    }
+    let share = 1.0 - (-FRAME_SPEED * time.delta_secs()).exp();
+    let near = camera.translation.distance(wanted.translation) < 1e-3;
+    *camera = if near { wanted } else { Transform { translation: camera.translation + (wanted.translation - camera.translation) * share, rotation: camera.rotation.slerp(wanted.rotation, share), ..*camera } };
 }
 
 /// Left and right turn the figure a stop at a time, as they orbit the

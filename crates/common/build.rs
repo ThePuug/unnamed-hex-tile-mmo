@@ -4,7 +4,9 @@
 //! model's pieces, from their nodes (`den::MODELS`), so a model
 //! re-exported moves them on the next build; and the kit, every set and
 //! piece worn or wielded and what each seed makes of it, from the table
-//! beside the models (`kit::SETS`, `kit::PIECES`); and the waterline each
+//! beside the models (`kit::SETS`, `kit::PIECES`); and every people a
+//! character may be of and the looks each may have, from the table beside
+//! the bodies (`look::PEOPLES`); and the waterline each
 //! body floats at, from what its swim and tread declare (`body::WATERLINES`);
 //! and the tile each seed of a model is entered from, from what its
 //! scenes declare (`building::DOORS`).
@@ -181,13 +183,90 @@ fn kit() -> String {
             .map(|actor| format!("{:?}", actor.as_str().expect("a wearer's name")))
             .collect();
         out.push_str(&format!(
-            "    Piece {{ id: {id}, name: {name:?}, set: {set}, fills: &[{}], shapes: {}, wearers: &[{}] }},\n",
+            "    Piece {{ id: {id}, name: {name:?}, set: {set}, fills: &[{}], shapes: {}, wearers: &[{}], shuts: {} }},\n",
             fills.join(", "),
             piece["shapes"].as_u64().expect("a piece's shapes"),
             wearers.join(", "),
+            piece["shuts"].as_bool().unwrap_or(false),
         ));
     }
     out.push_str("];\n");
+    out
+}
+
+/// The looks as Rust: every people with its body, and each skin, eye
+/// colour, hair colour, face, build and slider it may have by the number
+/// a store keeps it by, and its hair and beards by piece.
+fn looks() -> String {
+    let path = format!("{ACTORS}/looks.json");
+    println!("cargo:rerun-if-changed={path}");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}; the assets submodule must be checked out"));
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let list = |of: &serde_json::Value, what: &str| -> Vec<serde_json::Value> {
+        of[what].as_array().unwrap_or_else(|| panic!("{path}: a people has no list of {what}")).clone()
+    };
+    // Each entry of a list by its own number, which no other of the list has
+    let numbered = |of: &serde_json::Value, what: &str| -> Vec<(u64, serde_json::Value)> {
+        let mut given = std::collections::HashSet::new();
+        list(of, what)
+            .into_iter()
+            .map(|entry| {
+                let id = entry["id"].as_u64().filter(|&id| id > 0 && id <= u8::MAX as u64).unwrap_or_else(|| panic!("{path}: one of {what} has no number from 1 to 255"));
+                assert!(given.insert(id), "{path}: two of {what} are number {id}");
+                (id, entry)
+            })
+            .collect()
+    };
+    let tints = |of: &serde_json::Value, what: &str| -> String {
+        let each: Vec<String> = numbered(of, what)
+            .iter()
+            .map(|(id, entry)| {
+                let colours: Vec<String> = entry["colours"].as_object().expect("a tint's colours").iter()
+                    .map(|(name, rgb)| {
+                        let v = |k: usize| rgb[k].as_f64().unwrap_or_else(|| panic!("{path}: {name} is no colour")) as f32;
+                        format!("({name:?}, [{:?}, {:?}, {:?}])", v(0), v(1), v(2))
+                    })
+                    .collect();
+                format!("Tint {{ id: {id}, colours: &[{}] }}", colours.join(", "))
+            })
+            .collect();
+        format!("&[{}]", each.join(", "))
+    };
+    let shapes = |of: &serde_json::Value, what: &str| -> String {
+        let each: Vec<String> = numbered(of, what).iter().map(|(id, entry)| format!("Shape {{ id: {id}, morph: {:?} }}", entry["morph"].as_str())).collect();
+        format!("&[{}]", each.join(", "))
+    };
+    let names = |of: &serde_json::Value, what: &str| -> String {
+        let each: Vec<String> = list(of, what).iter().map(|name| format!("{:?}", name.as_str().expect("a piece's name"))).collect();
+        format!("&[{}]", each.join(", "))
+    };
+    let mut out = String::from("pub static PEOPLES: &[People] = &[\n");
+    let mut most = 0;
+    for (id, people) in numbered(&json, "peoples") {
+        let sliders = numbered(&people, "sliders");
+        most = most.max(sliders.len());
+        let sliders: Vec<String> = sliders
+            .iter()
+            .map(|(id, entry)| {
+                format!("Slider {{ id: {id}, part: Part::{}, morph: {:?} }}", variant(entry["part"].as_str().expect("a slider's part")), entry["morph"].as_str().expect("a slider's morph"))
+            })
+            .collect();
+        out.push_str(&format!(
+            "    People {{ id: {id}, name: {:?}, body: {:?}, skins: {}, irises: {}, dyes: {}, faces: {}, builds: {}, sliders: &[{}], hair: {}, beards: {} }},\n",
+            people["name"].as_str().expect("a people's name"),
+            people["body"].as_str().expect("a people's body"),
+            tints(&people, "skins"),
+            tints(&people, "irises"),
+            tints(&people, "dyes"),
+            shapes(&people, "faces"),
+            shapes(&people, "builds"),
+            sliders.join(", "),
+            names(&people, "hair"),
+            names(&people, "beards"),
+        ));
+    }
+    out.push_str("];\n");
+    out.push_str(&format!("/// The most sliders any people has.\npub const SLIDERS: usize = {most};\n"));
     out
 }
 
@@ -226,4 +305,5 @@ fn main() {
     fs::write(Path::new(&out).join("dens.rs"), dens()).unwrap();
     fs::write(Path::new(&out).join("kit.rs"), kit()).unwrap();
     fs::write(Path::new(&out).join("doors.rs"), doors()).unwrap();
+    fs::write(Path::new(&out).join("looks.rs"), looks()).unwrap();
 }

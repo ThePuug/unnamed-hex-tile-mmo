@@ -7,6 +7,7 @@ use common_bevy::{
         entity_type::*,
         equipment::Equipment,
         heading::Heading,
+        look::Look,
         position::Position,
         resources::*,
     },
@@ -21,6 +22,7 @@ use ::combat::RunTime;
 pub struct Synced {
     loc: &'static Loc,
     typ: &'static EntityType,
+    look: Option<&'static Look>,
     attrs: Option<&'static ActorAttributes>,
     player_controlled: Option<&'static PlayerControlled>,
     side: Option<&'static Side>,
@@ -41,6 +43,7 @@ impl SyncedItem<'_, '_> {
             ent,
             *self.typ,
             **self.loc,
+            self.look,
             self.attrs.copied(),
             self.player_controlled,
             self.side,
@@ -66,6 +69,7 @@ pub fn generate_actor_spawn_events(
     ent: Entity,
     typ: EntityType,
     qrz: Qrz,
+    look: Option<&Look>,
     attrs: Option<ActorAttributes>,
     player_controlled: Option<&PlayerControlled>,
     side: Option<&Side>,
@@ -82,6 +86,11 @@ pub fn generate_actor_spawn_events(
 
     // Spawn event MUST come first to ensure entity exists before components arrive
     events.push(Do { event: Event::Spawn { ent, typ, qrz, attrs }});
+
+    // Before what it wears, which is drawn on the look it has
+    if let Some(look) = look {
+        events.push(Do { event: Event::Incremental { ent, component: Component::Look(*look) }});
+    }
 
     if let Some(pc) = player_controlled {
         events.push(Do { event: Event::Incremental { ent, component: Component::PlayerControlled(*pc) }});
@@ -243,7 +252,7 @@ mod tests {
             length: std::time::Duration::from_secs(1),
         };
         let met = |activation| generate_actor_spawn_events(
-            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None,
+            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None,
             Some(&status::Status::default()), activation, Some(common::gathering::Activity::Sleep),
         );
 

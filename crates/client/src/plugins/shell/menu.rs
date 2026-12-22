@@ -1,8 +1,8 @@
 //! The choices the shell offers, and the one system that routes the keys
 //! among them. The connecting and character screens list theirs at all
 //! times; in the world, Esc opens the menu over it. Esc closes whatever is
-//! on top: the settings panel or the credits over the menu, the menu over
-//! the character panel, the character panel over the world.
+//! on top: the settings panel, the credits or the creator over the menu, the
+//! menu over the character panel, the character panel over the world.
 //!
 //! Every screen is worked from the keyboard alone: Up and Down pick,
 //! Enter chooses.
@@ -11,14 +11,14 @@ use bevy::prelude::*;
 
 use common_bevy::message::Try;
 
-use super::{credits::CreditsPanel, Stage};
+use super::{creator::Creator, credits::CreditsPanel, Stage};
 use crate::{
     network::Link,
     plugins::{
         console::DevConsole,
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
     },
-    systems::character_panel::{self, CharacterPanel, CharacterPanelState},
+    systems::{character_panel::{self, CharacterPanel, CharacterPanelState}, closeup::Said},
 };
 
 /// A choice a screen lists.
@@ -26,6 +26,7 @@ use crate::{
 enum Choice {
     RetryNow,
     Play,
+    Appearance,
     Resume,
     Settings,
     Credits,
@@ -38,6 +39,7 @@ impl Choice {
         match self {
             Choice::RetryNow => "Retry now",
             Choice::Play => "Play",
+            Choice::Appearance => "Appearance",
             Choice::Resume => "Resume",
             Choice::Settings => "Settings",
             Choice::Credits => "Credits",
@@ -50,7 +52,7 @@ impl Choice {
     fn offered(stage: Stage) -> &'static [Choice] {
         match stage {
             Stage::Connecting => &[Choice::RetryNow, Choice::Settings, Choice::Quit],
-            Stage::CharacterSelect => &[Choice::Play, Choice::Settings, Choice::Credits, Choice::Quit],
+            Stage::CharacterSelect => &[Choice::Play, Choice::Appearance, Choice::Settings, Choice::Credits, Choice::Quit],
             Stage::Loading => &[],
             Stage::Playing => &[Choice::Resume, Choice::Settings, Choice::CharacterSelect],
         }
@@ -73,8 +75,8 @@ impl GameMenu {
     }
 }
 
-/// Routes this frame's keys to whichever of the menu, the settings panel
-/// and the credits is on top. The console's own keys come first: while it shows, it
+/// Routes this frame's keys to whichever of the menu, the settings panel,
+/// the credits and the creator is on top. The console's own keys come first: while it shows, it
 /// has them.
 #[allow(clippy::too_many_arguments)]
 pub fn route_keys(
@@ -93,6 +95,7 @@ pub fn route_keys(
     mut writer: MessageWriter<Try>,
     mut exit: MessageWriter<AppExit>,
     mut entered: ResMut<super::Entered>,
+    (mut creator, mut said): (ResMut<Creator>, ResMut<Said>),
 ) {
     if stage.is_changed() {
         menu.close();
@@ -109,6 +112,10 @@ pub fn route_keys(
         if keys.pressed(KeyCode::Escape, BACK) | entered_choice(&mut keys, BACK) {
             credits.open = false;
         }
+        return;
+    }
+    if creator.is_open() {
+        Creator::work(&mut creator, &mut keys, &mut said, &mut writer);
         return;
     }
     let stage = *stage.get();
@@ -154,7 +161,16 @@ pub fn route_keys(
     } else if entered_choice(&mut keys, "Do what the row says") {
         match offered[menu.row.min(rows - 1)] {
             Choice::RetryNow => link.retry_now(),
-            Choice::Play => super::play(&mut writer, &mut next, &mut entered),
+            // A character enters the world with a look its player chose
+            Choice::Play => match said.0 {
+                Some((_, None)) => creator.open(None),
+                _ => super::play(&mut writer, &mut next, &mut entered),
+            },
+            Choice::Appearance => {
+                if let Some((_, look)) = said.0 {
+                    creator.open(look);
+                }
+            }
             Choice::Resume => menu.close(),
             Choice::Settings => panel.open(),
             Choice::Credits => credits.open = true,
@@ -218,7 +234,7 @@ pub fn setup(mut commands: Commands) {
 
 /// Shows the choices where the stage wants them — beside the figure on the
 /// character screen, under the status while connecting, in the middle of
-/// the world — unless the settings panel or the credits are over them, and
+/// the world — unless another screen of the shell is over them, and
 /// redraws them when anything they show changes.
 pub fn draw(
     mut commands: Commands,
@@ -226,17 +242,18 @@ pub fn draw(
     menu: Res<GameMenu>,
     panel: Res<SettingsPanel>,
     credits: Res<CreditsPanel>,
+    creator: Res<Creator>,
     mut root: Query<(&mut Visibility, &mut Node), With<MenuRoot>>,
     mut title: Query<&mut Text, With<MenuTitle>>,
     rows: Query<Entity, With<MenuRows>>,
 ) {
-    if !stage.is_changed() && !menu.is_changed() && !panel.is_changed() && !credits.is_changed() {
+    if !stage.is_changed() && !menu.is_changed() && !panel.is_changed() && !credits.is_changed() && !creator.is_changed() {
         return;
     }
     let stage = *stage.get();
     let in_world = stage == Stage::Playing;
     if let Ok((mut visibility, mut node)) = root.single_mut() {
-        let shown = !panel.open && !credits.open && !Choice::offered(stage).is_empty() && (menu.open || !in_world);
+        let shown = !panel.open && !credits.open && !creator.is_open() && !Choice::offered(stage).is_empty() && (menu.open || !in_world);
         visibility.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
         let (left, top, margin_left) = match stage {
             Stage::CharacterSelect => (64.0, 45.0, 0.0),

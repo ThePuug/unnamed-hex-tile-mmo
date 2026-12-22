@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use common::kit::Slot;
 use common::kit::{self, Kind};
 
+use super::look::Look;
 use crate::settings::{Setting, Settings};
 
 /// A piece the asset build makes, cut for every body that can wear it:
@@ -24,7 +25,12 @@ impl Piece {
     /// The piece the assets call `name`. Panics where they declare none:
     /// a piece the code names is one the build must make.
     pub fn named(name: &str) -> Piece {
-        Piece::all().find(|piece| piece.name() == name).unwrap_or_else(|| panic!("the assets declare no piece `{name}`"))
+        Piece::called(name).unwrap_or_else(|| panic!("the assets declare no piece `{name}`"))
+    }
+
+    /// The piece the assets call `name`, or none where they declare none.
+    pub fn called(name: &str) -> Option<Piece> {
+        Piece::all().find(|piece| piece.name() == name)
     }
 
     fn declared(self) -> &'static kit::Piece {
@@ -69,6 +75,11 @@ impl Piece {
         self.declared().wearers.contains(&body)
     }
 
+    /// Whether it closes over the face it is worn on.
+    pub fn shuts(self) -> bool {
+        self.declared().shuts
+    }
+
     /// The asset's name as a player reads it: `ranger-hood` is "Ranger Hood".
     pub fn display_name(self) -> String {
         self.name()
@@ -98,7 +109,7 @@ impl Piece {
             (Kind::Sword | Kind::Shield, _) => 3,
             (Kind::Axe | Kind::Mace, _) => 4,
             (Kind::Map, _) => 1,
-            (Kind::Base, _) => 0,
+            (Kind::Base | Kind::Hair | Kind::Beard, _) => 0,
         }
     }
 }
@@ -235,14 +246,16 @@ impl Equipment {
         Slot::ALL.into_iter().filter_map(|slot| self.worn(slot).filter(|item| item.piece.slot() == slot))
     }
 
-    /// Everything drawn on the actor: what it wears, and each piece of a
-    /// base set (`Kind::Base`) none of whose slots anything is worn in,
-    /// which is no item of anyone's.
-    pub fn shown(&self) -> impl Iterator<Item = Item> + '_ {
-        let bare = Piece::all()
-            .filter(|piece| piece.set().kind == Kind::Base && piece.slots().iter().all(|&slot| self.worn(slot).is_none()))
-            .map(|piece| Item::of(piece, 0));
-        self.items().chain(bare)
+    /// Everything drawn on an actor of `look`: what it wears, and what is
+    /// no item of anyone's, each piece of a base set (`Kind::Base`) none
+    /// of whose slots anything is worn in, the look's hair where the head
+    /// is bare, and its beard but under a piece that closes over the face.
+    pub fn shown(&self, look: Option<&Look>) -> impl Iterator<Item = Item> + '_ {
+        let bare = |piece: &Piece| piece.slots().iter().all(|&slot| self.worn(slot).is_none());
+        let hair = look.and_then(|look| look.hair).filter(bare);
+        let beard = look.and_then(|look| look.beard).filter(|_| !self.worn(Slot::Head).is_some_and(|worn| worn.piece.shuts()));
+        let base = Piece::all().filter(move |piece| piece.set().kind == Kind::Base && bare(piece));
+        self.items().chain(base.chain(hair).chain(beard).map(|piece| Item::of(piece, 0)))
     }
 }
 
@@ -413,16 +426,33 @@ mod tests {
     /// is worn there, and never as one of the items it wears.
     #[test]
     fn a_base_piece_shows_where_nothing_is_worn() {
-        let base = |worn: &Equipment| worn.shown().filter(|item| item.piece.set().kind == Kind::Base).collect::<Vec<_>>();
+        let base = |worn: &Equipment| worn.shown(None).filter(|item| item.piece.set().kind == Kind::Base).collect::<Vec<_>>();
         let mut worn = Equipment::default();
         let bare = base(&worn);
         assert!(!bare.is_empty(), "the assets declare a base piece");
         assert_eq!(worn.items().count(), 0);
         for item in bare {
-            let over = Piece::all().find(|piece| piece.set().kind != Kind::Base && piece.slot() == item.piece.slot()).unwrap();
+            let over = Piece::all().find(|piece| piece.set().kind.is_item() && piece.slot() == item.piece.slot()).unwrap();
             worn.wear(Item::of(over, 0));
             assert!(!base(&worn).contains(&item));
-            assert!(worn.shown().any(|shown| shown.piece == over));
+            assert!(worn.shown(None).any(|shown| shown.piece == over));
+        }
+    }
+
+    /// Hair is drawn on a bare head alone, and a beard under any piece but
+    /// one that closes over the face.
+    #[test]
+    fn hair_goes_under_a_hood_and_a_beard_under_a_shut_helm() {
+        // Any piece stands in for either: which it is, is the look's to say
+        let (hair, beard) = (Piece::named("ranger-hood"), Piece::named("acolyte-cap"));
+        let look = Look { hair: Some(hair), beard: Some(beard), ..default() };
+        let drawn = |worn: &Equipment, piece: Piece| worn.shown(Some(&look)).any(|item| item.piece == piece);
+        assert!(drawn(&Equipment::default(), hair) && drawn(&Equipment::default(), beard));
+        for piece in Piece::all().filter(|piece| piece.set().kind.is_item() && ![hair, beard].contains(piece)) {
+            let mut worn = Equipment::default();
+            worn.wear(Item::of(piece, 0));
+            assert_eq!(drawn(&worn, hair), !piece.slots().contains(&Slot::Head), "{}", piece.name());
+            assert_eq!(drawn(&worn, beard), !piece.shuts(), "{}", piece.name());
         }
     }
 

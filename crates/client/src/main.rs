@@ -207,7 +207,7 @@ fn main() {
         (
             equipment::do_inventory,
             equipment::dress,
-            equipment::dye,
+            (equipment::dye, crate::systems::look::paint, crate::systems::look::shape),
             hiding::parse_extras,
             equipment::bind_worn,
             hiding::hide_under,

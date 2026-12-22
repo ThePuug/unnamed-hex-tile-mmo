@@ -70,6 +70,7 @@ use common_bevy::{
         },
         equipment::{Equipment, Inventory, Item, Piece, Slot},
         heading::Heading,
+        look::Look,
         status::Status,
         movement_intent_state::MovementIntentState,
         position::Position,
@@ -702,9 +703,11 @@ fn stroll(hubs: &Hubs, fire: (i32, i32), seed: u64) -> Option<(i32, i32)> {
 /// The bundle a settler of the camp round `hearth` is in the world as,
 /// its `place` among them, standing on `stands`.
 fn body(hearth: (i32, i32), place: u8, stands: Qrz, rides: bool, now: Moment) -> impl Bundle {
-    let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Settler));
+    // The settler in a place of a camp is the one it was yesterday
+    let look = Look::drawn(drawn(((hearth.0 as u32 as u64) << 32 | hearth.1 as u32 as u64) ^ drawn(place as u64)));
+    let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Settler(look.people)));
     (
-        typ,
+        (typ, look),
         Loc::new(stands),
         Side::PLAYERS,
         // Who sees it: every actor a client is shown holds this

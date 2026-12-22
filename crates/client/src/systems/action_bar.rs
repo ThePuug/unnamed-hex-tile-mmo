@@ -100,7 +100,7 @@ pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>
     use common_bevy::components::entity_type::actor::ActorIdentity;
     match typ {
         EntityType::Actor(actor) => match actor.identity {
-            ActorIdentity::Player => held.copied().unwrap_or_default().0,
+            ActorIdentity::Player(_) => held.copied().unwrap_or_default().0,
             ActorIdentity::Npc(npc) => {
                 let mut bar = [None; 8];
                 for (slot, ability) in bar.iter_mut().zip(npc.bar()) {
@@ -108,7 +108,7 @@ pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>
                 }
                 bar
             }
-            ActorIdentity::Nest(_) | ActorIdentity::Settler => [None; 8],
+            ActorIdentity::Nest(_) | ActorIdentity::Settler(_) => [None; 8],
         },
         _ => [None; 8],
     }
@@ -617,7 +617,7 @@ mod loadout_tests {
 
     #[test]
     fn a_player_shows_each_key_as_its_own_bar_holds_it() {
-        let player = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player));
+        let player = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(common_bevy::components::look::People::default())));
         assert_eq!(loadout(&player, None), Loadout::DEFAULT.0);
         let held = Loadout::DEFAULT.placed(AbilityType::Lurk, 0).cleared(1);
         assert_eq!(loadout(&player, Some(&held)), held.0);

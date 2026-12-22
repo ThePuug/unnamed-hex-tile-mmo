@@ -279,10 +279,16 @@ pub enum Event {
     /// stands at `qrz`. On the stream too: the chunks round `qrz` are
     /// streamed anew after it, and the client lets go of every other.
     View { ent: Entity, qrz: Qrz },
+    /// Client → Server: this connection's character, out of the world,
+    /// takes `look`; a player with none makes its first. The server
+    /// answers with `Wearing`. In the world it is ignored.
+    SetLook { look: crate::components::look::Look },
     /// Server → Client: what this connection's character wears while it
-    /// is out of the world, nothing where the player has made none. Sent
-    /// once the character is recalled and each time it leaves the world.
-    Wearing { equipment: crate::components::equipment::Equipment },
+    /// is out of the world, nothing where the player has made none, and
+    /// how it looks, none where it has yet to choose. Sent once the
+    /// character is recalled, each time it leaves the world and each time
+    /// its look is set.
+    Wearing { equipment: crate::components::equipment::Equipment, look: Option<crate::components::look::Look> },
 }
 
 impl Event {
@@ -357,6 +363,7 @@ impl Event {
             | Event::Settings { .. }
             | Event::Rollback { .. }
             | Event::Calendar { .. }
+            | Event::SetLook { .. }
             | Event::Wearing { .. } => None,
         }
     }
@@ -619,6 +626,7 @@ pub enum Component {
     Health(Health),
     Heading(Heading),
     Loc(Loc),
+    Look(crate::components::look::Look),
     PlayerControlled(PlayerControlled),
     Side(crate::components::behaviour::Side),
     Status(crate::components::status::Status),
@@ -636,6 +644,7 @@ impl Component {
             Component::Health(v) => { entity.insert(v); }
             Component::Heading(v) => { entity.insert(v); }
             Component::Loc(_) => {}
+            Component::Look(v) => { entity.insert(v); }
             Component::PlayerControlled(v) => { entity.insert(v); }
             Component::Side(v) => { entity.insert(v); }
             Component::Status(v) => { entity.insert(v); }

@@ -537,7 +537,7 @@ impl Looters<'_, '_> {
         let map = &self.ground.map;
         let here = map.stood(at)?;
         let cover = self.ground.on(here)?;
-        let draft = ActorIdentity::Player.draft(false);
+        let draft = ActorIdentity::Player(common_bevy::components::look::People::default()).draft(false);
         let shallow = |tile: Qrz| !floats(tile, draft, map);
         let own: Vec<(Qrz, common::Cover)> = shallow(here).then_some((here, cover)).into_iter().collect();
         let round: Vec<(Qrz, common::Cover)> = AROUND

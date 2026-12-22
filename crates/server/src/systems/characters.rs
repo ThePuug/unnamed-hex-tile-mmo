@@ -12,6 +12,7 @@ use common_bevy::components::{
     equipment::{Equipment, Inventory},
     heading::Heading,
     loadout::Loadout,
+    look::Look,
     ActorAttributes,
 };
 use qrz::Qrz;
@@ -21,12 +22,14 @@ use qrz::Qrz;
 #[require(crate::systems::gathering::Hands)]
 pub struct Character(pub Identity);
 
-/// A character out of the world, as it left: what it owns and wears, its
+/// A character out of the world, as it left: how it looks, none where its
+/// player has yet to choose, what it owns and wears, its
 /// build and its bar, where it stood, where it stands at the hearth it
 /// returns to, if it has one, and at the home it lives in, if it has one.
 /// Its health is not kept, and it enters whole.
 #[derive(Clone, Debug)]
 pub struct Kept {
+    pub look: Option<Look>,
     pub equipment: Equipment,
     pub inventory: Inventory,
     pub attrs: ActorAttributes,
@@ -44,6 +47,7 @@ impl Kept {
     /// character is made holding every step.
     pub fn fresh(at: Qrz) -> Self {
         Self {
+            look: None,
             equipment: Equipment::default(),
             inventory: Inventory::default(),
             attrs: ActorAttributes::default().at_level(ActorAttributes::STEPS),
@@ -93,6 +97,16 @@ impl Characters {
         self.left.push(identity);
     }
 
+    /// `identity`'s character, out of the world, looks as `look` from
+    /// here on, and one is made by `fresh` where it has none yet. It is
+    /// kept as one that has left is. Nothing comes of it for a player not
+    /// known here.
+    pub fn set_look(&mut self, identity: Identity, look: Look, fresh: impl FnOnce() -> Kept) {
+        let Some(known) = self.known.get_mut(&identity) else { return };
+        known.get_or_insert_with(fresh).look = Some(look);
+        self.left.push(identity);
+    }
+
     /// What was kept of `identity` past the server: its character, or none
     /// where it has made none.
     pub fn recall(&mut self, identity: Identity, kept: Option<Kept>) {
@@ -138,6 +152,24 @@ mod tests {
         characters.forget(WHO);
         characters.leave(WHO, kept);
         assert!(!characters.knows(WHO) && characters.take_left().is_empty());
+    }
+
+    /// A look makes a new player's character and changes one there is, of
+    /// which nothing else is touched.
+    #[test]
+    fn a_look_is_set_on_the_character_there_is() {
+        let mut characters = Characters::default();
+        let at = Qrz { q: 3, r: -2, z: 5 };
+        characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at));
+        assert!(characters.take_left().is_empty(), "no one's until it is recalled");
+        characters.recall(WHO, None);
+        characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at));
+        assert_eq!(characters.take_left(), vec![WHO], "kept past the server");
+        let made = characters.as_left(WHO).expect("it was made").clone();
+        assert_eq!((made.look, made.at), (Some(Look::drawn(1)), at));
+        characters.set_look(WHO, Look::drawn(2), || panic!("it has a character"));
+        let changed = characters.as_left(WHO).unwrap();
+        assert_eq!((changed.look, changed.at), (Some(Look::drawn(2)), at));
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod hex_lattice;
 pub mod horizon;
 pub mod hex_spatial_grid;
 pub mod kit;
+pub mod look;
 pub mod metrics;
 pub mod network;
 pub mod numfmt;

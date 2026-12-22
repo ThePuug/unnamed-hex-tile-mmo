@@ -10,6 +10,7 @@
 //! by the menu or by losing the server, takes everything the world put on
 //! the client down again, so the next entry starts from nothing.
 
+pub mod creator;
 mod credits;
 pub mod menu;
 mod screens;
@@ -27,6 +28,7 @@ use common_bevy::{
     summary_mesh::MeshRegionKey,
     components::{
         entity_type::{actor::*, EntityType},
+        look::People,
         Actor, Loc,
     },
     message::{Event, Try},
@@ -145,6 +147,7 @@ impl Plugin for ShellPlugin {
         app.add_computed_state::<InWorld>();
         app.init_resource::<menu::GameMenu>();
         app.init_resource::<credits::CreditsPanel>();
+        app.init_resource::<creator::Creator>();
         app.init_resource::<Loading>();
         app.init_resource::<Entered>();
         app.init_resource::<screens::RttSamples>();
@@ -152,7 +155,8 @@ impl Plugin for ShellPlugin {
         app.init_resource::<view::Rejoin>();
         app.add_systems(Update, (view::do_view, view::end_when_gone).chain().run_if(in_state(InWorld)));
         app.add_systems(Update, view::rejoin.run_if(in_state(Stage::CharacterSelect)));
-        app.add_systems(Startup, (menu::setup, screens::setup, credits::setup));
+        app.add_systems(Startup, (menu::setup, screens::setup, credits::setup, creator::setup));
+        app.add_systems(Update, (creator::ask, creator::draw, creator::fall_back).chain());
         app.add_systems(Update, (follow_link, menu::route_keys, menu::draw, credits::draw, screens::draw, screens::draw_lines, screens::show_rtt));
         app.add_systems(Update, track_loading.run_if(in_state(Stage::Loading)));
         app.add_systems(OnEnter(Stage::Loading), start_loading);
@@ -193,9 +197,10 @@ pub fn leave(writer: &mut MessageWriter<Try>, next: &mut NextState<Stage>, enter
     next.set(Stage::CharacterSelect);
 }
 
-/// The body the character screen shows, the one the server gives a player.
-pub fn preview_body() -> EntityType {
-    EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player))
+/// What the character screen shows: what the server makes a player of
+/// `people`.
+pub fn preview_body(people: People) -> EntityType {
+    EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(people)))
 }
 
 fn start_loading(mut loading: ResMut<Loading>, time: Res<Time<Real>>) {

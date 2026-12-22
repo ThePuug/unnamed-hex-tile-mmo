@@ -10,6 +10,7 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<character_panel::CharacterPanelState>();
         app.init_resource::<closeup::Turn>();
+        app.init_resource::<closeup::Said>();
         app.add_systems(OnEnter(crate::plugins::shell::Stage::Connecting), closeup::clear);
         app.add_observer(character_panel::part);
         app.of_the_character(bag_panel::BagCursor::default);
@@ -56,11 +57,10 @@ impl Plugin for UiPlugin {
                 equipment_panel::update_bag,
                 equipment_panel::update_slots,
                 closeup::show,
-                closeup::sync_figure,
-                closeup::do_wearing,
+                (closeup::hear, closeup::stand).chain(),
                 closeup::stage_layers,
                 closeup::activate,
-                closeup::turn,
+                (closeup::turn, closeup::frame),
                 character_panel::update_attributes,
                 character_panel::update_pair_cursor,
                 character_panel::update_apply_label,

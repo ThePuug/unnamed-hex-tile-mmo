@@ -1,18 +1,19 @@
 use serde::{Deserialize, Serialize};
 
-use crate::archetype::EnemyArchetype;
+use crate::{archetype::EnemyArchetype, components::look::People};
 
 /// Who an actor is, which names it and picks the body it is drawn with: a
-/// player, an NPC of an archetype, the nest an archetype's pack lives
-/// in, or a settler, who builds a hub and fights no one. A nest has no
+/// player of some people, an NPC of an archetype, the nest an archetype's
+/// pack lives in, or a settler of some people, who builds a hub and
+/// fights no one. A nest has no
 /// body: its den is drawn as the world's, and it stands where that does,
 /// never turning and never moved.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ActorIdentity {
-    Player,
+    Player(People),
     Npc(EnemyArchetype),
     Nest(EnemyArchetype),
-    Settler,
+    Settler(People),
 }
 
 /// The share of a run a settler walks at, on foot or riding in.
@@ -29,7 +30,7 @@ impl ActorIdentity {
     /// back at every tile.
     pub fn pace(&self, status: f32) -> f32 {
         match self {
-            ActorIdentity::Settler => SETTLER_PACE,
+            ActorIdentity::Settler(_) => SETTLER_PACE,
             _ => status,
         }
     }
@@ -39,7 +40,8 @@ impl ActorIdentity {
     /// none.
     pub fn body(&self) -> Option<&'static str> {
         Some(match self {
-            ActorIdentity::Player | ActorIdentity::Settler | ActorIdentity::Npc(EnemyArchetype::Defender) => "player",
+            ActorIdentity::Player(people) | ActorIdentity::Settler(people) => people.body(),
+            ActorIdentity::Npc(EnemyArchetype::Defender) => "player",
             ActorIdentity::Npc(EnemyArchetype::Berserker) => "dog",
             ActorIdentity::Npc(EnemyArchetype::Flanker) => "sprite",
             ActorIdentity::Npc(EnemyArchetype::Juggernaut) => "juggernaut",
@@ -70,10 +72,10 @@ impl ActorIdentity {
     /// Get human-readable display name for this actor
     pub fn display_name(&self) -> &'static str {
         match self {
-            ActorIdentity::Player => "Player",
+            ActorIdentity::Player(_) => "Player",
             ActorIdentity::Npc(archetype) => archetype.profile().name,
             ActorIdentity::Nest(_) => "Nest",
-            ActorIdentity::Settler => "Settler",
+            ActorIdentity::Settler(_) => "Settler",
         }
     }
 }
@@ -85,7 +87,18 @@ mod tests {
     #[test]
     fn an_npc_is_named_for_its_archetype() {
         assert_eq!(ActorIdentity::Npc(EnemyArchetype::Flanker).display_name(), "Forest Sprite");
-        assert_eq!(ActorIdentity::Player.display_name(), "Player");
+        assert_eq!(ActorIdentity::Player(People::default()).display_name(), "Player");
+    }
+
+    /// A player floats and is drawn as its people's body does, whichever
+    /// that is.
+    #[test]
+    fn a_peoples_body_is_its_own() {
+        for people in People::all() {
+            assert_eq!(ActorIdentity::Player(people).body(), Some(people.body()));
+            assert_eq!(People::of_body(people.body()), Some(people));
+            assert!(ActorIdentity::Player(people).draft(false).is_finite(), "{people:?} swims");
+        }
     }
 }
 

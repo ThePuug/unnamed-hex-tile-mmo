@@ -16,6 +16,7 @@ use common_bevy::{
     components::{
         entity_type::EntityType,
         equipment::{Equipment, Item, Slot},
+        look::Look,
     },
     message::{Event, *},
 };
@@ -146,18 +147,18 @@ pub fn do_inventory(
     }
 }
 
-/// Spawns a scene for each item newly drawn on an actor
-/// (`Equipment::shown`, those cut for its body) and despawns the scene
-/// of each no longer drawn.
+/// Spawns a scene for each item newly drawn on an actor, its hair and
+/// beard among them (`Equipment::shown`, those cut for its body), and
+/// despawns the scene of each no longer drawn.
 pub fn dress(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    actors: Query<(Entity, &EntityType, &Equipment, Option<&Children>), Changed<Equipment>>,
+    actors: Query<(Entity, &EntityType, &Equipment, Option<&Look>, Option<&Children>), Or<(Changed<Equipment>, Changed<Look>)>>,
     worn: Query<(Entity, &Worn)>,
 ) {
-    for (actor, typ, equipment, children) in &actors {
+    for (actor, typ, equipment, look, children) in &actors {
         let body = actor_name(*typ);
-        let wanted: HashSet<Item> = equipment.shown().filter(|item| item.piece.fits(body)).collect();
+        let wanted: HashSet<Item> = equipment.shown(look).filter(|item| item.piece.fits(body)).collect();
         let mut present = HashSet::new();
         for (piece, worn) in children.into_iter().flatten().filter_map(|&c| worn.get(c).ok()) {
             if wanted.contains(&worn.item) {
@@ -182,17 +183,19 @@ pub fn dress(
     }
 }
 
-/// Marks each mesh of a worn piece, as its scene spawns, for the colour
-/// its item is made in.
+/// Gives each mesh of a worn piece, as its scene spawns, the colour the
+/// seed its item is made in says of the material its glTF names; one the
+/// seed does not name keeps its own.
 pub fn dye(
     mut commands: Commands,
-    meshes: Query<Entity, Added<GltfMaterialName>>,
+    meshes: Query<(Entity, &GltfMaterialName), Added<GltfMaterialName>>,
     parents: Query<&ChildOf>,
     worn: Query<&Worn>,
 ) {
-    for mesh in &meshes {
-        if let Some(piece) = parents.iter_ancestors(mesh).find_map(|a| worn.get(a).ok()) {
-            commands.entity(mesh).insert(Dye { set: piece.item.piece.set().name, seed: piece.item.seed });
+    for (mesh, material) in &meshes {
+        let Some(item) = parents.iter_ancestors(mesh).find_map(|a| worn.get(a).ok()).map(|worn| worn.item) else { continue };
+        if let Some(rgb) = item.piece.set().colour(item.seed, material) {
+            commands.entity(mesh).insert(Dye(rgb));
         }
     }
 }

@@ -17,6 +17,7 @@ use common_bevy::{
             EntityType,
         },
         heading::Heading,
+        look::{Look, People},
         position::Position,
         AirTime, Loc,
     },
@@ -200,6 +201,10 @@ pub fn spawn_member(
             EngagementMember(engagement),
         ))
         .id();
+    // One with a people's body has a look of that people, its own
+    if let Some(people) = actor_impl.identity.body().and_then(People::of_body) {
+        commands.entity(npc_entity).insert(Look::drawn_as(people, npc_entity.to_bits()));
+    }
     // An NPC wears what the server gives it, with no bag and no asking.
     let worn = kit(archetype);
     if worn.items().next().is_some() {

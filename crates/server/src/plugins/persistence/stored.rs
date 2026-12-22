@@ -9,6 +9,7 @@ use common_bevy::{
     components::{
         equipment::{Item, Lot, Piece},
         loadout::Loadout,
+        look::{Look, People},
     },
     message::AbilityType,
 };
@@ -60,6 +61,46 @@ pub fn lot(lot: Lot) -> Value {
 /// A bar, a skill's number to a key and nothing for an empty one.
 pub fn loadout(loadout: &Loadout) -> Value {
     loadout.0.iter().map(|ability| ability.map(|ability| ability.id())).collect()
+}
+
+/// A look: its people, one of each thing the people may have, and how
+/// far along each slider that is off its middle, all by number.
+pub fn look(look: &Look) -> Value {
+    let slides: serde_json::Map<String, Value> = look
+        .people
+        .declared()
+        .sliders
+        .iter()
+        .zip(look.slides)
+        .filter(|(_, steps)| *steps != 0)
+        .map(|(slider, steps)| (slider.id.to_string(), json!(steps)))
+        .collect();
+    json!({
+        "people": look.people.id(),
+        "face": look.face,
+        "build": look.build,
+        "skin": look.skin,
+        "iris": look.iris,
+        "dye": look.dye,
+        "hair": look.hair.map(Piece::id),
+        "beard": look.beard.map(Piece::id),
+        "slides": slides,
+    })
+}
+
+/// The look `kept` holds, with what this build has in place of anything
+/// it has not; none where it is of a people this build has not, or is no
+/// look.
+pub fn read_look(kept: &Value) -> Option<Look> {
+    let people = People::kept_as(number(kept, "people")?)?;
+    let one = |field| number(kept, field).and_then(|id| id.try_into().ok()).unwrap_or(0);
+    let piece = |field| number(kept, field).and_then(Piece::kept_as);
+    let mut look = Look { people, face: one("face"), build: one("build"), skin: one("skin"), iris: one("iris"), dye: one("dye"), hair: piece("hair"), beard: piece("beard"), ..Look::plain(people) };
+    for (at, slider) in people.declared().sliders.iter().enumerate() {
+        let steps = kept.get("slides").and_then(|slides| slides.get(slider.id.to_string())).and_then(Value::as_i64);
+        look.slides[at] = steps.unwrap_or(0).clamp(i8::MIN as i64, i8::MAX as i64) as i8;
+    }
+    Some(look.fitted())
 }
 
 fn number(value: &Value, field: &str) -> Option<u32> {

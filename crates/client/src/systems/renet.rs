@@ -36,6 +36,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
             Component::Side(_) => "Inc:Side",
             Component::Status(_) => "Inc:Status",
             Component::Equipment(_) => "Inc:Equipment",
+            Component::Look(_) => "Inc:Look",
         },
         Event::ChunkData { .. } => "ChunkData",
         Event::Activate { .. } => "Activate",
@@ -355,7 +356,7 @@ pub fn send_try(
         let mut event = message.event.clone();
         match event {
             // These are about no entity
-            Event::Play | Event::Arrive | Event::Leave | Event::Ping | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {}
+            Event::Play | Event::Arrive | Event::Leave | Event::Ping | Event::SetLook { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {}
             Event::Input { .. }
             | Event::UseAbility { .. }
             | Event::View { .. }

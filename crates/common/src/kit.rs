@@ -47,11 +47,14 @@ impl Slot {
 
 /// What a set is: an armour's weight, or what kind of thing is held. A
 /// map is held, and charts the ground round its holder. A base set's
-/// pieces are what a body shows in the slots nothing is worn in, and no
-/// item of anyone's.
+/// pieces are what a body shows in the slots nothing is worn in, and hair
+/// and a beard are of its look ([`crate::look`]): none is an item of
+/// anyone's ([`Kind::is_item`]).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Kind {
     Base,
+    Hair,
+    Beard,
     Light,
     Medium,
     Heavy,
@@ -60,6 +63,14 @@ pub enum Kind {
     Mace,
     Shield,
     Map,
+}
+
+impl Kind {
+    /// Whether a piece of such a set is something a player owns, wears,
+    /// bags or drops, and not of the body itself.
+    pub fn is_item(self) -> bool {
+        !matches!(self, Kind::Base | Kind::Hair | Kind::Beard)
+    }
 }
 
 /// A material's colour by the name its glTF gives the material, linear RGB.
@@ -88,7 +99,8 @@ impl Set {
 /// of `models/<name>-<actor>.glb`; `set`, its set's place in [`SETS`];
 /// `fills`, every slot it takes, its own first; `shapes`, how many glTF
 /// scenes its file holds, which its set's seeds are cut in in turn;
-/// `wearers`, the bodies it is cut for, each a file of its own.
+/// `wearers`, the bodies it is cut for, each a file of its own; `shuts`,
+/// whether it closes over the face, so that nothing of it is seen.
 #[derive(Debug)]
 pub struct Piece {
     pub id: u32,
@@ -97,6 +109,7 @@ pub struct Piece {
     pub fills: &'static [Slot],
     pub shapes: u8,
     pub wearers: &'static [&'static str],
+    pub shuts: bool,
 }
 
 include!(concat!(env!("OUT_DIR"), "/kit.rs"));

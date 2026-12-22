@@ -180,7 +180,7 @@ pub fn simulate_remote(
             Some(common_bevy::components::entity_type::EntityType::Actor(a)) => Some(a.identity),
             _ => None,
         };
-        let player = identity == Some(common_bevy::components::entity_type::actor::ActorIdentity::Player);
+        let player = matches!(identity, Some(common_bevy::components::entity_type::actor::ActorIdentity::Player(_)));
         let pace = Status::pace_of(status, &settings);
         motion.residual_us += delta_us;
         let dt = (motion.residual_us / 1000) as u16;

@@ -5,6 +5,7 @@ use common_bevy::components::{
     equipment::{Equipment, Inventory},
     heading::Heading,
     loadout::Loadout,
+    look::Look,
     ActorAttributes,
 };
 use qrz::Qrz;
@@ -16,6 +17,9 @@ use crate::systems::characters::Kept;
 
 #[derive(Serialize, Deserialize)]
 struct State {
+    /// How it looks; none where its player has yet to choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<Value>,
     owned: Vec<Value>,
     worn: Vec<Value>,
     stock: Vec<Value>,
@@ -41,13 +45,20 @@ pub struct Dormant {
     /// Those of `owned` it wears.
     worn: Vec<Value>,
     stock: Vec<Value>,
+    /// A look naming what this build has not: what it is read as, and as
+    /// kept. It stays kept until its player chooses another.
+    look: Option<(Option<Look>, Value)>,
 }
 
-/// A character standing at `at` facing `heading`, returning to `home`,
+/// A character looking as `look`, standing at `at` facing `heading`, returning to `home`,
 /// living at `lives` and holding `dormant` besides, as the store keeps it.
 #[allow(clippy::too_many_arguments)]
-pub fn state(equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, loadout: &Loadout, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
+pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, loadout: &Loadout, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
     let state = State {
+        look: match &dormant.look {
+            Some((read, kept)) if *read == look => Some(kept.clone()),
+            _ => look.as_ref().map(stored::look),
+        },
         owned: inventory.items.iter().copied().map(stored::item).chain(dormant.owned.iter().cloned()).collect(),
         worn: equipment.items().map(stored::item).chain(dormant.worn.iter().cloned()).collect(),
         stock: inventory.stock.iter().copied().map(stored::stack).chain(dormant.stock.iter().cloned()).collect(),
@@ -63,7 +74,7 @@ pub fn state(equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttribut
 
 /// `kept`, holding `dormant` besides, as the store keeps it.
 pub fn kept(kept: &Kept, dormant: &Dormant) -> String {
-    state(&kept.equipment, &kept.inventory, &kept.attrs, &kept.loadout, kept.at, kept.heading, kept.home, kept.lives, dormant)
+    state(kept.look, &kept.equipment, &kept.inventory, &kept.attrs, &kept.loadout, kept.at, kept.heading, kept.home, kept.lives, dormant)
 }
 
 /// The character `state` keeps, and what of it this build cannot play. It
@@ -77,7 +88,10 @@ pub fn recalled(state: Value) -> Result<(Kept, Dormant), serde_json::Error> {
     for item in worn.into_iter().filter(|item| items.contains(item)) {
         equipment.wear(item);
     }
+    let look = state.look.as_ref().and_then(stored::read_look);
+    let unlike = state.look.filter(|kept| look.as_ref().map(stored::look).as_ref() != Some(kept));
     let kept = Kept {
+        look,
         equipment,
         inventory: Inventory { items, stock },
         attrs: state.attrs,
@@ -87,7 +101,7 @@ pub fn recalled(state: Value) -> Result<(Kept, Dormant), serde_json::Error> {
         home: state.returns.or(state.home),
         lives: state.home,
     };
-    Ok((kept, Dormant { owned, worn: unworn, stock: unstocked }))
+    Ok((kept, Dormant { owned, worn: unworn, stock: unstocked, look: unlike.map(|kept| (look, kept)) }))
 }
 
 #[cfg(test)]
@@ -108,6 +122,41 @@ mod tests {
         assert_eq!(dormant, Dormant::default());
         assert_eq!(kept(&back, &dormant), text);
         assert_eq!((back.equipment, &back.inventory, back.at), (was.equipment, &was.inventory, was.at));
+    }
+
+    /// A character kept before looks were is whole, with one to choose,
+    /// and a look chosen comes back as it was.
+    #[test]
+    fn a_look_is_none_until_chosen_and_then_kept() {
+        let was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 });
+        let text = kept(&was, &Dormant::default());
+        assert!(!text.contains("look"), "as one kept before looks were");
+        let (mut back, dormant) = recalled(serde_json::from_str(&text).unwrap()).unwrap();
+        assert_eq!((back.look, back.at, &back.inventory), (None, was.at, &was.inventory));
+        for seed in 0..50 {
+            back.look = Some(Look::drawn(seed));
+            let (again, dormant) = recalled(serde_json::from_str(&kept(&back, &dormant)).unwrap()).unwrap();
+            assert_eq!(again.look, back.look);
+            assert_eq!(dormant, Dormant::default());
+        }
+    }
+
+    /// A look naming what this build has not is played as near as the
+    /// build can and stays kept as it was, until its player chooses.
+    #[test]
+    fn a_look_of_another_build_is_kept_until_another_is_chosen() {
+        let mut was = Kept::fresh(Qrz::default());
+        was.look = Some(Look::drawn(3));
+        let mut state: Value = serde_json::from_str(&kept(&was, &Dormant::default())).unwrap();
+        state["look"]["face"] = serde_json::json!(250);
+        let odd = state["look"].clone();
+        let (mut back, dormant) = recalled(state).unwrap();
+        assert_eq!(back.look.map(Look::fitted), back.look);
+        let again: Value = serde_json::from_str(&kept(&back, &dormant)).unwrap();
+        assert_eq!(again["look"], odd);
+        back.look = Some(Look::drawn(4));
+        let (chosen, _) = recalled(serde_json::from_str(&kept(&back, &dormant)).unwrap()).unwrap();
+        assert_eq!(chosen.look, back.look);
     }
 
     /// What this build has no number for stays out of the world and in
