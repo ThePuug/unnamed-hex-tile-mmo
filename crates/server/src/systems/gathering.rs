@@ -1194,10 +1194,7 @@ mod tests {
         let changes = WorldChanges::clearing(wood, (0, 0), radius, true);
         assert!(changes.tiles.contains_key(&(0, 0)), "the centre falls");
         let felled_at = |d: i32| {
-            let ring: Vec<(i32, i32)> = (-d..=d)
-                .flat_map(|q| (-d..=d).map(move |r| (q, r)))
-                .filter(|&(q, r)| qrz::hex_distance((q, r), (0, 0)) == d)
-                .collect();
+            let ring: Vec<(i32, i32)> = Qrz::default().ring(d as u32).into_iter().map(|tile| (tile.q, tile.r)).collect();
             ring.iter().filter(|tile| changes.tiles.contains_key(tile)).count() as f64 / ring.len() as f64
         };
         let (inner, outer) = (felled_at(3), felled_at(radius - 2));

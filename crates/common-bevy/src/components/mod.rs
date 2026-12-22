@@ -116,7 +116,7 @@ pub struct AirTime {
 }
 
 /// A player's turn state, confirmed with the position: the heading and the
-/// milliseconds since it last stepped, saturating at the repeat interval.
+/// milliseconds since it last stepped, saturating at `movement::TURN_RESTED_MS`.
 /// Server authority, mirrored into `Heading` for everything that reads the
 /// facing; the local player replays its open inputs from it into `Heading`.
 #[derive(Clone, Component, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -126,9 +126,9 @@ pub struct Turn {
 }
 
 impl Default for Turn {
-    /// Rested: the first press steps at once.
+    /// Rested: the first press steps at once, at any pace.
     fn default() -> Self {
-        Turn { heading: heading::Heading::default(), since_step_ms: crate::systems::movement::TURN_REPEAT_MS }
+        Turn { heading: heading::Heading::default(), since_step_ms: crate::systems::movement::TURN_RESTED_MS }
     }
 }
 

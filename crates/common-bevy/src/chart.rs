@@ -429,7 +429,7 @@ impl Chart {
     fn gates(&self, leaf: &Leaf) -> Vec<(u16, usize, u16, Tile, Tile)> {
         let centre = leaf.chunk.center();
         let mut gates: HashMap<(u16, usize, u16), (i32, Tile, Tile)> = HashMap::new();
-        for tile in chunk_tiles(leaf.chunk).filter(|&tile| qrz::hex_distance(tile, (centre.q, centre.r)) == CHUNK_RADIUS) {
+        for tile in centre.ring(CHUNK_RADIUS as u32).into_iter().map(|tile| (tile.q, tile.r)) {
             let Some((level, part)) = leaf.stood(tile) else { continue };
             for d in qrz::DIRECTIONS.iter() {
                 let onto = (tile.0 + d.q, tile.1 + d.r);
@@ -463,8 +463,8 @@ impl Chart {
     /// chunk; empty where they are one tile. None where either is not a
     /// tile the chart holds open, or no way joins them on it. It crosses
     /// the chunks [`route`] gives over the chart's parts, round rough
-    /// ground where smooth is not much further, and inside each takes the fewest steps to the gate out. The same chart gives the
-    /// same way.
+    /// ground where smooth is not much further, and inside each takes the fewest steps to
+    /// the gate out. The same chart gives the same way.
     pub fn way(&self, from: Tile, to: Tile) -> Option<Vec<Leg>> {
         let (start, goal) = (self.node(from)?, self.node(to)?);
         let mut gates: HashMap<ChunkId, Vec<(u16, usize, u16, Tile, Tile)>> = HashMap::new();

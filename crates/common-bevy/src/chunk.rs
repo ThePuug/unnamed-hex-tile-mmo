@@ -19,31 +19,17 @@ pub const CHUNK_TILES: usize = hex_ball_tiles(CHUNK_RADIUS as u32) as usize;
 /// Hex distance between adjacent chunk centers in tile coordinates (2R+1).
 pub const CHUNK_SPACING: i32 = 2 * CHUNK_RADIUS + 1; // 19
 
-/// Minimum full-detail radius in chunks: the gameplay-ready area around
-/// the player that `visibility_radius` never goes below.
-pub const FOV_CHUNK_RADIUS: u8 = 5;
-
-/// Minimum number of summary-ring chunks beyond the detail boundary.
-/// Guarantees an outer LoD ring always exists, even at ground level.
-pub const MIN_SUMMARY_RING: u8 = 3;
-
 /// How far tiles are streamed and how wide a chunk is: `common` holds
 /// them, where the band ladder is anchored to them.
 pub use common::grid::{CHUNK_EXTENT_WU, FIXED_STREAM_RADIUS, FIXED_STREAM_RADIUS_WU};
 
-/// Inscribed radius of the streamed-chunk hexagon — the largest circle
-/// fully inside guaranteed chunk coverage. Ownership decisions (Map-built
-/// vs producer-built summary regions) must use this, not the circumradius:
-/// along the six edge directions coverage ends here, and a claim out to the
-/// circumradius leaves a crescent no one builds in each of those lobes.
+/// Inscribed radius of the streamed-chunk hexagon: the largest circle
+/// whose every tile is streamed. The tiles are drawn out to it and no
+/// further, for along the six edge directions the chunks end there.
 pub const FIXED_STREAM_APOTHEM_WU: f32 = FIXED_STREAM_RADIUS_WU * APOTHEM_FACTOR;
 
 /// √3/2 — hexagon apothem / circumradius ratio.
 pub const APOTHEM_FACTOR: f32 = 0.866_025_4;
-
-/// Maximum (widest) FOV the player can zoom to (60°). Must match camera.rs MAX.
-/// Server uses this to guarantee enough chunks are loaded at any zoom level.
-pub const MAX_FOV: f32 = std::f32::consts::PI / 3.0;
 
 // ── Lattice constants for hex-ball tiling ──
 
@@ -54,55 +40,8 @@ const LATTICE_V1: (i32, i32) = (CHUNK_RADIUS + 1, CHUNK_RADIUS);        // (10, 
 const LATTICE_V2: (i32, i32) = (-CHUNK_RADIUS, 2 * CHUNK_RADIUS + 1);   // (-9, 19)
 const LATTICE_DET: i32 = CHUNK_TILES as i32;                              // 271
 
-/// Compute the chunk-loading radius for a player at `player_z` looking at
-/// ground at `ground_z`, using the camera's perspective frustum.
-
-/// Computes the farthest visible ground point from the camera's actual
-/// world-space height (CAMERA_HEIGHT above the player), then converts to
-/// chunk count. The player can orbit the camera 360°, so the visible
-/// radius is the max ground distance in any direction.
-
-/// Returns at least `FOV_CHUNK_RADIUS + MIN_SUMMARY_RING` to guarantee
-/// a summary LoD ring always exists.
-pub fn visibility_radius(player_z: i32, ground_z: i32, fov: f32) -> u8 {
-    let floor = FOV_CHUNK_RADIUS + MIN_SUMMARY_RING;
-
-    let cam_h = common::camera::camera_height(fov);
-    let height_above_ground = cam_h + (player_z.max(ground_z) - ground_z) as f32 * common::grid::RISE;
-
-    // Camera pitch below horizontal: atan2(height, horizontal_distance)
-    let pitch = (cam_h as f64 / common::camera::CAMERA_DISTANCE as f64).atan() as f32;
-
-    // Top ray of frustum (shallowest angle, sees farthest)
-    let top_ray_angle = pitch - fov * 0.5;
-
-    // If top ray is at or above horizontal, terrain extends to horizon — use a large value
-    let max_ground_dist = if top_ray_angle <= 0.01 {
-        // Near-horizontal ray: load a lot
-        height_above_ground * 20.0
-    } else {
-        // Ground intercept distance from camera
-        let cam_ground_dist = height_above_ground / top_ray_angle.tan();
-        // Distance from player = camera ground distance - camera horizontal offset
-        (cam_ground_dist - common::camera::CAMERA_DISTANCE).max(0.0)
-    };
-
-    let needed = (max_ground_dist / CHUNK_EXTENT_WU)
-        .ceil()
-        .min(255.0) as u8;
-
-    needed.max(floor)
-}
-
-/// Chunk loading radius for a player at `player_z` with the ground around
-/// it at its own height, at the widest zoom (`MAX_FOV`): the same at every
-/// height, since only the drop to the ground extends the frustum's reach.
-pub fn terrain_chunk_radius(player_z: i32) -> u8 {
-    visibility_radius(player_z, player_z, MAX_FOV)
-}
-
 /// Chunk identifier in chunk-coordinate space (lattice coordinates).
-
+///
 /// `ChunkId(n, m)` maps to a center tile at `n * v1 + m * v2` where
 /// v1 and v2 are the hex-ball tiling lattice basis vectors.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -171,8 +110,8 @@ pub fn chunk_hex_distance(a: ChunkId, b: ChunkId) -> i32 {
     qrz::hex_distance((a.0, a.1), (b.0, b.1))
 }
 
-/// Convert a Loc (Qrz) to its containing chunk ID.
-
+/// The chunk that holds a tile.
+///
 /// Uses the hex-ball tiling lattice: computes fractional lattice coordinates
 /// via the inverse basis matrix, then checks the 4 nearest lattice points
 /// to find the one whose center is closest in hex distance.
@@ -252,10 +191,6 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    /// The camera's default vertical field of view, 15°, as `camera.rs`
-    /// sets it.
-    const DEFAULT_FOV: f32 = std::f32::consts::PI / 12.0;
-
     #[test]
     fn chunk_tiles_correct_count() {
         let count = chunk_tiles(ChunkId(0, 0)).count();
@@ -326,91 +261,5 @@ mod tests {
         assert!(visible.contains(&ChunkId(10, -7)));  // edge (dr=-2)
         assert!(visible.contains(&ChunkId(12, -5)));  // edge (dq=+2)
         assert!(visible.contains(&ChunkId(12, -7)));  // hex dist 2: max(2,2,0)=2
-    }
-
-    #[test]
-    fn terrain_chunk_radius_sea_level_with_max_zoom() {
-        let r = terrain_chunk_radius(0);
-        let floor = FOV_CHUNK_RADIUS + MIN_SUMMARY_RING;
-        assert!(r > floor, "at max zoom the frustum, not the floor, sets the radius: got {r} against {floor}");
-    }
-
-    #[test]
-    fn terrain_chunk_radius_negative_z_same_as_zero() {
-        assert_eq!(terrain_chunk_radius(-10), terrain_chunk_radius(0));
-        assert_eq!(terrain_chunk_radius(-100), terrain_chunk_radius(0));
-    }
-
-    #[test]
-    fn terrain_chunk_radius_constant_for_same_elevation() {
-        let base = terrain_chunk_radius(0);
-        for z in [50, 100, 200, 500] {
-            assert_eq!(terrain_chunk_radius(z), base,
-                "terrain_chunk_radius({z}) should equal base {base}");
-        }
-    }
-
-    // ── visibility_radius tests ──
-
-    #[test]
-    fn visibility_radius_same_elevation_returns_floor() {
-        let floor = FOV_CHUNK_RADIUS + MIN_SUMMARY_RING;
-        for z in [0, 50, 100, 200, 500] {
-            assert_eq!(
-                visibility_radius(z, z, DEFAULT_FOV), floor,
-                "same elevation z={z} should give floor radius"
-            );
-        }
-    }
-
-    #[test]
-    fn visibility_radius_higher_ground_returns_floor() {
-        let floor = FOV_CHUNK_RADIUS + MIN_SUMMARY_RING;
-        assert_eq!(visibility_radius(50, 100, DEFAULT_FOV), floor);
-        assert_eq!(visibility_radius(0, 50, DEFAULT_FOV), floor);
-        assert_eq!(visibility_radius(200, 300, DEFAULT_FOV), floor);
-    }
-
-    #[test]
-    fn visibility_radius_monotonic_with_player_z() {
-        let mut prev = visibility_radius(0, 0, DEFAULT_FOV);
-        for z in (10..=300).step_by(10) {
-            let current = visibility_radius(z, 0, DEFAULT_FOV);
-            assert!(current >= prev, "radius decreased at z={z}: {prev} -> {current}");
-            prev = current;
-        }
-    }
-
-    #[test]
-    fn visibility_radius_grows_with_the_drop_to_the_ground() {
-        let floor = FOV_CHUNK_RADIUS + MIN_SUMMARY_RING;
-        let level = visibility_radius(0, 0, DEFAULT_FOV);
-        let raised = visibility_radius(50, 0, DEFAULT_FOV);
-        let high = visibility_radius(100, 0, DEFAULT_FOV);
-        assert_eq!(level, floor, "on level ground the floor dominates");
-        assert!(floor < raised && raised < high, "a shallow pitch sees further down to the sea: {raised} < {high}");
-    }
-
-    #[test]
-    fn visibility_radius_wider_fov_loads_more() {
-        let normal = visibility_radius(200, 0, DEFAULT_FOV);
-        let wide = visibility_radius(200, 0, DEFAULT_FOV * 2.0);
-        assert!(wide > normal, "wider FOV should need more chunks: normal={normal} wide={wide}");
-    }
-
-    #[test]
-    fn visibility_radius_never_below_floor() {
-        let floor = FOV_CHUNK_RADIUS + MIN_SUMMARY_RING;
-        for fov_mult in [0.5_f32, 1.0, 2.0, 4.0] {
-            let r = visibility_radius(0, 0, DEFAULT_FOV * fov_mult);
-            assert!(r >= floor, "fov_mult={fov_mult} gave radius {r} below floor {floor}");
-        }
-    }
-
-    #[test]
-    fn visibility_radius_deeper_valley_extends_further() {
-        let deep = visibility_radius(200, 0, DEFAULT_FOV);
-        let shallow = visibility_radius(200, 100, DEFAULT_FOV);
-        assert!(deep >= shallow, "deeper valley should extend at least as far");
     }
 }

@@ -4,7 +4,6 @@
 //! tiles within hex distance r of its centre on an axis-aligned scaled
 //! lattice: centre(sq, sr) = (sq·s, sr·s) where s = 2r + 1.
 
-
 use crate::geometry::hex_ball_tiles;
 
 pub use common::summary::LOD_LEVELS;
@@ -33,7 +32,7 @@ pub const LEAD_WU: f32 = 32.0;
 /// Render-only depth bias per LoD level (WU). At a band edge the finer
 /// surface has morphed onto the coarser one, so the two are exactly
 /// coplanar along the seam and would z-fight. Coarser levels sink slightly
-/// so the finer plate always wins. A tenth of one z-step per level:
+/// so the finer plate always wins. A small part of a z-step per level:
 /// invisible, but well outside depth-buffer noise.
 pub const LEVEL_DEPTH_BIAS_WU: f32 = 0.08;
 
@@ -135,7 +134,7 @@ pub fn level_band(r: u32, bands: &[Band]) -> (Band, bool) {
 }
 
 /// Compute active distance bands from player to `max_distance_wu` (horizontal).
-
+///
 /// One band per nested LoD level (`LOD_LEVELS`): band r covers
 /// `[threshold_horiz(prev level), threshold_horiz(r)]`. If the horizon
 /// extends past the coarsest level's threshold, the final band stretches
@@ -197,12 +196,9 @@ pub fn mesh_region_spacing_wu(r: u32) -> f32 {
 /// Axis-aligned summary lattice. Centers are placed at integer multiples
 /// of `scale = 2r+1` along both axial axes. The rendered flat-top hex at
 /// `outer_radius = scale * HEX_OUTER_RADIUS` tiles perfectly on this grid.
-
-/// Each summary collects tiles within hex distance `r` of its center for
-/// z-selection. The rendered hex covers slightly more area at the corners
-/// (the hex-ball has 3r²+3r+1 tiles; the rendered hex footprint spans
-/// (2r+1)² axial cells). The visual overlap at corners is covered by
-/// neighboring summary geometry at the same or different z, bridged by skirts.
+/// It covers the area of `scale²` tiles, where the hex ball of radius `r`
+/// about its centre holds 3r²+3r+1: [`Self::tiles_covered`] gives the ones
+/// under the hex as it is drawn.
 #[derive(Clone)]
 pub struct SummaryLattice {
     pub radius: u32,

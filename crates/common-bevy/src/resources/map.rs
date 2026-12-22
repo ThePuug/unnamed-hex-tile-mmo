@@ -72,10 +72,10 @@ impl Column {
 ///
 /// `flat` answers which tiles a column holds in one shard probe, the hot
 /// path of physics; `chunks` holds what each tile is, by chunk, for
-/// meshing and for evicting a chunk whole. Each tile's surface and the
-/// rock over it are kept beside them by the tile.
+/// meshing and for evicting a chunk tile by tile. Each tile's surface, the
+/// rock over it and the water on its column are kept beside them.
 ///
-/// Clone is O(1) — clones the Arc handles.
+/// A clone shares what the map holds.
 #[derive(Clone, Resource)]
 pub struct Map {
     radius: f32,
@@ -429,9 +429,9 @@ impl Map {
     }
 
     /// The tile's seven vertices (six corners, then the centre) on the
-    /// terrain surface, about the tile's own column: corners at the mean of
-    /// the three tiles meeting there (`surface::cell_corner_zs`), the same
-    /// surface the mesh draws and physics walks.
+    /// terrain surface, about the tile's own column: corners by the corner
+    /// rule (`surface::cell_corner_zs`), the same surface the mesh draws and
+    /// physics walks.
     pub fn sloped_corners(&self, qrz: Qrz) -> Vec<Vec3> {
         // About the column's foot, never the tile's world position: a mesh
         // built on these is exact however far out the tile is, and is

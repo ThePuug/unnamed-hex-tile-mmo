@@ -1,6 +1,6 @@
 //! The terrain surface: one height function shared by the mesh builder and
 //! physics, so what an entity stands on is what is drawn.
-
+//!
 //! A hex lattice at any scale carries one height per cell. Each cell renders
 //! as a fan of six triangles from its centre to its six corners. A cell's
 //! centre stands at the height its ground runs through
@@ -20,12 +20,12 @@ use common::grid::{Ground, RISE};
 /// owns it, in flat-top corner order NE(0), E(1), SE(2), SW(3), W(4), NW(5).
 /// Corner i lies between the edges facing these two neighbours.
 pub const CORNER_NEIGHBOURS: [[(i32, i32); 2]; 6] = [
-    [(1, -1), (0, -1)], // NE: between the NE and NW neighbours
-    [(1, 0), (1, -1)],  // E:  E and NE
-    [(0, 1), (1, 0)],   // SE: SE and E
-    [(-1, 1), (0, 1)],  // SW: SW and SE
-    [(-1, 0), (-1, 1)], // W:  W and SW
-    [(0, -1), (-1, 0)], // NW: NW and W
+    [(1, -1), (0, -1)], // NE: between the NE and N neighbours
+    [(1, 0), (1, -1)],  // E:  SE and NE
+    [(0, 1), (1, 0)],   // SE: S and SE
+    [(-1, 1), (0, 1)],  // SW: SW and S
+    [(-1, 0), (-1, 1)], // W:  NW and SW
+    [(0, -1), (-1, 0)], // NW: N and NW
 ];
 
 /// Corner offsets from a cell centre for a flat-top hex of the given outer
@@ -171,9 +171,9 @@ pub fn surface_fan<G: Into<Ground>>((q, r): (i32, i32), floor: Ground, ground: i
     (height_y(centre), cell_corner_zs((q, r), ground).map(|z| height_y(z.unwrap_or(centre))))
 }
 
-/// Normal of the surface at a corner: the plane through the three cell
-/// centres around it (the corner is their centroid, and lies on that plane).
-/// Falls back to up when a cell is absent.
+/// Normal of the surface at a corner: that of the plane through the three
+/// cell centres around it, which the corner lies on where all three meet at
+/// one. Falls back to up when a cell is absent.
 pub fn corner_normal(centres: [Option<Vec3>; 3]) -> Vec3 {
     let [Some(a), Some(b), Some(c)] = centres else { return Vec3::Y };
     let n = (b - a).cross(c - a);

@@ -179,7 +179,7 @@ mod tests {
         // Heading SE (120°), target to the NW should be outside
         let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // SE
         let caster = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let target = Loc::new(Qrz { q: -1, r: 0, z: 0 }); // West
+        let target = Loc::new(Qrz { q: -1, r: 0, z: 0 }); // North-west
 
         assert!(
             !is_in_facing_cone(heading, caster, target),
@@ -205,12 +205,12 @@ mod tests {
     fn test_facing_cone_all_six_headings() {
         // Test that each heading correctly identifies targets in front
         let test_cases = vec![
-            (Qrz { q: 1, r: -1, z: 0 }, Qrz { q: 1, r: -1, z: 0 }, "Northeast"),
-            (Qrz { q: 1, r: 0, z: 0 }, Qrz { q: 1, r: 0, z: 0 }, "East"),
-            (Qrz { q: 0, r: 1, z: 0 }, Qrz { q: 0, r: 1, z: 0 }, "Southeast"),
-            (Qrz { q: -1, r: 1, z: 0 }, Qrz { q: -1, r: 1, z: 0 }, "Southwest"),
-            (Qrz { q: -1, r: 0, z: 0 }, Qrz { q: -1, r: 0, z: 0 }, "West"),
-            (Qrz { q: 0, r: -1, z: 0 }, Qrz { q: 0, r: -1, z: 0 }, "Northwest"),
+            (Qrz { q: 1, r: -1, z: 0 }, Qrz { q: 1, r: -1, z: 0 }, "North-east"),
+            (Qrz { q: 1, r: 0, z: 0 }, Qrz { q: 1, r: 0, z: 0 }, "South-east"),
+            (Qrz { q: 0, r: 1, z: 0 }, Qrz { q: 0, r: 1, z: 0 }, "South"),
+            (Qrz { q: -1, r: 1, z: 0 }, Qrz { q: -1, r: 1, z: 0 }, "South-west"),
+            (Qrz { q: -1, r: 0, z: 0 }, Qrz { q: -1, r: 0, z: 0 }, "North-west"),
+            (Qrz { q: 0, r: -1, z: 0 }, Qrz { q: 0, r: -1, z: 0 }, "North"),
         ];
 
         let caster = Loc::new(Qrz { q: 0, r: 0, z: 0 });
@@ -352,7 +352,7 @@ mod tests {
         let (mut world, mut nntree) = setup_test_world();
 
         let caster_loc = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // East
+        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // South-east
 
         // Spawn caster (player)
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
@@ -371,7 +371,7 @@ mod tests {
         let (mut world, mut nntree) = setup_test_world();
 
         let caster_loc = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // East
+        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // South-east
 
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
         world.entity_mut(caster).insert(PlayerControlled);
@@ -386,7 +386,7 @@ mod tests {
         let (mut world, mut nntree) = setup_test_world();
 
         let caster_loc = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // East
+        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // South-east
 
         // Spawn target behind (west) - NPC
         spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: -1, r: 0, z: 0 }));
@@ -404,7 +404,7 @@ mod tests {
         let (mut world, mut nntree) = setup_test_world();
 
         let caster_loc = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // East
+        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // South-east
 
         // Spawn targets at different distances, all in front - NPCs
         spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: 3, r: 0, z: 0 })); // Far
@@ -424,11 +424,11 @@ mod tests {
         let (mut world, mut nntree) = setup_test_world();
 
         let caster_loc = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // East = 90°
+        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // South-east, 120°
 
         // Spawn two targets at same distance (1 hex away) - NPCs
         // One directly ahead (east), one at an angle (northeast)
-        let directly_ahead = spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: 1, r: 0, z: 0 })); // East
+        let directly_ahead = spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: 1, r: 0, z: 0 })); // South-east
         spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: 1, r: -1, z: 0 })); // Northeast
 
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
@@ -447,7 +447,7 @@ mod tests {
         let (mut world, mut nntree) = setup_test_world();
 
         let caster_loc = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // East
+        let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }); // South-east
 
         // Spawn caster (player)
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
