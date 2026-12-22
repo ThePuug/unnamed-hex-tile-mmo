@@ -1,6 +1,6 @@
 //! The sea: a camera-following disc at sea level, and the material
 //! every water surface is drawn with.
-
+//!
 //! The sea is a surface of constant height everywhere in the world, so it
 //! needs no per-chunk geometry, no decimation, and no streaming: one disc
 //! centred under the camera covers it past the horizon, in rings the
@@ -22,7 +22,7 @@ use bevy::{
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
 use common_bevy::{
-    components::{entity_type::{actor::ActorIdentity, EntityType}, position::Position, status::Status, Loc},
+    components::{entity_type::{actor::ActorIdentity, EntityType}, position::{Position, VisualPosition}, status::Status, Loc},
     resources::map::Map,
     systems::movement::swimming,
 };
@@ -38,10 +38,10 @@ use bevy_light::NotShadowCaster;
 use common::grid::RISE;
 
 /// The sea's surface, rendered: where ground standing exactly at sea
-/// level is drawn (`common_bevy::surface::height_y` of zero). The shore
-/// is then where the ground's own height crosses zero, the coast the
-/// world models. Half a level lower it lay out on the shelf, which falls
-/// away from the coast too gently to say where a shore is.
+/// level is drawn (`common_bevy::surface::height_y` of zero), so the shore
+/// is where the ground's own height crosses zero, the coast the world
+/// models. The shelf falls away from the coast too gently for a plane any
+/// lower to say where a shore is.
 pub const SEA_LEVEL_Y: f32 = RISE;
 
 /// How far out the sea is drawn: the reach, which its horizon never
@@ -242,21 +242,57 @@ impl Swell {
     }
 }
 
+/// How the breakers come in and how the sea's face is let lie flat far
+/// off, as `shaders/sea.wesl` has each: how far out they rise from, how
+/// many stand in that, the seconds one takes to come in, how high one
+/// stands, and how much of the way to the next its face and its back take;
+/// and how far from the view the sea's face begins to lie flat, and is.
+const SURF_REACH: f32 = 36.0;
+const BREAKERS: f32 = 2.0;
+const BREAKER_SECONDS: f32 = 12.0;
+const WALL: f32 = 0.4;
+const WALL_FACE: f32 = 0.07;
+const WALL_BACK: f32 = 0.5;
+const FADE_FROM: f32 = 300.0;
+const FADE_TO: f32 = 600.0;
+
+/// How far a breaker stands the water up `far` out from the shore at the
+/// shader's `time`, as `reared` in `shaders/sea.wesl` does.
+fn reared(far: f32, time: f32) -> f32 {
+    let out = far / SURF_REACH;
+    if out <= 0.0 || out >= 1.0 {
+        return 0.0;
+    }
+    let eased = |from: f32, to: f32, x: f32| {
+        let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let behind = (BREAKERS * (out + time / BREAKER_SECONDS)).rem_euclid(1.0);
+    let back = (1.0 - behind / WALL_BACK).max(0.0);
+    let stood = (1.0 - eased(0.45, 1.0, out)) * eased(0.03, 0.2, out);
+    WALL * stood * (back * back).max(eased(1.0 - WALL_FACE, 1.0, behind))
+}
+
 /// The sea's surface as it is drawn, for whatever rides it: a body afloat
 /// and the camera on it.
 #[derive(SystemParam)]
-pub struct Sea<'w> {
+pub struct Sea<'w, 's> {
     bed: Res<'w, Bed>,
+    shore: Res<'w, Shore>,
     swell: Res<'w, Swell>,
     origin: Res<'w, RenderOrigin>,
     map: Res<'w, Map>,
     time: Res<'w, Time>,
+    viewed: Query<'w, 's, &'static VisualPosition, With<Viewed>>,
 }
 
-impl Sea<'_> {
-    /// How far the swell lifts the sea's surface at the rendered point
-    /// `at`, in world units; nothing where the water there stands above
-    /// the sea, which no swell crosses.
+impl Sea<'_, '_> {
+    /// How far the sea's surface stands over its level at the rendered point
+    /// `at`, in world units, by the rule its face is drawn by
+    /// (`shaders/water_vertex.wesl`): the swell and the breakers, let lie
+    /// flat far from the actor seen as, which the view stands a boom from.
+    /// Nothing where the water there stands above the sea, which no swell
+    /// crosses.
     pub fn lift(&self, at: Vec3) -> f32 {
         let here = self.origin.tile_at(&self.map, at);
         if self.map.water_at(here.q, here.r).is_some_and(|surface| surface > 0) {
@@ -264,7 +300,11 @@ impl Sea<'_> {
         }
         let origin = TerrainOrigin::of(&self.origin);
         let deep = self.bed.deep(origin, at.xz());
-        self.swell.lift(at.xz(), deep, self.time.elapsed_secs_wrapped())
+        let (far, open) = self.shore.told(origin, at.xz());
+        let time = self.time.elapsed_secs_wrapped();
+        let off = self.viewed.single().map_or(0.0, |viewed| viewed.current().xz().distance(at.xz()));
+        let shown = 1.0 - ((off - FADE_FROM) / (FADE_TO - FADE_FROM)).clamp(0.0, 1.0);
+        (self.swell.lift(at.xz(), deep, time) + reared(far, time) * open) * shown * shown * (3.0 - 2.0 * shown)
     }
 
     /// How far the swell lifts the actor `typ` names, drawn at `at`:
@@ -311,24 +351,39 @@ pub struct Bed {
 
 impl Bed {
     /// How deep the sea stands over the ground under the rendered point
-    /// `xz`, in world units: the map read between its texels as the
-    /// shader reads it (`column` in `shaders/sea.wesl`), the deepest it
-    /// tells before the first reading and past its edge.
+    /// `xz`, in world units: the map read as the shader reads it (`column`
+    /// in `shaders/sea.wesl`), the deepest it tells before the first reading
+    /// and past its edge.
     fn deep(&self, origin: TerrainOrigin, xz: Vec2) -> f32 {
         let Some(centre) = self.centre else { return BED_DEEPEST };
-        let q = xz.x / (1.5 * origin.radius);
-        let r = xz.y / (3f32.sqrt() * origin.radius) - 0.5 * q;
-        let size = BED_TEXELS as f32;
-        let at = (Vec2::new(q, r) + (origin.tile - IVec2::new(centre.0, centre.1)).as_vec2()) / BED_GRAIN as f32 + 0.5 * size + 0.5;
-        // A texel's reading stands at its middle.
-        let from = (at - 0.5).clamp(Vec2::ZERO, Vec2::splat(size - 1.0));
-        let (low, share) = (from.floor(), from.fract());
-        let texel = |i: f32, j: f32| self.texels[(i.min(size - 1.0) as i32 + j.min(size - 1.0) as i32 * BED_TEXELS) as usize] as f32 / 255.0;
-        let along = |j: f32| texel(low.x, j) + (texel(low.x + 1.0, j) - texel(low.x, j)) * share.x;
-        let told = along(low.y) + (along(low.y + 1.0) - along(low.y)) * share.y;
-        let inside = at.x.min(at.y).min(size - at.x).min(size - at.y);
+        let (at, inside) = placed(origin, xz, centre, BED_GRAIN, BED_TEXELS);
+        let [told] = between(&self.texels, BED_TEXELS, at);
         BED_DEEPEST * (1.0 + (told - 1.0) * (inside / BED_EDGE).clamp(0.0, 1.0))
     }
+}
+
+/// Where the rendered point `xz` falls among the texels of a map `side`
+/// across, `grain` tiles to one, centred on the tile `centre`; and how many
+/// of them inside its nearest edge.
+fn placed(origin: TerrainOrigin, xz: Vec2, centre: (i32, i32), grain: i32, side: i32) -> (Vec2, f32) {
+    let q = xz.x / (1.5 * origin.radius);
+    let r = xz.y / (3f32.sqrt() * origin.radius) - 0.5 * q;
+    let size = side as f32;
+    let at = (Vec2::new(q, r) + (origin.tile - IVec2::new(centre.0, centre.1)).as_vec2()) / grain as f32 + 0.5 * size + 0.5;
+    (at, at.x.min(at.y).min(size - at.x).min(size - at.y))
+}
+
+/// The `PARTS` a map `side` texels across tells at `at` among them, read
+/// between texels as a sampler reads it.
+fn between<const PARTS: usize>(texels: &[u8], side: i32, at: Vec2) -> [f32; PARTS] {
+    // A texel's reading stands at its middle.
+    let from = (at - 0.5).clamp(Vec2::ZERO, Vec2::splat(side as f32 - 1.0));
+    let (low, share) = (from.floor().as_ivec2(), from.fract());
+    std::array::from_fn(|part| {
+        let texel = |i: i32, j: i32| texels[(i.min(side - 1) + j.min(side - 1) * side) as usize * PARTS + part] as f32 / 255.0;
+        let along = |j: i32| texel(low.x, j) + (texel(low.x + 1, j) - texel(low.x, j)) * share.x;
+        along(low.y) + (along(low.y + 1) - along(low.y)) * share.y
+    })
 }
 
 /// The bed map's texels about the tile `centre`, row by row along r: the
@@ -439,12 +494,37 @@ pub struct Shore {
     levels: [ShoreLevel; SHORE_GRAINS.len()],
 }
 
-/// A level of the shore map: the tile it is centred on, its reading as it
-/// is made, when that was asked for, and how much ground was held then,
-/// in chunks and in far islands.
+/// The texels a level of the shore map comes to its edge over, where the
+/// next wider one tells.
+const SHORE_EDGE: f32 = 8.0;
+
+impl Shore {
+    /// How far out to sea from its shore the rendered point `xz` lies, and
+    /// how open the sea off that shore is, as `shored` in `shaders/sea.wesl`
+    /// reads them.
+    fn told(&self, origin: TerrainOrigin, xz: Vec2) -> (f32, f32) {
+        self.levels.iter().zip(SHORE_GRAINS).rev().fold((SHORE_SEA, 1.0), |shore, (level, grain)| {
+            let Some(centre) = level.centre else { return shore };
+            let (at, inside) = placed(origin, xz, centre, grain, SHORE_SIDE);
+            let share = ((inside - 0.5) / SHORE_EDGE).clamp(0.0, 1.0);
+            if share <= 0.0 {
+                return shore;
+            }
+            let [far, open] = between(&level.texels, SHORE_SIDE, at);
+            let far = far * (SHORE_LAND + SHORE_SEA) - SHORE_LAND;
+            (shore.0 + (far - shore.0) * share, shore.1 + (open - shore.1) * share)
+        })
+    }
+}
+
+/// A level of the shore map: the tile it is centred on and the texels it
+/// holds, for [`Shore::told`], its reading as it is made, when that was
+/// asked for, and how much ground was held then, in chunks and in far
+/// islands.
 #[derive(Default)]
 struct ShoreLevel {
     centre: Option<(i32, i32)>,
+    texels: Vec<u8>,
     reading: Option<Task<((i32, i32), Vec<u8>)>>,
     read: Duration,
     counted: (usize, usize),
@@ -631,6 +711,7 @@ fn read_shore(
                     data[k * texels.len()..][..texels.len()].copy_from_slice(&texels);
                 }
             }
+            level.texels = texels;
             for (_, material) in materials.iter_mut() {
                 material.extension.surf.shores[k] = IVec4::new(centre.0, centre.1, grain, 0);
             }
@@ -832,6 +913,52 @@ mod tests {
             assert!((told(q, 0) - told(q, 9)).abs() <= 0.3, "the same all along the shore: {} and {}", told(q, 0), told(q, 9));
         }
         assert!(told(0, 0) < 0.0 && told(-2, 0) < told(0, 0), "inland lies under nothing, and further inland further");
+    }
+
+    /// What floats goes by the shader's own numbers.
+    #[test]
+    fn the_breakers_are_the_ones_drawn() {
+        let shader = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/sea.wesl")).unwrap();
+        for (name, held) in [
+            ("SURF_REACH", SURF_REACH),
+            ("BREAKERS", BREAKERS),
+            ("BREAKER_SECONDS", BREAKER_SECONDS),
+            ("WALL", WALL),
+            ("WALL_FACE", WALL_FACE),
+            ("WALL_BACK", WALL_BACK),
+            ("FADE_FROM", FADE_FROM),
+            ("FADE_TO", FADE_TO),
+            ("SHORE_EDGE", SHORE_EDGE),
+            ("BED_EDGE", BED_EDGE),
+        ] {
+            let line = shader.lines().find_map(|line| line.strip_prefix(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("the shader has no {name}"));
+            assert_eq!(line.trim_end_matches(';').parse::<f32>().unwrap(), held, "{name}");
+        }
+    }
+
+    /// A breaker stands up inside the surf and nowhere else, and one comes in
+    /// over a point as often as the next.
+    #[test]
+    fn a_breaker_stands_in_the_surf_alone() {
+        assert_eq!((reared(-1.0, 3.0), reared(SURF_REACH, 3.0)), (0.0, 0.0));
+        let at = |time: f32| reared(0.4 * SURF_REACH, time);
+        let highest = (0..600).map(|n| at(n as f32 * 0.01)).fold(0.0, f32::max);
+        assert!(highest > 0.5 * WALL && highest <= WALL, "stands {highest}");
+        assert!((at(1.3) - at(1.3 + BREAKER_SECONDS / BREAKERS)).abs() < 1e-4);
+    }
+
+    /// The shore read about a rendered point is the shore the texels tell.
+    #[test]
+    fn a_point_is_as_far_from_the_shore_as_its_tile() {
+        let height = |q: i32, _: i32| Some(WATERLINE - 0.25 * (1.5 * q as f32 - 3.0));
+        let levels = SHORE_GRAINS.map(|grain| ShoreLevel { centre: Some((0, 0)), texels: shore_texels(&height, (0, 0), grain), ..default() });
+        let shore = Shore { map: Handle::default(), levels };
+        let origin = TerrainOrigin { tile: IVec2::new(4, -2), radius: 1.0 };
+        for q in 3..20 {
+            let xz = Vec2::new(1.5 * (q - 4) as f32, 3f32.sqrt() * (2.0 + (q - 4) as f32 / 2.0));
+            let (far, _) = shore.told(origin, xz);
+            assert!((far - (1.5 * q as f32 - 3.0)).abs() <= 0.6, "tile {q} lies {} out, told {far}", 1.5 * q as f32 - 3.0);
+        }
     }
 
     /// Every level tells one shore: a wider level's texel lies as far from
