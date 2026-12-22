@@ -71,10 +71,14 @@ pub struct VisualPosition {
     /// Seconds the segment takes
     pub duration: f32,
     /// Waypoints after `to`, in order
-    path: [Vec3; 4],
+    path: [Vec3; PATH],
     /// How many of `path` are set
     path_len: u8,
 }
+
+/// The most waypoints a path holds past the first: two to a tile of the
+/// longest slide, and some over.
+pub const PATH: usize = 20;
 
 impl Default for VisualPosition {
     fn default() -> Self {
@@ -83,7 +87,7 @@ impl Default for VisualPosition {
             to: Vec3::ZERO,
             progress: 1.0, // Start complete (at destination)
             duration: 0.0,
-            path: [Vec3::ZERO; 4],
+            path: [Vec3::ZERO; PATH],
             path_len: 0,
         }
     }
@@ -97,7 +101,7 @@ impl VisualPosition {
             to: position,
             progress: 1.0,
             duration: 0.0,
-            path: [Vec3::ZERO; 4],
+            path: [Vec3::ZERO; PATH],
             path_len: 0,
         }
     }
@@ -128,8 +132,9 @@ impl VisualPosition {
     }
 
     /// Set up multi-segment interpolation along a path of waypoints.
-    /// `waypoints` are rendered positions (up to 5: the first becomes `to`,
-    /// the rest go into the path buffer). `total_duration` is split evenly.
+    /// `waypoints` are rendered positions, at most one more than [`PATH`]:
+    /// the first becomes `to`, the rest go into the path buffer.
+    /// `total_duration` is split evenly.
     pub fn interpolate_along_path(&mut self, waypoints: &[Vec3], total_duration: f32) {
         if waypoints.is_empty() {
             return;
@@ -143,7 +148,7 @@ impl VisualPosition {
         self.duration = seg_duration;
 
         let extra = &waypoints[1..];
-        let count = extra.len().min(4);
+        let count = extra.len().min(PATH);
         for i in 0..count {
             self.path[i] = extra[i];
         }
@@ -166,10 +171,8 @@ impl VisualPosition {
             self.from = self.to;
             self.to = self.path[0];
             // Shift path entries down
-            for i in 0..3 {
-                self.path[i] = self.path[i + 1];
-            }
-            self.path[3] = Vec3::ZERO;
+            self.path.rotate_left(1);
+            self.path[PATH - 1] = Vec3::ZERO;
             self.path_len -= 1;
             // duration stays the same (even split)
             self.progress = if self.duration > 0.0 { overshoot / self.duration } else { 1.0 };
@@ -301,7 +304,7 @@ mod tests {
             to: Vec3::new(10.0, 0.0, 0.0),
             progress,
             duration: 1.0,
-            path: [Vec3::ZERO; 4],
+            path: [Vec3::ZERO; PATH],
             path_len: 0,
         };
         assert_eq!(at(2.0).current(), Vec3::new(10.0, 0.0, 0.0), "Progress > 1.0 should clamp to target");

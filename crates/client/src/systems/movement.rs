@@ -23,7 +23,7 @@ use common_bevy::{
     moment::Moment,
     resources::{map::Map, InputQueues, Queued},
     settings::Settings,
-    systems::movement::{calculate_movement, press, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
+    systems::movement::{calculate_movement, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -252,7 +252,7 @@ pub fn apply_displace(
     time: Res<Time>,
     mut commands: Commands,
     mut reader: MessageReader<Do>,
-    mut query: Query<(&Loc, &mut VisualPosition)>,
+    mut query: Query<(&Loc, &mut VisualPosition, Option<&EntityType>, Option<&Status>)>,
     sliding: Query<(Entity, &Displacing)>,
     map: Res<Map>,
 ) {
@@ -263,39 +263,40 @@ pub fn apply_displace(
     for message in reader.read() {
         let Do { event: Event::Displace { ent, destination, duration_ms, around } } = message else { continue };
         let (ent, destination, duration_ms) = (*ent, *destination, *duration_ms);
-        let Ok((loc, mut visual)) = query.get_mut(ent) else { continue; };
+        let Ok((loc, mut visual, typ, status)) = query.get_mut(ent) else { continue; };
 
-        let duration_secs = duration_ms as f32 / 1000.0;
-        let flat_dist = loc.flat_distance(&destination);
-        let dest_world: Vec3 = origin.render_tile(&map, destination);
-        // Round `around` on its ring, standing on each tile's floor; a tile
-        // with no floor loaded leaves the straight way.
-        let circle = around.and_then(|centre| centre.circling(**loc, destination).into_iter()
-            .map(|tile| map.stood(tile).map(|floor| origin.render_tile(&map, floor + qrz::Qrz::Z)))
-            .collect::<Option<Vec<Vec3>>>())
-            .filter(|waypoints| waypoints.len() > 1);
-
-        if let Some(waypoints) = circle {
-            visual.interpolate_along_path(&waypoints, duration_secs);
-        } else if flat_dist > 1 {
-            // Path on floor tiles: Loc and the destination stand one level up.
-            let current_floor = map.stood(**loc).unwrap_or(**loc);
-            let dest_floor = qrz::Qrz { q: destination.q, r: destination.r, z: destination.z - 1 };
-            let path = map.greedy_path(current_floor, dest_floor, flat_dist as usize);
-            if path.is_empty() {
-                visual.interpolate_toward(dest_world, duration_secs);
-            } else {
-                let waypoints: Vec<Vec3> = path.iter().map(|&tile| origin.render_tile(&map, tile + qrz::Qrz::Z)).collect();
-                visual.interpolate_along_path(&waypoints, duration_secs);
-            }
-        } else {
-            visual.interpolate_toward(dest_world, duration_secs);
-        }
+        // The floors it crosses: round `around` on its ring, or the
+        // straightest way over the ground, which is what a tile with no
+        // floor loaded leaves a ring too. `Loc` and the destination stand a
+        // level up.
+        let from = map.stood(**loc).unwrap_or(**loc);
+        let to = map.stood(destination).unwrap_or(destination - qrz::Qrz::Z);
+        let circle = around.and_then(|centre| centre.circling(**loc, destination).into_iter().map(|tile| map.stood(tile)).collect::<Option<Vec<_>>>()).filter(|floors| floors.len() > 1);
+        let floors = circle.unwrap_or_else(|| map.greedy_path(from, to, loc.flat_distance(&destination) as usize));
+        let floors = if floors.is_empty() { vec![to] } else { floors };
+        let draft = ActorIdentity::draft_of(typ, status);
+        visual.interpolate_along_path(&slid_over(from, &floors, draft, &map, &origin), duration_ms as f32 / 1000.0);
 
         if let Ok(mut e) = commands.get_entity(ent) {
             e.insert(Displacing { destination, ends_at: now + Duration::from_millis(duration_ms as u64), around: *around });
         }
     }
+}
+
+/// The way a slide of a body that floats at `draft` is drawn from over
+/// `from` across `floors`, rendered: over what holds the body up there, the
+/// ground or the water, by each edge it crosses and each centre it comes
+/// to, between which the surface runs straight.
+fn slid_over(from: qrz::Qrz, floors: &[qrz::Qrz], draft: f32, map: &Map, origin: &RenderOrigin) -> Vec<Vec3> {
+    let centre = |floor: qrz::Qrz| origin.render_tile(map, floor).xz();
+    let held = |xz: Vec2, floor: qrz::Qrz| Vec3::new(xz.x, support_y_from(origin.tile(), xz, floor, draft, map), xz.y);
+    let steps = std::iter::once(&from).chain(floors).zip(floors);
+    steps
+        .flat_map(|(&from, &to)| {
+            let edge = (from.flat_distance(&to) == 1).then(|| held((centre(from) + centre(to)) / 2.0, from));
+            edge.into_iter().chain([held(centre(to), to)])
+        })
+        .collect()
 }
 
 /// Applies a `Loc` update to the entity's position and visual. A slide in
@@ -388,6 +389,28 @@ mod tests {
         let at = run(vec![walked.clone()]);
         assert_ne!(at, start);
         assert_eq!(run(vec![held, walked]), at);
+    }
+
+    /// A slide goes by every edge and every centre at the height of the
+    /// ground drawn there, to its end however far that is.
+    #[test]
+    fn a_slide_keeps_to_the_ground_all_the_way() {
+        let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+        for (q, r) in (-20..=20).flat_map(|q| (-20..=20).map(move |r| (q, r))) {
+            map.insert(Qrz { q, r, z: (q.rem_euclid(6) - 3).abs() }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+        }
+        let origin = RenderOrigin::default();
+        let floor = |q: i32| map.get_by_qr(q, 0).unwrap().0;
+        let floors: Vec<Qrz> = (1..=9).map(floor).collect();
+        let way = slid_over(floor(0), &floors, f32::INFINITY, &map, &origin);
+        let mut visual = VisualPosition::at(origin.render_tile(&map, floor(0) + Qrz::Z));
+        visual.interpolate_along_path(&way, 1.0);
+        while !visual.advance(0.01) {
+            let at = visual.current();
+            let under = map.stood(origin.tile_at(&map, at)).unwrap();
+            assert!((at.y - support_y_from(origin.tile(), at.xz(), under, f32::INFINITY, &map)).abs() < 0.05, "off the ground at {at}");
+        }
+        assert_eq!(visual.current().xz(), origin.render_tile(&map, floor(9)).xz());
     }
 
     /// Each queued input is replayed on what the one before it left: a
