@@ -122,6 +122,7 @@ pub struct Aiming<'w, 's> {
     player: Query<'w, 's, &'static Heading, (With<Actor>, With<Position>)>,
     others: Query<'w, 's, (Entity, &'static Position, &'static EntityType), Without<Actor>>,
     home: Res<'w, crate::systems::building::HomeHearth>,
+    build: Res<'w, crate::systems::building::BuildPanel>,
 }
 
 impl Aiming<'_, '_> {
@@ -132,8 +133,12 @@ impl Aiming<'_, '_> {
     }
 
     /// What the keys act on for a player that lives at `lives`, and
-    /// where the player stands, the frame the aim is told in.
+    /// where the player stands, the frame the aim is told in. Nothing while
+    /// the build panel is open, whose tile is outlined in its place.
     pub fn aim(&self, lives: Option<Qrz>) -> Option<(Position, Aim)> {
+        if self.build.open {
+            return None;
+        }
         let (position, heading) = self.stood()?;
         let settlers = self.others.iter().filter(|(.., typ)| matches!(typ, EntityType::Actor(actor) if matches!(actor.identity, ActorIdentity::Settler))).map(|(who, at, _)| (who, *at));
         aim(&self.map, &position, heading, self.home.0, lives, settlers).map(|aim| (position, aim))
@@ -149,10 +154,9 @@ pub fn mark(
     aiming: Aiming,
     claims: Res<crate::systems::building::Claims>,
     origin: Res<RenderOrigin>,
-    build: Res<crate::systems::building::BuildPanel>,
     ghosts: Res<crate::systems::building::Ghosts>,
 ) {
-    let map = &*aiming.map;
+    let (map, build) = (&*aiming.map, &aiming.build);
     let mut hailed = None;
     let mark = aiming.stood().and_then(|(position, heading)| {
         // A tile's centre, in the frame of the player's tile
