@@ -9,8 +9,7 @@
 //! chunk to build claims it, as recalling a player's character claims its
 //! account, raising its ownership number. A write is one transaction
 //! carrying everything changed since the last, and one naming a number
-//! since raised is refused whole. A box of tiles read for a summary claims
-//! nothing.
+//! since raised is refused whole.
 //!
 //! A write is due the frame a tile changes ([`TileChanged`]), a bag
 //! changes or an item moves, and waits on the disk; anything else waits
@@ -233,7 +232,7 @@ struct Keeper {
     /// The write in flight. One at a time, so writes land in the order
     /// they were made.
     write: Option<(Carried, Task<Result<Refused, sqlx::Error>>)>,
-    /// Chunks, boxes and players whose query failed, asked again at the
+    /// Chunks and players whose query failed, asked again at the
     /// next flush.
     failed: (Vec<ChunkId>, Vec<((i32, i32), (i32, i32))>, Vec<Identity>),
     /// Players whose character the store holds and this build cannot

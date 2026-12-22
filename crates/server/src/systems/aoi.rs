@@ -37,8 +37,7 @@ use crate::{
 /// AOI radius: entities within this many tiles are visible to players,
 /// which is as far as the tiles are drawn
 /// (`common_bevy::summary::TILES_REACH_WU`): an actor stands on tiles, and
-/// past them the ground is a summary with nothing on it to stand an actor
-/// by. Counted in tiles the way the neighbour index measures, by which a
+/// the far ground past them has nothing on it to stand an actor by. Counted in tiles the way the neighbour index measures, by which a
 /// tile is as little as a world unit and a half from the next.
 pub(crate) const AOI_RADIUS: i32 = (common_bevy::summary::TILES_REACH_WU / 1.5) as i32 + 1;
 

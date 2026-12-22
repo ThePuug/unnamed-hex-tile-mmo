@@ -19,9 +19,8 @@ pub const HEX_RADIUS: f32 = 1.0;
 pub const CHUNK_EXTENT_WU: f32 = 28.5;
 
 /// How far out full tile data is streamed, in chunks by hex distance.
-/// Past it the server sends summaries. The band ladder is anchored to it
-/// (`summary::BAND_QUALITY_K`), so the bands a client's tiles can build
-/// end where the stream does.
+/// The ground past it is the client's own solve of the islands. The band
+/// ladder is anchored to it (`summary::BAND_QUALITY_K`).
 pub const FIXED_STREAM_RADIUS: u8 = 21;
 
 /// The stream's reach in world units: the circumradius of the streamed

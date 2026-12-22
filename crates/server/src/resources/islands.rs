@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 use world::{Cover, World};
 
-/// The world the server reads its ground from, Arc-wrapped so async
-/// chunk and summary tasks share it.
+/// The world the server reads its ground from, Arc-wrapped so the tasks
+/// that build chunks share it.
 #[derive(Resource, Clone)]
 pub struct Islands {
     world: std::sync::Arc<World>,
