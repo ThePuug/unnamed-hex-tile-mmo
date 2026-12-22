@@ -17,6 +17,7 @@ use common_bevy::{
     resources::{map::Map, InputQueues},
     systems::movement::{calculate_movement, press, MovementInput, MOVEMENT_SPEED},
 };
+use common::network::Identity;
 use crate::{network::ServerNet, *};
 use common_bevy::tuning::Tuning;
 
@@ -41,7 +42,22 @@ pub const MAX_OPEN_INPUT_MS: u16 = 2000;
 pub const MAX_VIOLATIONS: u8 = 10;
 pub const VIOLATION_WINDOW: Duration = Duration::from_secs(10);
 
-/// The clock guard for one connection (INV-007): every millisecond physics
+/// Input time a client may still have applied, as it was `at` a moment of
+/// `Time<Real>`: it refills as real time passes, up to `CREDIT_CAP_MS`.
+#[derive(Clone, Copy, Debug)]
+struct Credit {
+    ms: f32,
+    at: Moment,
+}
+
+impl Credit {
+    /// The credit there is by `now`.
+    fn by(&self, now: Moment) -> f32 {
+        (self.ms + now.since(self.at).as_secs_f32() * 1000.0).min(CREDIT_CAP_MS)
+    }
+}
+
+/// The clock guard for one character in the world (INV-007): every millisecond physics
 /// applies for a player was drawn from this credit, which refills at real
 /// time. Refilled from `Time<Real>`: the default clock is virtual and clamps
 /// a long frame, which would refill less than clients legitimately sent.
@@ -49,8 +65,7 @@ pub const VIOLATION_WINDOW: Duration = Duration::from_secs(10);
 /// and never an uptime's (anti-pattern 11).
 #[derive(Debug)]
 pub struct InputGuard {
-    credit_ms: f32,
-    last_refill: Moment,
+    credit: Credit,
     messages: u16,
     window_start: Moment,
     violations: u8,
@@ -67,10 +82,9 @@ enum Verdict {
 }
 
 impl InputGuard {
-    fn new(now: Moment) -> Self {
+    fn new(credit: Credit, now: Moment) -> Self {
         Self {
-            credit_ms: CREDIT_CAP_MS,
-            last_refill: now,
+            credit,
             messages: 0,
             window_start: now,
             violations: 0,
@@ -82,8 +96,7 @@ impl InputGuard {
     }
 
     fn accept(&mut self, now: Moment, key_bits: KeyBits, dt: u16, seq: u8) -> Verdict {
-        self.credit_ms = (self.credit_ms + now.since(self.last_refill).as_secs_f32() * 1000.0).min(CREDIT_CAP_MS);
-        self.last_refill = now;
+        self.credit = Credit { ms: self.credit.by(now), at: now };
 
         if now.since(self.window_start) >= Duration::from_secs(1) {
             self.messages = 0;
@@ -112,8 +125,8 @@ impl InputGuard {
             return Verdict::Violation("input seq");
         }
 
-        let applied = dt.min(self.credit_ms as u16);
-        self.credit_ms -= applied as f32;
+        let applied = dt.min(self.credit.ms as u16);
+        self.credit.ms -= applied as f32;
         self.open_dt += applied;
         if applied < dt {
             debug!("input clamped: {dt} ms requested, {applied} ms of credit");
@@ -132,10 +145,30 @@ impl InputGuard {
     }
 }
 
-/// One guard per player entity. An entity is fresh per connection, so no
-/// state survives a reconnect.
+/// A guard to each character in the world, and what credit each player
+/// who left still lacked: entering again gives back none of it but what
+/// time has.
 #[derive(Default, Resource)]
-pub struct InputGuards(pub HashMap<Entity, InputGuard>);
+pub struct InputGuards {
+    guards: HashMap<Entity, InputGuard>,
+    left: HashMap<Identity, Credit>,
+}
+
+impl InputGuards {
+    /// `identity`'s character enters the world as `ent`.
+    pub fn enter(&mut self, ent: Entity, identity: Identity, now: Moment) {
+        let credit = self.left.remove(&identity).unwrap_or(Credit { ms: CREDIT_CAP_MS, at: now });
+        self.guards.insert(ent, InputGuard::new(credit, now));
+    }
+
+    /// `ent`, `identity`'s character, left the world.
+    pub fn leave(&mut self, ent: Entity, identity: Identity, now: Moment) {
+        self.left.retain(|_, credit| credit.by(now) < CREDIT_CAP_MS);
+        if let Some(guard) = self.guards.remove(&ent) {
+            self.left.insert(identity, guard.credit);
+        }
+    }
+}
 
 /// Passes each player input through its guard and forwards what may apply.
 /// A new sequence is forwarded even with nothing to apply, since opening it
@@ -154,7 +187,8 @@ pub fn try_input(
     for message in reader.read() {
         let Try { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
-        let guard = guards.0.entry(ent).or_insert_with(|| InputGuard::new(now));
+        // One whose character left as it came is no one's
+        let Some(guard) = guards.guards.get_mut(&ent) else { continue };
         let opened = seq == guard.open_seq.wrapping_add(1);
         match guard.accept(now, key_bits, dt, seq) {
             Verdict::Apply(applied) => {
@@ -180,7 +214,7 @@ pub fn try_input(
 
     // The tightest connection's remaining credit: what is left before a
     // client's own timing starts being clamped.
-    let lowest = guards.0.values().map(|g| g.credit_ms).fold(f32::INFINITY, f32::min);
+    let lowest = guards.guards.values().map(|guard| guard.credit.by(now)).fold(f32::INFINITY, f32::min);
     use common::metrics::server as m;
     metrics.record(&m::INPUT_CREDIT, if lowest.is_finite() { lowest / CREDIT_CAP_MS * 100.0 } else { 100.0 });
     metrics.record(&m::INPUT_CLAMPED, clamped_ms);
@@ -514,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_new_seq_opens_and_the_same_seq_extends() {
-        let mut guard = InputGuard::new(at(0.0));
+        let mut guard = InputGuard::new(Credit { ms: CREDIT_CAP_MS, at: at(0.0) }, at(0.0));
         assert!(matches!(guard.accept(at(0.0), moving(), 0, 2), Verdict::Apply(0)));
         assert!(matches!(guard.accept(at(0.01), moving(), 16, 2), Verdict::Apply(16)));
         assert!(matches!(guard.accept(at(0.02), moving(), 0, 2), Verdict::Drop), "nothing to apply");
@@ -526,7 +560,7 @@ mod tests {
     /// guard admits only what has elapsed.
     #[test]
     fn credit_bounds_accepted_time() {
-        let mut guard = InputGuard::new(at(0.0));
+        let mut guard = InputGuard::new(Credit { ms: CREDIT_CAP_MS, at: at(0.0) }, at(0.0));
         let mut accepted = 0u32;
         for i in 0..20 {
             let seq = 2u8.wrapping_add(i as u8);
@@ -540,10 +574,28 @@ mod tests {
     }
 
     #[test]
+    fn leaving_and_entering_again_gives_back_no_credit() {
+        let (who, [first, second, third]) = (Identity::Key([7; 16]), [1, 2, 3].map(|id| Entity::from_raw_u32(id).unwrap()));
+        let mut guards = InputGuards::default();
+        let left = |guards: &InputGuards, ent: Entity, secs: f32| guards.guards[&ent].credit.by(at(secs));
+        guards.enter(first, who, at(0.0));
+        for seq in 2..6 {
+            guards.guards.get_mut(&first).unwrap().accept(at(0.0), moving(), MAX_INPUT_DT_MS, seq);
+        }
+        guards.leave(first, who, at(0.0));
+        guards.enter(second, who, at(0.1));
+        assert!((left(&guards, second, 0.1) - 100.0).abs() < 1.0, "what real time refilled and no more");
+        guards.leave(second, who, at(0.1));
+        guards.enter(third, who, at(60.0));
+        assert_eq!(left(&guards, third, 60.0), CREDIT_CAP_MS);
+        assert_eq!((guards.guards.len(), guards.left.len()), (1, 0), "and nothing is kept of the entries before");
+    }
+
+    #[test]
     fn oversized_and_flooded_inputs_are_violations() {
-        let mut guard = InputGuard::new(at(0.0));
+        let mut guard = InputGuard::new(Credit { ms: CREDIT_CAP_MS, at: at(0.0) }, at(0.0));
         assert!(matches!(guard.accept(at(0.0), moving(), MAX_INPUT_DT_MS + 1, 2), Verdict::Violation(_)));
-        let mut guard = InputGuard::new(at(0.0));
+        let mut guard = InputGuard::new(Credit { ms: CREDIT_CAP_MS, at: at(0.0) }, at(0.0));
         let mut violations = 0;
         for _ in 0..=MAX_INPUTS_PER_SECOND {
             if let Verdict::Violation(_) = guard.accept(at(0.0), moving(), 1, 2) { violations += 1; }

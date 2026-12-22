@@ -144,7 +144,7 @@ pub fn do_presence(
     mut loaded: ResMut<crate::systems::aoi::Loaded>,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
-    (runtime, settings, arriving, islands): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>, Res<crate::resources::islands::Islands>),
+    (runtime, settings, arriving, islands, real): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>, Res<crate::resources::islands::Islands>, Res<Time<Real>>),
     spawn_point: Option<Res<common_bevy::components::resources::SpawnPoint>>,
     mut admission: ResMut<Admission>,
     characters: Query<(), With<PlayerControlled>>,
@@ -215,6 +215,7 @@ pub fn do_presence(
                     commands.entity(ent).insert(common_bevy::components::Lives(lives));
                 }
 
+                guards.enter(ent, identity, Moment::ZERO + real.elapsed());
                 // init input buffer for client
                 buffers.extend_one((ent, InputQueue {
                     queue: [Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 }].into(), ..default() }));
@@ -274,8 +275,11 @@ pub fn do_presence(
                     conn.drop_queued(client_id);
                     info!("Player {} left the world", client_id);
                     remember(ent, &playing, &mut known);
+                    if let Ok((&Character(identity), ..)) = playing.get(ent) {
+                        guards.leave(ent, identity, Moment::ZERO + real.elapsed());
+                    }
                     loaded.left(ent);
-                    release(ent, characters.contains(ent), &mut commands, &mut buffers, &mut guards);
+                    release(ent, characters.contains(ent), &mut commands, &mut buffers);
                 }
                 // Answered whether or not it had entered: the client counts
                 // on one for each it asks
@@ -293,11 +297,14 @@ pub fn do_presence(
                 let Some((_, ent)) = lobby.remove_by_left(&client_id) else { return };
                 info!("Client {} views {}", client_id, viewed);
                 remember(ent, &playing, &mut known);
+                if let Ok((&Character(identity), ..)) = playing.get(ent) {
+                    guards.leave(ent, identity, Moment::ZERO + real.elapsed());
+                }
                 // What the client holds it holds still, now for the actor it
                 // views: AOI takes off its client what stands too far from there
                 let held = loaded.holds(ent, viewed);
                 loaded.hand_over(ent, viewed);
-                release(ent, characters.contains(ent), &mut commands, &mut buffers, &mut guards);
+                release(ent, characters.contains(ent), &mut commands, &mut buffers);
                 lobby.insert(client_id, viewed);
                 // The client must know the actor to see as it
                 if let (false, Ok(synced)) = (held, synced.get(viewed)) {
@@ -352,7 +359,6 @@ fn release(
     character: bool,
     commands: &mut Commands,
     buffers: &mut InputQueues,
-    guards: &mut crate::systems::input::InputGuards,
 ) {
     if !character {
         commands.entity(ent).try_remove::<(
@@ -363,7 +369,6 @@ fn release(
         return;
     }
     buffers.remove(&ent);
-    guards.0.remove(&ent);
     commands.entity(ent).despawn();
 }
 
