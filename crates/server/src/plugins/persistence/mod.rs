@@ -608,6 +608,10 @@ fn keep(
             Err(e) => error!("store: colony {id:?} cannot be read, and stands whole: {e}"),
         }
     }
+    // A wagon on the road is carried whether or not anyone is near its hearth
+    for chunk in block_on(keeper.store.trips()).unwrap_or_else(|e| panic!("the store's wagons cannot be read: {e}")) {
+        changes.holds(chunk);
+    }
     number(&keeper.store, &mut charts);
 }
 

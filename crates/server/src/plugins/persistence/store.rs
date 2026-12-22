@@ -305,6 +305,12 @@ impl Store {
             .collect())
     }
 
+    /// Every chunk with a camp whose wagon is on the road.
+    pub async fn trips(&self) -> Result<Vec<ChunkId>, sqlx::Error> {
+        let chunks = sqlx::query_scalar!("SELECT DISTINCT chunk FROM camp WHERE jsonb_typeof(state->'trip') = 'object'").fetch_all(&self.pool).await?;
+        Ok(chunks.into_iter().map(chunk).collect())
+    }
+
     /// Every colony kept, by its number, as its JSON.
     pub async fn colonies(&self) -> Result<Vec<((i32, i32), serde_json::Value)>, sqlx::Error> {
         Ok(sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM colony"#)
@@ -817,8 +823,12 @@ mod tests {
             assert!(store.write(stands).await.unwrap().is_empty());
             let again = store.recall(&[here]).await.unwrap();
             assert_eq!(again.camps, vec![((20, 21), serde_json::json!({"arrived": true}))]);
+            assert!(store.trips().await.unwrap().is_empty());
+            let sent = Batch { epochs: again.epochs.clone(), camps: vec![(here, (20, 21), Some(r#"{"trip":{"to":[1,2]}}"#.into())), (here, (30, 31), Some(r#"{"trip":null}"#.into()))], ..Default::default() };
+            store.write(sent).await.unwrap();
+            assert_eq!(store.trips().await.unwrap(), vec![here]);
             assert_eq!(again.constructs, vec![((22, 21), hubs)]);
-            let gone = Batch { epochs: again.epochs, camps: vec![(here, (20, 21), None)], ..Default::default() };
+            let gone = Batch { epochs: again.epochs, camps: vec![(here, (20, 21), None), (here, (30, 31), None)], ..Default::default() };
             assert!(store.write(gone).await.unwrap().is_empty());
             assert!(store.recall(&[here]).await.unwrap().camps.is_empty());
         });
