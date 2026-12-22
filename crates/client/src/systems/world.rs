@@ -1074,14 +1074,12 @@ fn region_center_world(key: &common_bevy::summary_mesh::MeshRegionKey) -> (f32, 
 /// How many region meshes build at once.
 const MAX_MESH_TASKS: usize = 16;
 
-/// Dispatches async builds of the summary mesh regions the bands want,
-/// every level from the tiles out through one pipeline.
+/// Dispatches async builds of the tiles' mesh regions round the player.
 pub fn dispatch_summary_tasks(
     mut commands: Commands,
     loaded_chunks: Res<LoadedChunks>,
     map: Res<common_bevy::resources::map::Map>,
     mut summary_meshes: ResMut<SummaryMeshes>,
-    summary_cache: Res<crate::resources::SummaryCache>,
     dens: Res<crate::systems::den::Dens>,
     client_timers: Res<crate::resources::Metrics>,
     edges: Res<crate::resources::EdgeCenters>,
@@ -1096,13 +1094,6 @@ pub fn dispatch_summary_tasks(
     let camera_pos = player_query.single().ok().map(|t| origin.world(t.translation));
 
     let map_changed = map.take_changed();
-    let cache_changed = summary_cache.take_new_data();
-    for key in summary_cache.take_revised() {
-        if let Some(state) = summary_meshes.states.get_mut(&key) {
-            state.stale = true;
-            client_timers.record(&common::metrics::client::MESH_REVISED, 1);
-        }
-    }
     let moved = match (*last_eval_pos, camera_pos) {
         (Some(prev), Some(pos)) => prev.distance_squared(pos) >= REEVAL_MOVE_WU * REEVAL_MOVE_WU,
         (None, Some(_)) => true,
@@ -1114,7 +1105,7 @@ pub fn dispatch_summary_tasks(
         last_eval_edges.get(r).map_or(true, |p| p.distance_squared(*c) >= REEVAL_MOVE_WU * REEVAL_MOVE_WU)
     });
     // A run that exhausted its budget leaves a backlog, picked up next frame.
-    let data_changed = map_changed || cache_changed;
+    let data_changed = map_changed;
     if !data_changed && !moved && !edge_moved && !*backlog {
         return;
     }
@@ -1223,34 +1214,16 @@ pub fn dispatch_summary_tasks(
         .collect();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    for (d2, region_key) in ordered {
-        let radius = region_key.r;
-
+    for (_, region_key) in ordered {
         // Built regions are final: their heights are durable. A region
         // still waiting for data is retried once data has arrived since its
         // build was dispatched, judged by epoch and never by this run's
         // flag alone: the flag is consumed whether or not the region could
         // act on it, and it cannot while a build is in flight or once the
-        // task budget is spent. The one level standing the tiles' cover is
-        // final only once it holds the tiles too: its ground may have been
-        // built from the summaries, which arrive first.
-        let tiles_loaded = radius != common_bevy::summary::LOD_LEVELS[1]
-            || common_bevy::summary_mesh::region_tiles_loaded(region_key, &loaded_chunks.chunks);
+        // task budget is spent.
+        let tiles_loaded = true;
         if summary_meshes.states.get(&region_key).is_some_and(|state| !state.wants_build(epoch, tiles_loaded)) {
             continue;
-        }
-
-        // r>0 regions beyond the local-data boundary are server-owned:
-        // without cache data their build would produce nothing — wait for it.
-        // Regions within the boundary are Map-built and dispatch regardless
-        // of cache state.
-        if radius > 0 && !summary_cache.contains_region(&region_key) {
-            let reach = local_boundary
-                + 0.5 * common_bevy::summary::mesh_region_extent_wu(radius);
-            let is_local = camera_pos.is_none() || d2 <= reach * reach;
-            if !is_local {
-                continue;
-            }
         }
 
         if mesh_dispatched >= MAX_MESH_TASKS {
@@ -1260,13 +1233,12 @@ pub fn dispatch_summary_tasks(
 
         let rk = region_key;
         let map_snap = map.clone();
-        let cache_snap = summary_cache.clone();
         let dens_snap = dens.0.clone();
         let metrics = client_timers.clone();
 
         let task = pool.spawn(async move {
             let start = std::time::Instant::now();
-            let built = collect_and_build_summary_mesh(radius, rk, &map_snap, &cache_snap, &dens_snap);
+            let built = collect_and_build_summary_mesh(rk, &map_snap, &dens_snap);
             metrics.record(&common::metrics::client::MESH_BUILD, start.elapsed().as_secs_f64() * 1000.0);
             built
         });
@@ -1358,7 +1330,7 @@ pub fn update_terrain_cut(
 
     // The lines give way at every edge a level morphs toward.
     let mut seams = [Vec4::ZERO; crate::plugins::ink::SEAMS];
-    let morphing = bands.iter().map(|band| level_cut(band.r, &bands, &edges.0, target).rendered(render_origin.world_vec().xz())).filter(|cut| cut.fade > 0.0);
+    let morphing = bands[..1].iter().map(|band| level_cut(band.r, &bands, &edges.0, target).rendered(render_origin.world_vec().xz())).filter(|cut| cut.fade > 0.0);
     for (seam, cut) in seams.iter_mut().zip(morphing) {
         *seam = cut.outer_center.extend(cut.outer).extend(cut.fade);
     }
@@ -1375,7 +1347,13 @@ pub fn update_terrain_cut(
     let terrain_origin = crate::resources::TerrainOrigin::of(&render_origin);
     let mut band = *card_band;
     for (&r, handle) in &terrain_material.by_level {
-        let cut = level_cut(r, &bands, &edges.0, target).rendered(render_origin.world_vec().xz());
+        // The far ground begins under the tiles' last stretch and runs
+        // out whole: the world's curve is what ends it.
+        let cut = match r {
+            0 => level_cut(r, &bands, &edges.0, target),
+            _ => crate::resources::TerrainCut { outer: f32::MAX, fade: 0.0, settle: 0.0, ..level_cut(r, &bands, &edges.0, target) },
+        }
+        .rendered(render_origin.world_vec().xz());
         let Some(material) = materials.get(handle) else { continue };
         let on = 1;
         let look = terrain_material.canopy_for(r);
@@ -1414,13 +1392,12 @@ pub fn update_terrain_cut(
     card_band.set_if_neq(band);
 }
 
-/// Move each active edge's centre toward `target`, where the player now
-/// stands having `stepped` that far this frame, as far as both its levels
-/// are on screen around where it would go: an edge never cuts a plate
-/// before the plate replacing it is drawn. An edge with the player goes
-/// with the player; one left behind closes by `EDGE_CATCH_UP` of each
-/// step, and holds while the player stands. An edge is keyed by its finer
-/// level; the outermost band's outer edge is the horizon and has none.
+/// Move the tiles' edge's centre toward `target`, where the player now
+/// stands having `stepped` that far this frame, as far as the tiles are on
+/// screen around where it would go: the edge never uncovers ground whose
+/// tiles are not drawn. An edge with the player goes with the player; one
+/// left behind closes by `EDGE_CATCH_UP` of each step, and holds while
+/// the player stands. The edge is keyed by the tiles' level.
 fn advance_edges(
     edges: &mut HashMap<u32, Vec2>,
     bands: &[common_bevy::summary::Band],
@@ -1430,8 +1407,7 @@ fn advance_edges(
 ) {
     let paired = bands.len().saturating_sub(1);
     edges.retain(|r, _| bands[..paired].iter().any(|b| b.r == *r));
-    for pair in bands.windows(2) {
-        let (fine, coarse) = (&pair[0], &pair[1]);
+    for fine in &bands[..paired.min(1)] {
         let radius = fine.outer_wu;
         let centre = edges.entry(fine.r).or_insert(target);
         let lag = centre.distance(target);
@@ -1440,27 +1416,23 @@ fn advance_edges(
             continue;
         }
         let next = *centre + (target - *centre) * (stepped * EDGE_CATCH_UP / lag).min(1.0);
-        if next != *centre && edge_is_drawn(next, radius, fine.r, coarse.r, meshes) {
+        if next != *centre && edge_is_drawn(next, radius, meshes) {
             *centre = next;
         }
     }
 }
 
-/// Whether both levels are on screen all around the circle: under each of
-/// `EDGE_SAMPLES` points on it, the region at the finer level and the
-/// region at the coarser level have entities.
-fn edge_is_drawn(centre: Vec2, radius: f32, fine: u32, coarse: u32, meshes: &SummaryMeshes) -> bool {
+/// Whether the tiles are on screen all around the circle: under each of
+/// `EDGE_SAMPLES` points on it their region has an entity. The islands'
+/// meshes past them stand whole wherever they are drawn.
+fn edge_is_drawn(centre: Vec2, radius: f32, meshes: &SummaryMeshes) -> bool {
     let region_lat = common_bevy::summary::mesh_region_lattice();
-    let lattices = [fine, coarse].map(common_bevy::summary::summary_lattice);
+    let tiles = common_bevy::summary::summary_lattice(0);
     (0..EDGE_SAMPLES).all(|i| {
         let a = i as f32 / EDGE_SAMPLES as f32 * std::f32::consts::TAU;
-        let p = centre + Vec2::new(a.cos(), a.sin()) * radius;
-        lattices.iter().all(|lat| {
-            let (sq, sr) = lat.cell_at(p);
-            let (mn, mm) = region_lat.cell_id(sq, sr);
-            let key = common_bevy::summary_mesh::MeshRegionKey { r: lat.radius, mn, mm };
-            meshes.states.get(&key).is_some_and(|s| s.entity.is_some())
-        })
+        let (sq, sr) = tiles.cell_at(centre + Vec2::new(a.cos(), a.sin()) * radius);
+        let (mn, mm) = region_lat.cell_id(sq, sr);
+        meshes.states.get(&common_bevy::summary_mesh::MeshRegionKey { r: 0, mn, mm }).is_some_and(|s| s.entity.is_some())
     })
 }
 
@@ -1514,12 +1486,11 @@ pub fn regions_when_streamed(loc: &common_bevy::components::Loc) -> std::collect
     compute_band_regions(Vec2::new(wx, wz), &chunks, 0.0, common_bevy::chunk::FIXED_STREAM_APOTHEM_WU)
 }
 
-/// The mesh regions every band wants around `at`. Local bands (within
-/// `local_boundary_wu`, the extent the Map can serve) are gated on loaded
-/// chunks; remote bands beyond it are not, their data being the server's
-/// summaries. Each band's annulus reaches `LEAD_WU` past its edges, so a
-/// region is built before its level's edge comes to it; `margin` widens it
-/// further: 0.0 for building, more for the keep set for eviction.
+/// The mesh regions the tiles' band wants around `at`, gated on loaded
+/// chunks within `local_boundary_wu`, the extent the Map can serve. The
+/// band's annulus reaches `LEAD_WU` past its edge, so a region is built
+/// before the edge comes to it; `margin` widens it further: 0.0 for
+/// building, more for the keep set for eviction.
 fn compute_band_regions(
     at: Vec2,
     loaded_chunks: &std::collections::HashSet<common_bevy::chunk::ChunkId>,
@@ -1528,14 +1499,16 @@ fn compute_band_regions(
 ) -> std::collections::HashSet<common_bevy::summary_mesh::MeshRegionKey> {
     use common_bevy::summary_mesh::{visible_mesh_regions_in_band, visible_mesh_regions_in_band_ungated};
 
-    let bands = horizon_bands(margin);
+    // The tiles' band alone is meshed by regions: the ground past it is
+    // the islands' own meshes (`systems::relief`).
+    let bands = &horizon_bands(margin)[..1];
     let mut all_regions = std::collections::HashSet::new();
 
     // Bands are split at the stream-radius boundary, not assigned to one
     // side: a band straddling it contributes a gated segment (client-owned,
     // chunk-fed) AND an ungated segment (server-fed). Assigning the
     // whole band to one side left its other segment with no regions at all.
-    for band in &bands {
+    for band in bands {
         // Footprint-overlap enumeration over the band: a region is built
         // if its FOOTPRINT overlaps the band, not just its center, so every
         // fragment the cut keeps has geometry behind it. Regions are up to
@@ -1580,179 +1553,44 @@ fn compute_band_regions(
     all_regions
 }
 
-/// Build a mesh region (runs off main thread).
-
-/// One builder for every level; only the height lookup differs. r=0 reads
-/// tile z straight from the Map. r>0 reads the SummaryCache (server-fed)
-/// and falls back to sampling the Map with the same 7-sample
-/// rule every producer uses — Map z and server elevation agree by
-/// construction, so the value is the same whichever side computed it. The
-/// next coarser level, which the morph targets read, comes through the
-/// same lookup at its own radius. Until every cell and ring cell has data
-/// the build yields nothing, and the region is re-dispatched as data
-/// streams in.
+/// Builds a region of the tiles' mesh from the map, off the main thread:
+/// its ground with what is hollow under it, its water, and the cover and
+/// dens standing on it. Until every tile of the region and the ring round
+/// it has come the build yields nothing, and the region is dispatched
+/// again as tiles stream in.
 fn collect_and_build_summary_mesh(
-    radius: u32,
     region_key: common_bevy::summary_mesh::MeshRegionKey,
     map: &common_bevy::resources::map::Map,
-    cache: &crate::resources::SummaryCache,
     dens: &HashMap<qrz::Qrz, common_bevy::den::DenLook>,
 ) -> SummaryMeshBuildResult {
-    let empty = SummaryMeshBuildResult {
-        positions: Vec::new(),
-        normals: Vec::new(),
-        coarse: Vec::new(),
-        canopy: Vec::new(),
-        under: Vec::new(),
-        parts: Vec::new(),
-        indices: Vec::new(),
-        tri_count: 0,
-        water: Default::default(),
-        cover: Vec::new(),
+    let height = |q: i32, r: i32| -> Option<common::grid::Ground> { map.ground_at(q, r) };
+    let tile_water = |q: i32, r: i32| -> Option<common::grid::Water> { map.water_running_at(q, r) };
+    let hollow = |q: i32, r: i32| map.under_at(q, r);
+    let Some(ground) = common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, Some(&hollow)) else {
+        return SummaryMeshBuildResult {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uv: Vec::new(),
+            indices: Vec::new(),
+            tri_count: 0,
+            water: Default::default(),
+            cover: Vec::new(),
+        };
     };
-
-    let tile_z = |q: i32, r: i32| -> Option<common::grid::Ground> { map.ground_at(q, r) };
-    // The same seven samples over the map's tiles, where every producer's
-    // rule reads them; nothing until the tiles are all there.
-    let sampled = |level: u32, sq: i32, sr: i32| common_bevy::summary::summarize(level, sq, sr, map);
-
-    // The builder also reads the ring of cells around the region, which
-    // belong to neighbouring regions, and the coarser level's cells under
-    // it: cache lookups are per region, memoised across the build.
-    let region_lat = common_bevy::summary::mesh_region_lattice();
-    let regions: std::cell::RefCell<
-        std::collections::HashMap<common_bevy::summary_mesh::MeshRegionKey, Option<std::sync::Arc<crate::resources::RegionData>>>,
-    > = Default::default();
-    let cached = |level: u32, sq: i32, sr: i32| -> Option<common_bevy::summary::SummaryCell> {
-        let (mn, mm) = region_lat.cell_id(sq, sr);
-        let key = common_bevy::summary_mesh::MeshRegionKey { r: level, mn, mm };
-        regions
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| cache.get_region(&key))
-            .as_ref()
-            .and_then(|d| d.cells.get(&(sq, sr)).copied())
-    };
-    // The floor a summary is drawn at where water crosses it and it
-    // stands on its own ground beside summaries standing under their
-    // water: the lowest of theirs, a bank's foot lying where the water
-    // does. With one vertex to a summary the ground would otherwise climb
-    // from the last summary wholly under water, through water the bank's
-    // own tiles hold. Nothing for any other summary, and unknown while
-    // one beside it is not there.
-    let floor = |level: u32, sq: i32, sr: i32, cell: &common_bevy::summary::SummaryCell| -> Option<Option<common::grid::Ground>> {
-        use common::summary::UNDER;
-        if cell.wet == 0 || cell.wet & UNDER != 0 {
-            return Some(None);
-        }
-        let mut floor: Option<common::grid::Ground> = None;
-        for (dq, dr) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)] {
-            let beside = cached(level, sq + dq, sr + dr)?;
-            if beside.wet & UNDER != 0 && floor.is_none_or(|lowest| beside.ground().height() < lowest.height()) {
-                floor = Some(beside.ground());
-            }
-        }
-        Some(floor.filter(|floor| floor.height() < cell.ground().height()))
-    };
-    // A level's heights: the tile's own at r = 0, else the cached summary
-    // or the same seven samples over the map's tiles.
-    let level_z = |level: u32| {
-        move |sq: i32, sr: i32| -> Option<common::grid::Ground> {
-            if level == 0 {
-                return tile_z(sq, sr);
-            }
-            if let Some(cell) = cached(level, sq, sr) {
-                return Some(floor(level, sq, sr, &cell)?.unwrap_or(cell.ground()));
-            }
-            // A summary is the water layer's cell, which the tiles do not hold:
-            // it is only ever the server's.
-            if level >= common_bevy::summary::LOD_LEVELS[1] {
-                return None;
-            }
-            sampled(level, sq, sr).map(|c| c.ground())
-        }
-    };
-    let height = level_z(radius);
-    let coarse = common_bevy::summary::coarser_level(radius).map(level_z);
-    let coarse: Option<&dyn Fn(i32, i32) -> Option<common::grid::Ground>> = coarse.as_ref().map(|c| c as &dyn Fn(i32, i32) -> Option<common::grid::Ground>);
-
-    // The cover stands with the ground: placed here from the map's covers
-    // at every level the map reaches, spawned with the ground once the kit
-    // is loaded. The tiles' water is a surface of its own over each tile;
-    // a summary's is painted on its ground from its parts.
-    if radius == 0 {
-        let tile_water = |q: i32, r: i32| -> Option<common::grid::Water> { map.water_running_at(q, r) };
-        let hollow = |q: i32, r: i32| map.under_at(q, r);
-        return common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, coarse, None, None, Some(&hollow))
-            .map_or(empty, |smr| {
-                let mut result = smr_to_result(smr);
-                let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height);
-                result.water = crate::resources::WaterGeometry { positions: w.positions, normals: w.normals, falls: w.falls, courses: w.courses, indices: w.indices, fall_indices: w.fall_indices };
-                result.cover = crate::plugins::cover::place_cover(0, region_key, map, &height);
-                result.cover.extend(crate::plugins::cover::place_dens(0, region_key, dens, map, &height));
-                result
-            });
-    }
-
-    // The level's parts follow the height's provenance: the cached summary
-    // where it was sent, else the same reading over the map's tiles. Every
-    // level above the tiles carries its canopy and, but the last, its water
-    // on the ground as a colour — the first stands its trees on that
-    // ground as well, from the map's own covers, which reach exactly as
-    // far as that level does, so the ground under the trees is the ground
-    // past them and the trees are the tiles' own — and the material lays
-    // crowns on it or not by level.
-    let summary = |sq: i32, sr: i32| cached(radius, sq, sr).or_else(|| sampled(radius, sq, sr));
-    let summary_canopy = |sq: i32, sr: i32| -> Option<[common::Canopy; common_bevy::summary::PARTS]> { summary(sq, sr).map(|c| c.canopy) };
-    let canopied: Option<&dyn Fn(i32, i32) -> Option<[common::Canopy; common_bevy::summary::PARTS]>> =
-        TerrainMaterial::canopied(radius).then_some(&summary_canopy);
-
-    // Its water is painted on it, and only below the water's own level,
-    // which the summaries standing under their water tell.
-    let summary_wet = |sq: i32, sr: i32| -> Option<common_bevy::summary_mesh::Painted> {
-        use common_bevy::summary_mesh::Painted;
-        let cell = summary(sq, sr)?;
-        Some(match cell.wet {
-            0 => Painted::Dry,
-            wet if wet & common::summary::UNDER != 0 => Painted::Under,
-            // A bank drawn at the floor beside it is under that water.
-            _ if floor(radius, sq, sr, &cell)?.is_some() => Painted::Under,
-            _ => Painted::Crossed,
-        })
-    };
-    let painted: Option<&dyn Fn(i32, i32) -> Option<common_bevy::summary_mesh::Painted>> = canopied.is_some().then_some(&summary_wet);
-
-    common_bevy::summary_mesh::build_summary_mesh_region(radius, region_key, &height, coarse, canopied, painted, None)
-        .map_or(empty, |smr| {
-            let mut result = smr_to_result(smr);
-            if canopied.is_some() {
-                result.parts = common_bevy::summary_mesh::parts_layer(radius, region_key, &summary).unwrap_or_default();
-            }
-            if radius == common_bevy::summary::LOD_LEVELS[1] {
-                result.cover = crate::plugins::cover::place_cover(radius, region_key, map, &height);
-            }
-            // Past the tiles a crag stands from the summaries' own reading
-            // of it, the level after the first.
-            if radius == common_bevy::summary::LOD_LEVELS[2] {
-                let outcrop = |sq: i32, sr: i32| cached(radius, sq, sr).or_else(|| sampled(radius, sq, sr)).map(|c| c.outcrop);
-                result.cover = crate::plugins::cover::place_crags(radius, region_key, &outcrop, &height);
-            }
-            if crate::systems::den::DRAWN_AT.contains(&radius) {
-                result.cover.extend(crate::plugins::cover::place_dens(radius, region_key, dens, map, &height));
-            }
-            result
-        })
+    let mut result = smr_to_result(ground);
+    let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height);
+    result.water = crate::resources::WaterGeometry { positions: w.positions, normals: w.normals, falls: w.falls, courses: w.courses, indices: w.indices, fall_indices: w.fall_indices };
+    result.cover = crate::plugins::cover::place_cover(0, region_key, map, &height);
+    result.cover.extend(crate::plugins::cover::place_dens(0, region_key, dens, map, &height));
+    result
 }
 
 /// The built geometry as the main thread takes it, its buffers moved in.
 fn smr_to_result(smr: common_bevy::summary_mesh::SummaryMeshResult) -> SummaryMeshBuildResult {
     SummaryMeshBuildResult {
-        under: smr.ground_uv(),
+        uv: smr.ground_uv(),
         positions: smr.positions,
         normals: smr.normals,
-        coarse: smr.coarse,
-        canopy: smr.canopy,
-        parts: Vec::new(),
         indices: smr.indices,
         tri_count: smr.tri_count,
         water: Default::default(),
@@ -1760,18 +1598,11 @@ fn smr_to_result(smr: common_bevy::summary_mesh::SummaryMeshResult) -> SummaryMe
     }
 }
 
-/// Build a Bevy Mesh from raw geometry buffers. `coarse` is the ground's
-/// morph target per vertex; the water carries none. `canopy` is the
-/// canopy per vertex, as the vertex colour, where the level colours its
-/// ground by it.
-fn build_bevy_mesh(
-    positions: &[[f32; 3]],
-    normals: &[[f32; 3]],
-    coarse: Option<&[[f32; 4]]>,
-    canopy: &[[f32; 4]],
-    under: &[[f32; 2]],
-    indices: &[u32],
-) -> Mesh {
+/// Build a Bevy Mesh from raw geometry buffers. The ground's material
+/// reads a surface to morph each vertex onto, which is the vertex's own:
+/// `ground` meshes carry it, the water none. `uv` is what the mesh
+/// carries in its texture coordinates' place, nothing where empty.
+pub(crate) fn build_bevy_mesh(positions: &[[f32; 3]], normals: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32], ground: bool) -> Mesh {
     use bevy::render::render_resource::PrimitiveTopology;
     use bevy::asset::RenderAssetUsages;
     use bevy_mesh::Indices;
@@ -1785,24 +1616,14 @@ fn build_bevy_mesh(
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, verts)
-    // The ground has no texture coordinates: the slot carries how far
-    // under its painted water each vertex stands, then how far the rock
-    // over it shuts out the sky, nothing where the mesh has neither.
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        if under.len() == vert_count { under.to_vec() } else { vec![[0.0f32, 0.0]; vert_count] },
-    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, if uv.len() == vert_count { uv.to_vec() } else { vec![[0.0f32, 0.0]; vert_count] })
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, norms)
     .with_inserted_indices(Indices::U32(indices.to_vec()));
-    let mesh = match coarse {
-        Some(coarse) => mesh.with_inserted_attribute(crate::resources::ATTRIBUTE_COARSE_SURFACE, coarse.to_vec()),
-        None => mesh,
-    };
-    if canopy.is_empty() {
-        mesh
-    } else {
-        mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, canopy.to_vec())
+    if !ground {
+        return mesh;
     }
+    let own: Vec<[f32; 4]> = positions.iter().zip(normals).map(|(p, n)| [n[0], n[1], n[2], p[1]]).collect();
+    mesh.with_inserted_attribute(crate::resources::ATTRIBUTE_COARSE_SURFACE, own)
 }
 
 /// Poll completed summary mesh tasks, upload their meshes, spawn/update
@@ -1819,14 +1640,9 @@ pub fn poll_summary_meshes(
     mut materials: ResMut<Assets<crate::resources::TerrainMaterialAsset>>,
     water_material: Res<crate::plugins::water::WaterMaterial>,
     client_timers: Res<crate::resources::Metrics>,
-    mut canopy_parts: ResMut<crate::plugins::canopy::CanopyParts>,
-    mut images: ResMut<Assets<Image>>,
+    canopy_parts: Res<crate::plugins::canopy::CanopyParts>,
 ) {
     let _t = client_timers.time(&common::metrics::client::SUMMARY_POLL);
-
-    // A layer outlives its region by a frame at most: the regions gone
-    // since the last run give theirs back before any is claimed.
-    canopy_parts.release(|key| summary_meshes.states.get(key).is_some_and(|state| state.entity.is_some()));
 
     // Poll async tasks; the region keeps its cover, to spawn once the kit
     // has loaded.
@@ -1845,17 +1661,15 @@ pub fn poll_summary_meshes(
     // Upload meshes, spawn/update entities.
     for (key, build) in builds {
 
-        let mesh = build_bevy_mesh(&build.positions, &build.normals, Some(&build.coarse), &build.canopy, &build.under, &build.indices);
+        let mesh = build_bevy_mesh(&build.positions, &build.normals, &build.uv, &build.indices, true);
         let mesh_handle = meshes.add(mesh);
 
         let state = summary_meshes.states.get_mut(&key).unwrap();
         state.mesh_handle = Some(mesh_handle.clone());
         state.tri_count = build.tri_count;
-        // Position, normal and texture coordinate to a vertex, then its
-        // morph target and canopy, and the indices.
-        state.bytes = build.positions.len() * (12 + 12 + 8) + (build.coarse.len() + build.canopy.len()) * 16 + build.indices.len() * 4;
-        let canopied = crate::resources::TerrainMaterial::canopied(key.r);
-        let parts = canopy_parts.image(key.r, canopied, &mut images);
+        // Position, normal, texture coordinate and morph target to a
+        // vertex, and the indices.
+        state.bytes = build.positions.len() * (12 + 12 + 8 + 16) + build.indices.len() * 4;
 
         let entity = match state.entity {
             Some(entity) => {
@@ -1869,7 +1683,7 @@ pub fn poll_summary_meshes(
                 let entity = commands
                     .spawn((
                         Mesh3d(mesh_handle),
-                        MeshMaterial3d(terrain_material.for_level(key.r, &mut materials, parts)),
+                        MeshMaterial3d(terrain_material.for_level(key.r, &mut materials, canopy_parts.0.clone())),
                         Transform::from_translation(origin.render_tile(&map, key.origin())),
                         // The land's shadows are drawn from its heights
                         // (`plugins::horizon`), never from a shadow map.
@@ -1884,17 +1698,13 @@ pub fn poll_summary_meshes(
         };
         state.models_spawned = false;
         state.cards_spawned = false;
-        let tag = match build.parts.is_empty() {
-            true => crate::plugins::canopy::NO_LAYER,
-            false => canopy_parts.write(key, build.parts),
-        };
-        commands.entity(entity).insert(bevy::mesh::MeshTag::new(tag));
+        commands.entity(entity).insert(bevy::mesh::MeshTag::new(crate::plugins::canopy::NO_LAYER));
 
         if !build.water.indices.is_empty() {
             // The water's shader reads how each vertex stands by a fall,
             // and the way its water runs, where a mesh's two sets of
             // texture coordinates go.
-            let water = build_bevy_mesh(&build.water.positions, &build.water.normals, None, &[], &[], &build.water.indices)
+            let water = build_bevy_mesh(&build.water.positions, &build.water.normals, &[], &build.water.indices, false)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, build.water.falls.clone())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, build.water.courses.clone());
             commands.entity(entity).with_child((
@@ -1906,7 +1716,7 @@ pub fn poll_summary_meshes(
             ));
         }
         if !build.water.fall_indices.is_empty() {
-            let falls = build_bevy_mesh(&build.water.positions, &build.water.normals, None, &[], &[], &build.water.fall_indices)
+            let falls = build_bevy_mesh(&build.water.positions, &build.water.normals, &[], &build.water.fall_indices, false)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, build.water.falls.clone())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, build.water.courses.clone());
             commands.entity(entity).with_child((
@@ -2131,13 +1941,14 @@ mod tests {
         assert_eq!(coarse.outer_center, target);
     }
 
-    /// An edge moves toward the player only where both levels are drawn
-    /// around its next position, and only as far as the player's step takes it.
+    /// The tiles' edge moves toward the player only where the tiles are
+    /// drawn around its next position, and only as far as the player's
+    /// step takes it.
     #[test]
-    fn edge_advances_only_where_both_levels_are_drawn() {
+    fn edge_advances_only_where_the_tiles_are_drawn() {
         use common_bevy::summary::compute_active_bands;
         let bands = compute_active_bands(25_000.0);
-        let (fine, coarse) = (bands[0].r, bands[1].r);
+        let fine = bands[0].r;
         let radius = bands[0].outer_wu;
         let mut meshes = SummaryMeshes::default();
         let target = Vec2::new(40.0, 0.0);
@@ -2148,14 +1959,14 @@ mod tests {
         advance_edges(&mut edges, &bands, target, 10.0, &meshes);
         assert_eq!(edges[&fine], Vec2::ZERO);
 
-        // Every region of both levels the circle could touch is drawn: the
+        // Every region of the tiles the circle could touch is drawn: the
         // edge steps toward the player, part of the way.
         let region_lat = common_bevy::summary::mesh_region_lattice();
         // Sampled finer than a mesh region, out to twice the circle's
         // radius so the circle keeps its margin wherever it moves.
         let step = 3.0;
         let reach = (radius * 2.0 / step).ceil() as i32;
-        for r in [fine, coarse] {
+        for r in [fine] {
             let lat = common_bevy::summary::summary_lattice(r);
             for x in -reach..=reach {
                 for z in -reach..=reach {
@@ -2181,7 +1992,7 @@ mod tests {
                 }
             }
         }
-        assert!(edge_is_drawn(Vec2::ZERO, radius, fine, coarse, &meshes));
+        assert!(edge_is_drawn(Vec2::ZERO, radius, &meshes));
         // The player stands: so does the edge, however far behind.
         advance_edges(&mut edges, &bands, target, 0.0, &meshes);
         assert_eq!(edges[&fine], Vec2::ZERO);
@@ -2189,12 +2000,12 @@ mod tests {
         let moved = edges[&fine];
         assert!(moved.x > 0.0 && moved.x < target.x, "closed partway: {moved:?}");
 
-        // One coarse region under the circle gone: the edge holds again.
-        let p = Vec2::new(radius, 0.0) + moved;
-        let lat = common_bevy::summary::summary_lattice(coarse);
-        let (sq, sr) = lat.cell_at(p);
-        let (mn, mm) = region_lat.cell_id(sq, sr);
-        meshes.states.get_mut(&common_bevy::summary_mesh::MeshRegionKey { r: coarse, mn, mm }).unwrap().entity = None;
+        // The regions ahead of the circle gone: the edge holds again.
+        for (key, state) in meshes.states.iter_mut() {
+            if region_center_world(key).0 > radius / 2.0 {
+                state.entity = None;
+            }
+        }
         advance_edges(&mut edges, &bands, target, 10.0, &meshes);
         assert_eq!(edges[&fine], moved);
 
@@ -2247,172 +2058,32 @@ mod tests {
         assert!(state.wants_build(10, true), "a changed tile rebuilds its region");
     }
 
-    /// Coverage invariant for the LoD band system: every ground point inside
-    /// the horizon (a) lies within at least one needed region at its band's
-    /// level, and (b) if that region's footprint extends past the local-data
-    /// boundary, the producer enumerates it (so its data will exist).
+    /// Every ground point the tiles' cut lets show lies within a region
+    /// the tiles' band asks for, once the chunks round the player have
+    /// come.
     #[test]
-    fn lod_bands_cover_horizon_without_gaps() {
+    fn the_tiles_band_is_covered_by_its_regions() {
         use common_bevy::chunk::{calculate_visible_chunks, ChunkId, FIXED_STREAM_APOTHEM_WU, FIXED_STREAM_RADIUS};
         use common_bevy::summary::{compute_active_bands, mesh_region_extent_wu};
-        use common_bevy::summary_mesh::visible_lod_regions;
 
-        // (fov, camera ground y, loaded chunk ring, local boundary): the
-        // regions are chosen on the ground plane, so neither the lens nor
-        // the camera's height reaches the computation
-        let cases: &[(f32, f32, u8, f32)] = &[
-            (common::camera::MAX_GAMEPLAY_FOV, 0.0, FIXED_STREAM_RADIUS, FIXED_STREAM_APOTHEM_WU),
-        ];
-
-        for &(fov, cam_y, chunk_ring, boundary) in cases {
-            // Chunks loaded exactly as the game does (hexagonal coverage —
-            // the boundary is its inscribed circle).
-            let loaded: std::collections::HashSet<ChunkId> =
-                calculate_visible_chunks(ChunkId(0, 0), chunk_ring).into_iter().collect();
-
-            let cam = Vec3::new(0.0, cam_y, 0.0);
-            let needed = compute_band_regions(cam.xz(), &loaded, 0.0, boundary);
-
-            // Producer set, to the same reach as the consumer.
-            let bands = compute_active_bands(common_bevy::summary::reach_wu());
-            let produced = visible_lod_regions(&bands, 0.0, 0.0, boundary, 0);
-
-            // (b) Data coverage: needed r>0 regions reaching past the
-            // boundary must be produced.
-            for k in &needed {
-                if k.r == 0 {
-                    continue;
-                }
-                let (kx, kz) = region_center_world(k);
-                let reach = (kx * kx + kz * kz).sqrt() + 0.5 * mesh_region_extent_wu(k.r);
-                if reach > boundary {
-                    assert!(
-                        produced.contains(k),
-                        "[fov={fov:.2} y={cam_y} b={boundary}] needed region {k:?} \
-                         (reach {reach:.1}) is beyond the boundary but not produced"
-                    );
-                }
-                // (c) A region is built only once its ring has heights, so
-                // every neighbour of a needed region must be produced or lie
-                // wholly inside the loaded tiles (its cells sample within a
-                // summary of their centre).
-                for (dn, dm) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)] {
-                    let n = common_bevy::summary_mesh::MeshRegionKey { r: k.r, mn: k.mn + dn, mm: k.mm + dm };
-                    let (nx, nz) = region_center_world(&n);
-                    let n_reach = (nx * nx + nz * nz).sqrt()
-                        + 0.5 * mesh_region_extent_wu(n.r)
-                        + common_bevy::summary::summary_width_wu(n.r);
-                    assert!(
-                        produced.contains(&n) || n_reach <= boundary,
-                        "[fov={fov:.2} y={cam_y} b={boundary}] ring region {n:?} of needed \
-                         {k:?} (reach {n_reach:.1}) is neither produced nor inside the Map \
-                         — the region could never be built"
-                    );
-                }
-            }
-
-            // (d) A region's morph targets read the coarser cell under each
-            // vertex and its ring, so every coarser region whose cells can
-            // lie within that reach of a needed region must be produced or
-            // sample wholly inside the loaded tiles.
-            for k in &needed {
-                let Some(c) = common_bevy::summary::coarser_level(k.r) else { continue };
-                let (kx, kz) = region_center_world(k);
-                let circum = |r: u32| mesh_region_extent_wu(r) / 3.0_f32.sqrt();
-                let cell_reach = common_bevy::summary::summary_lattice(c).scale as f32
-                    + common_bevy::summary::summary_width_wu(c);
-                let reach = circum(k.r) + cell_reach;
-                let coarse_lat = common_bevy::summary::mesh_region_lattice();
-                let coarse_sum = common_bevy::summary::summary_lattice(c);
-                // Every coarser region whose circumcircle meets the reach.
-                let span = (reach + circum(c)) / common_bevy::summary::mesh_region_spacing_wu(c);
-                let n = span.ceil() as i32 + 1;
-                let (ksq, ksr) = coarse_sum.cell_id(
-                    (kx as f64 / 1.5).round() as i32,
-                    ((kz as f64 - (kx as f64 / 1.5) * 3.0_f64.sqrt() / 2.0) / 3.0_f64.sqrt()).round() as i32,
-                );
-                let (kmn, kmm) = coarse_lat.cell_id(ksq, ksr);
-                for dn in -n..=n {
-                    for dm in -n..=n {
-                        let cr = common_bevy::summary_mesh::MeshRegionKey { r: c, mn: kmn + dn, mm: kmm + dm };
-                        let (cx, cz) = region_center_world(&cr);
-                        let dist = ((cx - kx).powi(2) + (cz - kz).powi(2)).sqrt();
-                        if dist > reach + circum(c) {
-                            continue;
-                        }
-                        let c_reach = (cx * cx + cz * cz).sqrt() + circum(c)
-                            + common_bevy::summary::summary_width_wu(c);
-                        assert!(
-                            produced.contains(&cr) || c_reach <= boundary,
-                            "[fov={fov:.2} y={cam_y} b={boundary}] coarser region {cr:?} under \
-                             needed {k:?} (reach {c_reach:.1}) is neither produced nor inside \
-                             the Map — the region could never be built"
-                        );
-                    }
-                }
-            }
-
-            // (a) Geometric coverage: every ground point inside a level's
-            // window — what the cut lets that level show — must lie within
-            // some needed region of that level (region circumradius =
-            // extent/sqrt(3)).
-            for (az_deg, band) in (0..360).step_by(5).flat_map(|az| bands.iter().map(move |b| (az, b))) {
-                let azr = (az_deg as f32).to_radians();
-                let (win_inner, win_outer) = (band.inner_wu, band.outer_wu);
-                let mut d = win_inner.max(2.0);
-                while d < win_outer.min(common_bevy::summary::reach_wu() - 1.0) {
-                    let px = d * azr.cos();
-                    let pz = d * azr.sin();
-                    let circum = mesh_region_extent_wu(band.r) / 3.0_f32.sqrt();
-                    let covered = needed.iter().any(|k| {
-                        if k.r != band.r {
-                            return false;
-                        }
-                        let (kx, kz) = region_center_world(k);
-                        let dx = kx - px;
-                        let dz = kz - pz;
-                        dx * dx + dz * dz <= circum * circum
-                    });
-                    if !covered {
-                        // Owning region of this point at the band's level
-                        let tile_q = (px as f64 / 1.5).round() as i32;
-                        let tile_r = ((pz as f64 - (px as f64 / 1.5) * 3.0_f64.sqrt() / 2.0)
-                            / 3.0_f64.sqrt())
-                        .round() as i32;
-                        let slat = common_bevy::summary::summary_lattice(band.r);
-                        let (sq, sr) = slat.cell_id(tile_q, tile_r);
-                        let rlat = common_bevy::summary::mesh_region_lattice();
-                        let (mn, mm) = rlat.cell_id(sq, sr);
-                        let owner = common_bevy::summary_mesh::MeshRegionKey { r: band.r, mn, mm };
-                        let (ox, oz) = region_center_world(&owner);
-                        let owner_dist = (ox * ox + oz * oz).sqrt();
-                        // Probe the enumerators directly with the same args
-                        // compute_band_regions uses for this band.
-                        let h = 0.5 * mesh_region_extent_wu(band.r);
-                        let b_inner = (win_inner - h).max(0.0);
-                        let b_outer = win_outer + h;
-                        let gated = common_bevy::summary_mesh::visible_mesh_regions_in_band(
-                            band.r, 0.0, 0.0, b_inner, b_outer.min(boundary), &loaded,
-                        );
-                        let ungated = common_bevy::summary_mesh::visible_mesh_regions_in_band_ungated(
-                            band.r, 0.0, 0.0, b_inner.max(boundary), b_outer,
-                        );
-                        panic!(
-                            "[fov={fov:.2} y={cam_y} b={boundary}] uncovered ground at \
-                             d={d:.1} az={az_deg} (band r={}, circum={circum:.1}); \
-                             owner {owner:?} center_dist={owner_dist:.1} \
-                             in_needed={} in_produced={} in_gated={} in_ungated={} \
-                             gated_range=[{b_inner:.1},{:.1}] owner_summary=({sq},{sr})",
-                            band.r,
-                            needed.contains(&owner),
-                            produced.contains(&owner),
-                            gated.contains(&owner),
-                            ungated.contains(&owner),
-                            b_outer.min(boundary),
-                        );
-                    }
-                    d += 7.0;
-                }
+        // Chunks loaded exactly as the game does (hexagonal coverage: the
+        // boundary is its inscribed circle).
+        let loaded: std::collections::HashSet<ChunkId> = calculate_visible_chunks(ChunkId(0, 0), FIXED_STREAM_RADIUS).into_iter().collect();
+        let needed = compute_band_regions(Vec2::ZERO, &loaded, 0.0, FIXED_STREAM_APOTHEM_WU);
+        let bands = compute_active_bands(common_bevy::summary::reach_wu());
+        let band = &bands[0];
+        let circum = mesh_region_extent_wu(band.r) / 3.0_f32.sqrt();
+        for az in (0..360).step_by(5) {
+            let azr = (az as f32).to_radians();
+            let mut d = 2.0;
+            while d < band.outer_wu {
+                let (px, pz) = (d * azr.cos(), d * azr.sin());
+                let covered = needed.iter().any(|k| {
+                    let (kx, kz) = region_center_world(k);
+                    (kx - px).powi(2) + (kz - pz).powi(2) <= circum * circum
+                });
+                assert!(covered, "uncovered ground at d={d:.1} az={az}");
+                d += 7.0;
             }
         }
     }

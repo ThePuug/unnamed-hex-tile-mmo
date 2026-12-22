@@ -37,7 +37,7 @@ pub enum Event {
     /// Server → Client: the client's actor, the game clock `dt` as it was
     /// sent, the world's calendar, which the date, the sky and the weather
     /// are read from (`systems::Calendar`), and where the haven stands.
-    Init { ent: Entity, dt: Moment, calendar: crate::systems::Calendar, haven: qrz::Qrz },
+    Init { ent: Entity, dt: Moment, calendar: crate::systems::Calendar, haven: qrz::Qrz, seed: u64 },
     /// Client → Server: change the world's calendar for everyone. An admin
     /// request, as ungated on the wire as `Teleport` (issue #21).
     ChangeCalendar { change: crate::systems::CalendarChange },
@@ -95,10 +95,6 @@ pub enum Event {
     /// height. Server → Client (Do): the entity now stands at `qrz`,
     /// wherever it was, and is drawn there at once.
     Teleport { ent: Entity, qrz: Qrz },
-    /// Client → Server: the client's camera looks `steps` heading steps
-    /// clockwise of the actor's heading, nothing but the far view streamed
-    /// around that bearing; sent as it changes, 0 once the glance ends.
-    Look { ent: Entity, steps: u8 },
     /// Client → Server: place a party of `size` `archetype`s at `level`
     /// ahead of the actor `ent`: on the wild side, beyond the range its
     /// pack acquires a target from, a den; or with `engage`, on a side of
@@ -116,14 +112,10 @@ pub enum Event {
     /// Server → Client: evict these chunks (tiles + meshes). Server-authoritative
     /// to prevent client/server sync drift on which chunks are loaded.
     EvictChunks { ent: Entity, chunks: ArrayVec<[ChunkId; 64]> },
-    /// Server → Client: summaries for the visual frontier, computed
-    /// server-side beyond the fixed streaming radius, and the regions the
-    /// client drops, heights and mesh. The server decides both (INV-005).
-    SummaryBatch {
-        ent: Entity,
-        additions: Vec<SummaryData>,
-        removals: Vec<crate::summary_mesh::MeshRegionKey>,
-    },
+    /// Server → Client: an island's cloud, as the server holds it now: the
+    /// client solves the island from it, and solves it again when the
+    /// cloud comes changed.
+    Cloud { ent: Entity, cloud: world::island::Cloud },
     /// Client → Server (Try): wear an item from the bag, or take it off
     Wear { ent: Entity, item: Item, on: bool },
     /// Client → Server (Try): get on the player's horse, or off it; the
@@ -304,10 +296,9 @@ impl Event {
             | Event::MovementIntent { ent, .. }
             | Event::Displace { ent, .. }
             | Event::Teleport { ent, .. }
-            | Event::Look { ent, .. }
             | Event::SpawnParty { ent, .. }
             | Event::EvictChunks { ent, .. }
-            | Event::SummaryBatch { ent, .. }
+            | Event::Cloud { ent, .. }
             | Event::Wear { ent, .. }
             | Event::Mount { ent, .. }
             | Event::Inventory { ent, .. }
@@ -637,24 +628,6 @@ impl Component {
             _ => unreachable!("Loc/Heading require special handling"),
         }
     }
-}
-
-/// Server-sent summary hex: one flat hex at summary-lattice coords (sq, sr)
-/// and what it carries.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-pub struct SummaryData {
-    pub r: u32,
-    pub sq: i32,
-    pub sr: i32,
-    pub cell: common::summary::SummaryCell,
-}
-
-/// Key identifying a summary hex in a specific band (summary-lattice coords).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub struct SummaryKey {
-    pub r: u32,
-    pub sq: i32,
-    pub sr: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, Event, Message, Serialize)]

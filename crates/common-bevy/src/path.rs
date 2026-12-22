@@ -38,7 +38,7 @@ fn straight(map: &Map, from: Qrz, to: Qrz) -> bool {
         }
         let (far, next) = map.exit(pos, dir, over);
         let Some(floor) = map.stood(Qrz { q: from.q + next.q, r: from.r + next.r, z: at.z + 1 }) else { return false };
-        if !far.is_finite() || !common::grid::walked(floor.z, at.z, 1) || is_full(map, floor) {
+        if !far.is_finite() || !common::grid::walked(floor.z, at.z) || is_full(map, floor) {
             return false;
         }
         (pos, over, at) = (pos + dir * far, next, floor);

@@ -11,7 +11,9 @@ default = []
 dynamic = ["bevy/dynamic_linking"]
 
 [dependencies]
+earcutr = "0.4"
 common = { path = "../common" }
+world = { path = "../world" }
 bevy = "0.20"
 dashmap = "6"
 lru = "0"

@@ -343,8 +343,6 @@ pub struct CoverInstance {
     pub growth: f32,
     pub kind: Kind,
     pub variation: u32,
-    /// Whether it stands for a crag past the tiles, drawn in the far band.
-    pub far: bool,
 }
 
 /// What the cover costs to draw: the stands drawing and the instances
@@ -671,7 +669,6 @@ pub fn place_cover(
                     growth: stood.growth,
                     kind: stood.kind,
                     variation: stood.variation,
-                    far: false,
                 });
             };
             let cover = map.cover_at(q, r);
@@ -690,58 +687,6 @@ pub fn place_cover(
                 let y = height_y(map.ground_of(floor).above(0));
                 standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| stand(stood, y));
             }
-        }
-    }
-    out
-}
-
-/// How much larger a far crag's blocks stand, and how much wider its slots
-/// lie, than a tile's: a summary past the tiles is one tile of rock seen
-/// from far off, a few blocks a landmark's size where the tiles would
-/// stand a hundred stones too small to see.
-pub const FAR_BLOCK: f32 = 3.0;
-
-/// The crags a mesh region at level `radius` stands past the tiles, from
-/// its summaries' outcrops: each summary a tile [`FAR_BLOCK`] times the
-/// size, its seven slots each holding a block by its own draw against the
-/// square root of the share of rock the summary read, so a thin reading
-/// still stands a few, and the centre always one. Each stands in the far
-/// band.
-pub fn place_crags(
-    radius: u32,
-    region_key: MeshRegionKey,
-    outcrop: &dyn Fn(i32, i32) -> Option<common::Outcrop>,
-    height: &dyn Fn(i32, i32) -> Option<common::grid::Ground>,
-) -> Vec<CoverInstance> {
-    let lattice = common_bevy::summary::summary_lattice(radius);
-    let region_lat = common_bevy::summary::mesh_region_lattice();
-    let origin = region_key.origin();
-    let mut surface = common_bevy::summary_mesh::LevelSurface::new(radius, origin, height);
-    let mut out = Vec::new();
-    for cell in region_lat.tiles_in_cell((region_key.mn, region_key.mm)) {
-        let Some(rock) = outcrop(cell.0, cell.1).filter(|o| !o.is_empty()) else { continue };
-        let Some(cell_z) = height(cell.0, cell.1) else { continue };
-        let share = rock.density();
-        let (sq, sr) = cell;
-        let (cq, cr) = lattice.cell_center(cell);
-        let (cx, cz) = flat_top_tile_center(cq - origin.q, cr - origin.r, 1.0);
-        for k in 0..TILE_SLOTS as usize {
-            if k != 0 && common::boulder_draw(sq, sr, k) >= share.sqrt() {
-                continue;
-            }
-            let sway = common::boulder_sway(sq, sr, k);
-            let (dx, dz) = boulder_center(0, 0, k, &sway);
-            let (x, z) = (cx + dx * FAR_BLOCK, cz + dz * FAR_BLOCK);
-            let y = surface.at(Vec2::new(x, z)).map_or(height_y(cell_z.above(0)), |(y, _)| y);
-            out.push(CoverInstance {
-                translation: Vec3::new(x, y, z),
-                yaw: sway.yaw as f32,
-                tilt: Quat::IDENTITY,
-                growth: sway.growth as f32 * share.sqrt() as f32,
-                kind: Kind::Boulder,
-                variation: sway.variation,
-                far: true,
-            });
         }
     }
     out
@@ -784,7 +729,6 @@ pub fn place_dens(
                 growth: 1.0,
                 kind,
                 variation: piece.mesh as u32,
-                far: false,
             });
         }
     }
@@ -838,13 +782,13 @@ fn card_parts(cover: &[CoverInstance], kit: &CoverKit) -> (Vec<draw::CoverPart>,
         let k = t.variation as usize % all.len();
         let v = &all[k];
         let Some(cards) = &v.cards else { continue };
-        let scale = kit.kit.drawn_scale(t.kind, k, t.growth) * if t.far { FAR_BLOCK } else { 1.0 };
+        let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
         reach = reach.max(cards.side.height.max(cards.side.width) * scale);
         parts
             .entry(cards.texture.id())
             .or_insert_with(|| (cards.clone(), Vec::new()))
             .1
-            .push(draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale, t.far));
+            .push(draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale));
     }
     let parts = parts
         .into_iter()
@@ -1034,34 +978,6 @@ mod tests {
         let placed = place(piled);
         assert_eq!(placed.iter().filter(|t| t.kind == Kind::Pile(common::Material::Limestone)).count(), 1);
         assert_eq!(placed.iter().filter(|t| t.kind == Kind::Boulder).count(), 1);
-    }
-}
-
-/// A crag past the tiles stands boulders only in the summaries that read
-/// rock, all in the far band, and more of them where more was read.
-#[cfg(test)]
-mod crag_tests {
-    use super::*;
-    use common::{Cover, Outcrop, Rock};
-
-    fn crags(boulders: usize) -> Vec<CoverInstance> {
-        let radius = common_bevy::summary::LOD_LEVELS[2];
-        let region_lat = common_bevy::summary::mesh_region_lattice();
-        let cells: Vec<(i32, i32)> = region_lat.tiles_in_cell((0, 0)).collect();
-        let rocky = cells[cells.len() / 2];
-        let face = (0..boulders).fold(Cover::NONE, |c, k| c.with_boulder(k)).with_rock(Rock::Basement);
-        let outcrop = move |sq: i32, sr: i32| Some(if (sq, sr) == rocky { Outcrop::of(&[face; 7]) } else { Outcrop::NONE });
-        let key = MeshRegionKey { r: radius, mn: 0, mm: 0 };
-        place_crags(radius, key, &outcrop, &|_, _| Some(common::grid::Ground::level(0)))
-    }
-
-    #[test]
-    fn a_crag_stands_where_its_summary_read_rock() {
-        assert!(crags(0).is_empty());
-        let (few, many) = (crags(1), crags(7));
-        assert!(!few.is_empty() && many.len() >= few.len());
-        assert_eq!(many.len(), TILE_SLOTS as usize, "a summary all rock stands every slot");
-        assert!(many.iter().all(|t| t.far && t.kind == Kind::Boulder));
     }
 }
 

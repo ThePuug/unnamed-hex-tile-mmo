@@ -65,19 +65,28 @@ pub fn water_under(height: f32, sea: f32) -> f32 {
 }
 
 /// A cell's own height at a corner from the cells meeting there, in z
-/// units, the cell itself first, on a lattice `w` tiles wide: the corner
-/// rule's value at that width, through the heights the cells' ground runs
-/// through. Without the cell itself, the mean of those present
-/// ([`corner_z`]); None when none is present.
-pub fn own_corner_z(cells: [Option<Ground>; 3], w: i32) -> Option<f32> {
+/// units, the cell itself first: the corner rule's value, through the
+/// heights the cells' ground runs through, where `walk` says which pairs
+/// a walk joins, as [`common::corner::meet`] takes them. Without the cell
+/// itself, the mean of those present ([`corner_z`]); None when none is
+/// present.
+pub fn own_corner_z(cells: [Option<Ground>; 3], walk: [bool; 3]) -> Option<f32> {
     let Some(own) = cells[0] else {
         // Without the tile itself, the others meet among themselves.
         return corner_z(cells);
     };
     // Measured from the cell's own level, so the sum keeps the fine steps
     // however high the ground stands.
-    let through = cells.map(|c| c.map_or(f64::NAN, |g| g.above(own.z) as f64));
-    Some(own.z as f32 + common::corner::meet(cells.map(|c| c.map(|g| g.z)), through, w as u32)[0] as f32)
+    let through = cells.map(|c| c.map(|g| g.above(own.z) as f64));
+    Some(own.z as f32 + common::corner::meet(through, walk)[0] as f32)
+}
+
+/// The walks among three tiles that meet at a corner, as
+/// [`own_corner_z`] takes them: a pair walks where both are there and
+/// stand a level apart or less.
+pub fn tile_walks(tiles: [Option<Ground>; 3]) -> [bool; 3] {
+    let walk = |a: usize, b: usize| matches!((tiles[a], tiles[b]), (Some(a), Some(b)) if common::grid::walked(a.z, b.z));
+    [walk(0, 1), walk(1, 2), walk(2, 0)]
 }
 
 /// Height of a corner from the cells meeting there, in z units: the mean of
@@ -101,7 +110,8 @@ pub fn cell_corner_zs<G: Into<Ground>>(
     let own = ground(cell.0, cell.1);
     std::array::from_fn(|i| {
         let [a, b] = CORNER_NEIGHBOURS[i];
-        own_corner_z([own, ground(cell.0 + a.0, cell.1 + a.1), ground(cell.0 + b.0, cell.1 + b.1)], 1)
+        let tiles = [own, ground(cell.0 + a.0, cell.1 + a.1), ground(cell.0 + b.0, cell.1 + b.1)];
+        own_corner_z(tiles, tile_walks(tiles))
     })
 }
 

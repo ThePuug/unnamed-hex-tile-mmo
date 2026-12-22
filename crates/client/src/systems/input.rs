@@ -68,7 +68,6 @@ pub fn update_keybits(
     mut buffers: ResMut<InputQueues>,
     dt: Res<Time>,
     mut look: ResMut<crate::systems::camera::Look>,
-    mut looked_steps: Local<u8>,
     mut settling: ResMut<Settling>,
     mut used: Local<Option<AbilityType>>,
 ) {
@@ -149,12 +148,6 @@ pub fn update_keybits(
         if (asked || under_way == ability) && attrs.hold_limit(&tuning) > 1.0 {
             writer.write(Try { event: Event::Release { ent } });
         }
-    }
-
-    // The far view streams around where the camera looks.
-    if look.steps() != *looked_steps {
-        *looked_steps = look.steps();
-        writer.write(Try { event: Event::Look { ent, steps: *looked_steps } });
     }
 
     // A new input opens when the keys change, behind a press that settles,

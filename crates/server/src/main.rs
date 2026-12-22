@@ -217,7 +217,6 @@ fn main() {
     app.insert_resource(changes);
     app.insert_resource(renet::Admission::reading(haven, registry.clone()));
     app.insert_resource(registry);
-    app.init_resource::<crate::resources::summary_cache::SummaryCache>();
     app.init_resource::<engagement_spawner::Parties>();
     app.init_resource::<crate::systems::dens::Dens>();
     app.add_message::<crate::systems::dens::EngagementEnded>();

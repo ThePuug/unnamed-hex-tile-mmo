@@ -535,7 +535,7 @@ pub fn draw_ghost(
         };
         let sway = common::cover::boulder_sway(q, r, building::SLOT);
         let yaw = if matches!(choice, Choice::Raise(_)) { sway.yaw as f32 } else { 0.0 };
-        let instance = CoverInstance { translation: Vec3::ZERO, yaw, tilt: Quat::IDENTITY, growth: 1.0, kind, variation: 0, far: false };
+        let instance = CoverInstance { translation: Vec3::ZERO, yaw, tilt: Quat::IDENTITY, growth: 1.0, kind, variation: 0 };
         crate::plugins::cover::spawn_models(&mut commands, stand, &[instance], &kit);
         *shown = ghost;
     }

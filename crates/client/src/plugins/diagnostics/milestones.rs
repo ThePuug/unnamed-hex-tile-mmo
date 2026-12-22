@@ -25,9 +25,9 @@ pub fn log_stage(mut transitions: MessageReader<StateTransitionEvent<Stage>>, lo
     for transition in transitions.read() {
         let Some(entered) = transition.entered else { continue };
         if entered == Stage::Playing {
-            let ((have, want), (regions, of_regions)) = (loading.chunks, loading.regions);
+            let ((have, want), (regions, of_regions)) = (loading.chunks, loading.islands);
             info!(
-                "milestone: stage {:?} -> {entered:?} ({have}/{want} chunks, {regions}/{of_regions} far regions, {} builds running)",
+                "milestone: stage {:?} -> {entered:?} ({have}/{want} chunks, {regions}/{of_regions} far islands, {} builds running)",
                 transition.exited,
                 loading.building,
             );

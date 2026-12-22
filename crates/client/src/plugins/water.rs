@@ -24,13 +24,12 @@ use bevy::{
 use common_bevy::{
     components::{entity_type::{actor::ActorIdentity, EntityType}, position::Position, status::Status, Loc},
     resources::map::Map,
-    summary_mesh::MeshRegionKey,
     systems::movement::swimming,
 };
 
 use crate::{
     components::Viewed,
-    resources::{LoadedChunks, RenderOrigin, SummaryCache, TerrainOrigin},
+    resources::{LoadedChunks, RenderOrigin, TerrainOrigin},
     systems::closeup::CloseupCamera,
 };
 use bevy_camera::visibility::NoFrustumCulling;
@@ -106,7 +105,9 @@ struct WaterSurface;
 /// breakers, lit by the cel light as the ground is, so it holds its blue
 /// from every angle; and the same made solid for a fall's face, which is
 /// drawn whole and stands in the depth pass, so the lines are drawn round
-/// the fall and never round what stands behind it.
+/// the fall and never round what stands behind it. The rivers and lakes
+/// past the tiles are drawn with the solid one too: no bed is drawn under
+/// them, and the tiles' water is solid where it meets them.
 #[derive(Resource)]
 pub struct WaterMaterial(pub Handle<Water>, pub Handle<Water>);
 
@@ -343,7 +344,7 @@ fn bed_texels(height: &dyn Fn(i32, i32) -> Option<f32>, centre: (i32, i32)) -> V
 fn read_bed(
     mut bed: ResMut<Bed>,
     map: Res<Map>,
-    summaries: Res<SummaryCache>,
+    (reliefs, solved): (Res<crate::systems::relief::Reliefs>, Res<crate::systems::far::Solved>),
     player: Query<&Loc, With<Viewed>>,
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
@@ -379,20 +380,9 @@ fn read_bed(
         dq.abs().max(dr.abs()).max((dq + dr).abs()) <= BED_STRAY
     });
     let centre = centre.unwrap_or((loc.q, loc.r));
-    let (map, summaries) = (map.clone(), summaries.clone());
+    let (map, far) = (map.clone(), reliefs.ground(&solved));
     bed.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
-        let regions = common_bevy::summary::mesh_region_lattice();
-        let height = |q: i32, r: i32| {
-            if let Some(ground) = map.ground_at(q, r) {
-                return Some(ground.height() as f32);
-            }
-            common_bevy::summary::LOD_LEVELS.iter().skip(1).find_map(|&level| {
-                let (sq, sr) = common_bevy::summary::summary_lattice(level).cell_id(q, r);
-                let (mn, mm) = regions.cell_id(sq, sr);
-                let region = summaries.get_region(&MeshRegionKey { r: level, mn, mm })?;
-                region.cells.get(&(sq, sr)).map(|cell| cell.ground().height() as f32)
-            })
-        };
+        let height = |q: i32, r: i32| map.ground_at(q, r).map(|ground| ground.height()).or_else(|| far.height(q, r)).map(|height| height as f32);
         (centre, bed_texels(&height, centre))
     }));
 }

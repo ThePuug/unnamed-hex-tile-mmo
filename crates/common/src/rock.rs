@@ -2,7 +2,7 @@
 
 /// A kind of rock, by what it does under water: how fast a river cuts it,
 /// how it stands against its neighbours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Rock {
     Shale,
     Sandstone,

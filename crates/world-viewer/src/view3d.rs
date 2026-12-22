@@ -1,11 +1,13 @@
-//! The 3D view: the world's ground over an area, each level of detail
-//! drawn as its own hex cells by the game's own mesh builders
-//! (`common_bevy::summary_mesh`), so a cell's corners follow the corner
-//! rule and a face between cells out of reach stands as a wall, as the
-//! game draws it. The world is read as the game reads it, a tile at a
-//! time; the ways are the islands' own.
+//! The 3D view: the world's ground over an area, drawn by the game's own
+//! mesh builders, either as the tiles (`common_bevy::summary_mesh`), so
+//! a tile's corners follow the corner rule and a face between tiles out
+//! of reach stands as a wall, or as the far ground, one mesh thinned by
+//! its distance from the camera (`common_bevy::relief`). The world is
+//! read as the game reads it, a tile at a time; the ways are the islands'
+//! own.
 //!
-//! An area is built when it is first shown and kept per level.
+//! The tiles are built when first shown and kept; the far ground is built
+//! again from where the camera stands each time 0 is pressed.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,18 +22,14 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use clap::Parser;
 
-use common::summary::summarize;
 use common_bevy::geometry::flat_top_tile_center;
 use common_bevy::summary::{mesh_region_lattice, summary_lattice};
 use common_bevy::summary_mesh::{build_summary_mesh_region, build_water_mesh_region, MeshRegionKey};
 use common_bevy::surface::height_y;
 use world::World;
 
-/// The levels a view shows, finest first, as their width in tiles.
-const LEVELS: [i64; 5] = [1, 3, 9, 27, 81];
-
 #[derive(Parser)]
-#[command(name = "world-viewer 3d", about = "The world's ground in 3D, a level of detail at a time")]
+#[command(name = "world-viewer 3d", about = "The world's ground in 3D, as tiles or as the far ground")]
 struct Cli {
     /// The tile the view is centred on, as q,r: the haven by default, which
     /// `HAVEN=<q>,<r>` moves as it moves the server's.
@@ -40,9 +38,6 @@ struct Cli {
     /// How far the view reaches either way of its centre, in tiles.
     #[arg(long, default_value_t = 384)]
     radius: i32,
-    /// The level shown first, as its width: 1, 3, 9, 27 or 81.
-    #[arg(long, default_value_t = 1)]
-    level: i64,
     /// Water drawn, faces highlighted and lines overlaid from the start.
     #[arg(long)]
     no_water: bool,
@@ -70,6 +65,11 @@ struct Cli {
     read: Option<String>,
     #[arg(long, default_value_t = world::WORLD_SEED)]
     seed: u64,
+    /// Show the far ground first, where the tiles are shown otherwise:
+    /// nothing smaller than this times its distance from the camera is
+    /// kept.
+    #[arg(long)]
+    relief: Option<f32>,
 }
 
 fn pair(s: &str) -> (i32, i32) {
@@ -94,14 +94,17 @@ struct Region {
     water: Option<(Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>)>,
 }
 
-/// A level's area as built: its regions, every cell's height, the ways
-/// through it as segments in the view's frame, and how long it took.
+/// The area as built, as tiles (1) or as the far ground (0): its
+/// regions, every tile's height, the ways through it as segments in the
+/// view's frame, and how long it took.
 struct Built {
     level: i64,
     regions: Vec<Region>,
     heights: HashMap<(i32, i32), i32>,
     lines: Vec<[Vec3; 2]>,
     seconds: f64,
+    /// What a build has to say of itself, for the status line.
+    note: String,
 }
 
 #[derive(Resource)]
@@ -123,6 +126,8 @@ struct View {
     shot: Option<PathBuf>,
     shot_wait: u32,
     read: Option<(i32, i32)>,
+    /// How steeply the thinned ground's tolerance grows with distance.
+    slope: f32,
 }
 
 #[derive(Resource)]
@@ -163,7 +168,7 @@ pub fn run(args: Vec<String>) {
         centre,
         radius: cli.radius,
         world: Arc::new(World::new(cli.seed)),
-        level: if LEVELS.contains(&cli.level) { cli.level } else { 1 },
+        level: if cli.relief.is_some() { 0 } else { 1 },
         water: !cli.no_water,
         faces: cli.faces,
         lines: cli.lines,
@@ -176,6 +181,7 @@ pub fn run(args: Vec<String>) {
         shot: cli.shot.clone(),
         shot_wait: 0,
         read: cli.read.as_deref().map(pair),
+        slope: cli.relief.unwrap_or(0.002),
     };
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -217,13 +223,16 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-/// The switches: 1–5 the level, X the sea, C faces, L the ways, P a
-/// screenshot.
+/// The switches: 1 the tiles, 0 the far ground from where the camera
+/// stands, X the sea, C faces, L the ways, P a screenshot.
 fn keys(input: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
-    for (key, level) in [(KeyCode::Digit1, 1), (KeyCode::Digit2, 3), (KeyCode::Digit3, 9), (KeyCode::Digit4, 27), (KeyCode::Digit5, 81)] {
-        if input.just_pressed(key) {
-            view.level = level;
-        }
+    if input.just_pressed(KeyCode::Digit1) {
+        view.level = 1;
+    }
+    if input.just_pressed(KeyCode::Digit0) {
+        view.level = 0;
+        view.built.remove(&0);
+        view.shown = None;
     }
     if input.just_pressed(KeyCode::KeyX) {
         view.water = !view.water;
@@ -297,16 +306,13 @@ fn orbit(
     }
 }
 
-/// The height of the shown level's cell under a point of the view's frame.
+/// The height of the tile under a point of the view's frame.
 fn height_under(b: &Built, centre: (i32, i32), xz: Vec2) -> Option<i32> {
-    let r = ((b.level - 1) / 2) as u32;
-    let lat = summary_lattice(r);
-    let cell = lat.cell_from(centre, xz);
-    b.heights.get(&cell).copied()
+    b.heights.get(&summary_lattice(0).cell_from(centre, xz)).copied()
 }
 
 /// A build asked for where the shown level has none.
-fn ask(mut view: ResMut<View>, jobs: Res<Jobs>) {
+fn ask(mut view: ResMut<View>, jobs: Res<Jobs>, orbit: Res<Orbit>) {
     let want = view.level;
     if view.built.contains_key(&want) || view.pending.is_some() {
         return;
@@ -315,9 +321,11 @@ fn ask(mut view: ResMut<View>, jobs: Res<Jobs>) {
     if view.asked.is_none() {
         view.asked = Some((Instant::now(), "switch"));
     }
-    let (world, centre, radius, tx) = (view.world.clone(), view.centre, view.radius, jobs.tx.clone());
+    let (world, centre, radius, tx, slope) = (view.world.clone(), view.centre, view.radius, jobs.tx.clone(), view.slope);
+    let (yaw, pitch) = (orbit.bearing.to_radians(), orbit.pitch.to_radians());
+    let eye = orbit.focus.xz() - Vec2::new(yaw.sin(), -yaw.cos()) * orbit.distance * pitch.cos();
     std::thread::spawn(move || {
-        let built = build(&world, centre, radius, want);
+        let built = if want == 0 { thinned(&world, centre, radius, eye, slope) } else { build(&world, centre, radius) };
         let _ = tx.send(built);
     });
 }
@@ -339,7 +347,7 @@ fn receive(mut view: ResMut<View>, jobs: Res<Jobs>, launched: Res<Launched>) {
                 launched.0.elapsed().as_secs_f64()
             ),
             None => format!("level {}: built in {:.1} s", built.level, built.seconds),
-        };
+        } + &built.note;
         info!("{line}");
         view.status = line;
         view.built.insert(key, built);
@@ -417,61 +425,49 @@ fn shade(y: f32, n: [f32; 3], faces: bool, span: (f32, f32)) -> [f32; 4] {
     [low[0] + (high[0] - low[0]) * t, low[1] + (high[1] - low[1]) * t, low[2] + (high[2] - low[2]) * t, 1.0]
 }
 
-/// The area round `centre` at level `w`: every region whose cells lie
-/// within `radius`, its ground meshed by the game's builders, and the
-/// ways of the islands in it.
-fn build(world: &World, centre: (i32, i32), radius: i32, w: i64) -> Built {
+/// The tiles round `centre`: every region whose tiles lie within
+/// `radius`, its ground meshed by the game's builder, and the ways of the
+/// islands in it.
+fn build(world: &World, centre: (i32, i32), radius: i32) -> Built {
     let started = Instant::now();
-    let r = ((w - 1) / 2) as u32;
-    let lat = summary_lattice(r);
     let rl = mesh_region_lattice();
-    let home = lat.cell_id(centre.0, centre.1);
-    let reach = (radius / (w as i32 * (2 * common_bevy::summary::MESH_REGION_RADIUS as i32 + 1))) as u32 + 1;
-    let regions: Vec<(i32, i32)> = rl.cells_within_distance(rl.cell_id(home.0, home.1), reach);
-    let mut cells: Vec<(i32, i32)> = Vec::new();
+    let reach = (radius / (2 * common_bevy::summary::MESH_REGION_RADIUS as i32 + 1)) as u32 + 1;
+    let regions: Vec<(i32, i32)> = rl.cells_within_distance(rl.cell_id(centre.0, centre.1), reach);
+    let mut tiles: Vec<(i32, i32)> = Vec::new();
     for &region in &regions {
         for c in rl.tiles_in_cell(region) {
             for (dq, dr) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)] {
-                cells.push((c.0 + dq, c.1 + dr));
+                tiles.push((c.0 + dq, c.1 + dr));
             }
         }
     }
-    cells.sort_unstable();
-    cells.dedup();
-    let mut heights: HashMap<(i32, i32), i32> = HashMap::new();
+    tiles.sort_unstable();
+    tiles.dedup();
     // The tiles' ground as the game draws it, and what is hollow under it.
     let mut grounds: HashMap<(i32, i32), common::grid::Ground> = HashMap::new();
     let mut hollows: HashMap<(i32, i32), Vec<(common::grid::Ground, i32)>> = HashMap::new();
     // The rivers and lakes over the tiles: the sea is the one plane.
     let mut waters: HashMap<(i32, i32), common::grid::Water> = HashMap::new();
-    for &(sq, sr) in &cells {
-        let z = if w == 1 {
-            let tile = world.tile(sq, sr);
-            grounds.insert((sq, sr), tile.ground);
-            if !tile.under.is_empty() {
-                hollows.insert((sq, sr), tile.under);
-            }
-            if let Some(water) = tile.water.filter(|_| tile.ground.z > 0) {
-                waters.insert((sq, sr), water);
-            }
-            Some(tile.ground.z)
-        } else {
-            summarize(r, sq, sr, world).map(|s| s.z)
-        };
-        if let Some(z) = z {
-            heights.insert((sq, sr), z);
+    for &(q, r) in &tiles {
+        let tile = world.tile(q, r);
+        grounds.insert((q, r), tile.ground);
+        if !tile.under.is_empty() {
+            hollows.insert((q, r), tile.under);
+        }
+        if let Some(water) = tile.water.filter(|_| tile.ground.z > 0) {
+            waters.insert((q, r), water);
         }
     }
     let mut built = Vec::new();
     for &(mn, mm) in &regions {
-        let key = MeshRegionKey { r, mn, mm };
-        let height = |a: i32, b: i32| grounds.get(&(a, b)).copied().or_else(|| heights.get(&(a, b)).copied().map(common::grid::Ground::level));
+        let key = MeshRegionKey { r: 0, mn, mm };
+        let height = |a: i32, b: i32| grounds.get(&(a, b)).copied();
         let hollow = |a: i32, b: i32| hollows.get(&(a, b)).cloned().unwrap_or_default();
-        let Some(ground) = build_summary_mesh_region(r, key, &height, None, None, None, Some(&hollow)) else { continue };
+        let Some(ground) = build_summary_mesh_region(0, key, &height, Some(&hollow)) else { continue };
         let origin = key.origin();
         let (x, z) = flat_top_tile_center(origin.q - centre.0, origin.r - centre.1, 1.0);
         let wet = |a: i32, b: i32| waters.get(&(a, b)).copied();
-        let water = (!waters.is_empty()).then(|| build_water_mesh_region(r, key, &wet, &height)).filter(|m| !m.indices.is_empty());
+        let water = (!waters.is_empty()).then(|| build_water_mesh_region(0, key, &wet, &height)).filter(|m| !m.indices.is_empty());
         built.push(Region {
             offset: Vec3::new(x, 0.0, z),
             ground: (ground.positions, ground.normals, ground.indices),
@@ -479,7 +475,40 @@ fn build(world: &World, centre: (i32, i32), radius: i32, w: i64) -> Built {
             water: water.map(|m| (m.positions, m.normals, [m.indices, m.fall_indices].concat())),
         });
     }
-    Built { level: w, regions: built, heights, lines: ways(world, centre, radius), seconds: started.elapsed().as_secs_f64() }
+    let note = format!("\n{} triangles", built.iter().map(|region| region.ground.2.len() / 3).sum::<usize>());
+    let heights = grounds.iter().map(|(&tile, ground)| (tile, ground.z)).collect();
+    Built { level: 1, regions: built, heights, lines: ways(world, centre, radius), seconds: started.elapsed().as_secs_f64(), note }
+}
+
+/// The tiles within `radius` of `centre` as one mesh thinned by its
+/// distance from `eye`, a place in the view's frame.
+fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32) -> Built {
+    let started = Instant::now();
+    let mut grounds: HashMap<(i32, i32), (common::grid::Ground, Option<common::grid::Ground>)> = HashMap::new();
+    for q in -radius..=radius {
+        for r in (-radius).max(-q - radius)..=radius.min(-q + radius) {
+            let tile = world.tile(centre.0 + q, centre.1 + r);
+            grounds.insert((centre.0 + q, centre.1 + r), (tile.ground, tile.water.map(|water| water.surface)));
+        }
+    }
+    let read = started.elapsed().as_secs_f64();
+    let ranked = common_bevy::relief::rank(radius, |q, r| grounds.get(&(centre.0 + q, centre.1 + r)).copied());
+    let ranking = started.elapsed().as_secs_f64() - read;
+    let relief = ranked.mesh(eye, slope, (0.0, 0.0));
+    let meshing = started.elapsed().as_secs_f64() - read - ranking;
+    let heights: HashMap<(i32, i32), i32> = grounds.iter().map(|(&tile, (ground, _))| (tile, ground.z)).collect();
+    let whole = |surface: common_bevy::relief::Surface| (surface.positions, surface.normals, [surface.indices, surface.faces].concat());
+    let (ground, water) = (whole(relief.ground), whole(relief.water));
+    let note = format!(
+        "\n{} tiles read in {read:.1} s; {} regions ranked in {ranking:.2} s; drawn as {} regions, {} triangles of ground and {} of water, in {meshing:.2} s",
+        heights.len(),
+        ranked.regions(),
+        relief.regions,
+        ground.2.len() / 3,
+        water.2.len() / 3
+    );
+    let region = Region { offset: Vec3::ZERO, ground, shut: Vec::new(), water: Some(water).filter(|water| !water.2.is_empty()) };
+    Built { level: 0, regions: vec![region], heights, lines: ways(world, centre, radius), seconds: started.elapsed().as_secs_f64(), note }
 }
 
 /// The ways of the islands within the view, each leg a segment a little
@@ -562,7 +591,7 @@ fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
 fn text(view: Res<View>, mut status: Query<&mut Text, (With<StatusText>, Without<InspectText>)>, mut panel: Query<&mut Text, (With<InspectText>, Without<StatusText>)>) {
     let on = |b: bool| if b { "on" } else { "off" };
     let building = view.pending.map_or(String::new(), |w| format!("  building level {w} ..."));
-    let line = format!("level {} (1-5)  sea {} (X)  faces {} (C)  ways {} (L)  shot P\n{}{}", view.level, on(view.water), on(view.faces), on(view.lines), view.status, building);
+    let line = format!("{} (1 tiles, 0 far)  sea {} (X)  faces {} (C)  ways {} (L)  shot P\n{}{}", if view.level == 0 { "far ground" } else { "tiles" }, on(view.water), on(view.faces), on(view.lines), view.status, building);
     if let Ok(mut t) = status.single_mut() {
         **t = line;
     }

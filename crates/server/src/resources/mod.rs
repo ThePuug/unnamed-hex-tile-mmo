@@ -1,5 +1,4 @@
 pub mod islands;
-pub mod summary_cache;
 
 use bevy::prelude::*;
 use renet::ClientId;

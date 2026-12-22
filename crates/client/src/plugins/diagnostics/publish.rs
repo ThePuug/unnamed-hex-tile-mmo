@@ -63,7 +63,6 @@ pub fn publish(
     census: Res<RenderCensus>,
     cover: Res<crate::plugins::cover::CoverDraws>,
     lod: Res<crate::resources::LodTriangleStats>,
-    summaries: Res<crate::resources::SummaryCache>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
     player: Query<(&Transform, &Heading), (With<Actor>, With<PlayerControlled>)>,
@@ -130,9 +129,6 @@ pub fn publish(
     metrics.record(&m::TERRAIN_CHUNKS, lod.mesh_count);
     metrics.record(&m::TERRAIN_ASYNC, lod.async_mesh);
     metrics.record(&m::TERRAIN_MESH_MB, lod.mesh_bytes as f64 / MB);
-    for (level, regions) in summaries.held() {
-        metrics.record_in(&m::SUMMARY_REGIONS, &level.to_string(), regions as f64);
-    }
     for (&r, &(tris, chunks)) in &lod.per_band {
         metrics.record_in(&m::BAND_TRIS, &r.to_string(), tris as f64);
         metrics.record_in(&m::BAND_CHUNKS, &r.to_string(), chunks);

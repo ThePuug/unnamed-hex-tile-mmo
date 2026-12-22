@@ -102,24 +102,15 @@ pub fn stood(tiles: impl IntoIterator<Item = (i32, Option<i32>)>, feet: i32) -> 
     over
 }
 
-/// Whether two cells of a level `w` tiles wide, standing at `a` and `b`,
-/// are a walk apart: a level at the tiles, and at a wider level as far as
-/// ground climbs across a cell at [`CLIMB`], so a slope is one surface at
-/// every level and a plateau's edge stands a face at every level. The one
-/// rule for the edge between two
-/// neighbours, by the levels they stand at and nothing else: a walk is
-/// crossed either way and drawn as one surface ([`crate::corner::meet`]);
-/// any other edge is dropped off going down, stands a face, and going up
-/// is topped only by what has left the ground and risen to the level it
-/// stands at.
-pub const fn walked(a: i32, b: i32, w: u32) -> bool {
-    a.abs_diff(b) <= (w * CLIMB.0).div_ceil(CLIMB.1)
+/// Whether two neighbouring tiles standing at `a` and `b` are a walk
+/// apart: a level. The one rule for the edge between two tiles, by the
+/// levels they stand at and nothing else: a walk is crossed either way and
+/// drawn as one surface ([`crate::corner::meet`]); any other edge is
+/// dropped off going down, stands a face, and going up is topped only by
+/// what has left the ground and risen to the level it stands at.
+pub const fn walked(a: i32, b: i32) -> bool {
+    a.abs_diff(b) <= 1
 }
-
-/// The steepest ground that is one surface at a level wider than the
-/// tiles, in levels to tiles: the steepest a face is left to slope. At
-/// the tiles it comes to the one level a walker takes.
-pub const CLIMB: (u32, u32) = (6, 10);
 
 /// The water over a tile: its surface, the level it stands at and the
 /// height it runs through, and the way it runs, a river's along its
@@ -142,12 +133,13 @@ impl Water {
     }
 
     /// Water at `surface` running the way `(x, y)` points in the world's
-    /// plane, still where that points nowhere.
+    /// plane, still where that points nowhere. The same on every machine:
+    /// the client and the server each work a tile's water out.
     pub fn running(surface: Ground, (x, y): (f64, f64)) -> Self {
-        if x.hypot(y) < 1e-9 {
+        if (x * x + y * y).sqrt() < 1e-9 {
             return Water::still(surface);
         }
-        let turn = y.atan2(x).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+        let turn = libm::atan2(y, x).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
         Water { surface, course: 1 + ((turn * Self::WAYS as f64).round() as u32 % Self::WAYS as u32) as u8 }
     }
 
@@ -182,16 +174,16 @@ mod tests {
     use super::*;
 
     /// A walk is the same from either side, at any levels, and holds to
-    /// a level apart on the tiles and no further.
+    /// a level apart and no further.
     #[test]
     fn a_walk_is_the_same_from_either_side() {
         let levels = [i32::MIN, i32::MIN + 1, -2_000, -7, -6, -5, -2, -1, 0, 1, 2, 3, 5, 6, 7, 2_000, i32::MAX - 1, i32::MAX];
         for a in levels.into_iter().chain(-40..=40) {
             for b in levels.into_iter().chain(-40..=40) {
-                assert_eq!(walked(a, b, 1), walked(b, a, 1), "{a} and {b}");
+                assert_eq!(walked(a, b), walked(b, a), "{a} and {b}");
             }
         }
-        let apart = |apart: i32| walked(100, 100 + apart, 1);
+        let apart = |apart: i32| walked(100, 100 + apart);
         assert_eq!((apart(0), apart(1), apart(2), apart(i32::MAX - 100)), (true, true, false, false));
     }
 

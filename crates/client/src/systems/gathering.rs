@@ -13,7 +13,7 @@ use common_bevy::{
     },
     message::{Do, Event, Try},
     resources::map::Map,
-    summary::{mesh_region_lattice, summary_lattice, LOD_LEVELS},
+    summary::mesh_region_lattice,
     summary_mesh::MeshRegionKey,
 };
 use qrz::Qrz;
@@ -159,12 +159,9 @@ pub fn apply(
         changes.0.insert(tile, cover);
         let Some(typ) = map.get(tile) else { continue };
         map.insert(tile, changes.laid_over(tile, typ));
-        for &radius in &LOD_LEVELS[..2] {
-            let cell = summary_lattice(radius).cell_id(q, r);
-            let (mn, mm) = mesh_region_lattice().cell_id(cell.0, cell.1);
-            if let Some(state) = meshes.states.get_mut(&MeshRegionKey { r: radius, mn, mm }) {
-                state.stale = true;
-            }
+        let (mn, mm) = mesh_region_lattice().cell_id(q, r);
+        if let Some(state) = meshes.states.get_mut(&MeshRegionKey { r: 0, mn, mm }) {
+            state.stale = true;
         }
     }
 }

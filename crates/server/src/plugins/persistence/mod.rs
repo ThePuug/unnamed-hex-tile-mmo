@@ -680,9 +680,6 @@ fn ask(mut changes: ResMut<WorldChanges>, mut known: ResMut<Characters>, mut kee
     if !wanted.is_empty() {
         keeper.recall(wanted);
     }
-    for area in changes.take_sought() {
-        keeper.read(area);
-    }
     for identity in known.take_wanted() {
         if !keeper.asked(identity) {
             keeper.enter(identity);

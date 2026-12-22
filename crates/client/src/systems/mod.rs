@@ -5,6 +5,8 @@ pub mod animator;
 pub mod bag_panel;
 pub mod building;
 pub mod camera;
+pub mod far;
+pub mod relief;
 pub mod character_panel;
 pub mod chart;
 pub mod character_panel_respec;

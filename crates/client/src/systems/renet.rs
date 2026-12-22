@@ -46,11 +46,10 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Displace { .. } => "Displace",
         Event::Teleport { .. } => "Teleport",
         Event::EvictChunks { .. } => "EvictChunks",
-        Event::SummaryBatch { .. } => "SummaryBatch",
+        Event::Cloud { .. } => "Cloud",
         Event::Inventory { .. } => "Inventory",
         Event::Gather { .. } => "Gather",
         Event::Mount { .. } => "Mount",
-        Event::Look { .. } => "Look",
         Event::CoverChanged { .. } => "CoverChanged",
         Event::Den { .. } => "Den",
         Event::Loot { .. } => "Loot",
@@ -95,8 +94,6 @@ pub fn write_do(
     mut l2r: ResMut<EntityMap>,
     mut buffers: ResMut<InputQueues>,
     mut loaded_chunks: ResMut<LoadedChunks>,
-    summary_cache: Res<crate::resources::SummaryCache>,
-    mut summary_meshes: ResMut<crate::resources::SummaryMeshes>,
     map: Res<common_bevy::resources::map::Map>,
     changes: Res<crate::systems::gathering::CoverChanges>,
     mut network_metrics: ResMut<NetworkMetrics>,
@@ -126,7 +123,7 @@ pub fn write_do(
         match message {
 
             // insert l2r for player
-            Do { event: Event::Init { ent: ent0, dt, calendar, haven }} => {
+            Do { event: Event::Init { ent: ent0, dt, calendar, haven, seed }} => {
                 commands.insert_resource(common_bevy::haven::Haven(haven));
                 // Create local player entity with markers
                 // Health/Endurance will be inserted by Incremental events from server
@@ -141,7 +138,7 @@ pub fn write_do(
                 l2r.insert(ent, ent0);
                 buffers.extend_one((ent, InputQueue {
                     queue: [Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }].into(), ..default() }));
-                do_writer.write(Do { event: Event::Init { ent, dt, calendar, haven }});
+                do_writer.write(Do { event: Event::Init { ent, dt, calendar, haven, seed }});
             }
 
             // The client now sees the world as an actor it does not control:
@@ -310,25 +307,8 @@ pub fn write_do(
             Do { event: Event::EvictChunks { ent: _, chunks } } => {
                 do_writer.write(Do { event: Event::EvictChunks { ent: Entity::PLACEHOLDER, chunks } });
             }
-            Do { event: Event::SummaryBatch { ent: _, additions, removals } } => {
-                // Group additions by mesh region
-                let region_lat = common_bevy::summary::mesh_region_lattice();
-                let mut by_region: std::collections::HashMap<common_bevy::summary_mesh::MeshRegionKey, std::collections::HashMap<(i32,i32), common_bevy::summary::SummaryCell>> = std::collections::HashMap::new();
-                for add in &additions {
-                    let (mn, mm) = region_lat.cell_id(add.sq, add.sr);
-                    let key = common_bevy::summary_mesh::MeshRegionKey { r: add.r, mn, mm };
-                    by_region.entry(key).or_default().insert((add.sq, add.sr), add.cell);
-                }
-                for (key, cells) in by_region {
-                    summary_cache.insert_region(key, crate::resources::RegionData { cells });
-                }
-                // The server took these back (INV-005): their heights go,
-                // and the mesh standing on them
-                client_timers.record(&common::metrics::client::REGIONS_DROPPED, removals.len() as f64);
-                for key in &removals {
-                    summary_cache.remove_region(key);
-                    summary_meshes.drop_region(key, &mut commands);
-                }
+            Do { event: Event::Cloud { ent: _, cloud } } => {
+                do_writer.write(Do { event: Event::Cloud { ent: Entity::PLACEHOLDER, cloud } });
             }
             _ => {
                 warn!("Unexpected message type on ReliableUnordered channel");
@@ -399,7 +379,6 @@ pub fn send_try(
             | Event::Wear { .. }
             | Event::Mount { .. }
             | Event::Teleport { .. }
-            | Event::Look { .. }
             | Event::SpawnParty { .. }
             | Event::RespecAttributes { .. }
             | Event::SetLoadout { .. }

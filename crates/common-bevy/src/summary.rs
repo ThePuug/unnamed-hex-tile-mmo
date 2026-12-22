@@ -1,17 +1,13 @@
-//! Summary hex rendering for distant terrain.
-
-//! A summary is a single flat-top hex representing a group of tiles.
-//! At radius r, each summary covers tiles within hex distance r of its
-//! center on an axis-aligned scaled lattice: center(sq,sr) = (sq*s, sr*s)
-//! where s = 2r+1. The rendered flat-top hex at outer_radius = s tiles
-//! perfectly on this lattice with zero gaps or overlaps.
+//! The lattices and bands the ground is laid out on: a lattice of hex
+//! cells at a width, the regions cells are meshed in, and how far from
+//! the player each level's band reaches. At radius r a cell covers the
+//! tiles within hex distance r of its centre on an axis-aligned scaled
+//! lattice: centre(sq, sr) = (sq·s, sr·s) where s = 2r + 1.
 
 
 use crate::geometry::hex_ball_tiles;
 
-/// The sampling rule is shared with every producer that has no Bevy, the
-/// world viewer among them.
-pub use common::summary::{part_offsets, sampled_by, summarize, wet_parts, SummaryCell, SummarySource, TileSample, LOD_LEVELS, PARTS};
+pub use common::summary::LOD_LEVELS;
 /// Where each level's band ends is `common`'s to say, so what has no Bevy
 /// may be sized by a band's edge.
 pub use common::summary::{threshold_horiz, BAND_QUALITY_K, TILES_REACH_WU};
@@ -102,13 +98,19 @@ pub fn transition_wu(r: u32) -> f32 {
     coarser_level(r).map_or(0.0, |_| TRANSITION * (band.outer_wu - band.inner_wu))
 }
 
-/// The reach: the ground distance the world is drawn to, where the ladder
-/// ends, about three plates. Producers on both sides cover to it and the haze
-/// completes inside it. A fixed distance, not a camera angle, so what the
-/// camera can see is bounded by the ladder alone and nothing nearer hides
-/// behind an early haze.
+/// How far the world is drawn, in world units: about four and a half
+/// islands deep, each some 960 units from the next. As far as the
+/// tallest ground shows over the world's curve from a camera over the
+/// tallest ground (client `curve::RADIUS`).
+pub const REACH_WU: f32 = 4400.0;
+
+/// The reach: the ground distance the world is drawn to, [`REACH_WU`] or
+/// where the ladder ends if that is nearer. The clouds sent and the
+/// summaries solved cover to it, and the world's curve puts the horizon
+/// inside it. A fixed distance, not a camera
+/// angle, so what the camera can see is bounded by it alone.
 pub fn reach_wu() -> f32 {
-    threshold_horiz(*LOD_LEVELS.last().expect("the ladder has a level"))
+    REACH_WU.min(threshold_horiz(*LOD_LEVELS.last().expect("the ladder has a level")))
 }
 
 /// Level `r`'s band on the ladder, ignoring the horizon: from the finer
@@ -308,44 +310,6 @@ pub fn summary_lattice(radius: u32) -> SummaryLattice {
     SummaryLattice::new(radius)
 }
 
-/// The summary holding tile `(q, r)` at each level above the tiles, and
-/// which of its [`part_offsets`] parts holds it, as `(level, sq, sr, part)`,
-/// finest first. A tile belongs to its finest summary, and each summary to
-/// the one [`SummaryLattice::cell_id`] gives its centre a level up, so every
-/// tile has one chain and every part at a level holds the same number of
-/// tiles.
-pub fn ladder(q: i32, r: i32) -> [(u32, i32, i32, usize); LOD_LEVELS.len() - 1] {
-    let mut point = (q, r);
-    std::array::from_fn(|i| {
-        let level = LOD_LEVELS[i + 1];
-        let lattice = summary_lattice(level);
-        let (sq, sr) = lattice.cell_id(point.0, point.1);
-        let (cq, cr) = lattice.cell_center((sq, sr));
-        let part = part_offsets(level)
-            .iter()
-            .position(|&o| o == (point.0 - cq, point.1 - cr))
-            .expect("a finer centre is a part of the summary nearest it");
-        point = (cq, cr);
-        (level, sq, sr, part)
-    })
-}
-
-/// Every tile part `part` of the summary at `(sq, sr)` on the lattice of
-/// radius `r` holds by [`ladder`]: at the first level its one tile, and a
-/// level up the tiles of every part of the finer summary centred on its
-/// offset. `(scale / 3)²` of them.
-pub fn part_tiles(r: u32, sq: i32, sr: i32, part: usize) -> Vec<(i32, i32)> {
-    let lattice = summary_lattice(r);
-    let (cq, cr) = lattice.cell_center((sq, sr));
-    let (oq, or) = part_offsets(r)[part];
-    let (q, rr) = (cq + oq, cr + or);
-    let Some(finer) = LOD_LEVELS.iter().rev().copied().find(|&level| level < r).filter(|&level| level > 0) else {
-        return vec![(q, rr)];
-    };
-    let scale = summary_lattice(finer).scale;
-    (0..PARTS).flat_map(|p| part_tiles(finer, q / scale, rr / scale, p)).collect()
-}
-
 /// Create the mesh region lattice (groups summaries into mesh regions).
 
 /// Uses HexLattice::new(9) over summary-lattice coordinates.
@@ -375,7 +339,6 @@ pub fn canonical_vertex_id(sq: i32, sr: i32, vertex_index: usize) -> (i32, i32) 
 mod tests {
     use super::*;
     use crate::geometry::flat_top_tile_center;
-    use common::summary::scale;
 
     /// A point given from a tile's centre is under the cell its world
     /// position is, from any tile; and a frame a whole number of cells
@@ -420,60 +383,6 @@ mod tests {
                     let id = lattice.cell_id(q, r);
                     if id.0.abs() <= 3 && id.1.abs() <= 3 {
                         assert_eq!(seen.get(&(q, r)), Some(&id), "tile ({q}, {r}) uncovered at r={radius}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// At the first level a summary's nine parts are exactly the tiles its
-    /// nearest-centre rule gives it, the two corners included.
-    #[test]
-    fn the_first_level_parts_are_the_tiles_it_holds() {
-        let level = LOD_LEVELS[1];
-        let held: std::collections::HashSet<(i32, i32)> = summary_lattice(level).tiles_covered((0, 0)).collect();
-        let parts: std::collections::HashSet<(i32, i32)> = part_offsets(level).into_iter().collect();
-        assert_eq!(held, parts);
-        for (q, r) in parts {
-            assert_eq!(ladder(q, r)[0], (level, 0, 0, part_offsets(level).iter().position(|&o| o == (q, r)).unwrap()));
-        }
-    }
-
-    /// Every part at a level holds the same number of tiles: a finer
-    /// summary's worth, `(scale / 3)²`, counted over the tiles whose chain
-    /// names the summary at the origin and one off it.
-    #[test]
-    fn every_part_at_a_level_holds_as_many_tiles() {
-        for step in 1..=2 {
-            let level = LOD_LEVELS[step + 1];
-            let reach = 2 * scale(level);
-            let mut held = std::collections::HashMap::<(i32, i32, usize), i32>::new();
-            for q in -reach..=reach {
-                for r in -reach..=reach {
-                    let (_, sq, sr, part) = ladder(q, r)[step];
-                    *held.entry((sq, sr, part)).or_default() += 1;
-                }
-            }
-            let each = (scale(level) / 3).pow(2);
-            for summary in [(0, 0), (1, -1)] {
-                for part in 0..PARTS {
-                    assert_eq!(held.get(&(summary.0, summary.1, part)), Some(&each), "level {level} summary {summary:?} part {part}");
-                }
-            }
-        }
-    }
-
-    /// A part's tiles are exactly the tiles whose chain names that part.
-    #[test]
-    fn a_parts_tiles_are_the_ladders_own() {
-        for step in 0..LOD_LEVELS.len() - 1 {
-            let level = LOD_LEVELS[step + 1];
-            for summary in [(0, 0), (1, -2)] {
-                for part in [0, 5, 8] {
-                    let tiles = part_tiles(level, summary.0, summary.1, part);
-                    assert_eq!(tiles.len() as i32, (scale(level) / 3).pow(2), "level {level}");
-                    for (q, r) in tiles {
-                        assert_eq!(ladder(q, r)[step], (level, summary.0, summary.1, part), "level {level} tile ({q}, {r})");
                     }
                 }
             }

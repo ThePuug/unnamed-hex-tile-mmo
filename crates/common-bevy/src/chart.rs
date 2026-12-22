@@ -93,7 +93,7 @@ impl Leaf {
                 for d in qrz::DIRECTIONS.iter() {
                     let beside = (tile.0 + d.q, tile.1 + d.r);
                     let Some(to) = place(centre, beside) else { continue };
-                    if tiles[to].1 || parts[to].is_some() || !common::grid::walked(tiles[to].0, tiles[at].0, 1) {
+                    if tiles[to].1 || parts[to].is_some() || !common::grid::walked(tiles[to].0, tiles[at].0) {
                         continue;
                     }
                     parts[to] = Some(next);
@@ -225,7 +225,7 @@ impl Leaf {
             for d in qrz::DIRECTIONS.iter() {
                 let beside = (tile.0 + d.q, tile.1 + d.r);
                 let Some(to) = place(centre, beside) else { continue };
-                if self.tiles[to].1 || steps[to].is_some() || !common::grid::walked(self.tiles[to].0, self.tiles[at].0, 1) {
+                if self.tiles[to].1 || steps[to].is_some() || !common::grid::walked(self.tiles[to].0, self.tiles[at].0) {
                     continue;
                 }
                 steps[to] = Some(taken + 1);
@@ -247,7 +247,7 @@ impl Leaf {
             let here = walk[walk.len() - 1];
             let (next, onto) = qrz::DIRECTIONS.iter().map(|d| (here.0 + d.q, here.1 + d.r)).find_map(|beside| {
                 let (left, onto) = left(beside)?;
-                (left + 1 == left_here && common::grid::walked(onto, level, 1)).then_some((beside, onto))
+                (left + 1 == left_here && common::grid::walked(onto, level)).then_some((beside, onto))
             })?;
             walk.push(next);
             (left_here, level) = (left_here - 1, onto);
@@ -402,7 +402,7 @@ impl Chart {
         }
         leg.by == leg.to
             || (qrz::hex_distance(leg.by, leg.to) == 1
-                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| common::grid::walked(onto, level, 1)))
+                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| common::grid::walked(onto, level)))
     }
 
     /// The tiles `leg` crosses, from its `from` to its `to`: a shortest
@@ -439,7 +439,7 @@ impl Chart {
                 }
                 let Some(next) = self.leaf_of(onto) else { continue };
                 let Some(crossed) = side(leaf.chunk, next.chunk) else { continue };
-                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| common::grid::walked(z, level, 1)) else { continue };
+                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| common::grid::walked(z, level)) else { continue };
                 // Twice the tile less the two centres: how far it is from
                 // the middle of their side, with no half to round
                 let other = next.chunk.center();

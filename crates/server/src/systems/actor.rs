@@ -176,10 +176,7 @@ pub fn do_spawn_discover(
 
         player_state.last_chunk = Some(current_chunk);
 
-        commands.entity(ent).insert((
-            cache,
-            crate::systems::summary::VisibleSummaryCache::default(),
-        ));
+        commands.entity(ent).insert((cache, crate::systems::clouds::Sent::default()));
     }
 }
 

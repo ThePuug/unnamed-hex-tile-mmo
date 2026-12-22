@@ -1783,7 +1783,7 @@ pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId) {
             // Each pair once, from its lesser tile's side
             for (dq, dr) in [(1, 0), (0, 1), (-1, 1)] {
                 let other = (tile.0 + dq, tile.1 + dr);
-                if site.ground.lies(other.0, other.1).is_some_and(|(level, _)| !common::grid::walked(level, z, 1)) {
+                if site.ground.lies(other.0, other.1).is_some_and(|(level, _)| !common::grid::walked(level, z)) {
                     cliffs.insert((tile.min(other), tile.max(other)));
                 }
             }

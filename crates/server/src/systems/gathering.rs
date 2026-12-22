@@ -9,11 +9,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
 };
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use common::summary::{SummarySource, TileSample};
 use common_bevy::{
     chunk::{loc_to_chunk, ChunkId},
     components::{
@@ -38,21 +36,15 @@ use crate::systems::{
 
 /// Every tile players have changed, as its cover now stands. A tile is its
 /// generated cover with its change laid over: whatever builds a tile for
-/// the map or the wire takes it through [`WorldChanges::laid_over`], and a
-/// summary reads its samples through [`WorldChanges::over`]. A tile is a
-/// point, so a change under rock is that tile's and never the ground's
-/// over it; a summary reads the open ground's alone.
+/// the map or the wire takes it through [`WorldChanges::laid_over`]. A
+/// tile is a point, so a change under rock is that tile's and never the
+/// ground's over it.
 ///
 /// Where changes outlive the server, a chunk's arrive when it is recalled:
-/// a chunk is built only once [`WorldChanges::holds`] it, and a summary
-/// [`WorldChanges::seek`]s the changes under it, which arrive fresh.
+/// a chunk is built only once [`WorldChanges::holds`] it.
 #[derive(Resource, Default)]
 pub struct WorldChanges {
-    /// Shared with the summary tasks in flight, each reading the changes
-    /// as they stood when it set out; a change copies it while one holds it.
-    tiles: Arc<Columns>,
-    /// Changes made to open ground since the summaries were last revised.
-    fresh: Vec<Change>,
+    tiles: Columns,
     /// The chunks whose kept changes are laid here, where changes are kept;
     /// none where every change was made in this run, and every chunk's are.
     recalled: Option<HashSet<ChunkId>>,
@@ -60,16 +52,6 @@ pub struct WorldChanges {
     wanted: HashSet<ChunkId>,
     /// Chunks first asked after since the wanted were last taken.
     newly_wanted: Vec<ChunkId>,
-    /// Boxes of tiles asked after, as `(q, r)` corners, not yet read.
-    sought: Vec<((i32, i32), (i32, i32))>,
-}
-
-/// A tile players changed: its cover before the change and after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub tile: Qrz,
-    pub before: common::Cover,
-    pub after: common::Cover,
 }
 
 /// A changed tile of a column: its level, whether it is the column's
@@ -84,11 +66,6 @@ struct Laid {
 /// The changed tiles, by their column.
 type Columns = HashMap<(i32, i32), Vec<Laid>>;
 
-/// The cover laid on a column's open ground, where that was changed.
-fn open(tiles: &Columns, q: i32, r: i32) -> Option<common::Cover> {
-    tiles.get(&(q, r))?.iter().find(|laid| laid.open).map(|laid| laid.cover)
-}
-
 impl WorldChanges {
     /// The tile `typ` at `qrz` as players have left it.
     pub fn laid_over(&self, qrz: Qrz, typ: EntityType) -> EntityType {
@@ -96,17 +73,6 @@ impl WorldChanges {
             (EntityType::Decorator(d), Some(cover)) => EntityType::Decorator(Decorator { cover, ..d }),
             _ => typ,
         }
-    }
-
-    /// `source` with every change laid over its tiles, as the changes
-    /// stand now.
-    pub fn over<S: SummarySource>(&self, source: S) -> LaidOver<S> {
-        LaidOver { source, tiles: self.tiles.clone() }
-    }
-
-    /// The changes made since the last call, in the order they were made.
-    pub fn take_fresh(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.fresh)
     }
 
     /// The cover players left on the tile at `tile`, where they changed
@@ -136,15 +102,6 @@ impl WorldChanges {
         held
     }
 
-    /// Asks after every change kept on a tile with `min.0 <= q <= max.0`
-    /// and `min.1 <= r <= max.1`, where changes are kept. Each arrives as a
-    /// fresh change, but on a chunk held here, whose changes are newer.
-    pub fn seek(&mut self, min: (i32, i32), max: (i32, i32)) {
-        if self.recalled.is_some() {
-            self.sought.push((min, max));
-        }
-    }
-
     /// From now on a chunk's changes are here only once recalled: changes
     /// outlive the server. Changes already made stay.
     pub fn keep(&mut self) {
@@ -157,13 +114,8 @@ impl WorldChanges {
         std::mem::take(&mut self.newly_wanted)
     }
 
-    /// The boxes of tiles asked after since the last call.
-    pub fn take_sought(&mut self) -> Vec<((i32, i32), (i32, i32))> {
-        std::mem::take(&mut self.sought)
-    }
-
-    /// Lays each kept cover in `kept` over its tile, as a change from the
-    /// tile as it stands here, what `generated` gives where it is
+    /// Lays each kept cover in `kept` over its tile, where it differs from
+    /// the tile as it stands here, what `generated` gives where it is
     /// unchanged: its cover as the world made it and whether it is its
     /// column's open ground, none where the column has no tile there, on
     /// which nothing is laid. None on a chunk held here either, whose
@@ -172,9 +124,8 @@ impl WorldChanges {
         for (tile, cover) in kept {
             let held = self.recalled.as_ref().is_some_and(|recalled| recalled.contains(&loc_to_chunk(tile)));
             let Some((made, open)) = generated(tile) else { continue };
-            let before = self.get(tile).unwrap_or(made);
-            if !held && before != cover {
-                self.set(tile, open, before, cover);
+            if !held && self.get(tile).unwrap_or(made) != cover {
+                self.set(tile, open, cover);
             }
         }
     }
@@ -191,10 +142,8 @@ impl WorldChanges {
     /// ground makes of a change can be seen without making it by hand.
     /// Where it `fades`, each one falls by a chance that runs from certain
     /// at the centre to none at the radius, drawn from where it stands, so
-    /// the clearing thins out into the wood the same way every time. Every
-    /// tile it clears is a fresh change, which the summaries take in before
-    /// the first client is sent one. `ground_at` gives a column's open
-    /// ground, its level and its cover.
+    /// the clearing thins out into the wood the same way every time.
+    /// `ground_at` gives a column's open ground, its level and its cover.
     pub fn clearing(ground_at: impl Fn(i32, i32) -> (i32, common::Cover), (q, r): (i32, i32), radius: i32, fades: bool) -> Self {
         let mut changes = Self::default();
         for dq in -radius..=radius {
@@ -206,23 +155,19 @@ impl WorldChanges {
                     .filter(|&k| generated.content(k) != common::Content::Spanned && roll(q + dq, r + dr, k) < chance)
                     .fold(generated, |cover, k| common::gathering::harvest(cover, k).map_or(cover, |h| h.cover));
                 if cleared != generated {
-                    changes.set(Qrz { q: q + dq, r: r + dr, z }, true, generated, cleared);
+                    changes.set(Qrz { q: q + dq, r: r + dr, z }, true, cleared);
                 }
             }
         }
         changes
     }
 
-    /// Lays `after` over the tile at `tile`, which stood as `before`:
-    /// `open` where it is its column's ground open to the sky, whose
-    /// changes the summaries take.
-    fn set(&mut self, tile: Qrz, open: bool, before: common::Cover, after: common::Cover) {
-        let column = Arc::make_mut(&mut self.tiles).entry((tile.q, tile.r)).or_default();
+    /// Lays `after` over the tile at `tile`: `open` where it is its
+    /// column's ground open to the sky.
+    fn set(&mut self, tile: Qrz, open: bool, after: common::Cover) {
+        let column = self.tiles.entry((tile.q, tile.r)).or_default();
         column.retain(|laid| laid.z != tile.z);
         column.push(Laid { z: tile.z, open, cover: after });
-        if open {
-            self.fresh.push(Change { tile, before, after });
-        }
     }
 }
 
@@ -235,30 +180,6 @@ pub(crate) fn roll(q: i32, r: i32, k: usize) -> f64 {
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^= x >> 31;
     (x >> 11) as f64 / (1u64 << 53) as f64
-}
-
-/// A summary source with the players' changes laid over its tiles.
-pub struct LaidOver<S> {
-    source: S,
-    tiles: Arc<Columns>,
-}
-
-impl<S: SummarySource> SummarySource for LaidOver<S> {
-    fn sample(&self, q: i32, r: i32) -> Option<TileSample> {
-        let mut sample = self.source.sample(q, r)?;
-        if let Some(cover) = open(&self.tiles, q, r) {
-            sample.cover = cover;
-        }
-        Some(sample)
-    }
-
-    fn cover(&self, w: i64, q: i32, r: i32) -> Option<common::Cover> {
-        open(&self.tiles, q, r).or_else(|| self.source.cover(w, q, r))
-    }
-
-    fn cell(&self, r: u32, sq: i32, sr: i32) -> Option<(common::grid::Ground, u16)> {
-        self.source.cell(r, sq, sr)
-    }
 }
 
 /// A pile: the stack or the piece lying in one slot of a tile, and the
@@ -469,7 +390,7 @@ impl Ground<'_, '_> {
         let Some(EntityType::Decorator(decorator)) = self.map.get(tile) else { return };
         let open = self.map.open(tile);
         self.map.insert(tile, EntityType::Decorator(Decorator { cover, ..decorator }));
-        self.changes.set(tile, open, decorator.cover, cover);
+        self.changes.set(tile, open, cover);
         let chunk = loc_to_chunk(tile);
         for (holder, cache) in &self.holders {
             if cache.sent.contains(&chunk) {
@@ -591,7 +512,7 @@ impl Looters<'_, '_> {
             .iter()
             .filter_map(|&(dq, dr)| {
                 let tile = self.ground.map.stood(Qrz { q: at.q + dq, r: at.r + dr, z: at.z })?;
-                (common::grid::walked(tile.z, here.z, 1)).then_some((tile, self.ground.on(tile)?))
+                (common::grid::walked(tile.z, here.z)).then_some((tile, self.ground.on(tile)?))
             })
             .collect();
         let joins = |key| self.piles.open_to(key, taker, &self.windows).is_some_and(|lying| lying.joins(lot));
@@ -907,45 +828,7 @@ pub fn try_drop(mut reader: MessageReader<Try>, mut looters: Looters, mut player
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::{summary::{sample_offsets, summarize}, Content, Cover};
-
-    /// A wood of one pine to a tile, everywhere.
-    struct Wood;
-    impl SummarySource for Wood {
-        fn sample(&self, _: i32, _: i32) -> Option<TileSample> {
-            Some(TileSample { z: 0, water: None, cover: Cover::NONE.with(0, Content::Pine) })
-        }
-    }
-
-    /// A summary reads its samples as players left them: a tree felled on
-    /// a tile no part is read at leaves it be, one felled on a sample comes
-    /// off its part's canopy, and a reading taken before the change keeps
-    /// the changes as they stood. Each change is kept fresh, before and
-    /// after, until the summaries take it.
-    #[test]
-    fn a_summary_reads_its_samples_as_players_left_them() {
-        let r = 4;
-        let pines = |cell: Option<common::summary::SummaryCell>| -> u16 {
-            cell.expect("every sample is there").canopy.iter().map(|part| part.share(Content::Pine)).sum()
-        };
-        let a_site = common::cover::CANOPY_WHOLE / common::SITES.len() as u16;
-        let generated = pines(summarize(r, 0, 0, &Wood));
-        let pine = Cover::NONE.with(0, Content::Pine);
-        let mut changes = WorldChanges::default();
-
-        changes.set(Qrz { q: 1, r: 1, z: 0 }, true, pine, Cover::NONE);
-        assert_eq!(pines(summarize(r, 0, 0, &changes.over(Wood))), generated, "no part is read at (1, 1)");
-
-        let before = changes.over(Wood);
-        let (dq, dr) = sample_offsets(r)[2];
-        changes.set(Qrz { q: dq, r: dr, z: 0 }, true, pine, Cover::NONE);
-        assert_eq!(pines(summarize(r, 0, 0, &changes.over(Wood))), generated - a_site, "the felled sample is off the canopy");
-        assert_eq!(pines(summarize(r, 0, 0, &before)), generated, "a reading already out keeps what it set out with");
-        let fresh = changes.take_fresh();
-        assert_eq!(fresh.iter().map(|c| (c.tile.q, c.tile.r)).collect::<Vec<_>>(), vec![(1, 1), (dq, dr)]);
-        assert!(fresh.iter().all(|c| c.before == pine && c.after == Cover::NONE));
-        assert!(changes.take_fresh().is_empty());
-    }
+    use common::{Content, Cover};
 
     /// Where changes are kept, a chunk is held only once recalled, and is
     /// asked after once however often it is asked; where they are not,
@@ -966,9 +849,8 @@ mod tests {
         assert!(changes.holds(chunk));
     }
 
-    /// A recalled cover is laid as a fresh change from the tile as it
-    /// stands, once however often it arrives, and never over a chunk held
-    /// here, whose own changes are newer.
+    /// A recalled cover is laid over the tile as it stands, and never over
+    /// a chunk held here, whose own changes are newer.
     #[test]
     fn a_recalled_change_is_laid_once_and_never_over_a_held_chunk() {
         let pine = Cover::NONE.with(0, Content::Pine);
@@ -980,20 +862,18 @@ mod tests {
 
         changes.recall([(near, stump)], generated);
         changes.recall([(near, stump)], generated);
-        assert_eq!(changes.take_fresh(), vec![Change { tile: near, before: pine, after: stump }]);
+        assert_eq!((changes.get(near), changes.len()), (Some(stump), 1));
 
         let held = loc_to_chunk(far);
         changes.recalled(held);
-        changes.set(far, true, pine, Cover::NONE);
-        changes.take_fresh();
+        changes.set(far, true, Cover::NONE);
         changes.recall([(far, stump)], generated);
-        assert!(changes.take_fresh().is_empty());
         assert_eq!(changes.get(far), Some(Cover::NONE), "the held chunk keeps its own");
     }
 
     /// A change kept at a tile under rock is laid over that tile alone:
-    /// the ground open to the sky over it stands as it was, no summary
-    /// reads it, and one kept where the column has no tile is not laid.
+    /// the ground open to the sky over it stands as it was, and one kept
+    /// where the column has no tile is not laid.
     #[test]
     fn a_change_under_rock_is_that_tiles_alone() {
         let pine = Cover::NONE.with(0, Content::Pine);
@@ -1012,8 +892,6 @@ mod tests {
         assert_eq!(changes.laid_over(floor, tile(Cover::NONE)), tile(pile));
         assert_eq!(changes.laid_over(ground, tile(pine)), tile(pine), "the ground over it stands as it was");
         assert_eq!((changes.get(nowhere), changes.len()), (None, 1), "nothing is laid where the column has no tile");
-        assert!(changes.take_fresh().is_empty(), "the summaries take the open ground's changes alone");
-        assert_eq!(changes.over(Wood).cover(1, 2, 2), Wood.cover(1, 2, 2));
     }
 
     /// What one standing under a roof lays lies on the floor it stands
@@ -1131,7 +1009,6 @@ mod tests {
         let wood = |_: i32, _: i32| (7, Cover::NONE.with(0, Content::Pine).with_boulder(4).with_rock(common::Rock::Limestone));
         let changes = WorldChanges::clearing(wood, (10, -4), 2, false);
         assert_eq!(changes.len(), 19, "a radius of 2 is 19 tiles");
-        assert_eq!(changes.fresh.len(), 19, "each one a change for the summaries to take");
         let cleared = changes.get(Qrz { q: 12, r: -6, z: 7 }).expect("the open ground there is cleared");
         assert_eq!(cleared.content(common::SITE_SLOTS[0][0]), Content::PineStump);
         let felled = common::gathering::harvest(Cover::NONE.with(0, Content::Pine).with_rock(common::Rock::Limestone), common::SITE_SLOTS[0][0]).unwrap().cover;

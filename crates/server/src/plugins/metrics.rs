@@ -106,7 +106,6 @@ fn gather(
     metrics.record(&m::CHUNK_BUDGET, crate::systems::actor::MAX_CHUNK_TASKS as f32);
     metrics.record(&m::CHUNK_OLDEST_WAIT, chunk_tasks.oldest_wait_ms());
     metrics.record(&m::CHANGES_HELD, changes.len() as f32);
-    metrics.record(&m::SUMMARY_BUDGET, crate::systems::summary::MAX_SUMMARY_TASKS as f32);
 
     // The network over every connected client
     let mut total_sent = 0.0f64;

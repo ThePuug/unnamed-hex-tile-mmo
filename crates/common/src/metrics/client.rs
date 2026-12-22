@@ -57,9 +57,7 @@ crate::metrics! {
     MESH_WAITING = Metric::gauge("terrain", "mesh_waiting");
     MESH_BUDGET = Metric::gauge("terrain", "mesh_budget");
     MESH_SHOWN = Metric::peak("terrain", "mesh_shown_secs");
-    /// Regions built again because the server revised a summary drawn in
-    /// them, and regions the server took back (INV-005).
-    MESH_REVISED = Metric::count("terrain", "mesh_revised");
+    /// Regions the server took back (INV-005).
     REGIONS_DROPPED = Metric::count("terrain", "regions_dropped");
 
     /// The cover: what it draws, and the draws it is drawn in.
@@ -146,9 +144,6 @@ pub static HEAP_SITE_COUNT: Family = Metric::gauge("heap", "site_n").family();
 /// Each band of the ground's detail, by its radius.
 pub static BAND_TRIS: Family = Metric::gauge("terrain", "band_tris").family();
 pub static BAND_CHUNKS: Family = Metric::gauge("terrain", "band_chunks").family();
-
-/// The summary regions held, by their level.
-pub static SUMMARY_REGIONS: Family = Metric::gauge("terrain", "regions").family();
 
 /// The scene by what a thing is (`terrain`, `cover`, `actors`, `other`):
 /// its draws, the copies those stand for, and its triangles.

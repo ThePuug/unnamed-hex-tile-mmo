@@ -380,7 +380,7 @@ pub fn is_tile_blocked(
     nntree: &NNTree,
 ) -> bool {
     let next_floor = map.stood(next);
-    let cliff = levels(here_floor, next_floor, draft, map).is_some_and(|(here, there)| !walked(here, there, 1) && there > here && y < (there + 1 - tile.z) as f32 * map.rise());
+    let cliff = levels(here_floor, next_floor, draft, map).is_some_and(|(here, there)| !walked(here, there) && there > here && y < (there + 1 - tile.z) as f32 * map.rise());
     cliff || barred(tile, here_floor, next, next_floor, y, map, nntree)
 }
 
@@ -447,7 +447,7 @@ fn walk(
 ) -> Walked {
     let footprints = |here: Qrz| if collides { footprints(tile, here, map) } else { Vec::new() };
     let drops = |from: Option<Qrz>, to: Option<Qrz>| match levels(from, to, draft, map) {
-        Some((from, to)) => to < from && !walked(from, to, 1),
+        Some((from, to)) => to < from && !walked(from, to),
         None => from.is_some(),
     };
     // A glide passes over what would slow a walk through it.

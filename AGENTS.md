@@ -171,10 +171,9 @@ line inline.
 INV numbers are allocated here and nowhere else. Code cites one to say which
 rule it upholds; a doc comment that mints its own number collides silently.
 
-**INV-001 — Summary separation.** Summary caches are rendering-only:
-`client::resources::SummaryCache`, `server::resources::summary_cache::SummaryCache`,
-`server::systems::summary::VisibleSummaryCache`. Physics, movement, and
-pathfinding read the `Map`, never a summary cache.
+**INV-001 — The far ground is for drawing.** The far ground
+(`client::systems::relief`) and whatever is read from it are rendering
+only. Physics, movement, and pathfinding read the `Map`.
 
 **INV-002 — InputQueue non-empty.** Every input queue holds ≥1 entry.
 Violations panic.
@@ -194,16 +193,25 @@ client drops and says so with `Event::EvictChunks`; the client never evicts tile
 data on its own. `server::systems::actor::do_incremental` diffs
 `calculate_visible_chunks(new_chunk, FIXED_STREAM_RADIUS)` against
 `VisibleChunkCache.sent`; `client::systems::world::evict_data` consumes it. One
-authority prevents drift over which chunks are loaded. Summary regions go
-the same way: `Event::SummaryBatch.removals` names the regions a client
-drops, heights and mesh, chosen by `server::systems::summary::pass_summary_regions`
-as they leave every band's reach by a ring, against `VisibleSummaryCache.sent_regions`.
+authority prevents drift over which chunks are loaded. The far ground is
+the client's own solve of the clouds the server sends
+(`server::systems::clouds`, `Event::Cloud`): it solves each island as the
+server does (INV-010, `client::systems::far`), draws each from its own
+tiles (`client::systems::relief`), and lets go of one whose land lies
+past the reach.
 
-**INV-006 — LoD levels nest.** Summary scales triple (`LOD_LEVELS`), so every
-coarse summary center is also a fine summary center, and `sample_center_z`'s 7
-sample points at `d = scale/3` land exactly on the child level's centers. Both
-producers — local `Map` and server `EventRegistry` — use that one rule, or
-refinement changes the silhouette.
+**INV-006 — The far ground is the tiles' own surface.** An island past
+the tiles is one mesh of its own tiles (`common_bevy::relief`): its
+regions merged and their outlines thinned only under a tolerance that
+grows from nothing at the tiles' edge, every corner placed by the corner
+rule (`common::corner::meet`). Through the strip the edge moves in before
+an island is drawn again, every tile is drawn as the tile mesh draws it,
+and nearer than that nothing is: the two are one surface wherever one
+hands over. A river or a lake is regions of its own, drawn as water, and
+water and ground never merge into each other. A corner of an outline is
+kept or not for both regions it bounds. A second rule for a far height
+opens a seam where the tiles hand over, a corner decided per region opens
+a gap, and a bank merged over its river buries it.
 
 **INV-007 — Client-timed input is credit-bound.** Every millisecond of
 player physics the server runs came from a `Try::Input` the client timed,
@@ -217,11 +225,8 @@ generated cover with what players changed laid over it. Every path that
 builds a tile for the map or the wire takes it through `laid_over`:
 `server::systems::gathering::WorldChanges` in `actor::merge_and_pack`,
 `client::systems::gathering::CoverChanges` in `world::do_spawn` and,
-for the tiles under the ground, `renet::write_do`. A
-summary reads its samples through `WorldChanges::over`, in
-`summary::dispatch_summary_tasks` and `summary::revise_summaries`, but
-at the last level, which is the world as generated
-(`summary::takes_changes`). Where
+for the tiles under the ground, `renet::write_do`. The far ground is the
+world as generated and takes no change. Where
 changes are kept, a chunk is built only once `WorldChanges::holds` it,
 its kept changes recalled. A path that skips either serves the tree a
 player felled.
@@ -234,6 +239,16 @@ solver's parts for what a tile already says. An island as solved
 (`World::island`), its cloud and its ways, is for drawing the world from
 afar and for the world viewer; whatever stands, moves or is kept reads
 tiles.
+
+**INV-010 — The world solves the same on every machine.** The client
+and the server each solve the world, and a tile must be the same tile on
+both. Arithmetic, square roots and rounding are exact everywhere; what a
+machine's own library works out is not, so the solver takes a sine, a
+cosine, an angle or a length only through `world::exact` and never
+`powf`, `powi`, `ln`, `exp` or `hypot`. Nothing in a solve follows the
+order a `HashMap` or `HashSet` gives. `world::tests::the_world_has_one_fingerprint`
+holds the world's fingerprint: a change to how the world is solved sets
+it again, and a machine that gives another solves another world.
 
 ## Patterns
 
@@ -655,7 +670,9 @@ through it: its corners met between tiles by the corner rule as the
 ground's are, so a river slopes from one level to the next and stands a
 face only where it falls further (`summary_mesh::build_water_mesh_region`,
 `movement::water_y_under`). A second rule for where the water's surface
-lies puts a swimmer off the water drawn. Movement reads it as a floor to a
+lies puts a swimmer off the water drawn. Past the tiles each island's
+water is drawn with its far ground, by the same corners (`relief`), solid,
+as the tiles' water has become by their edge. Movement reads it as a floor to a
 body it floats: an actor is held at the ground or at the water less its
 draft, whichever is higher (`movement::support_y_from`), where it is drawn
 (`surface::water_under`); the draft is its body's waterline, which its swim and

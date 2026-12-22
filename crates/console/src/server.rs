@@ -124,10 +124,8 @@ fn input_detail(ui: &mut egui::Ui, v: &View) {
 /// A pipeline: its label, a task's duration, the tasks in flight, the
 /// work waiting, its task budget, and how long its oldest request has
 /// waited.
-const PIPELINES: [(&str, &Metric, &Metric, &Metric, &Metric, &Metric); 2] = [
-    ("CHUNK", &m::CHUNK_DURATION, &m::CHUNK_IN_FLIGHT, &m::CHUNK_PENDING, &m::CHUNK_BUDGET, &m::CHUNK_OLDEST_WAIT),
-    ("SUMMRY", &m::SUMMARY_DURATION, &m::SUMMARY_IN_FLIGHT, &m::SUMMARY_PENDING, &m::SUMMARY_BUDGET, &m::SUMMARY_OLDEST_WAIT),
-];
+const PIPELINES: [(&str, &Metric, &Metric, &Metric, &Metric, &Metric); 1] =
+    [("CHUNK", &m::CHUNK_DURATION, &m::CHUNK_IN_FLIGHT, &m::CHUNK_PENDING, &m::CHUNK_BUDGET, &m::CHUNK_OLDEST_WAIT)];
 
 /// A request's wait, in milliseconds, against a second and four.
 const ALARM_WAIT: Alarm = Alarm { bands: &[(1000.0, COLOR_DIM), (4000.0, COLOR_WARN), (f64::INFINITY, COLOR_CRITICAL)] };
@@ -190,19 +188,17 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
                 s.half("    map", COLOR_DIM);
                 s.half(&format!("{:>5}{:<2}", RATE5.fmt(v.latest(&m::MEMORY_MAP)), "MB"), COLOR_DIM);
             });
-            for (label, bytes) in [("CHUNK", &m::CHUNK_BYTES), ("SUMMRY", &m::SUMMARY_BYTES)] {
+            for (label, bytes) in [("CHUNK", &m::CHUNK_BYTES)] {
                 let rate: Vec<f32> = v.history(bytes).iter().map(|&sent| v.a_second(sent as f64) as f32).collect();
                 v.gauge_of(ui, &format!("{:<2}{label:<5}", GLYPH_NET_UP), &rate, &RATE5, "Bs", SparkScale::Auto, &DIM);
             }
             v.row(ui, |s| {
                 s.half("EVICTED", COLOR_DIM);
                 s.half(&format!("{:>5}  ", COUNT5.fmt(v.sum(&m::CHUNKS_EVICTED))), COLOR_DIM);
-                s.half("regions", COLOR_DIM);
-                s.half(&format!("{:>5}  ", COUNT5.fmt(v.sum(&m::REGIONS_TAKEN_BACK))), COLOR_DIM);
                 s.half("changed", COLOR_DIM);
                 s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::CHANGES_HELD))), COLOR_DIM);
             });
-            for timer in [&m::SPAWN_DISC, &m::INCREMENTAL, &m::CHUNK_POLL, &m::SUMMARY_PASS, &m::SUMMARY_DISPATCH, &m::SUMMARY_POLL] {
+            for timer in [&m::SPAWN_DISC, &m::INCREMENTAL, &m::CHUNK_POLL] {
                 v.timing(ui, timer);
             }
         });

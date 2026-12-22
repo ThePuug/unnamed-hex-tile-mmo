@@ -21,8 +21,7 @@ use bevy::prelude::*;
 
 use common_bevy::{
     chunk::{calculate_visible_chunks, loc_to_chunk, FIXED_STREAM_RADIUS},
-    geometry::flat_top_tile_center,
-    summary_mesh::{streamed_regions, MeshRegionKey},
+    summary_mesh::MeshRegionKey,
     components::{
         entity_type::{actor::*, EntityType},
         Actor, Loc,
@@ -34,7 +33,7 @@ use common_bevy::{
 use crate::{
     components::{CombatLogEntry, FloatingText},
     network::Link,
-    resources::{EntityMap, LoadedChunks, RenderOrigin, Server, SummaryCache, SummaryMesh, SummaryMeshes},
+    resources::{EntityMap, LoadedChunks, RenderOrigin, Server, SummaryMesh, SummaryMeshes},
     systems::{
         character_panel::{self, CharacterPanel, CharacterPanelState},
         closeup::Figure,
@@ -93,21 +92,15 @@ const QUIET_FRAMES: u32 = 10;
 pub struct Loading {
     /// Chunks streamed of those the server streams around the player.
     pub chunks: (usize, usize),
-    /// Far regions streamed of those the server streams around the player,
-    /// every level's out to the far view's reach.
-    pub regions: (usize, usize),
-    /// The same, level by level, the finest first: a level's radius, and
-    /// its regions streamed of those the server streams.
-    pub levels: Vec<(u32, usize, usize)>,
+    /// Far islands drawn of those in reach whose clouds have come.
+    pub islands: (usize, usize),
     /// Terrain builds in flight or waiting their turn.
     pub building: usize,
     /// Regions of terrain standing built, of those drawn round the player
     /// once everything streamed has arrived.
     pub built: (usize, usize),
-    /// The far regions the server streams a player where this one entered,
-    /// found once: the server sends for the tile it entered on. And the
-    /// regions drawn round it there.
-    wanted: Option<Vec<MeshRegionKey>>,
+    /// The regions drawn round the tile the player entered on, found
+    /// once.
     drawn: Option<Vec<MeshRegionKey>>,
     quiet: u32,
     /// When something last arrived or a build last finished.
@@ -115,24 +108,20 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// What the server streams, chunks and far regions together: how much
-    /// has arrived, and how much there is.
+    /// The chunks the server streams and the far islands drawn of them
+    /// together: how much is there, and how much there is to come.
     pub fn streamed(&self) -> (usize, usize) {
-        (self.chunks.0 + self.regions.0, self.chunks.1 + self.regions.1)
+        (self.chunks.0 + self.islands.0, self.chunks.1 + self.islands.1)
     }
 
     /// Each thing the world loads, in the order it comes: the tiles, the
-    /// far view a level at a time from the finest, and the terrain built
-    /// of them.
+    /// far islands, and the terrain built of the tiles.
     pub fn lines(&self) -> Vec<Line> {
-        let mut lines = vec![Line { name: "Tiles".to_string(), have: self.chunks.0, want: self.chunks.1 }];
-        lines.extend(self.levels.iter().map(|&(r, have, want)| Line {
-            name: format!("Far view, {}-tile cells", common::summary::scale(r)),
-            have,
-            want,
-        }));
-        lines.push(Line { name: "Terrain built".to_string(), have: self.built.0, want: self.built.1 });
-        lines
+        vec![
+            Line { name: "Tiles".to_string(), have: self.chunks.0, want: self.chunks.1 },
+            Line { name: "Far islands".to_string(), have: self.islands.0, want: self.islands.1 },
+            Line { name: "Terrain built".to_string(), have: self.built.0, want: self.built.1 },
+        ]
     }
 }
 
@@ -230,7 +219,7 @@ fn track_loading(
     buffers: Res<InputQueues>,
     locs: Query<&Loc>,
     loaded: Res<LoadedChunks>,
-    summaries: Res<SummaryCache>,
+    reliefs: Res<crate::systems::relief::Reliefs>,
     meshes: Res<SummaryMeshes>,
     time: Res<Time<Real>>,
 ) {
@@ -239,25 +228,13 @@ fn track_loading(
     let player = buffers.entities().find_map(|&ent| locs.get(ent).ok());
     if let Some(loc) = player {
         loading.chunks = chunks_streamed(loc, &loaded);
-        let wanted = loading.wanted.get_or_insert_with(|| {
-            let (wx, wz) = flat_top_tile_center(loc.q, loc.r, 1.0);
-            streamed_regions(wx, wz, 0).into_iter().collect()
-        });
-        let levels: Vec<(u32, usize, usize)> = common_bevy::summary::LOD_LEVELS[1..]
-            .iter()
-            .map(|&r| {
-                let of_level = || wanted.iter().filter(move |key| key.r == r);
-                (r, of_level().filter(|key| summaries.contains_region(key)).count(), of_level().count())
-            })
-            .collect();
-        loading.regions = levels.iter().fold((0, 0), |(have, want), level| (have + level.1, want + level.2));
-        loading.levels = levels;
+        loading.islands = reliefs.drawn();
         let drawn = loading.drawn.get_or_insert_with(|| crate::systems::world::regions_when_streamed(loc).into_iter().collect());
         let standing = drawn.iter().filter(|key| meshes.states.get(key).is_some_and(|state| state.entity.is_some())).count();
         let to_stand = drawn.len();
         loading.built = (standing, to_stand);
     }
-    loading.building = meshes.states.values().filter(|s| s.task.is_some()).count() + meshes.queued;
+    loading.building = meshes.states.values().filter(|s| s.task.is_some()).count() + meshes.queued + reliefs.working();
     if (loading.streamed().0, loading.building) != before {
         loading.since = time.elapsed();
     }
@@ -268,9 +245,9 @@ fn track_loading(
     if loading.quiet >= QUIET_FRAMES {
         next.set(Stage::Playing);
     } else if time.elapsed() - loading.since > LOADING_LIMIT {
-        let ((chunks, of_chunks), (regions, of_regions)) = (loading.chunks, loading.regions);
+        let ((chunks, of_chunks), (islands, of_islands)) = (loading.chunks, loading.islands);
         warn!(
-            "Nothing of the terrain arrived or was built for {:?}: {chunks}/{of_chunks} chunks, {regions}/{of_regions} far regions, {} builds; playing anyway",
+            "Nothing of the terrain arrived or was built for {:?}: {chunks}/{of_chunks} chunks, {islands}/{of_islands} far islands, {} builds; playing anyway",
             LOADING_LIMIT, loading.building
         );
         next.set(Stage::Playing);
@@ -288,6 +265,7 @@ fn leave_world(
         Entity,
         Or<(
             With<SummaryMesh>,
+            With<crate::systems::relief::ReliefMesh>,
             With<FloatingText>,
             With<CombatLogEntry>,
         )>,
@@ -309,7 +287,7 @@ fn leave_world(
     commands.insert_resource(InputQueues::default());
     commands.insert_resource(LoadedChunks::default());
     commands.insert_resource(SummaryMeshes::default());
-    commands.insert_resource(SummaryCache::default());
+    commands.insert_resource(crate::systems::relief::Reliefs::default());
     commands.insert_resource(RenderOrigin::default());
     commands.insert_resource(Server::default());
     menu.close();

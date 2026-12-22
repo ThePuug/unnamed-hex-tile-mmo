@@ -142,7 +142,7 @@ pub fn do_presence(
     mut loaded_by_query: Query<&mut common_bevy::components::loaded_by::LoadedBy>,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
-    (runtime, settings, arriving): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>),
+    (runtime, settings, arriving, islands): (Res<RunTime>, Res<common_bevy::settings::Settings>, Query<(), With<Arriving>>, Res<crate::resources::islands::Islands>),
     spawn_point: Option<Res<common_bevy::components::resources::SpawnPoint>>,
     mut admission: ResMut<Admission>,
     characters: Query<(), With<PlayerControlled>>,
@@ -219,7 +219,7 @@ pub fn do_presence(
 
                 // init client
                 let dt = runtime.now(&time);
-                conn.send(client_id, DefaultChannel::ReliableOrdered, &Do { event: Event::Init { ent, dt, calendar: runtime.calendar, haven: spawn_point.0 }});
+                conn.send(client_id, DefaultChannel::ReliableOrdered, &Do { event: Event::Init { ent, dt, calendar: runtime.calendar, haven: spawn_point.0, seed: islands.seed() }});
                 conn.send(client_id, DefaultChannel::ReliableOrdered, &Do { event: Event::Settings { settings: *settings }});
 
                 // Send own Spawn + component states directly to connecting client
@@ -341,7 +341,7 @@ fn leave(
         commands.entity(ent).try_remove::<(
             PlayerDiscoveryState,
             crate::systems::actor::VisibleChunkCache,
-            crate::systems::summary::VisibleSummaryCache,
+            crate::systems::clouds::Sent,
         )>();
         return;
     }
@@ -432,7 +432,6 @@ pub fn write_try(
                 | Event::Release { .. }
                 | Event::Wear { .. }
                 | Event::Mount { .. }
-                | Event::Look { .. }
                 | Event::Teleport { .. } => {
                     let (Some(character), Some(ent)) = (character, event.ent_mut()) else { continue };
                     *ent = character;
@@ -496,9 +495,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Sited { ent, .. }
         | Event::Layout { ent, .. }
         | Event::Loot { ent, .. } => Some(Route::Owner(*ent)),
-        Event::ChunkData { ent, .. }
-        | Event::EvictChunks { ent, .. }
-        | Event::SummaryBatch { ent, .. } => Some(Route::OwnerUnordered(*ent)),
+        Event::ChunkData { ent, .. } | Event::EvictChunks { ent, .. } | Event::Cloud { ent, .. } => Some(Route::OwnerUnordered(*ent)),
         Event::MovementIntent { ent, .. } | Event::Displace { ent, .. } => Some(Route::Moving(*ent)),
         Event::Calendar { .. } | Event::Settings { .. } => Some(Route::Everyone),
         _ => None,
@@ -549,7 +546,6 @@ pub fn send_do(
         // The terrain's share of what is sent
         match message.event {
             Event::ChunkData { .. } => metrics.record(&common::metrics::server::CHUNK_BYTES, sent as f64),
-            Event::SummaryBatch { .. } => metrics.record(&common::metrics::server::SUMMARY_BYTES, sent as f64),
             _ => {}
         }
     }

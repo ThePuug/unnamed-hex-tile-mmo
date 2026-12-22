@@ -18,6 +18,7 @@ trace_chrome = ["bevy/trace_chrome"]
 
 [dependencies]
 common = { path = "../common" }
+world = { path = "../world" }
 common-bevy = { path = "../common-bevy" }
 music = { path = "../music" }
 user-data = { path = "../user-data" }
@@ -30,7 +31,6 @@ bytemuck = { version = "1", features = ["derive"] }
 renet_netcode = "2"
 bimap = "0"
 rand = "0.9"
-dashmap = "6"
 backtrace = "0.3"
 bincode = { version = "2", default-features = false, features = ["std", "serde"] }
 chrono = "0"

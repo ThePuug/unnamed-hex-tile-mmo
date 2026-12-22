@@ -2,6 +2,7 @@
 //! cloud of points drawn from the world's seed ([`island`]), and read as
 //! tiles ([`World`]).
 
+pub(crate) mod exact;
 pub(crate) mod noise;
 pub mod island;
 mod world;
@@ -52,7 +53,7 @@ mod tests {
         let (ox, oy) = hex_to_world(0, 0);
         for (q, r) in island::DIRECTIONS {
             let (wx, wy) = hex_to_world(q, r);
-            let d = (wx - ox).hypot(wy - oy);
+            let d = ((wx - ox) * (wx - ox) + (wy - oy) * (wy - oy)).sqrt();
             assert!((d - TILE_SPACING).abs() < 1e-12, "neighbour ({q}, {r}) sits {d} away, not {TILE_SPACING}");
         }
     }

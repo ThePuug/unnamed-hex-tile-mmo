@@ -307,12 +307,6 @@ impl Look {
             raise: self.raise + keys.y * LOOK_RAISE_RATE * dt,
         }
     }
-
-    /// The heading steps clockwise of the heading the view looks along,
-    /// the nearest: the bearing the far view streams around.
-    pub fn steps(&self) -> u8 {
-        (-(self.yaw / ORBIT_STEP).round() as i32).rem_euclid(ORBIT_STOPS as i32) as u8
-    }
 }
 
 /// Shortest signed angle from `from` to `to` on the unit circle.
@@ -723,7 +717,7 @@ fn hemmed(floor: qrz::Qrz, map: &Map) -> f32 {
             if next.z - here.z > common::grid::JUMP as i32 {
                 return true;
             }
-            if !common::grid::walked(here.z, next.z, 1) {
+            if !common::grid::walked(here.z, next.z) {
                 return false;
             }
             here = next;
@@ -806,7 +800,7 @@ impl Ideals {
         let among = |q: i32, r: i32| crate::plugins::cover::among_trees(map, q, r) as u32;
         let wooded = || among(tile.q, tile.r) + qrz::DIRECTIONS.iter().map(|d| among(tile.q + d.q, tile.r + d.r)).sum::<u32>();
         // Of the tile and those a walk from it: a wall's top is not about it.
-        let about = || qrz::DIRECTIONS.iter().filter_map(|d| map.stood(qrz::Qrz { z: tile.z + 1, ..tile + *d })).filter(|beside| common::grid::walked(tile.z, beside.z, 1));
+        let about = || qrz::DIRECTIONS.iter().filter_map(|d| map.stood(qrz::Qrz { z: tile.z + 1, ..tile + *d })).filter(|beside| common::grid::walked(tile.z, beside.z));
         let walls = || (hemmed(tile, map) + about().map(|beside| hemmed(beside, map)).sum::<f32>()) / (1 + about().count()) as f32;
         let closed = if map.open(tile) { (wooded() as f32 / 7.0).max(walls()) } else { 1.0 };
         let rings = [0, 1].map(|i| TILT_RINGS_WU[i].lerp(CLOSE_TILT_RINGS_WU[i], closed));
@@ -1271,8 +1265,7 @@ mod tests {
     }
 
     /// The view behind each heading looks along it, so the sensor reads
-    /// the ground ahead of the player while the look is nothing; turned,
-    /// the view streams round the heading step it looks along.
+    /// the ground ahead of the player while the look is nothing.
     #[test]
     fn the_view_looks_along_the_heading_and_the_look_turns_it() {
         for slot in 0..ORBIT_STOPS as u8 {
@@ -1280,11 +1273,7 @@ mod tests {
             let ahead = -Pose::ceiling(stop_yaw(heading)).back();
             assert!((ahead - heading.to_world_dir()).length() < 1e-5, "slot {slot}: {ahead:?}");
         }
-        assert_eq!(Look::default().steps(), 0);
-        let right = Look::default().moved(Vec2::X, ORBIT_STEP / LOOK_TURN_RATE);
-        assert_eq!(right.steps(), 1, "a look right is a step clockwise: {right:?}");
         let behind = Look { held: true, yaw: PI, raise: 0.0 };
-        assert_eq!(behind.steps(), ORBIT_STOPS as u8 / 2);
         let wrapped = behind.moved(-Vec2::X, 0.1);
         assert!(wrapped.yaw.abs() <= PI, "within half a turn: {wrapped:?}");
         assert!(Look::default().moved(Vec2::ZERO, 0.1).held && !Look::default().held, "held with no arrow down");

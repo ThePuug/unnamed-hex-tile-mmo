@@ -43,23 +43,29 @@ impl Islands {
         self.world.tile(q, r).den
     }
 
+    /// The seed the world is under.
+    pub fn seed(&self) -> u64 {
+        self.world.seed()
+    }
+
+    /// The cloud of the island seated in `cell`, none in open sea.
+    pub fn cloud(&self, cell: (i32, i32)) -> Option<world::island::Cloud> {
+        self.world.cloud(cell)
+    }
+
+    /// The cell the tile at (q, r) lies in.
+    pub fn cell_at(&self, q: i32, r: i32) -> (i32, i32) {
+        self.world.cells_about(q, r, 0).first().copied().unwrap_or((i32::MIN, i32::MIN))
+    }
+
+    /// The cells within `rings` of the tile's own that seat an island.
+    pub fn cells_about(&self, q: i32, r: i32, rings: u32) -> Vec<(i32, i32)> {
+        self.world.cells_about(q, r, rings)
+    }
+
     /// How many islands the world holds solved, and how many tiles read.
     pub fn held(&self) -> (usize, usize) {
         self.world.held()
-    }
-}
-
-impl common::summary::SummarySource for Islands {
-    fn sample(&self, q: i32, r: i32) -> Option<common::summary::TileSample> {
-        self.world.sample(q, r)
-    }
-
-    fn cover(&self, w: i64, q: i32, r: i32) -> Option<Cover> {
-        self.world.cover(w, q, r)
-    }
-
-    fn cell(&self, r: u32, sq: i32, sr: i32) -> Option<(common::grid::Ground, u16)> {
-        self.world.cell(r, sq, sr)
     }
 }
 
@@ -80,7 +86,7 @@ mod tests {
             for r in (-4).max(-q - 4)..=4.min(-q + 4) {
                 let tile = world.tile(haven.q + q, haven.r + r);
                 assert!(tile.water.is_none(), "water at ({q}, {r}) from the haven");
-                assert!(common::grid::walked(tile.ground.z, level, 1), "the ground at ({q}, {r}) from the haven is no walk from its level");
+                assert!(common::grid::walked(tile.ground.z, level), "the ground at ({q}, {r}) from the haven is no walk from its level");
                 assert!(tile.under.is_empty(), "the ground at ({q}, {r}) from the haven is hollow");
             }
         }

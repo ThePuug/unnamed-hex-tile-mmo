@@ -234,21 +234,10 @@ fn terrain_detail(ui: &mut egui::Ui, v: &View) {
                 s.half(&format!("{:>5}  ", COUNT5.fmt(budget)), COLOR_DIM);
             });
             v.row(ui, |s| {
-                s.half("REVISED", COLOR_DIM);
-                s.half(&format!("{:>5}  ", COUNT5.fmt(v.sum(&m::MESH_REVISED))), COLOR_DIM);
-                s.spark(&v.history(&m::MESH_REVISED), SparkScale::Auto, &DIM);
                 s.half("dropped", COLOR_DIM);
                 s.half(&format!("{:>5}  ", COUNT5.fmt(v.sum(&m::REGIONS_DROPPED))), COLOR_DIM);
             });
             held(ui, v, &[("MEM", &m::TERRAIN_MESH_MB)]);
-            let mut levels: Vec<(u32, &str)> = v.labels(&m::SUMMARY_REGIONS).into_iter().filter_map(|level| Some((level.parse().ok()?, level))).collect();
-            levels.sort();
-            for (r, level) in levels {
-                v.row(ui, |s| {
-                    s.half(&format!("  r={r:<3}"), COLOR_DIM);
-                    s.half(&format!("{:>4}rgn", LOD_CT.fmt(v.latest_in(&m::SUMMARY_REGIONS, level))), COLOR_DIM);
-                });
-            }
         });
     });
 }

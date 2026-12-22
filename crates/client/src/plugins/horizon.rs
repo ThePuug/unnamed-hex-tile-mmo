@@ -6,10 +6,10 @@
 //! casts, a ledge's at the player's feet or a range's across a plain, is
 //! drawn from here and moves with the sun.
 //!
-//! The ground is the tiles and the three summary levels above them, each
-//! from what the client holds of it and, where it holds none of a summary
-//! level, from the finer levels and the map's tiles at the same centres. Rendering only
-//! (INV-001): nothing here is read by physics.
+//! The ground is read at the tiles and at three wider levels above them,
+//! each a tile to a cell: the map's tile where the client holds it, else
+//! the far ground's (`systems::relief`). Rendering only (INV-001):
+//! nothing here is read by physics.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -23,18 +23,18 @@ use common::{
     grid::RISE,
     horizon::{all_due, bearings, due, horizons, placed, Level, LEVELS, SIDE, WAYS},
 };
-use common_bevy::{components::Loc, resources::map::Map, summary::LOD_LEVELS, summary_mesh::MeshRegionKey};
+use common_bevy::{components::Loc, resources::map::Map, summary::LOD_LEVELS};
 
 use std::sync::Arc;
 
 use crate::{
     components::Viewed,
-    resources::{Metrics, RenderOrigin, SummaryCache},
+    resources::{Metrics, RenderOrigin},
+    systems::relief::FarGround,
 };
 
 /// How soon after more ground has arrived it is read again, in seconds,
-/// and how often it is read again whatever has arrived, which is how late
-/// a summary the server revised is in the shadows. Reading the ground is
+/// and how often it is read again whatever has arrived. Reading the ground is
 /// the lesser part: the ground is looked over only where the reading
 /// finds it due (`common::horizon::due`), the blocks that changed and
 /// the blocks that read them.
@@ -99,8 +99,8 @@ struct Horizon {
     read: f32,
     /// When the last reading landed, on the same clock.
     landed: f32,
-    /// How many tiles and summary regions were held as the whole was
-    /// last read.
+    /// How many tiles and far islands were held as the whole was last
+    /// read.
     counted: (usize, usize),
 }
 
@@ -125,36 +125,17 @@ impl Plugin for HorizonPlugin {
     }
 }
 
-/// A level's height at each of its cells, in world units: the tile's
-/// ground, or the summary the client holds there, else what it holds at
-/// the same centre of a finer level or of the map's tiles; unknown where
-/// it holds none. Ground under the sea stands at the sea.
-fn ground(map: &Map, summaries: &SummaryCache, centres: [(i32, i32); LEVELS]) -> [Level; LEVELS] {
-    let regions = common_bevy::summary::mesh_region_lattice();
-    let mut seen: std::collections::HashMap<MeshRegionKey, Option<std::sync::Arc<crate::resources::RegionData>>> = default();
-    let mut summary = |r: u32, sq: i32, sr: i32| -> Option<f64> {
-        let (mn, mm) = regions.cell_id(sq, sr);
-        let key = MeshRegionKey { r, mn, mm };
-        let region = seen.entry(key).or_insert_with(|| summaries.get_region(&key)).as_ref()?;
-        region.cells.get(&(sq, sr)).map(|cell| cell.ground().height())
-    };
+/// A level's height at each of its cells, in world units: the map's tile
+/// at the cell's centre, else the far ground's there; unknown where
+/// neither holds it. Ground under the sea stands at the sea.
+fn ground(map: &Map, far: &FarGround, centres: [(i32, i32); LEVELS]) -> [Level; LEVELS] {
     std::array::from_fn(|k| {
         let scale = common::summary::scale(LOD_LEVELS[k]);
         let mut level = Level::about(scale, centres[k]);
         for j in 0..SIDE {
             for i in 0..SIDE {
                 let (q, r) = level.tile(i, j);
-                // The level's own cell, then each finer level's at the
-                // same centre, which the levels' nesting makes one of its.
-                let height = LOD_LEVELS[1..=k]
-                    .iter()
-                    .rev()
-                    .find_map(|&finer| {
-                        let width = common::summary::scale(finer);
-                        summary(finer, q / width, r / width)
-                    })
-                    .or_else(|| map.ground_at(q, r).map(|ground| ground.height()));
-                if let Some(height) = height {
+                if let Some(height) = map.ground_at(q, r).map(|ground| ground.height()).or_else(|| far.height(q, r)) {
                     level.heights[j * SIDE + i] = height.max(0.0) as f32 * RISE;
                 }
             }
@@ -182,7 +163,7 @@ fn read(
     cells: Res<HorizonCells>,
     lean: Res<SunLean>,
     map: Res<Map>,
-    summaries: Res<SummaryCache>,
+    (reliefs, solved): (Res<crate::systems::relief::Reliefs>, Res<crate::systems::far::Solved>),
     origin: Res<RenderOrigin>,
     player: Query<&Loc, With<Viewed>>,
     time: Res<Time<Real>>,
@@ -244,7 +225,8 @@ fn read(
     let leaned = horizon.held.as_ref().is_some_and(|(_, held, _, _)| (held - lean.0).abs() > LEANS);
     // Counted only once a reading could follow: the count walks the map.
     let since = now - horizon.read;
-    let counted = if since >= EVERY { (map.len(), summaries.len()) } else { horizon.counted };
+    let far = reliefs.ground(&solved);
+    let counted = if since >= EVERY { (map.len(), far.len()) } else { horizon.counted };
     let again = leaned || since >= AT_LEAST_EVERY || counted != horizon.counted;
     if !again && !strayed.contains(&true) {
         return;
@@ -259,11 +241,11 @@ fn read(
     });
     // A sun on another path is behind other ground: nothing found is kept.
     let before = horizon.held.as_ref().filter(|_| !leaned).map(|(_, _, ground, found)| (ground.clone(), found.clone()));
-    let (map, summaries, lean, timers) = (map.clone(), summaries.clone(), lean.0, metrics.clone());
+    let (map, lean, timers) = (map.clone(), lean.0, metrics.clone());
     horizon.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
         let ground = {
             let _t = timers.time(&common::metrics::client::HORIZON_GROUND);
-            Arc::new(ground(&map, &summaries, centres))
+            Arc::new(ground(&map, &far, centres))
         };
         let _t = timers.time(&common::metrics::client::HORIZON_LOOKS);
         let (ways, least) = (bearings(lean), crate::systems::world::CAST_ABOVE.tan());

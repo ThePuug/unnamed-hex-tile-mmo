@@ -47,25 +47,16 @@ crate::metrics! {
     CHUNK_IN_FLIGHT = Metric::gauge(TOPIC, "chunk.in_flight");
     CHUNK_PENDING = Metric::gauge(TOPIC, "chunk.pending");
     CHUNK_BUDGET = Metric::gauge(TOPIC, "chunk.budget");
-    SUMMARY_DURATION = Metric::peak(TOPIC, "summary.dur_ms");
-    SUMMARY_IN_FLIGHT = Metric::gauge(TOPIC, "summary.in_flight");
-    SUMMARY_PENDING = Metric::gauge(TOPIC, "summary.pending");
-    SUMMARY_BUDGET = Metric::gauge(TOPIC, "summary.budget");
     /// How long the oldest request not yet answered has waited, in
-    /// milliseconds: a chunk a player asked for, a region a player wants.
+    /// milliseconds: a chunk a player asked for.
     CHUNK_OLDEST_WAIT = Metric::gauge(TOPIC, "chunk.oldest_wait_ms");
-    SUMMARY_OLDEST_WAIT = Metric::gauge(TOPIC, "summary.oldest_wait_ms");
     /// Chunks asked for that the cache held, and chunks set to generate.
     CHUNK_CACHE_HITS = Metric::count(TOPIC, "chunk.cache_hits");
     CHUNK_GENERATED = Metric::count(TOPIC, "chunk.generated");
-    /// Terrain on the wire, in bytes queued to clients: chunks, and
-    /// summaries.
+    /// Terrain on the wire, in bytes queued to clients.
     CHUNK_BYTES = Metric::count(TOPIC, "chunk.bytes");
-    SUMMARY_BYTES = Metric::count(TOPIC, "summary.bytes");
-    /// What clients were told to drop (INV-005): chunks, and summary
-    /// regions.
+    /// The chunks clients were told to drop (INV-005).
     CHUNKS_EVICTED = Metric::count(TOPIC, "chunk.evicted");
-    REGIONS_TAKEN_BACK = Metric::count(TOPIC, "summary.taken_back");
     /// Tiles players changed that are laid over what is built (INV-008).
     CHANGES_HELD = Metric::gauge(TOPIC, "changes.held");
 
@@ -81,9 +72,6 @@ crate::metrics! {
     CHUNK_POLL = Metric::timer("chunk_poll");
     AOI = Metric::timer("aoi");
     SEND_DO = Metric::timer("send_do");
-    SUMMARY_PASS = Metric::timer("summary_pass");
-    SUMMARY_DISPATCH = Metric::timer("summary_dispatch");
-    SUMMARY_POLL = Metric::timer("summary_poll");
 
     /// What the metrics take beyond the recorder's own: the gauges
     /// gathered for a publication.

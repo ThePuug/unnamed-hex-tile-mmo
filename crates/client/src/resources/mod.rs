@@ -13,9 +13,7 @@ use bimap::BiMap;
 use std::collections::{HashMap, HashSet};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use dashmap::DashMap;
 
 use common_bevy::chunk::ChunkId;
 use common_bevy::moment::Moment;
@@ -77,12 +75,10 @@ pub struct EdgeCenters(pub HashMap<u32, Vec2>);
 /// models leave and the cards come in, at its middle; the edge the cards
 /// end across, the first summary level's outer edge with the outer half
 /// of that level's band as its overlap, at whose middle they give way to
-/// the ground that wears their colour. And the band the far cards stand in, the crags a
-/// summary past the tiles stands: from the first summary level's outer
-/// edge, where the tiles' own boulders end, to the next level's, each as
-/// its centre, radius and overlap. Rendered coordinates, as the regions'
-/// transforms are; an unset ring shows the models and hides the cards,
-/// and an unset far band hides the far cards.
+/// the ground that wears their colour. And the edges the models of what
+/// stands past the tiles are banded by, each as its centre, radius and
+/// overlap. Rendered coordinates, as the regions' transforms are; an
+/// unset ring shows the models and hides the cards.
 #[derive(Resource, Clone, Copy, Default, PartialEq, bevy::render::extract_resource::ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct CardBand {
@@ -409,10 +405,10 @@ impl TerrainMaterial {
         parts: Handle<Image>,
     ) -> Handle<TerrainMaterialAsset> {
         let canopy = self.canopy_for(r);
-        let scale = common::summary::scale(r);
+        // No level's canopy is read from parts.
         let lattice = CanopyLattice {
-            step: if Self::canopied(r) && scale % 3 == 0 { scale / 3 } else { 0 },
-            half: common_bevy::summary_mesh::PARTS_LAYER_HALF,
+            step: 0,
+            half: 0,
             whole: common::cover::CANOPY_WHOLE as f32,
             radius: common::grid::HEX_RADIUS,
             on: 1,
@@ -560,17 +556,9 @@ pub struct WaterGeometry {
 pub struct SummaryMeshBuildResult {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
-    pub coarse: Vec<[f32; 4]>,
-    /// The canopy per vertex where the level colours its ground by it,
-    /// else empty.
-    pub canopy: Vec<[f32; 4]>,
-    /// How far under its painted water the ground stands at each vertex
-    /// (`summary_mesh::SummaryMeshResult::under`), else empty.
-    pub under: Vec<[f32; 2]>,
-    /// The region's canopy parts as its layer holds them
-    /// (`summary_mesh::parts_layer`) where the level wears a canopy, else
-    /// empty.
-    pub parts: Vec<u16>,
+    /// What the ground carries in its texture coordinates' place
+    /// (`summary_mesh::SummaryMeshResult::ground_uv`).
+    pub uv: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub tri_count: u32,
     pub water: WaterGeometry,
@@ -607,99 +595,6 @@ pub struct SummaryMesh;
 /// Marker component for the water mesh under a summary mesh entity.
 #[derive(Component)]
 pub struct WaterMesh;
-
-/// Per-region summary cache: each entry holds a mesh region's 271 cells.
-/// DashMap for per-region locking — async mesh build tasks get an Arc
-/// clone (one brief shard lock) then read the cells lock-free.
-#[derive(Resource, Clone, Default)]
-pub struct SummaryCache {
-    regions: Arc<DashMap<MeshRegionKey, Arc<RegionData>>>,
-    new_data: Arc<AtomicBool>,
-    /// Built regions a revised summary is drawn in: its own and those of
-    /// the cells around it, whose rims read it.
-    revised: Arc<std::sync::Mutex<HashSet<MeshRegionKey>>>,
-}
-
-/// One mesh region's summary cells.
-pub struct RegionData {
-    pub cells: HashMap<(i32, i32), common_bevy::summary::SummaryCell>,
-}
-
-/// A cell and the six around it, as lattice offsets.
-const RING: [(i32, i32); 7] = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)];
-
-impl SummaryCache {
-    /// Insert region data, merging into any existing entry. Merge keeps the
-    /// union of cells (a partial batch can never erase previously received
-    /// cells).
-    /// A cell that arrives with a value other than the one held is a
-    /// revision: the regions drawing it are noted for [`Self::take_revised`].
-    pub fn insert_region(&self, key: MeshRegionKey, data: RegionData) {
-        match self.regions.get(&key).map(|r| r.value().clone()) {
-            Some(existing) => {
-                let region_lat = common_bevy::summary::mesh_region_lattice();
-                let mut revised = self.revised.lock().expect("the lock is never poisoned");
-                for (&(sq, sr), cell) in &data.cells {
-                    if existing.cells.get(&(sq, sr)).is_none_or(|held| held == cell) {
-                        continue;
-                    }
-                    for (dq, dr) in RING {
-                        let (mn, mm) = region_lat.cell_id(sq + dq, sr + dr);
-                        revised.insert(MeshRegionKey { r: key.r, mn, mm });
-                    }
-                }
-                drop(revised);
-                let mut cells = existing.cells.clone();
-                cells.extend(data.cells);
-                self.regions.insert(key, Arc::new(RegionData { cells }));
-            }
-            None => {
-                self.regions.insert(key, Arc::new(data));
-            }
-        }
-        self.new_data.store(true, Ordering::Relaxed);
-    }
-
-    /// Get a region's data. Returns Arc for lock-free reading.
-    pub fn get_region(&self, key: &MeshRegionKey) -> Option<Arc<RegionData>> {
-        self.regions.get(key).map(|r| r.value().clone())
-    }
-
-    /// Check if a region exists in the cache.
-    /// How many regions are held.
-    pub fn len(&self) -> usize {
-        self.regions.len()
-    }
-
-    /// How many regions are held of each level.
-    pub fn held(&self) -> std::collections::BTreeMap<u32, usize> {
-        let mut held = std::collections::BTreeMap::new();
-        for region in self.regions.iter() {
-            *held.entry(region.key().r).or_default() += 1;
-        }
-        held
-    }
-
-    pub fn contains_region(&self, key: &MeshRegionKey) -> bool {
-        self.regions.contains_key(key)
-    }
-
-    /// Check and clear the new-data flag.
-    pub fn take_new_data(&self) -> bool {
-        self.new_data.swap(false, Ordering::Relaxed)
-    }
-
-    /// The regions noted as drawing a revised summary since the last call.
-    pub fn take_revised(&self) -> HashSet<MeshRegionKey> {
-        std::mem::take(&mut *self.revised.lock().expect("the lock is never poisoned"))
-    }
-
-    /// Forgets a region the server took back, and any revision noted for it.
-    pub fn remove_region(&self, key: &MeshRegionKey) {
-        self.regions.remove(key);
-        self.revised.lock().expect("the lock is never poisoned").remove(key);
-    }
-}
 
 /// The client's metrics (`common::metrics::client`), recorded by any
 /// system: `metrics.record(&m::X, value)`, `metrics.time(&m::X)`. The

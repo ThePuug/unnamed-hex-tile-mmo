@@ -9,11 +9,13 @@ use bevy::{camera::primitives::Aabb, math::{Affine3A, Vec3A}, prelude::*};
 
 use crate::systems::closeup::CloseupCamera;
 
-/// The radius the ground curves at, in world units: the largest at which
-/// nothing past the reach shows over the horizon, `reach² / 2(√eye +
-/// √peak)²` for a camera over the tallest ground looking at the tallest
-/// ground. The same number as `RADIUS` in `shaders/curve.wesl`.
-pub const RADIUS: f32 = 215_000.0;
+/// The radius the ground curves at, in world units. The reach
+/// (`common_bevy::summary::REACH_WU`) is sized from it: nothing past the
+/// reach shows over the horizon, `√(2·radius)·(√eye + √peak)` for a
+/// camera over the tallest ground looking at the tallest ground. The
+/// same number as `RADIUS` in
+/// `shaders/curve.wesl` and `CURVE_RADIUS` in `shaders/ink.wesl`.
+pub const RADIUS: f32 = 25_000.0;
 
 /// How far below the level ground a point stands, `distance` over the
 /// ground from the camera.

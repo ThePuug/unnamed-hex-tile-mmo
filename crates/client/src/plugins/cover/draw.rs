@@ -112,12 +112,9 @@ impl Instance {
 
     /// A card: the first layer of its variation's pictures, mirrored by
     /// its turn, facing left or right of the front, and `height` tall as
-    /// scaled, which the shader centres the picture on. A far card stands
-    /// in the far band and not the ring's, and says so by its mirror's
-    /// size, two where a near card's is one.
-    pub fn card(translation: Vec3, yaw: f32, scale: f32, layer: u32, height: f32, far: bool) -> Self {
-        let side = if yaw.sin() < 0.0 { -1.0 } else { 1.0 };
-        let mirror = if far { 2.0 * side } else { side };
+    /// scaled, which the shader centres the picture on.
+    pub fn card(translation: Vec3, yaw: f32, scale: f32, layer: u32, height: f32) -> Self {
+        let mirror = if yaw.sin() < 0.0 { -1.0 } else { 1.0 };
         Instance {
             pos_scale: [translation.x, translation.y, translation.z, scale],
             turn: [layer as f32, mirror, height, 0.0],
@@ -451,8 +448,8 @@ impl Plugin for CoverDrawPlugin {
 
 /// What every drawing of the cover reads alike: the ring where the models
 /// hand over to the cards — its centre, radius and overlap — the edge the
-/// cards dissolve out across, the far cards' band, its inner and outer
-/// edge each alike, the foot of what G will act on with w 1 while there
+/// cards dissolve out across, the edges the models past the tiles are
+/// banded by, each alike, the foot of what G will act on with w 1 while there
 /// is one, and the radius about the camera inside which everything fades.
 #[derive(Clone, Copy, Default, ShaderType)]
 struct CoverUniform {

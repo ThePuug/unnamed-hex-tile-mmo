@@ -9,6 +9,7 @@ pub mod moment;
 pub mod path;
 pub mod plan;
 pub mod picture;
+pub mod relief;
 pub mod sky;
 pub mod plugins;
 pub mod resources;
