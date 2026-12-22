@@ -290,14 +290,23 @@ impl Order {
     }
 }
 
-/// What a settler says a plan would do: the order it answers, the tiles
-/// it builds on and gives up, the tiles it raises stakes on and pulls
-/// them from, the tiles its path comes to cross and those it crosses no
-/// more, how many hubs it takes in or parts off, and what its camp still
-/// lacks for it.
+/// What the server answers an order with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Answer {
+    /// It is not to be had.
+    Refused,
+    /// What it would do. Asked to be done, it is not, for what it lacks.
+    Would(Planned),
+    /// It is done.
+    Done,
+}
+
+/// What a plan would do: the tiles it builds on and gives up, the tiles
+/// it raises stakes on and pulls them from, the tiles its path comes to
+/// cross and those it crosses no more, how many hubs it takes in or parts
+/// off, and what its camp still lacks for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Planned {
-    pub order: Order,
     pub built: Vec<(i32, i32)>,
     pub gone: Vec<(i32, i32)>,
     pub raised: Vec<(i32, i32)>,

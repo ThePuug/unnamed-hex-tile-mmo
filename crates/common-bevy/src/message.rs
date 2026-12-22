@@ -231,9 +231,9 @@ pub enum Event {
     /// name tile `(q, r)`, and the server answers its owner with the tile
     /// it would stand on; `stands` false where it would stand nowhere.
     Sited { ent: Entity, fixture: common::building::Fixture, q: i32, r: i32, stands: bool },
-    /// What the settler says the plan asked after would do; none where
-    /// it makes none, or has carried it out.
-    Planned { ent: Entity, plan: Option<common::building::Planned> },
+    /// Server → Client: what comes of the `order` that `ent` asked after
+    /// or asked done. Sent to its owner only.
+    Planned { ent: Entity, order: common::building::Order, answer: common::building::Answer },
     /// Server → Client: what the settler `ent` hailed raises next and
     /// still lacks, or None where no settler is near enough to hail. Sent
     /// to its owner only.

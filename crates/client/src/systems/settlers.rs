@@ -253,7 +253,7 @@ pub fn offers(zone: u32, (q, r): (i32, i32), home: Option<Fixture>) -> Vec<Offer
 /// The hiring of the planner of the zone kept by `zone`, the next the hub
 /// may have.
 pub fn hiring(zone: u32) -> Offer {
-    row(Order::Hire(0), hires(zone))
+    row(Order::Hire(zone), hires(zone))
 }
 
 /// What hiring the planner of the zone kept by `id` is called.

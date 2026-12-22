@@ -16,7 +16,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use common::building::{Fixture, Laid, Layout, Needs, Order, Planned};
+use common::building::{Answer, Fixture, Laid, Layout, Needs, Order};
 use common_bevy::{
     components::{position::Position, Actor},
     message::{Do, Event, Try},
@@ -70,16 +70,9 @@ const PLAYER: [f32; 3] = [0.25, 0.85, 0.95];
 const SIDE: u32 = 384;
 const SHOWN: f32 = 480.0;
 
-/// What the server said of the action chosen.
-#[derive(Clone, Debug, PartialEq)]
-enum Answer {
-    Would(Planned),
-    Refused,
-}
-
 /// The planning of a hub: whether it is open, the hub as the server last
-/// sent it, the tile under the cursor, the action chosen and what the
-/// server said it would do, and whether it was asked to do it.
+/// sent it, the tile under the cursor, the action chosen, the order last
+/// asked after or asked done, and what the server answered that one.
 #[derive(Resource, Default)]
 pub struct Planning {
     open: bool,
@@ -90,8 +83,8 @@ pub struct Planning {
     /// The planner whose tab is shown, by its zone's number; none until
     /// the hub is known, or where it has no planner.
     planner: Option<u8>,
+    ordered: Option<Order>,
     answer: Option<Answer>,
-    carried: bool,
     /// The occupancy being set, while its box is open: how many the hub
     /// would be planned for.
     counting: Option<u32>,
@@ -214,8 +207,8 @@ pub fn request(
     if keys.pressed(KEYCODE_PLAN, "Plan the hub you stand in, seen from above, or put the plan away") {
         planning.open = !planning.open;
         if planning.open {
-            (planning.cursor, planning.player, planning.chosen, planning.answer, planning.carried) = (here, here, 0, None, false);
-            (planning.planner, planning.chosen, planning.counting) = (None, usize::MAX, None);
+            (planning.cursor, planning.player, planning.ordered, planning.answer) = (here, here, None, None);
+            (planning.planner, planning.chosen, planning.counting, planning.occupancy) = (None, usize::MAX, None, 0);
             planning.layout = None;
             (planning.asked, planning.unanswered) = (time.elapsed(), false);
             writer.write(Try { event: Event::Layout { ent, layout: None } });
@@ -263,6 +256,7 @@ pub fn request(
             let by = now as i32 - layout.wants as i32;
             (planning.counting, planning.occupancy, planning.answer) = (None, by, None);
             if by != 0 {
+                planning.ordered = Some(Order::Residents(by));
                 writer.write(Try { event: Event::Plan { ent, order: Order::Residents(by), carry: false } });
             }
         }
@@ -317,19 +311,30 @@ pub fn request(
     // Asked after anew as it is chosen, and as the cursor moves where it acts on the cursor
     let moved = before.0 != planning.cursor;
     if before.1 != planning.chosen || before.2 != planning.planner || (moved && aims(order)) {
-        planning.answer = None;
+        (planning.ordered, planning.answer) = (None, None);
         if !matches!(order, Order::Hire(_)) {
+            planning.ordered = Some(order);
             writer.write(Try { event: Event::Plan { ent, order, carry: false } });
         }
     }
-    if keys.take(KEYCODE_TAKE_ALL, "Have the option chosen done") && !waits && !matches!(planning.answer, Some(Answer::Refused)) {
-        (planning.carried, planning.occupancy) = (true, 0);
+    if !waits && ready(&planning, order) && keys.take(KEYCODE_TAKE_ALL, "Have the option chosen done") {
+        (planning.ordered, planning.answer) = (Some(order), None);
         writer.write(Try { event: Event::Plan { ent, order, carry: true } });
     }
 }
 
-/// Keeps the hub and what the server says of the action chosen. A plan
-/// done, the hub is asked for again as it stands then.
+/// Whether Enter has `order` done: what it would do is shown, or it is a
+/// hire not yet asked for, which changes nothing there is to show.
+fn ready(planning: &Planning, order: Order) -> bool {
+    match order {
+        Order::Hire(_) => planning.ordered.is_none(),
+        _ => matches!(planning.answer, Some(Answer::Would(_))),
+    }
+}
+
+/// Keeps the hub and what the server answers the order last given; an
+/// answer to any before it is of nothing shown. The order done, it is
+/// chosen no more, and the hub is asked for again as it stands then.
 // The player's own actor is the one with a position: another marked an actor may have none yet
 pub fn hear(mut reader: MessageReader<Do>, mut planning: ResMut<Planning>, player: Query<Entity, (With<Actor>, With<Position>)>, mut writer: MessageWriter<Try>) {
     let Ok(me) = player.single() else { return };
@@ -342,14 +347,12 @@ pub fn hear(mut reader: MessageReader<Do>, mut planning: ResMut<Planning>, playe
                     planning.open = false;
                 }
             }
-            Do { event: Event::Planned { ent, plan } } if *ent == me && planning.open => match plan {
-                // Asked to do it, it answered with what it still lacks: not done
-                Some(plan) => (planning.answer, planning.carried) = (Some(Answer::Would(plan.clone())), false),
-                None if std::mem::take(&mut planning.carried) => {
-                    planning.answer = None;
+            Do { event: Event::Planned { ent, order, answer } } if *ent == me && planning.open && planning.ordered == Some(*order) => match answer {
+                Answer::Done => {
+                    (planning.chosen, planning.occupancy, planning.ordered, planning.answer) = (usize::MAX, 0, None, None);
                     writer.write(Try { event: Event::Layout { ent: me, layout: None } });
                 }
-                None => planning.answer = Some(Answer::Refused),
+                answer => planning.answer = Some(answer.clone()),
             },
             _ => {}
         }
@@ -653,7 +656,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                         }
                     }
                     Some(Answer::Refused) => drop(would.spawn(sign(BARRED.to_owned(), 15.0, 0.9))),
-                    None => {}
+                    Some(Answer::Done) | None => {}
                 });
                 // The keys: each a cap and the sign of what it does
                 let does = |row: &mut ChildSpawnerCommands, caps: &[crate::systems::keycap::Cap], what: &str| {
@@ -667,8 +670,10 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                     crate::systems::drop_panel::spawn_entry(side, target, "Preview");
                 }
                 let waits = chosen.is_some_and(|(_, waits)| *waits) || matches!(planning.answer, Some(Answer::Refused));
+                // An occupancy not yet set has its box opened by the key; any other order waits on what the server says of it
+                let takes = chosen.is_some_and(|(row, _)| waits || matches!(row.order, Order::Residents(_)) && planning.occupancy == 0 || ready(planning.as_ref(), row.order));
                 side.spawn(line.clone()).with_children(|keys| {
-                    if chosen.is_some() && planning.counting.is_none() {
+                    if takes && planning.counting.is_none() {
                         does(keys, &[crate::cap!(KEYCODE_TAKE_ALL)], if waits { BARRED } else { "Confirm" });
                     }
                     does(keys, &[crate::cap!(KEYCODE_CLOSE)], if chosen.is_some() { "Cancel" } else { "Close" });

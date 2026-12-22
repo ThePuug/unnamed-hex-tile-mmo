@@ -57,7 +57,7 @@ use std::{
 use bevy::prelude::*;
 use combat::behaviour::Body;
 use common::{
-    building::{self, Construct, Fixture, Kind, Needs, Order, Planned, Task, Wants},
+    building::{self, Answer, Construct, Fixture, Kind, Needs, Order, Planned, Task, Wants},
     Stack, Stackable,
 };
 use common_bevy::{
@@ -2099,7 +2099,7 @@ pub fn try_plan(
         if let (Order::Hire(zone), Some((id, _)), true) = (order, hub, carry) {
             let hired = Zone::kept_as(zone).or_else(|| Zone::ALL.into_iter().find(|&zone| site.hubs.hires(id, zone))).is_some_and(|zone| site.hubs.hire(id, zone));
             info!("settlers: {ent} asked {id:?} to hire a planner for zone {zone}: {}", if hired { "hired" } else { "refused" });
-            site.writer.write(Do { event: Event::Planned { ent, plan: None } });
+            site.writer.write(Do { event: Event::Planned { ent, order, answer: if hired { Answer::Done } else { Answer::Refused } } });
             continue;
         }
         // Whether the planner whose order it is takes none
@@ -2109,7 +2109,7 @@ pub fn try_plan(
         let asked = hub.filter(|&(id, key)| !shut(id, key));
         let plan = asked.and_then(|(id, key)| Some((key, planned_on(&mut site, id, order)?))).filter(|(_, plan)| parked(&camps, plan));
         let Some((key, plan)) = plan else {
-            site.writer.write(Do { event: Event::Planned { ent, plan: None } });
+            site.writer.write(Do { event: Event::Planned { ent, order, answer: Answer::Refused } });
             continue;
         };
         // Provided, an order lacks nothing: the camp is given what it takes as it is carried
@@ -2121,8 +2121,8 @@ pub fn try_plan(
         }
         if !carry || (grow && !needs.is_none()) {
             let tiles = |things: &[common_bevy::hubs::Thing]| things.iter().flat_map(|thing| thing.tiles.iter().copied()).collect();
-            let said = Planned { order, built: tiles(&plan.built), gone: tiles(&plan.gone), raised: plan.raised.clone(), pulled: plan.pulled.clone(), worn: plan.worn.clone(), faded: plan.faded.clone(), hubs: (plan.taken.len() + plan.parted().count()) as u32, needs };
-            site.writer.write(Do { event: Event::Planned { ent, plan: Some(said) } });
+            let said = Planned { built: tiles(&plan.built), gone: tiles(&plan.gone), raised: plan.raised.clone(), pulled: plan.pulled.clone(), worn: plan.worn.clone(), faded: plan.faded.clone(), hubs: (plan.taken.len() + plan.parted().count()) as u32, needs };
+            site.writer.write(Do { event: Event::Planned { ent, order, answer: Answer::Would(said) } });
             continue;
         }
         self::carry(&mut site, &mut camps, &mut depots, key, &plan, when, &homes, &mut commands);
@@ -2130,7 +2130,7 @@ pub fn try_plan(
             grant(&mut site, &mut camps, key);
         }
         info!("settlers: {ent} had the planners of {key:?} carry out {order:?}");
-        site.writer.write(Do { event: Event::Planned { ent, plan: None } });
+        site.writer.write(Do { event: Event::Planned { ent, order, answer: Answer::Done } });
     }
 }
 
