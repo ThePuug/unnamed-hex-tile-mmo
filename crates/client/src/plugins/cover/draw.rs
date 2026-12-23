@@ -16,8 +16,9 @@
 //! each, and a stand is one multi-draw of them, less what the GPU finds
 //! hidden (`cull`): the CPU records a call a stand rather than a call a
 //! patch and model.
-//! Models and cards are opaque and cast no shadow, and go into the depth
-//! prepass and then the opaque pass: the prepass writes every silhouette,
+//! Models cast into the sun's shadow maps from the same buffer (`shadow`).
+//! Models and cards are opaque, and go into the depth prepass and then the
+//! opaque pass: the prepass writes every silhouette,
 //! so the opaque pass shades each pixel of the cover once and never shades
 //! the ground a canopy covers. A card is a quad the shader turns to the
 //! camera, with the model's baked picture on it.
@@ -35,7 +36,7 @@ use bevy::ecs::query::QueryItem;
 use bevy::ecs::system::{lifetimeless::*, SystemParamItem};
 use bevy::math::Vec3A;
 use bevy::mesh::{MeshVertexBufferLayoutRef, VertexBufferLayout};
-use bevy::pbr::{MeshPipeline, MeshPipelineKey, MeshPipelineSystems, RenderMeshInstances, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache, MATERIAL_BIND_GROUP_INDEX};
+use bevy::pbr::{LightEntity, MeshPipeline, MeshPipelineKey, MeshPipelineSystems, RenderMeshInstances, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache, MATERIAL_BIND_GROUP_INDEX};
 use bevy::prelude::*;
 use bevy::shader::ShaderDefVal;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
@@ -529,9 +530,25 @@ impl CardUniform {
 /// Which pipeline a batch is drawn with: the view's own key, and whether
 /// this is the depth prepass's drawing of it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct BatchKey {
+pub struct BatchKey {
     view: MeshPipelineKey,
     depth_only: bool,
+}
+
+/// The standard lighting the cover is lit by declares the material's group,
+/// which a stand never binds: unread, it needs only its index.
+pub fn material_group() -> ShaderDefVal {
+    ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), MATERIAL_BIND_GROUP_INDEX as u32)
+}
+
+/// The instance buffer as every stage that stands the cover reads it.
+pub fn instance_layout() -> VertexBufferLayout {
+    let part = VertexFormat::Float32x4;
+    VertexBufferLayout {
+        array_stride: size_of::<Instance>() as u64,
+        step_mode: VertexStepMode::Instance,
+        attributes: (0..3).map(|k| VertexAttribute { format: part, offset: k * part.size(), shader_location: 10 + k as u32 }).collect(),
+    }
 }
 
 /// A pipeline over the mesh pipeline's descriptor: its shader, and the
@@ -551,22 +568,11 @@ trait BatchPipeline: Resource + SpecializedMeshPipeline<Key = BatchKey> {
         let mut descriptor = mesh_pipeline.specialize(key.view, layout)?;
         descriptor.label = Some(if key.depth_only { format!("{label}_depth").into() } else { label.into() });
         descriptor.vertex.shader = shader.clone();
-        // The standard lighting the cover is lit by declares the material's
-        // group, which a stand never binds: unread, it needs only its index.
-        let material_group = ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), MATERIAL_BIND_GROUP_INDEX as u32);
-        descriptor.vertex.shader_defs.push(material_group.clone());
-        descriptor.vertex.buffers.push(VertexBufferLayout {
-            array_stride: size_of::<Instance>() as u64,
-            step_mode: VertexStepMode::Instance,
-            attributes: vec![
-                VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 10 },
-                VertexAttribute { format: VertexFormat::Float32x4, offset: VertexFormat::Float32x4.size(), shader_location: 11 },
-                VertexAttribute { format: VertexFormat::Float32x4, offset: 2 * VertexFormat::Float32x4.size(), shader_location: 12 },
-            ],
-        });
+        descriptor.vertex.shader_defs.push(material_group());
+        descriptor.vertex.buffers.push(instance_layout());
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader = shader.clone();
-            fragment.shader_defs.push(material_group);
+            fragment.shader_defs.push(material_group());
             if key.depth_only {
                 fragment.entry_point = Some(DEPTH_ENTRY.into());
                 fragment.targets.clear();
@@ -596,11 +602,18 @@ trait BatchPipeline: Resource + SpecializedMeshPipeline<Key = BatchKey> {
 }
 
 #[derive(Resource)]
-struct ModelPipeline {
+pub struct ModelPipeline {
     shader: Handle<Shader>,
     mesh_pipeline: MeshPipeline,
     layout: BindGroupLayoutDescriptor,
     bind_group_layout: BindGroupLayout,
+}
+
+impl ModelPipeline {
+    /// The group the models are drawn with.
+    pub fn layout(&self) -> &BindGroupLayoutDescriptor {
+        &self.layout
+    }
 }
 
 #[derive(Resource)]
@@ -831,7 +844,7 @@ fn extract_region_table(mut table: ResMut<RegionTable>, stands: Extract<Res<Stan
 /// texture standing. A bind group holds the buffers it was made against,
 /// so all of them go when either is re-allocated.
 #[derive(Resource, Default)]
-struct CoverBuffers {
+pub struct CoverBuffers {
     cover: UniformBuffer<CoverUniform>,
     frames: StorageBuffer<Vec<Mat4>>,
     held: Option<(BufferId, BufferId)>,
@@ -970,7 +983,8 @@ struct StandMesh {
 }
 
 /// For each view drawing the cover and each stand, the patches the view
-/// can see, as one indirect draw each of the stand's mesh.
+/// can see, as one indirect draw each of the stand's mesh. The sun's shadow
+/// maps are views too, each of what may cast into it, and only models do.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_stand_draws(
     render_device: Res<RenderDevice>,
@@ -978,7 +992,7 @@ pub fn prepare_stand_draws(
     draws: ResMut<StandDraws>,
     table: Res<RegionTable>,
     culling: Res<Culling>,
-    views: Query<&ExtractedView>,
+    views: Query<(&ExtractedView, Option<&LightEntity>)>,
     phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
     model_stands: Query<(Entity, &MainEntity, &ModelStand)>,
     card_stands: Query<(Entity, &MainEntity, &CardStand)>,
@@ -1012,8 +1026,9 @@ pub fn prepare_stand_draws(
         stand_meshes.push(StandMesh { entity, ranges: stand.ranges.clone(), index_count: count, first_index: indices.range.start, base_vertex: vertices.range.start as i32, models });
     }
     let (mut models, mut cards, mut triangles) = ([0u32; 2], [0u32; 2], 0u64);
-    for view in &views {
-        if !phases.contains_key(&view.retained_view_entity) {
+    for (view, light) in &views {
+        let casts = matches!(light, Some(LightEntity::Directional { .. }));
+        if !casts && !phases.contains_key(&view.retained_view_entity) {
             continue;
         }
         let sight = Sight::of(view);
@@ -1021,7 +1036,7 @@ pub fn prepare_stand_draws(
         // box as drawn.
         let seen: Vec<Option<(Vec3A, Aabb)>> = table.bounds.iter().map(|b| b.and_then(|(at, bounds)| Some((at, sight.framed(&bounds, at)?)))).collect();
         let of_view = draws.args.len() as u32;
-        for stand in &stand_meshes {
+        for stand in stand_meshes.iter().filter(|stand| stand.models || !casts) {
             let start = draws.args.len() as u32;
             let mut drawn = 0;
             let mut draw = |bounds: Aabb, first_instance: u32, instance_count: u32| {
@@ -1052,6 +1067,9 @@ pub fn prepare_stand_draws(
             let count = draws.args.len() as u32 - start;
             if count > 0 {
                 draws.at.insert((view.retained_view_entity, stand.entity), (start, count));
+            }
+            if casts {
+                continue;
             }
             let told = if stand.models { &mut models } else { &mut cards };
             told[0] += drawn;
@@ -1089,7 +1107,7 @@ type DrawCards = (
 );
 
 /// The cover's group for the models.
-struct SetModelGroup<const I: usize>;
+pub struct SetModelGroup<const I: usize>;
 
 impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetModelGroup<I> {
     type Param = SRes<CoverBuffers>;
@@ -1133,7 +1151,7 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetCardGroup<I> {
 
 /// A stand's draws for this view in one call: the stand's mesh, its
 /// instance buffer, and the view's indirect draws of it.
-struct DrawStand<S: Stand>(std::marker::PhantomData<S>);
+pub struct DrawStand<S: Stand>(std::marker::PhantomData<S>);
 
 impl<P: PhaseItem, S: Stand> RenderCommand<P> for DrawStand<S> {
     type Param = (SRes<StandDraws>, SRes<RenderMeshInstances>, SRes<MeshAllocator>, SRes<RenderAssets<RenderMesh>>);

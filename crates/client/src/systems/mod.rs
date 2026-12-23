@@ -30,6 +30,7 @@ pub mod help;
 pub mod hiding;
 pub mod input;
 pub mod keycap;
+pub mod slider;
 pub mod look;
 pub mod loot_window;
 pub mod mount;

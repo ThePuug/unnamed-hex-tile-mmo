@@ -12,6 +12,7 @@ pub mod cull;
 pub mod draw;
 pub mod fire;
 pub mod outline;
+pub mod shadow;
 pub mod sparkle;
 
 use std::collections::HashMap;
@@ -349,7 +350,7 @@ pub struct CoverPlugin;
 
 impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((draw::CoverDrawPlugin, cull::CullPlugin, outline::OutlinePlugin));
+        app.add_plugins((draw::CoverDrawPlugin, cull::CullPlugin, shadow::CoverShadowPlugin, outline::OutlinePlugin));
         app.add_systems(Startup, begin_loading);
         app.add_systems(Update, draw::update_stands);
         app.add_systems(Update, (fire::kindle.run_if(resource_exists::<CoverKit>), fire::flicker).chain());
@@ -690,8 +691,7 @@ pub fn cards(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit
 }
 
 /// Stand a region of tiles' cover as models, in place of whatever it stood:
-/// one left standing nothing takes down what it stood. None casts a shadow:
-/// the cascades would draw every tree four times over for it.
+/// one left standing nothing takes down what it stood.
 pub fn spawn_models(commands: &mut Commands, entity: Entity, cover: &[CoverInstance], kit: &CoverKit) {
     let parts = model_parts(cover, kit);
     if parts.is_empty() {

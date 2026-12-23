@@ -582,7 +582,12 @@ pub fn setup(
         DirectionalLight {
             shadow_maps_enabled: true,
             shadow_depth_bias: 0.02,
-            shadow_normal_bias: 0.6,
+            // In texels, over the half width of the filter that reads the
+            // maps: under it, a face the sun grazes shades itself in stripes.
+            shadow_normal_bias: 1.8,
+            // What the shaders tell the sun by (`shaders/horizon.wesl`):
+            // every other light keeps it set.
+            affects_lightmapped_mesh_diffuse: false,
             ..default()},
         Transform::default(),
         Sun::default()));
@@ -718,7 +723,7 @@ pub fn update(
     (weather, q_clouds, mut cloud_materials): (Res<SkyWeather>, Query<&MeshMaterial3d<CloudMaterial>, With<CloudDeck>>, ResMut<Assets<CloudMaterial>>),
     server: Res<Server>,
     player_query: Query<&Loc, With<crate::components::Viewed>>,
-    mut lean: ResMut<crate::plugins::horizon::SunLean>,
+    (mut lean, video): (ResMut<crate::plugins::horizon::SunLean>, Res<crate::plugins::settings::VideoSettings>),
 ) {
     // The sky keeps wall-clock time (`Server::wall`), whole milliseconds
     // until each fraction below. The sun keeps the clock's hour, noon at
@@ -943,30 +948,38 @@ pub fn update(
         }
     }
 
-    // The shadow maps reach as far as the tiles are drawn: they are for
-    // what stands on the ground, which stands as models to that edge and
-    // as cards past it, and the ground's own shadows are drawn from its
-    // horizons at any distance (`plugins::horizon`).
+    // The shadow maps together reach as far as the tiles are drawn: they
+    // are for what stands on the ground, which stands as models to that edge
+    // and as cards past it, and the ground's own shadows are drawn from its
+    // horizons at any distance (`plugins::horizon`). With fewer drawn, the
+    // nearest are, each where it is with all of them.
     // maximum_distance is measured from the camera, not the player, so
     // add the camera-to-player distance.
     if player_query.single().is_ok() {
         use crate::systems::camera::{CAMERA_DISTANCE, MAX_GAMEPLAY_FOV, camera_height};
         let height = camera_height(MAX_GAMEPLAY_FOV);
         let camera_to_player = (CAMERA_DISTANCE * CAMERA_DISTANCE + height * height).sqrt();
-        let max_dist = camera_to_player + common_bevy::summary::threshold_horiz(0);
+        let first = camera_to_player * FINE_SHADOWS_PAST_PLAYER;
+        let whole = camera_to_player + common_bevy::summary::threshold_horiz(0);
+        let maps = video.shadows.maps().max(1);
+        let max_dist = first * (whole / first).powf((maps - 1) as f32 / (SUN_MAPS - 1) as f32);
         let current_max = cascade_config.bounds.last().copied().unwrap_or(0.0);
         if (max_dist - current_max).abs() > 1.0 {
             *cascade_config = CascadeShadowConfigBuilder {
+                num_cascades: maps,
                 maximum_distance: max_dist,
                 // Bounds are distances from the camera, and the boom keeps
                 // it this far from the player: a nearer bound spends the
                 // finest map on the air between them.
-                first_cascade_far_bound: camera_to_player * FINE_SHADOWS_PAST_PLAYER,
+                first_cascade_far_bound: first,
                 ..default()
             }.into();
         }
     }
 }
+
+/// How many shadow maps the sun has with all of them drawn.
+pub const SUN_MAPS: usize = 4;
 
 /// How far the finest shadow map reaches, in the resting camera's distances
 /// to the player: past the player, so its far seam never lies at their feet

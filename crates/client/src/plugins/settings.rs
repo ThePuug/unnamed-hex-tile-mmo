@@ -17,7 +17,6 @@ use std::{
 };
 
 use bevy::{
-    light::ShadowFilteringMethod,
     prelude::*,
     window::{
         Monitor, MonitorSelection, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
@@ -26,6 +25,7 @@ use bevy::{
 };
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
+use crate::systems::world::SUN_MAPS;
 use crate::components::Sun;
 
 /// Installs the kept settings and opens the primary window by them. Added
@@ -316,29 +316,58 @@ impl Samples {
     }
 }
 
-/// The sun's shadows: filtered by the Gaussian, by the hardware's 2×2
-/// tap, or not cast at all.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Shadows {
-    #[default]
-    Gaussian,
-    Hard,
-    Off,
-}
+/// How much is shaded from the sun, a stop of a slider, each the most it
+/// adds to the picture for what it costs. At nought nothing is. The first
+/// shades the land by its own hills and cliffs, to the horizon and through
+/// no shadow map (`plugins::horizon`). Each after it draws one more of the
+/// sun's maps, which what stands on the ground casts into, the nearest
+/// first: a map reaches near twice as far as the one before and costs as
+/// much more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "u8", into = "u8")]
+pub struct Shadows(u8);
 
 impl Shadows {
-    const ALL: [Shadows; 3] = [Shadows::Gaussian, Shadows::Hard, Shadows::Off];
+    const MOST: u8 = 1 + SUN_MAPS as u8;
 
+    /// Stops at either end, as a slider does.
     fn step(self, by: i32) -> Self {
-        step(&Self::ALL, self, by)
+        Shadows((self.0 as i32 + by).clamp(0, Self::MOST as i32) as u8)
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Shadows::Gaussian => "Gaussian",
-            Shadows::Hard => "2x2",
-            Shadows::Off => "Off",
-        }
+    /// Which stop of the slider it is.
+    pub fn stop(self) -> u8 {
+        self.0
+    }
+
+    /// Whether hills and cliffs shade what lies behind them.
+    pub fn of_land(self) -> bool {
+        self.0 > 0
+    }
+
+    /// How many of the sun's shadow maps are drawn, the nearest first.
+    pub fn maps(self) -> usize {
+        self.0.saturating_sub(1) as usize
+    }
+}
+
+impl Default for Shadows {
+    /// The land and what stands near the player: past it a stop costs the
+    /// most and shows the least.
+    fn default() -> Self {
+        Shadows(3)
+    }
+}
+
+impl From<u8> for Shadows {
+    fn from(stop: u8) -> Self {
+        Shadows(stop.min(Self::MOST))
+    }
+}
+
+impl From<Shadows> for u8 {
+    fn from(shadows: Shadows) -> Self {
+        shadows.0
     }
 }
 
@@ -508,6 +537,11 @@ impl Row {
         }
     }
 
+    /// The stops it has and the one it stands at, where it is a slider.
+    fn slider(self, video: &VideoSettings) -> Option<(usize, usize)> {
+        (self == Row::Shadows).then(|| (Shadows::MOST as usize + 1, video.shadows.stop() as usize))
+    }
+
     /// Whether Left and Right change it: the resolution waits while the
     /// display takes none.
     fn enabled(self, video: &VideoSettings) -> bool {
@@ -522,7 +556,8 @@ impl Row {
             Row::Vsync => video.vsync.label().into(),
             Row::Rate => video.rate.label().into(),
             Row::Samples => video.samples.label().into(),
-            Row::Shadows => video.shadows.label().into(),
+            // Drawn as a slider
+            Row::Shadows => String::new(),
             Row::Music => audio.music.label(),
         }
     }
@@ -696,10 +731,9 @@ fn log_modes(monitor: &Monitor) {
 /// fullscreen restores the size before it, and a move between monitors
 /// rescales it. A minimised window, sized zero, is left alone.
 pub fn apply(
-    mut commands: Commands,
     video: Res<VideoSettings>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
-    mut cameras: Query<(Entity, Ref<Camera>, &mut Msaa, Has<Camera3d>)>,
+    mut cameras: Query<(Ref<Camera>, &mut Msaa)>,
     mut sun: Query<&mut DirectionalLight, With<Sun>>,
 ) {
     let changed = video.is_changed();
@@ -721,24 +755,17 @@ pub fn apply(
             }
         }
     }
-    let method = match video.shadows {
-        Shadows::Hard => ShadowFilteringMethod::Hardware2x2,
-        _ => ShadowFilteringMethod::Gaussian,
-    };
     // Every camera on the window, or the ones left behind stop sharing its
     // main texture and draw the UI a second time.
-    for (entity, camera, mut msaa, is_3d) in &mut cameras {
+    for (camera, mut msaa) in &mut cameras {
         if !changed && !camera.is_added() {
             continue;
         }
         msaa.set_if_neq(video.samples.msaa());
-        if is_3d {
-            commands.entity(entity).insert(method);
-        }
     }
     if changed {
         for mut light in &mut sun {
-            light.shadow_maps_enabled = video.shadows != Shadows::Off;
+            light.shadow_maps_enabled = video.shadows.maps() > 0;
         }
     }
 }
@@ -812,6 +839,8 @@ fn setup(mut commands: Commands) {
 }
 
 const PANEL_WIDTH: f32 = 420.0;
+/// How long a row's slider is.
+const SLIDER_WIDTH: f32 = 120.0;
 const TITLE: Color = Color::srgb(0.85, 0.75, 0.55);
 const PICKED: Color = Color::srgb(1.0, 0.9, 0.6);
 const PLAIN: Color = Color::srgb(0.75, 0.75, 0.75);
@@ -845,21 +874,31 @@ fn draw(
             }
             let picked = i == panel.row;
             let enabled = row.enabled(&video);
-            let text = match (picked, enabled) {
-                (true, true) => format!("> {:<16}< {} >", row.name(), row.value(&video, &audio)),
-                (true, false) => format!("> {:<16}  {}", row.name(), row.value(&video, &audio)),
-                (false, _) => format!("  {:<16}  {}", row.name(), row.value(&video, &audio)),
+            // What stands before the value and after it.
+            let (before, after) = match (picked, enabled) {
+                (true, true) => (format!("> {:<16}< ", row.name()), " >"),
+                (true, false) => (format!("> {:<16}  ", row.name()), ""),
+                (false, _) => (format!("  {:<16}  ", row.name()), ""),
             };
             let color = match (picked, enabled) {
                 (_, false) => DISABLED,
                 (true, true) => PICKED,
                 (false, true) => PLAIN,
             };
-            parent.spawn((
-                Text::new(text),
-                TextFont { font_size: FontSize::Px(17.0), ..default() },
-                TextColor(color),
-            ));
+            let say = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(color));
+            match row.slider(&video) {
+                None => {
+                    parent.spawn(say(format!("{before}{}{after}", row.value(&video, &audio))));
+                }
+                Some((stops, at)) => {
+                    parent.spawn(Node { align_items: AlignItems::Center, ..default() }).with_children(|line| {
+                        line.spawn(say(before));
+                        line.spawn(Node { width: Val::Px(SLIDER_WIDTH), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() })
+                            .with_children(|marks| crate::systems::slider::marks(marks, stops, at, None));
+                        line.spawn(say(after.into()));
+                    });
+                }
+            }
         }
     });
 }
@@ -872,6 +911,18 @@ mod tests {
     fn a_level_stops_at_either_end() {
         assert_eq!(Level::default().step(1), Level::default());
         assert_eq!(Level(0).step(-1), Level(0));
+    }
+
+    /// The land's shade comes before any map, each stop after draws one map
+    /// more, and the last all the sun has.
+    #[test]
+    fn each_stop_of_the_shadows_adds_to_the_last() {
+        let stops: Vec<Shadows> = (0..=Shadows::MOST).map(Shadows).collect();
+        assert!(!stops[0].of_land() && stops[1..].iter().all(|stop| stop.of_land()));
+        assert_eq!(stops.iter().map(|stop| stop.maps()).collect::<Vec<_>>(), [0, 0, 1, 2, 3, 4]);
+        assert_eq!(stops[5].step(1), stops[5]);
+        assert_eq!(stops[0].step(-1), stops[0]);
+        assert_eq!(Shadows::from(99), Shadows(Shadows::MOST));
     }
 
     #[test]
@@ -946,7 +997,7 @@ mod tests {
                 vsync: Vsync::Off,
                 rate: Rate::Unlimited,
                 samples: Samples::Two,
-                shadows: Shadows::Hard,
+                shadows: Shadows(2),
             },
             audio: AudioSettings { music: Level(3) },
         };
@@ -955,10 +1006,10 @@ mod tests {
 
     #[test]
     fn a_bad_value_costs_its_setting_alone() {
-        let saved = Saved::parse(r#"{"video": {"display": "Fullscreen", "vsync": "Sometimes", "shadows": "Off"}, "audio": {"music": 99}}"#);
+        let saved = Saved::parse(r#"{"video": {"display": "Fullscreen", "vsync": "Sometimes", "shadows": 1}, "audio": {"music": 99}}"#);
         assert_eq!(saved.video.display, Display::Fullscreen);
         assert_eq!(saved.video.vsync, Vsync::default());
-        assert_eq!(saved.video.shadows, Shadows::Off);
+        assert_eq!(saved.video.shadows, Shadows(1));
         assert_eq!(saved.video.resolution, None);
         assert_eq!(saved.audio.music, Level(10));
     }

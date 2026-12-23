@@ -29,6 +29,7 @@ use std::{sync::Arc, time::Duration};
 
 use crate::{
     components::Viewed,
+    plugins::settings::VideoSettings,
     resources::{Metrics, RenderOrigin},
     systems::relief::FarGround,
 };
@@ -159,7 +160,8 @@ fn placing(origin: IVec2, origins: &[(i32, i32); LEVELS]) -> [[f32; PARTS]; LEVE
 
 /// Reads the horizons about the player, off the frame, every while and as
 /// the player strays or the sun's path leans, and keeps the texture's
-/// placing on the render origin as it moves.
+/// placing on the render origin as it moves. None is read while the
+/// land casts no shade, and what was read is kept for when it does.
 #[allow(clippy::too_many_arguments)]
 fn read(
     mut horizon: ResMut<Horizon>,
@@ -172,8 +174,10 @@ fn read(
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     metrics: Res<Metrics>,
+    video: Res<VideoSettings>,
 ) {
     let _t = metrics.time(&m::HORIZON);
+    let shaded = video.shadows.of_land();
     let mut changed = false;
     let landed = horizon.reading.as_mut().and_then(|task| block_on(future::poll_once(task)));
     if let Some(found) = landed {
@@ -196,7 +200,8 @@ fn read(
 
     // The placing follows the render origin and the levels' centre.
     if let Some((_, _, ground, _)) = &horizon.held {
-        let placed = placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin));
+        // No level is there to read while the shade is off.
+        let placed = if shaded { placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin)) } else { default() };
         let flat: Vec<u8> = placed.iter().flatten().flat_map(|part| part.to_le_bytes()).collect();
         if horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()] != flat[..] {
             horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()].copy_from_slice(&flat);
@@ -213,7 +218,7 @@ fn read(
         }
     }
 
-    if horizon.reading.is_some() {
+    if horizon.reading.is_some() || !shaded {
         return;
     }
     let Ok(loc) = player.single() else { return };

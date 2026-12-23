@@ -798,9 +798,18 @@ their heights as they are looked over (`Level::height`) nor their shade
 as it is drawn (`told_on_land`), or a cliff's foot is lit up to its rock.
 `cel_lit` takes what `land_lit` makes of it (`shaders/horizon.wesl`), so a material that
 lights by the cel light reads the ground's shade or does not build. The
-shadow maps are for what stands on the ground. A second source of the
+shadow maps are for what stands on the ground: the actors through Bevy's
+own queue, and the cover's models through `cover::shadow`, which draws
+each stand into every map from the instance buffer the camera draws it
+from. A second source of the
 ground's shade, the ground in a shadow map again, puts its texels'
 staircase back along every hill's shadow and darkens both at once.
+How much of it is drawn is one setting, `settings::Shadows`, a slider
+whose stops go by what each adds for its cost: nothing, the land's shade,
+then the sun's maps one more at a time, the nearest first. So the land
+shades with no map drawn, and a shader tells the sun by `horizon::is_sun`
+and never by whether it casts into maps. The light's normal bias covers
+the filter's half width, or a tree shades its own faces in stripes.
 
 ## Pinned system ordering
 

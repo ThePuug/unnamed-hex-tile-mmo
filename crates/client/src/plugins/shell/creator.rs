@@ -65,8 +65,6 @@ const PADDING: f32 = 16.0;
 /// The most rows any page has room for before it grows.
 const ROWS: usize = 10;
 const ROW: f32 = CELL + 6.0;
-/// How wide the mark a slider stands at is.
-const LIT: f32 = 8.0;
 /// The figure's size on screen: the closeup's texture, whole.
 const FIGURE: Vec2 = Vec2::new(498.0, 640.0);
 
@@ -646,21 +644,7 @@ fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, slider: usize, 
     line.spawn(Node { width: Val::Px(STRIP), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|line| {
         end(line, "low", LESS);
         line.spawn(Node { flex_grow: 1.0, margin: UiRect::horizontal(Val::Px(8.0)), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|marks| {
-            for step in -STEPS..=STEPS {
-                let lit = step == look.slides[slider];
-                let (wide, tall) = match (lit, step) {
-                    (true, _) => (LIT, 24.0),
-                    (false, 0) => (4.0, 14.0),
-                    (false, _) => (4.0, 8.0),
-                };
-                // Every mark in as wide a place, so none moves as another is lit
-                marks.spawn(Node { width: Val::Px(LIT), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }).with_children(|place| {
-                    place.spawn((
-                        Node { width: Val::Px(wide), height: Val::Px(tall), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
-                        BackgroundColor(if lit { CHOSEN } else { UNWORN }),
-                    ));
-                });
-            }
+            crate::systems::slider::marks(marks, 2 * STEPS as usize + 1, (look.slides[slider] + STEPS) as usize, Some(STEPS as usize));
         });
         end(line, "high", MORE);
     });
