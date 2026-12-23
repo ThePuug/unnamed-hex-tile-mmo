@@ -144,8 +144,8 @@ pub fn surface_fan<G: Into<Ground>>((q, r): (i32, i32), floor: Ground, ground: i
 }
 
 /// Normal of the surface at a corner: that of the plane through the three
-/// cell centres around it, which the corner lies on where all three meet at
-/// one. Falls back to up when a cell is absent.
+/// cell centres around it, as high as the ground runs that meets at the
+/// corner. Falls back to up when a cell is absent.
 pub fn corner_normal(centres: [Option<Vec3>; 3]) -> Vec3 {
     let [Some(a), Some(b), Some(c)] = centres else { return Vec3::Y };
     let n = (b - a).cross(c - a);

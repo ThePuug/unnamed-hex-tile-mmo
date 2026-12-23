@@ -134,10 +134,14 @@ pub fn cell_fan(
         let na = (cell.0 + a.0, cell.1 + a.1);
         let nb = (cell.0 + b.0, cell.1 + b.1);
         let tiles = [Some(z), Some(height(na.0, na.1)?), Some(height(nb.0, nb.1)?)];
-        let cz = own_corner_z(tiles, tile_walks(tiles))?;
+        let [to_a, between, to_b] = tile_walks(tiles);
+        let cz = own_corner_z(tiles, [to_a, between, to_b])?;
         corner_y[i] = height_y(cz);
         corner_pos[i] = (centre + outline.corners[i]).extend(corner_y[i]).xzy();
-        corner_n[i] = corner_normal([centre_3d(cell), centre_3d(na), centre_3d(nb)]);
+        // Across a cliff the ground is taken to run on as it is at the
+        // corner: what lies past the cliff tilts nothing on this side of it.
+        let beside = |c: (i32, i32), joined: bool| centre_3d(c).map(|centre| if joined { centre } else { centre.with_y(corner_y[i]) });
+        corner_n[i] = corner_normal([centre_3d(cell), beside(na, to_a || (to_b && between)), beside(nb, to_b || (to_a && between))]);
     }
     let centre_n = centre_normal(Vec3::new(centre.x, centre_y, centre.y), corner_pos);
     Some(Fan { outline, centre_y, corner_y, centre_n, corner_n })
