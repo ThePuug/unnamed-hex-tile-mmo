@@ -179,11 +179,12 @@ fn main() {
         targeting::update_ally_targets, // Update ally targets every frame (detects when allies move)
     ));
 
-    // Camera: in admin builds, while the recorder runs no camera path
+    // In admin builds the recorder's camera path and its script's calendar
+    // stand in for these while it runs
     #[cfg(feature = "admin")]
-    app.add_systems(Update, camera::update.run_if(not(recorder::camera_free)));
+    app.add_systems(Update, (camera::update.run_if(not(recorder::camera_free)), world::do_calendar.run_if(not(recorder::holds_clock))));
     #[cfg(not(feature = "admin"))]
-    app.add_systems(Update, camera::update);
+    app.add_systems(Update, (camera::update, world::do_calendar));
 
     app.add_systems(Update, (
         combat::track,
@@ -198,8 +199,6 @@ fn main() {
 
     app.add_systems(Update, (
         world::do_init,
-        // The recorder's calendar is its script's
-        world::do_calendar.run_if(not(recorder::holds_clock)),
         world::do_settings,
         // Told once, as the character enters or meets an actor, while the
         // world still loads

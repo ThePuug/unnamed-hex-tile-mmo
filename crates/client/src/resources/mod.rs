@@ -12,6 +12,7 @@ use bevy::{
 use bimap::BiMap;
 use std::collections::{HashMap, HashSet};
 
+#[cfg(feature = "admin")]
 use std::sync::Arc;
 
 
