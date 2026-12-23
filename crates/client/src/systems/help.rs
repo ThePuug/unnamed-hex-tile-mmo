@@ -89,7 +89,7 @@ impl Keys<'_> {
     /// own: it ends what the key's press or hold said it does, and a key
     /// pressed while help was asked began nothing to end.
     pub fn released(&self, key: KeyCode) -> bool {
-        self.input.just_released(key) && !self.help.spent.contains(&key)
+        !self.types(key) && self.input.just_released(key) && !self.help.spent.contains(&key)
     }
 
     fn read(&mut self, key: KeyCode, does: Cow<'static, str>, take: bool) -> bool {

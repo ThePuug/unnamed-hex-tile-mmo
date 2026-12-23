@@ -15,7 +15,6 @@ pub mod skills_panel;
 pub mod closeup;
 pub mod combat;
 pub mod curve;
-pub mod combat_log; // Combat log panel for event history
 pub mod combat_ui;
 pub mod compass;
 pub mod drop_panel;
@@ -48,6 +47,7 @@ pub mod target_frame;
 pub mod target_indicator;
 pub mod targeting;
 pub mod telegraph;
+pub mod text_box;
 pub mod typing;
 pub mod ui;
 pub mod world;

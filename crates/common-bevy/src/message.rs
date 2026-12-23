@@ -285,6 +285,9 @@ pub enum Event {
     /// answers with `Wearing`, or with `NameTaken` and nothing done. In
     /// the world it is ignored.
     SetLook { look: crate::components::look::Look, name: Option<CharacterName> },
+    /// Client → Server: the character `ent` says `line`.
+    /// Server → Client: `ent` said it, to whoever holds it and its own.
+    Say { ent: Entity, line: crate::speech::Line },
     /// Server → Client: `name` is another character's, or reads like it.
     NameTaken { name: CharacterName },
     /// Server → Client: what this connection's character wears while it
@@ -357,6 +360,7 @@ impl Event {
             | Event::SetLoadout { ent, .. }
             | Event::Release { ent }
             | Event::Queued { ent, .. }
+            | Event::Say { ent, .. }
             | Event::View { ent, .. } => Some(ent),
             Event::Ping { .. }
             | Event::Pong { .. }

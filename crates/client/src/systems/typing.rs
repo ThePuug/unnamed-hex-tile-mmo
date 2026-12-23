@@ -29,7 +29,7 @@ impl Typed<'_, '_> {
     /// or what was typed before it was comes with it.
     pub fn strokes(&mut self, keys: &Keys) -> Vec<Stroke> {
         let asking = keys.are_asked_about();
-        self.0.read().filter(|stroke| stroke.state == ButtonState::Pressed && !asking).flat_map(strokes).collect()
+        self.0.read().filter(|stroke| stroke.state == ButtonState::Pressed && makes_text(stroke.key_code) && !asking).flat_map(strokes).collect()
     }
 }
 
@@ -42,7 +42,8 @@ fn strokes(stroke: &KeyboardInput) -> Vec<Stroke> {
 }
 
 /// Whether `key` makes text, in one layout or another: all of the
-/// keyboard's middle, and not the numpad, which panels are worked by.
+/// keyboard's middle, and not the numpad, which panels are worked by. A
+/// key does the one or the other, never both.
 pub fn makes_text(key: KeyCode) -> bool {
     use KeyCode::*;
     matches!(

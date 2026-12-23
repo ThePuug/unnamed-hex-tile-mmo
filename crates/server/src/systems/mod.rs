@@ -17,4 +17,5 @@ pub mod mount;
 pub mod places;
 pub mod renet;
 pub mod settlers;
+pub mod speech;
 pub mod world;

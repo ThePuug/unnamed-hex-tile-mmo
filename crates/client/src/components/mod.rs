@@ -91,18 +91,6 @@ pub struct ActivationFill;
 #[derive(Component)]
 pub struct ActivationName;
 
-/// Marker for combat log panel
-#[derive(Component)]
-pub struct CombatLogPanel;
-
-/// Marker for combat log content (scrollable)
-#[derive(Component)]
-pub struct CombatLogContent;
-
-/// Marker for a line of the combat log
-#[derive(Component)]
-pub struct CombatLogEntry;
-
 /// An actor fallen, lying as it fell since `death_time` on the client's
 /// clock: the local player until it stands again, any other until it is
 /// despawned (`actor_dead_visibility`).

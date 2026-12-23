@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crate::plugins::shell::Stays;
-use crate::systems::{action_bar, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_log, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, status_marks, target_frame, target_indicator, ui};
+use crate::systems::{action_bar, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, status_marks, target_frame, target_indicator, text_box, ui};
 
 /// The game's UI: the panels, the HUD, the target rings and the combat
 /// feedback drawn over the world.
@@ -15,6 +15,7 @@ impl Plugin for UiPlugin {
         app.add_observer(character_panel::part);
         app.of_the_character(bag_panel::BagCursor::default);
         app.of_the_character(drop_panel::DropChoice::default);
+        app.of_the_world(text_box::TextBox::default);
 
         app.add_systems(
             Startup,
@@ -27,7 +28,7 @@ impl Plugin for UiPlugin {
                 compass::setup.after(crate::systems::camera::setup),
                 target_frame::setup.after(crate::systems::camera::setup),
                 combat_ui::setup_health_bars.after(crate::systems::camera::setup),
-                combat_log::setup.after(crate::systems::camera::setup),
+                text_box::setup.after(crate::systems::camera::setup),
             ),
         );
 
@@ -74,14 +75,6 @@ impl Plugin for UiPlugin {
         // Dropping from the bag
         app.add_systems(Update, (bag_panel::handle_numpad, (drop_panel::handle_keys, drop_panel::update).chain()));
 
-        app.add_systems(
-            Update,
-            (
-                combat_log::on_resolved,
-                combat_log::maintain_log,
-                combat_log::handle_scroll,
-                combat_log::auto_scroll_to_bottom,
-            ),
-        );
+        app.add_systems(Update, (text_box::hear, text_box::draw, text_box::scroll).chain());
     }
 }

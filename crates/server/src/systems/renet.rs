@@ -564,6 +564,7 @@ pub fn write_try(
                 | Event::Release { .. }
                 | Event::Wear { .. }
                 | Event::Mount { .. }
+                | Event::Say { .. }
                 | Event::Teleport { .. } => {
                     let Some(character) = character.filter(|&ent| !(by_hand(&event) && fallen.contains(ent))) else { continue };
                     // Its client says it has loaded; one that acts has,
@@ -613,6 +614,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Displace { ent, .. }
         | Event::Activate { ent, .. }
         | Event::RespecAttributes { ent, .. }
+        | Event::Say { ent, .. }
         | Event::Resolved { ent, .. } => Some(Route::Seen(*ent)),
         // Only its owner's bar shows a recharge
         Event::Recharge { ent, .. }

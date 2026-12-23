@@ -36,7 +36,7 @@ use common_bevy::{
 };
 
 use crate::{
-    components::{CombatLogEntry, FloatingText},
+    components::FloatingText,
     network::Link,
     resources::{EntityMap, LoadedChunks, SummaryMesh, SummaryMeshes},
     systems::closeup::Figure,
@@ -273,7 +273,7 @@ fn leave_world(
             With<SummaryMesh>,
             With<crate::systems::relief::ReliefMesh>,
             With<FloatingText>,
-            With<CombatLogEntry>,
+            With<crate::systems::text_box::Entry>,
         )>,
     >,
     l2r: Res<EntityMap>,

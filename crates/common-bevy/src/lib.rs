@@ -17,6 +17,7 @@ pub mod plugins;
 pub mod resources;
 pub mod settings;
 pub mod skill_text;
+pub mod speech;
 pub mod archetype;
 pub mod haven;
 pub mod hubs;

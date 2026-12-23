@@ -122,6 +122,7 @@ fn main() {
     // World, network, and spawner systems
     app.add_systems(Update, (
         input::try_input,
+        crate::systems::speech::try_say,
         (actor::try_teleport, (world::follow_wall, world::try_change_calendar).chain()),
         engagement_spawner::try_spawn_party,
         (input::try_respec_attributes, input::try_set_loadout),

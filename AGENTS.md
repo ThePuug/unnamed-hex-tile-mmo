@@ -375,6 +375,12 @@ what it can in signs from the glyph font and pictures, not words. Only the dev c
 has no help. Text is read as letters, by `typing::Typed`, and while it is
 typed the keys that make it do nothing else (`Keys::set_typing`).
 
+**The text box.** What is said and what the fight does are two logs of one
+box (`client::systems::text_box`). `shell::menu::route_keys` gives it its
+keys, so Escape shuts what is on top. A command is a word in `asked`. A line
+is a `speech::Line`, and what is none does not read off the wire. The player
+is `(With<Actor>, With<PlayerControlled>)`: the camera is an `Actor` too.
+
 **Aim.** G and T act on one thing: the nearest in reach of everything
 either key acts on (`client::systems::aim`), cover or settler, drawn
 outlined (`cover::outline`). The key that is not

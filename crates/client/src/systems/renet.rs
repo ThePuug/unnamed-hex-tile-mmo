@@ -85,6 +85,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::SetLoadout { .. } => "SetLoadout",
         Event::RespecAttributes { .. } => "RespecAttributes",
         Event::Queued { .. } => "Queued",
+        Event::Say { .. } => "Say",
         _ => "Other",
     }
 }
@@ -256,6 +257,7 @@ pub fn write_do(
                 | Event::RespecAttributes { .. }
                 | Event::SetLoadout { .. }
                 | Event::Queued { .. }
+                | Event::Say { .. }
             ) } => {
                 let Some(ent) = event.ent_mut() else { continue };
                 let Some(&local) = l2r.get_by_right(ent) else { continue };
@@ -382,6 +384,7 @@ pub fn send_try(
             | Event::SpawnParty { .. }
             | Event::RespecAttributes { .. }
             | Event::SetLoadout { .. }
+            | Event::Say { .. }
             | Event::Release { .. } => {
                 // One the server never told the client of has nothing to ask
                 let Some(ent) = event.ent_mut() else { continue };
