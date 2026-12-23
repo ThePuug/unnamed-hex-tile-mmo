@@ -89,8 +89,11 @@ impl Trail {
             return Lead::Shut;
         }
         let same = self.goal == Some(goal);
-        if same && self.way.last() == Some(&from) {
-            self.way.pop();
+        // What it has come to of its way is behind it, with whatever it went
+        // over on its way there: a jump at a run leaves from a tile it was
+        // never led from
+        if let Some(come) = self.way.iter().rposition(|&tile| same && tile == from) {
+            self.way.truncate(come);
         }
         if same {
             if self.open_from == Some(from) {

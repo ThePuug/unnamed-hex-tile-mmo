@@ -716,6 +716,31 @@ mod tests {
         }
     }
 
+    /// Gone up a ledge at a run, from over a tile of its way it was never
+    /// led from, one goes on from the top and does not come back down for it.
+    #[test]
+    fn a_ledge_gone_up_is_not_come_back_down() {
+        for ledge in [2, 3] {
+            for n in 0..24 {
+                let (mut app, home) = ground();
+                lay(&mut app, |q, _| (if q >= 6 { ledge } else { 0 }, common::Cover::NONE));
+                let hunter = npc(&mut app, home, 1);
+                let prey = actor(&mut app, Side::PLAYERS, 10);
+                stand(&mut app, prey, Qrz { q: 10, r: 0, z: ledge });
+                let tile = Qrz { q: 1, r: 0, z: 1 };
+                let at = Vec2::from_angle(n as f32 * 2.4) * 0.8 * (n as f32 / 24.0).sqrt();
+                app.world_mut().entity_mut(hunter).insert((Loc::new(tile), Position::new(tile, Vec3::new(at.x, 0.0, at.y))));
+                let up = |app: &App| {
+                    let (air, loc) = (app.world().get::<AirTime>(hunter).unwrap().state, app.world().get::<Loc>(hunter).unwrap());
+                    air.grounded() && loc.z == ledge + 1
+                };
+                assert!(live(&mut app, 200, up), "up {ledge} from {at}, it never came up");
+                let down = live(&mut app, 200, |app| strikes(app, hunter, prey) || app.world().get::<AirTime>(hunter).unwrap().state.airborne());
+                assert!(down && strikes(&app, hunter, prey), "up {ledge} from {at}, it left the top at {:?}", app.world().get::<Loc>(hunter));
+            }
+        }
+    }
+
     /// Along a ridge a tile wide that turns at every other tile, too high to
     /// come back up, one runs to its target and never off the edge, from
     /// wherever in its tile and whichever way it faces.
