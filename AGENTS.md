@@ -54,6 +54,15 @@ without one. That role and database are made once, as the superuser:
 psql -U postgres -c "CREATE ROLE mmo LOGIN PASSWORD 'mmo' CREATEDB" -c "CREATE DATABASE mmo OWNER mmo"
 ```
 
+What the dev console asks of the server, a rollback, the calendar, a
+party, a teleport, a view, it does only for an account marked an admin's.
+A new account is not. Marking every account of a store you alone play on,
+from the server's next start:
+
+```bash
+psql postgres://mmo:mmo@localhost:5432/mmo -c "UPDATE account SET admin = TRUE"
+```
+
 Builds never connect: sqlx checks queries against `crates/server/.sqlx/`,
 which `cargo sqlx prepare` (from `crates/server`, `DATABASE_URL` set)
 rewrites after a query or migration changes. The store's own tests are
@@ -344,7 +353,9 @@ something the player was not shown.
 
 **Two consoles.** The dev console is the menu a client draws over the
 game in admin builds (`client::plugins::console`, `DevConsole`): it acts
-on that client and on the world through `Try`. The admin console is the
+on that client and on the world through `Try`, which the server takes
+only from an admin's account (`renet::may_ask`), whatever the client was
+built with. The admin console is the
 program `crates/console` (`cargo run --bin console`): metrics, the
 server's settings, and the server itself. Neither is called the other's
 name.

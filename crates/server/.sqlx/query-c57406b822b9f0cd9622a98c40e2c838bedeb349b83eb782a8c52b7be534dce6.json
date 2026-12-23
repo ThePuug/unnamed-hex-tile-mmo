@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch",
+  "query": "UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch, admin",
   "describe": {
     "columns": [
       {
@@ -13,6 +13,17 @@
             "name": "epoch"
           }
         }
+      },
+      {
+        "ordinal": 1,
+        "name": "admin",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "account",
+            "name": "admin"
+          }
+        }
       }
     ],
     "parameters": {
@@ -22,8 +33,9 @@
       ]
     },
     "nullable": [
+      false,
       false
     ]
   },
-  "hash": "d8d8eb70757306fa8a43aeaa0757c94d984be47e2f0fd9fcaf96da09fdf1873c"
+  "hash": "c57406b822b9f0cd9622a98c40e2c838bedeb349b83eb782a8c52b7be534dce6"
 }

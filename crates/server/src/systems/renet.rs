@@ -23,7 +23,7 @@ use crate::*;
 
 
 use crate::network::{ServerNet, NetServerEvent};
-use crate::systems::characters::{Character, Characters, Kept};
+use crate::systems::characters::{Admins, Character, Characters, Kept};
 use crate::systems::economy::{Cause, Holder, Moved, Thing};
 use combat::RunTime;
 use common_bevy::tuning::Tuning;
@@ -452,12 +452,29 @@ fn by_hand(event: &Event) -> bool {
     )
 }
 
+/// Whether the player `identity` may ask for `event`: what changes the
+/// world, or where its player stands in it, at a word is only an admin's
+/// to ask.
+fn may_ask(event: &Event, identity: Option<common::network::Identity>, admins: &Admins) -> bool {
+    let by_admin = matches!(
+        event,
+        Event::ChangeCalendar { .. }
+            | Event::Rollback { .. }
+            | Event::SpawnParty { .. }
+            | Event::Teleport { .. }
+            | Event::View { .. }
+    );
+    !by_admin || identity.is_some_and(|identity| admins.has(identity))
+}
+
 /// Reads what each client asks for onto the message bus.
 ///
 /// What a client asks of its character is asked for the character the
 /// lobby holds for it, whatever entity the client named, and for nothing
 /// while it views an actor instead. Only the events listed here are taken
-/// from a client; every other is the server's own.
+/// from a client; every other is the server's own. An admin's are taken
+/// from an admin alone ([`may_ask`]): a client built without the dev
+/// console sends none, but nothing holds a client to how it was built.
 pub fn write_try(
     mut commands: Commands,
     mut writer: MessageWriter<Try>,
@@ -468,6 +485,7 @@ pub fn write_try(
     fallen: Query<(), With<RespawnTimer>>,
     time: Res<Time>,
     runtime: Res<RunTime>,
+    admins: Res<Admins>,
     mut admission: ResMut<Admission>,
 ) {
     for client_id in conn.clients_id() {
@@ -484,6 +502,10 @@ pub fn write_try(
                     break;
                 }
             };
+            if !may_ask(&event, conn.identity(client_id), &admins) {
+                warn!("Client {client_id} is refused, its account marked no admin's: {event:?}");
+                continue;
+            }
             match event {
                 Event::Ping => {
                     let dt = runtime.now(&time);
@@ -681,6 +703,29 @@ mod tests {
         assert!(read(&[0xFF; 4]).is_err(), "an event that does not exist");
         assert!(read(&asked[..asked.len() - 1]).is_err(), "one cut short");
         assert!(read(&[]).is_err());
+    }
+
+    #[test]
+    fn only_an_admin_changes_the_world_at_a_word() {
+        use common::network::Identity;
+        let (admin, player) = (Identity::Key([1; 16]), Identity::Key([2; 16]));
+        let mut admins = Admins::default();
+        admins.mark(admin, true);
+        let ent = Entity::from_raw_u32(7).unwrap();
+        let asked = [
+            Event::Rollback { game: false, ms: 0 },
+            Event::ChangeCalendar { change: common_bevy::systems::CalendarChange::Reset },
+            Event::Teleport { ent, qrz: Qrz::default() },
+            Event::View { ent, qrz: Qrz::default() },
+        ];
+        for event in &asked {
+            assert!(may_ask(event, Some(admin), &admins), "{event:?}");
+            assert!(!may_ask(event, Some(player), &admins), "{event:?}");
+            assert!(!may_ask(event, None, &admins), "{event:?} of a client naming no player");
+        }
+        assert!(may_ask(&Event::Play, Some(player), &admins));
+        admins.mark(admin, false);
+        assert!(!may_ask(&asked[0], Some(admin), &admins), "marked no longer");
     }
 
     #[test]

@@ -406,8 +406,8 @@ pub struct Landing {
 /// build than a connection waits on a frame. It is read on a thread of its
 /// own, never queued behind the chunks the stream has asked for, one at a
 /// time for each player: its latest ask is read once the one before it is
-/// done, which then moves no one. Any connection may move its own entity;
-/// there is no admin identity on the wire.
+/// done, which then moves no one. Only an admin's ask comes this far
+/// (`renet::write_try`).
 pub fn try_teleport(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,

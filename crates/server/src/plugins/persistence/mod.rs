@@ -71,7 +71,7 @@ use crate::{
     resources::islands::Islands,
     systems::{
         building::Constructs,
-        characters::{Character, Characters},
+        characters::{Admins, Character, Characters},
         charts::Charts,
         dens::Dens,
         economy::Moved,
@@ -770,7 +770,7 @@ fn receive(
     mut piles: ResMut<Piles>,
     mut camps: ResMut<Camps>,
     mut constructs: ResMut<Constructs>,
-    mut known: ResMut<Characters>,
+    (mut known, mut admins): (ResMut<Characters>, ResMut<Admins>),
     registry: Res<Islands>,
     mut keeper: ResMut<Keeper>,
 ) {
@@ -842,7 +842,8 @@ fn receive(
     for (identity, mut task) in std::mem::take(&mut keeper.entering) {
         match block_on(poll_once(&mut task)) {
             None => keeper.entering.push((identity, task)),
-            Some(Ok(Entered { account, epoch, character, state })) => {
+            Some(Ok(Entered { account, epoch, admin, character, state })) => {
+                admins.mark(identity, admin);
                 let kept = if state.is_null() {
                     None
                 } else {

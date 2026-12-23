@@ -128,11 +128,12 @@ impl Refused {
 }
 
 /// What claiming a player's account found: the account, its new ownership
-/// number, and its first character's id and state, JSON `null` where it
-/// has never been written.
+/// number, whether it is marked an admin's, and its first character's id
+/// and state, JSON `null` where it has never been written.
 pub struct Entered {
     pub account: i64,
     pub epoch: i64,
+    pub admin: bool,
     pub character: i64,
     pub state: serde_json::Value,
 }
@@ -398,7 +399,7 @@ impl Store {
                 account
             }
         };
-        let epoch = sqlx::query_scalar!("UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch", account, self.holder)
+        let claimed = sqlx::query!("UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch, admin", account, self.holder)
             .fetch_one(&mut *tx)
             .await?;
         let first = sqlx::query!(
@@ -420,7 +421,7 @@ impl Store {
             }
         };
         tx.commit().await?;
-        Ok(Entered { account, epoch, character, state })
+        Ok(Entered { account, epoch: claimed.epoch, admin: claimed.admin, character, state })
     }
 
     /// Writes `batch` whole where this server still holds every chunk and
@@ -743,6 +744,20 @@ mod tests {
             assert_eq!(again.tiles, vec![(on(40, -60), pine())]);
             assert_eq!(again.piles, vec![((on(40, -60), 4), stacks)]);
             assert!(again.epochs[0].1 > claimed.epochs[0].1, "each claim raises the number");
+        });
+    }
+
+    /// No account is an admin's until it is marked, and one marked is
+    /// read as an admin's when it is next claimed, no other with it.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn an_account_is_an_admins_once_marked() {
+        scratch(async |store| {
+            let made = store.enter("key", "ab", 0).await.unwrap();
+            assert!(!made.admin);
+            sqlx::query("UPDATE account SET admin = TRUE WHERE id = $1").bind(made.account).execute(&store.pool).await.unwrap();
+            assert!(store.enter("key", "ab", 0).await.unwrap().admin);
+            assert!(!store.enter("key", "cd", 0).await.unwrap().admin);
         });
     }
 

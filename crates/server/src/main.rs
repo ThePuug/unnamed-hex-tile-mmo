@@ -176,6 +176,7 @@ fn main() {
     app.init_resource::<aoi::Loaded>();
     app.init_resource::<renet::Shown>();
     app.init_resource::<crate::systems::characters::Characters>();
+    app.init_resource::<crate::systems::characters::Admins>();
     app.init_resource::<crate::systems::gathering::Piles>();
     app.init_resource::<InputQueues>();
     app.init_resource::<input::InputGuards>();

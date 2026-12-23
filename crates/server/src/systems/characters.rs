@@ -4,7 +4,7 @@
 //! it asks after a player it does not know, and whatever keeps them
 //! recalls it, and forgets it here once it is kept as it left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use common::network::Identity;
@@ -56,6 +56,28 @@ impl Kept {
             heading: Heading::default(),
             home: None,
             lives: None,
+        }
+    }
+}
+
+/// The players whose accounts are marked admins', each as it was when its
+/// character was last recalled. It outlasts what [`Characters`] knows: an
+/// admin who views an actor has left its character, which is then
+/// forgotten.
+#[derive(Resource, Default)]
+pub struct Admins(HashSet<Identity>);
+
+impl Admins {
+    pub fn has(&self, identity: Identity) -> bool {
+        self.0.contains(&identity)
+    }
+
+    /// Notes whether `identity`'s account is marked an admin's.
+    pub fn mark(&mut self, identity: Identity, admin: bool) {
+        if admin {
+            self.0.insert(identity);
+        } else {
+            self.0.remove(&identity);
         }
     }
 }
