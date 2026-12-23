@@ -322,6 +322,10 @@ const GROWN: f64 = 0.4;
 const TREES: f64 = 0.5;
 const OPEN: f64 = 0.025;
 
+/// How far past its middle a trunk's roots want its tile's ground, in
+/// tiles: its own width.
+const ROOTS: f64 = 0.12;
+
 /// The lowest level anything grows at, over the sand, and the levels
 /// between which the trees turn from deciduous to pine.
 const SOIL: i32 = 5;
@@ -1489,7 +1493,8 @@ impl Island {
     /// its edge, and the trees and brush of the wood over it, or of open
     /// ground, at the sites the boulders leave, each by its own hash. A
     /// way is kept clear, water holds nothing, and nothing grows on a
-    /// flat or on the sand.
+    /// flat or on the sand, nor a tree where the land it would root in is
+    /// past a cliff from its tile's.
     pub fn cover_at(&self, q: i32, r: i32, spot: &Spot) -> Cover {
         if spot.road || spot.sea() || spot.water.is_some() {
             return Cover::NONE;
@@ -1517,7 +1522,15 @@ impl Island {
             } else {
                 Content::Deciduous
             };
-            if cover.has_room(k, growth) { cover.with(k, growth) } else { cover }
+            let rooted = || {
+                // Toward the neighbour the site faces, a tile off, and across.
+                let (nx, ny) = self.local(q + SITES[k].0, r + SITES[k].1);
+                let (sway, (ux, uy)) = (common::sway(q, r, k), (nx - x, ny - y));
+                let along = common::SLOT_SHARE + sway.along + ROOTS;
+                let place = (x + ux * along - uy * sway.across, y + uy * along + ux * sway.across);
+                walked(self.lies(place).top.level, spot.level)
+            };
+            if cover.has_room(k, growth) && (growth == Content::Brush || rooted()) { cover.with(k, growth) } else { cover }
         })
     }
 

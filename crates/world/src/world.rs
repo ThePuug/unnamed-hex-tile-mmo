@@ -246,6 +246,7 @@ fn through(z: i32, fine: f64) -> Ground {
 mod tests {
     use super::*;
     use crate::island::REACH;
+    use common::grid::walked;
 
     /// Two worlds under one seed give the same tiles, whatever order they
     /// are asked in.
@@ -332,6 +333,36 @@ mod tests {
         assert!(bent > 1000 && limits < bent * 3 / 4, "{bent} corners bent, {limits} as far as they slide");
     }
 
+    /// Trees by a cliff stand on their own tile's ground, inside its bent
+    /// outline: all but the odd one, where a corner slides no further.
+    #[test]
+    fn a_tree_by_a_cliff_does_not_hang_over_it() {
+        let world = World::new(crate::WORLD_SEED);
+        let (cq, cr) = world.island((0, 0)).expect("an island").centre;
+        let (mut trees, mut hang) = (0, 0);
+        for (q, r) in (-130..130).flat_map(|q| (-130..130).map(move |r| (cq + q, cr + r))) {
+            let tile = world.tile(q, r);
+            if tile.cover.is_empty() || island::DIRECTIONS.iter().all(|(dq, dr)| walked(world.tile(q + dq, r + dr).ground.z, tile.ground.z)) {
+                continue;
+            }
+            let corners = world.bends(q, r).corners();
+            for (k, _) in tile.cover.filled().filter(|(_, growth)| *growth != common::Content::Brush) {
+                let (dq, dr) = common::SITES[k];
+                let (nx, nz) = (1.5 * dq as f64, 3f64.sqrt() * (dr as f64 + dq as f64 / 2.0));
+                let sway = common::sway(q, r, k);
+                let along = common::SLOT_SHARE + sway.along;
+                let (x, z) = (nx * along - nz * sway.across, nz * along + nx * sway.across);
+                let inside = |i: usize| {
+                    let ((ax, az), (bx, bz)) = (corners[i], corners[(i + 1) % 6]);
+                    (bx - ax) as f64 * (z - az as f64) - (bz - az) as f64 * (x - ax as f64) > 0.0
+                };
+                trees += 1;
+                hang += !(0..6).all(inside) as u32;
+            }
+        }
+        assert!(trees > 300 && hang * 100 < trees, "{hang} of {trees} trees by a cliff hang over it");
+    }
+
     /// The world is the same world on every machine: every tile of a few
     /// islands, everything each holds and where its corners stand, comes
     /// to one number an island. A
@@ -384,5 +415,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x1a2d5c96e27d83f4), ((1, 2), 0xbad851751f312474), ((-14, 3), 0x9e746c3c391cc384)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x808571c25399628b), ((1, 2), 0x43d3e4ab526ab0c5), ((-14, 3), 0x978fd4cd41194f68)];
 }
