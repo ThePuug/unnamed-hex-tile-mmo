@@ -18,7 +18,7 @@
 //! read them from. A chunk of tiles arriving is looked over with the few
 //! blocks it can stand against the sky of, never the whole level.
 
-use crate::grid::HEX_RADIUS;
+use crate::grid::{HEX_RADIUS, RISE};
 
 /// How many levels of ground are held, the finest first: the tiles, and
 /// each next three times as wide.
@@ -54,6 +54,13 @@ pub fn bearings(lean: f32) -> [(f32, f32); WAYS] {
 /// that is more than a cell.
 const NEAR_CELLS: f32 = 32.0;
 const LENGTHENS: f32 = 0.08;
+/// A look's first steps over the tiles, as a share of one: short enough
+/// that none goes over a cliff's lip between two of them. Over a coarser
+/// level, whose cells hold no lip, they are a cell.
+const TILE_STEP: f32 = 1.0 / 3.0;
+/// How far apart in height, in world units, two tiles stand with a cliff
+/// between them and not a slope: past what a walk is.
+const CLIFF: f32 = 1.6 * RISE;
 
 /// A block's cells along each side: what is due is told a block at a time.
 pub const BLOCK: usize = 16;
@@ -119,8 +126,16 @@ impl Level {
         3f32.sqrt() * HEX_RADIUS * self.scale as f32
     }
 
+    /// How far apart a look's reads of this level are at the least, in world
+    /// units.
+    fn step(&self) -> f32 {
+        self.width() * if self.scale == 1 { TILE_STEP } else { 1.0 }
+    }
+
     /// The height at a point `(q, r)` tiles from `anchor`, between the three
     /// cells round it; None off the square or where one of them is unknown.
+    /// Tiles a cliff apart have no slope between them: the point is on the
+    /// ground of the nearest, as high as that runs.
     fn height(&self, anchor: (i32, i32), (q, r): (f32, f32)) -> Option<f32> {
         // The anchor's place on this level's square, in whole tiles: only
         // the difference is ever a float.
@@ -132,11 +147,14 @@ impl Level {
         }
         let (i, j, fx, fy) = (bx as usize, by as usize, x - bx, y - by);
         let at = |i: usize, j: usize| self.heights[j * SIDE + i];
-        let h = if fx + fy < 1.0 {
-            at(i, j) * (1.0 - fx - fy) + at(i + 1, j) * fx + at(i, j + 1) * fy
+        let round = if fx + fy < 1.0 {
+            [(at(i, j), 1.0 - fx - fy), (at(i + 1, j), fx), (at(i, j + 1), fy)]
         } else {
-            at(i + 1, j + 1) * (fx + fy - 1.0) + at(i + 1, j) * (1.0 - fy) + at(i, j + 1) * (1.0 - fx)
+            [(at(i + 1, j + 1), fx + fy - 1.0), (at(i + 1, j), 1.0 - fy), (at(i, j + 1), 1.0 - fx)]
         };
+        let nearest = round.into_iter().fold((0.0, -1.0), |near, cell| if cell.1 > near.1 { cell } else { near }).0;
+        let off = |h: f32| self.scale == 1 && (h - nearest).abs() > CLIFF;
+        let h: f32 = round.into_iter().map(|(h, share)| share * if off(h) { nearest } else { h }).sum();
         (!h.is_nan()).then_some(h)
     }
 }
@@ -277,7 +295,7 @@ pub fn placed(found: &[Vec<[f32; WAYS]>; LEVELS], before: &[Level; LEVELS], now:
 /// `bearing` from level `k` outward.
 #[allow(clippy::too_many_arguments)]
 fn stands(ground: &[Level; LEVELS], k: usize, anchor: (i32, i32), from: (f32, f32), own: f32, bearing: (f32, f32), least: f32, top: f32) -> f32 {
-    let (mut best, mut reads, mut far) = (0.0f32, k, ground[k].width());
+    let (mut best, mut reads, mut far) = (0.0f32, k, ground[k].step());
     // Nothing further off can stand higher against the sky than the
     // highest ground there is would from here.
     while top - own > best.max(least) * far && best < STEEPEST {
@@ -291,11 +309,11 @@ fn stands(ground: &[Level; LEVELS], k: usize, anchor: (i32, i32), from: (f32, f3
             if ground[LEVELS - 1].height(anchor, at).is_none() && off(&ground[LEVELS - 1], anchor, at) {
                 break;
             }
-            far += ground[reads].width().max(LENGTHENS * far);
+            far += ground[reads].step().max(LENGTHENS * far);
             continue;
         };
         best = best.max((height - own) / far);
-        far += ground[reads].width().max(LENGTHENS * far);
+        far += ground[reads].step().max(LENGTHENS * far);
     }
     best.min(STEEPEST)
 }

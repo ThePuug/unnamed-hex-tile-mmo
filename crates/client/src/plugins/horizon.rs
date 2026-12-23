@@ -56,8 +56,9 @@ const LEANS: f32 = 0.004;
 const PARTS: usize = WAYS;
 const LAYER: usize = SIDE * SIDE * PARTS * 4;
 
-/// The texture the shaders read: a layer to each level, and one more for
-/// where each level lies. Bound by every lit material, and the same
+/// The texture the shaders read: a layer to each level, one more for
+/// where each level lies, and one for how high the tiles stand, so ground
+/// takes its shade from tiles of its own height. Bound by every lit material, and the same
 /// texture from the first frame on, so a reading only changes its texels.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
@@ -66,7 +67,7 @@ pub struct HorizonCells(pub Handle<Image>);
 impl FromWorld for HorizonCells {
     /// Nothing stands against the sky until the first reading lands.
     fn from_world(world: &mut World) -> Self {
-        let size = Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: LEVELS as u32 + 1 };
+        let size = Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: LEVELS as u32 + 2 };
         let mut image = Image::new_fill(size, TextureDimension::D2, &[0; 4 * PARTS], TextureFormat::Rgba32Float, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
         image.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
         Self(world.resource_mut::<Assets<Image>>().add(image))
@@ -78,14 +79,15 @@ impl FromWorld for HorizonCells {
 type Found = [Vec<[f32; WAYS]>; LEVELS];
 
 /// What one reading found: each level's centre, the ground read, every
-/// horizon of it, and a level's layer of bytes where any of it was due or
-/// its square moved.
+/// horizon of it, a level's layer of bytes where any of it was due or
+/// its square moved, and the tiles' heights as theirs.
 struct Read {
     centres: [(i32, i32); LEVELS],
     lean: f32,
     ground: Arc<[Level; LEVELS]>,
     found: Arc<Found>,
     texels: [Vec<u8>; LEVELS],
+    heights: Vec<u8>,
 }
 
 #[derive(Resource, Default)]
@@ -93,7 +95,7 @@ struct Horizon {
     /// The tile each level is centred on, the lean they were read for,
     /// the ground read and its horizons, once a reading has landed.
     held: Option<([(i32, i32); LEVELS], f32, Arc<[Level; LEVELS]>, Arc<Found>)>,
-    /// The bytes the texture holds, levels then placing.
+    /// The bytes the texture holds, levels then placing then heights.
     texels: Vec<u8>,
     reading: Option<Task<Read>>,
     /// When the ground was last read and when the last reading landed, both
@@ -106,7 +108,7 @@ struct Horizon {
 }
 
 /// The texture's size in bytes.
-const TEXTURE_BYTES: usize = LAYER * (LEVELS + 1);
+const TEXTURE_BYTES: usize = LAYER * (LEVELS + 2);
 
 /// How far the sun's whole path leans toward the south, as a tangent: its
 /// rising and setting bearings are east and west turned by it.
@@ -176,7 +178,8 @@ fn read(
     let landed = horizon.reading.as_mut().and_then(|task| block_on(future::poll_once(task)));
     if let Some(found) = landed {
         horizon.reading = None;
-        for (k, texels) in found.texels.iter().enumerate() {
+        let layers = found.texels.iter().enumerate().chain([(LEVELS + 1, &found.heights)]);
+        for (k, texels) in layers {
             let held = &mut horizon.texels[LAYER * k..LAYER * (k + 1)];
             if !texels.is_empty() && held != &texels[..] {
                 held.copy_from_slice(texels);
@@ -264,7 +267,9 @@ fn read(
             }
             found[k].iter().flatten().flat_map(|stands| stands.to_le_bytes()).collect()
         });
-        Read { centres, lean, ground, found: Arc::new(found), texels }
+        // Ground not known is at no height any other is.
+        let heights = ground[0].heights.iter().flat_map(|&height| [if height.is_nan() { f32::MIN } else { height }, 0.0, 0.0, 0.0]).flat_map(f32::to_le_bytes).collect();
+        Read { centres, lean, ground, found: Arc::new(found), texels, heights }
     }));
 }
 

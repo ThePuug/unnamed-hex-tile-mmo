@@ -775,8 +775,10 @@ not know of, and is buried by it or trenches it.
 client reads the ground about the player, the tiles and each wider
 level, into how high it stands against the sky toward the sun at a few
 moments of its day (`common::horizon`, `client::plugins::horizon`), one
-texture every lit material binds, and `cel_lit` takes what
-`land_lit` makes of it (`shaders/horizon.wesl`), so a material that
+texture every lit material binds. Tiles a cliff apart are never blended,
+their heights as they are looked over (`Level::height`) nor their shade
+as it is drawn (`told_on_land`), or a cliff's foot is lit up to its rock.
+`cel_lit` takes what `land_lit` makes of it (`shaders/horizon.wesl`), so a material that
 lights by the cel light reads the ground's shade or does not build. The
 shadow maps are for what stands on the ground. A second source of the
 ground's shade, the ground in a shadow map again, puts its texels'
