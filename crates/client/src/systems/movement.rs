@@ -66,7 +66,7 @@ pub fn predict_local_player(
         let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, typ)) = query.get_mut(ent) else { continue; };
         let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
 
-        let out = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, typ, &map, &settings);
+        let (out, _) = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, typ, &map, &settings);
         if *heading != out.heading { *heading = out.heading; }
         airtime.step = out.airtime;
         let predicted = origin.render(&map, &out.position);
@@ -75,9 +75,9 @@ pub fn predict_local_player(
 }
 
 /// The local player's state after every input of `queue`, oldest first,
-/// run from its confirmed `position`, `turn` and `air`, each input on what
-/// the one before it left, and on the status it opened under where that had
-/// changed ([`Queued::under`]).
+/// and the status they leave it, run from its confirmed `position`, `turn`
+/// and `air`, each input on what the one before it left, and on the status
+/// it opened under where that had changed ([`Queued::under`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn replayed(
     queue: &std::collections::VecDeque<Queued>,
@@ -88,14 +88,15 @@ pub(crate) fn replayed(
     typ: Option<&EntityType>,
     map: &Map,
     settings: &Settings,
-) -> MovementOutput {
+) -> (MovementOutput, Status) {
     let mut status = Status::default();
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
-    queue.iter().rev().fold(start, |at, queued| {
+    let end = queue.iter().rev().fold(start, |at, queued| {
         status = queued.under.unwrap_or(status);
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
         replay(queued, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
-    })
+    });
+    (end, status)
 }
 
 /// Where the local player stands with its open inputs played: what it
@@ -111,12 +112,27 @@ pub struct Predicted<'w, 's> {
 }
 
 impl Predicted<'_, '_> {
+    /// The local player with its open inputs played, or None where there
+    /// is none, or none that has inputs.
+    fn played(&self) -> Option<(Entity, MovementOutput, Status)> {
+        let (ent, position, turn, airtime, attrs, typ) = self.player.single().ok()?;
+        let buffer = self.buffers.get(&ent)?;
+        let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
+        let (end, status) = replayed(&buffer.queue, *position, *turn, airtime.state, speed, typ, &self.map, &self.settings);
+        Some((ent, end, status))
+    }
+
     /// The position, or None where there is no local player.
     pub fn position(&self) -> Option<Position> {
-        let (ent, position, turn, airtime, attrs, typ) = self.player.single().ok()?;
-        let Some(buffer) = self.buffers.get(&ent) else { return Some(*position) };
-        let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-        Some(replayed(&buffer.queue, *position, *turn, airtime.state, speed, typ, &self.map, &self.settings).position)
+        let confirmed = || self.player.single().ok().map(|(_, position, ..)| *position);
+        self.played().map(|(_, end, _)| end.position).or_else(confirmed)
+    }
+
+    /// The local player and whether it rides, or None where there is none.
+    /// It is off its horse from the press that opens its glider, which the
+    /// server's word of its status trails.
+    pub fn rider(&self) -> Option<(Entity, bool)> {
+        self.played().map(|(ent, _, status)| (ent, status.mounted))
     }
 }
 
@@ -381,7 +397,7 @@ mod tests {
             map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
         }
         let start = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
-        let run = |queue: Vec<Queued>| replayed(&queue.into(), start, Turn::default(), Air::Grounded, MOVEMENT_SPEED, None, &map, &Settings::default()).position;
+        let run = |queue: Vec<Queued>| replayed(&queue.into(), start, Turn::default(), Air::Grounded, MOVEMENT_SPEED, None, &map, &Settings::default()).0.position;
         let walked = Queued { under: Some(Status::default()), ..Queued::next(input(0, KB_FORWARD, 900)) };
         let mut stunned = Status::default();
         stunned.hold(1.0);

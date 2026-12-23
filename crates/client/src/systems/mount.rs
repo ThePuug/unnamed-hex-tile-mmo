@@ -1,12 +1,13 @@
 //! A player's horse on the client: / asks the server to get on it or off
 //! it, and an actor the server says is mounted (`Status::mounted`) is drawn
-//! on one. Under a glider it is drawn on none, whatever that says: opening
-//! one gets a rider off its horse, and is drawn before the server's word of
-//! it comes. The horse's scene is a child of the actor, the rider's rig
-//! hangs from its `socket.saddle` with its rest pelvis on the socket's
-//! point, and the animator plays the horse's gaits in the rider's place
-//! while the rider sits its `mounted` clip, which lifts the hips so the
-//! seat lands on the saddle; a body without one holds its idle.
+//! on one. The player's own goes by its replay (`movement::Predicted`):
+//! opening a glider gets a rider off its horse before the server's word of
+//! it comes, however soon the glide ends. The horse's scene is a child of
+//! the actor, the rider's rig hangs from its `socket.saddle` with its rest
+//! pelvis on the socket's point, and the animator plays the horse's gaits
+//! in the rider's place while the rider sits its `mounted` clip, which
+//! lifts the hips so the seat lands on the saddle; a body without one holds
+//! its idle.
 //!
 //! An actor on the road with a wagon (`Activity::Haul`) is drawn the same
 //! way, but for where things stand: the wagon is where the actor is, the
@@ -18,7 +19,7 @@ use std::collections::HashSet;
 use bevy::{gltf::GltfNode, prelude::*, world_serialization::WorldAssetRoot};
 
 use common_bevy::{
-    components::{behaviour::PlayerControlled, entity_type::EntityType, status::Status, Actor, Air, AirTime},
+    components::{behaviour::PlayerControlled, entity_type::EntityType, status::Status, Actor},
     message::{Event, Try},
 };
 
@@ -100,18 +101,24 @@ pub fn request(
     writer.write(Try { event: Event::Mount { ent, on } });
 }
 
-/// Brings a horse under each actor the server says is mounted, once its own
-/// scene is animated, and takes it away from each that got down or opened
-/// its glider: the rider stands back where it stood. An actor on the road
-/// with a wagon gets the horse ahead of it and the wagon under it.
+/// Brings a horse under each actor that rides, once its own scene is
+/// animated, and takes it away from each that got down: the rider stands
+/// back where it stood. An actor on the road with a wagon gets the horse
+/// ahead of it and the wagon under it.
 pub fn saddle(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    actors: Query<(Entity, &AirTime, Option<&Status>, Option<&Mount>, Option<&crate::systems::gathering::Gathering>), With<Animates>>,
+    actors: Query<(Entity, Option<&Status>, Option<&Mount>, Option<&crate::systems::gathering::Gathering>), With<Animates>>,
+    predicted: crate::systems::movement::Predicted,
 ) {
-    for (actor, air, status, mount, doing) in &actors {
+    let player = predicted.rider();
+    for (actor, status, mount, doing) in &actors {
         let hauling = doing.is_some_and(|doing| doing.0 == common::gathering::Activity::Haul);
-        let mounted = (status.is_some_and(|s| s.mounted) && air.step != Air::Gliding) || hauling;
+        let rides = match player {
+            Some((player, rides)) if player == actor => rides,
+            _ => status.is_some_and(|s| s.mounted),
+        };
+        let mounted = rides || hauling;
         match mount {
             None if mounted => {
                 let horse = commands.spawn((
@@ -219,4 +226,56 @@ fn rest(gltf: &Gltf, nodes: &Assets<GltfNode>, root: &str, target: &str) -> Opti
         node.children.iter().find_map(|child| find(child, here, target, nodes))
     }
     find(gltf.named_nodes.get(root)?, Mat4::IDENTITY, target, nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
+    use common::grid::{HEX_RADIUS, RISE};
+    use common_bevy::{
+        components::{
+            entity_type::decorator::Decorator,
+            keybits::{KeyBits, KB_JUMP},
+            position::Position,
+            Air, AirTime, Turn,
+        },
+        resources::{map::Map, InputQueue, InputQueues, Queued},
+        settings::Settings,
+    };
+    use qrz::Qrz;
+
+    /// A rider is on no horse from the press that opens its glider, though
+    /// it lets the glider go again before the server has said so.
+    #[test]
+    fn a_glide_over_before_the_server_hears_of_it_brings_no_horse_back() {
+        let drawn = |presses: &[u8]| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<WorldAsset>().init_asset::<Gltf>();
+            let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+            for (q, r) in (-3..=3).flat_map(|q| (-3..=3).map(move |r| (q, r))) {
+                map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+            }
+            app.insert_resource(map).init_resource::<InputQueues>().init_resource::<Settings>();
+            let world = app.world_mut();
+
+            let riding = Status { mounted: true, ..default() };
+            let mut aloft = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
+            aloft.offset.y = 40.0 * RISE;
+            let falling = AirTime { state: Air::Falling(100), step: Air::Falling(100) };
+            let rig = world.spawn_empty().id();
+            let player = world.spawn((Actor, riding, aloft, Turn::default(), falling, Animates(rig))).id();
+            let mut queue: std::collections::VecDeque<Queued> = presses.iter().enumerate().rev()
+                .map(|(seq, &key_bits)| Queued::next(Event::Input { ent: player, key_bits: KeyBits { key_bits, accumulator: 0 }, dt: 30, seq: seq as u8 }))
+                .collect();
+            queue.back_mut().unwrap().under = Some(riding);
+            world.resource_mut::<InputQueues>().extend_one((player, InputQueue { queue, ..default() }));
+
+            world.run_system_once(saddle).unwrap();
+            world.get::<Mount>(player).is_some()
+        };
+        assert!(drawn(&[0]), "it rides, falling or not");
+        assert!(!drawn(&[0, KB_JUMP]), "under its glider");
+        assert!(!drawn(&[0, KB_JUMP, 0, KB_JUMP, 0]), "its glider let go");
+    }
 }

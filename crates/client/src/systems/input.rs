@@ -355,7 +355,7 @@ mod tests {
                     server = run(server, key_bits, dt);
                 }
                 let queue = &world.resource::<InputQueues>().get(&ent).unwrap().queue;
-                let client = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, None, &map, &settings);
+                let (client, _) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, None, &map, &settings);
                 let Event::Input { key_bits, dt: unsent, .. } = queue.front().unwrap().input else { unreachable!() };
                 assert_eq!(client, run(server, key_bits, unsent), "walk {walk}, tick {tick}");
                 glided += (client.airtime == Air::Gliding) as u32;
