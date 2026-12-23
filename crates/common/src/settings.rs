@@ -119,14 +119,6 @@ macro_rules! settings {
     };
 }
 
-/// The furthest a den is drawn from, in tiles: the outer edge of the
-/// level past the first summary level, the last a den's model stands on.
-pub const DEN_REACH: i32 = {
-    // A tile's centre is √3 radii from the next.
-    let edge = crate::summary::threshold_horiz(crate::summary::LOD_LEVELS[2]);
-    (edge / (crate::grid::HEX_RADIUS * 1.732_050_8)).ceil() as i32
-};
-
 settings! {
     /// The share of its own speed a glide carries an actor ahead at,
     /// whatever its keys and whatever slows it on the ground.
@@ -223,11 +215,11 @@ settings! {
         id: 26, subject: Subject::Gathering, advanced: true, hot: true, name: "Reeds", unit: Unit::Of("fibre"), default: 2, range: (1, 100),
         says: "How much cutting a stand of reeds gives",
     },
-    /// How far a player is told of a den from, in tiles. No den is drawn
-    /// further out than [`DEN_REACH`], so none is worth telling of.
+    /// How far off a den is pinned on the compass, in tiles. A client is
+    /// told of none past the far ground's reach, some 2,500.
     DenSight = Row {
-        id: 2, subject: Subject::Dens, advanced: false, hot: true, name: "Den Sight", unit: Unit::Of("tiles"), default: DEN_REACH, range: (0, DEN_REACH),
-        says: "How far away a player learns of a den",
+        id: 2, subject: Subject::Dens, advanced: false, hot: true, name: "Den Sight", unit: Unit::Of("tiles"), default: 1080, range: (0, 2500),
+        says: "How far away the compass pins a den",
     },
     /// How many dens stand on the compass at once: the nearest of those
     /// the server has told of.

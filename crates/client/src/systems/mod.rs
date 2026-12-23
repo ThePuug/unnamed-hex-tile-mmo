@@ -18,7 +18,6 @@ pub mod curve;
 pub mod combat_log; // Combat log panel for event history
 pub mod combat_ui;
 pub mod compass;
-pub mod den;
 pub mod drop_panel;
 pub mod equipment;
 pub mod equipment_panel;
@@ -38,6 +37,7 @@ pub mod movement;
 pub mod renet;
 pub mod resource_bars;
 pub mod rune;
+pub mod places;
 pub mod planning;
 pub mod settlers;
 pub mod rope;

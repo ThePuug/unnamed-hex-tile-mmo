@@ -43,9 +43,9 @@ impl Islands {
         self.world.tile(q, r).cover
     }
 
-    /// The den site this tile is, where it is one.
-    pub fn den_at(&self, q: i32, r: i32) -> Option<common::den::Site> {
-        self.world.tile(q, r).den
+    /// What the ground at a tile is to what might den there.
+    pub fn habitat_at(&self, q: i32, r: i32) -> common::den::Habitat {
+        self.world.habitat(q, r).unwrap_or(common::den::Habitat::Open)
     }
 
     /// The seed the world is under.

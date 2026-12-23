@@ -43,8 +43,8 @@ fn waver(seconds: f32, phase: f32) -> f32 {
 
 /// Lights a fire over every glowing model a region of tiles has come to
 /// stand, in place of those it had, and puts out those of a region
-/// standing none. A summary level's models take none: the tiles' region
-/// under them lights the same fire.
+/// standing none. A model on the far ground takes none: its light would
+/// reach nothing seen from so far.
 pub fn kindle(
     mut commands: Commands,
     kit: Res<CoverKit>,

@@ -134,11 +134,11 @@ pub enum Event {
     /// applying it twice or after the chunk's own copy leaves the same
     /// tile.
     CoverChanged { ent: Entity, tile: qrz::Qrz, cover: common::Cover },
-    /// Server → Client: the den whose pack stands on tile `at`, as drawn,
-    /// or None where none stands there any more. Sent to `ent`, a player
-    /// within sight of it; the whole den, so applying it twice leaves the
-    /// same.
-    Den { ent: Entity, at: Qrz, den: Option<crate::den::DenLook> },
+    /// Server → Client: the den or the hub that stands about tile `at`, as
+    /// it now is, or None where none does any more. Sent to `ent`, a player
+    /// within the far ground's reach of it; whole, so applying it twice
+    /// leaves the same.
+    Place { ent: Entity, at: Qrz, place: Option<crate::place::Place> },
     /// Server → Client: the loot window `ent` has open, a cell to each
     /// slot of its tile holding what `ent` may take there, or None where
     /// it has none open. Sent to its owner only.
@@ -322,7 +322,7 @@ impl Event {
             | Event::Inventory { ent, .. }
             | Event::Gather { ent, .. }
             | Event::CoverChanged { ent, .. }
-            | Event::Den { ent, .. }
+            | Event::Place { ent, .. }
             | Event::Loot { ent, .. }
             | Event::Take { ent, .. }
             | Event::CloseLoot { ent }

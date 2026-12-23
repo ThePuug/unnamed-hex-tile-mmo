@@ -85,6 +85,12 @@ impl WorldChanges {
         self.tiles.get(&(tile.q, tile.r))?.iter().find(|laid| laid.z == tile.z).map(|laid| laid.cover)
     }
 
+    /// The cover players left on column `(q, r)`'s ground open to the sky,
+    /// where they changed it.
+    pub fn over(&self, q: i32, r: i32) -> Option<common::Cover> {
+        self.tiles.get(&(q, r))?.iter().find(|laid| laid.open).map(|laid| laid.cover)
+    }
+
     /// Whether the changed tile at `tile` is its column's ground open to
     /// the sky.
     pub fn open(&self, tile: Qrz) -> bool {
@@ -156,7 +162,7 @@ impl WorldChanges {
                 let distance = Qrz { q: q + dq, r: r + dr, z: 0 }.flat_distance(&Qrz { q, r, z: 0 });
                 let chance = if fades { 1.0 - distance as f64 / (radius + 1) as f64 } else { 1.0 };
                 let cleared = (0..common::TILE_SLOTS as usize)
-                    .filter(|&k| generated.content(k) != common::Content::Spanned && roll(q + dq, r + dr, k) < chance)
+                    .filter(|&k| generated.content(k) != common::Content::Spanned && common::cover::roll(q + dq, r + dr, k) < chance)
                     .fold(generated, |cover, k| common::gathering::harvest(cover, k).map_or(cover, |h| h.cover));
                 if cleared != generated {
                     changes.set(Qrz { q: q + dq, r: r + dr, z }, true, cleared);
@@ -173,17 +179,6 @@ impl WorldChanges {
         column.retain(|laid| laid.z != tile.z);
         column.push(Laid { z: tile.z, open, cover: after });
     }
-}
-
-/// A number in `[0, 1)` fixed by slot `k` of column `(q, r)`: a splitmix of
-/// the three.
-pub(crate) fn roll(q: i32, r: i32, k: usize) -> f64 {
-    let mut x = (q as u32 as u64) << 32 | r as u32 as u64;
-    x = x.wrapping_add((k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^= x >> 31;
-    (x >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// A pile: the stack or the piece lying in one slot of a tile, and the

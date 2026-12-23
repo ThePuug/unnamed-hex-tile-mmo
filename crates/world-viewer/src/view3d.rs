@@ -593,9 +593,6 @@ fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
     if !tile.cover.is_empty() {
         out.push_str(&format!("  cover {:?}\n", tile.cover));
     }
-    if let Some(den) = tile.den {
-        out.push_str(&format!("  den {} of its island, {:?}\n", den.nth, den.habitat));
-    }
     out
 }
 

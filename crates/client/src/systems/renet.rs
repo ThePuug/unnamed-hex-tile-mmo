@@ -52,7 +52,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Gather { .. } => "Gather",
         Event::Mount { .. } => "Mount",
         Event::CoverChanged { .. } => "CoverChanged",
-        Event::Den { .. } => "Den",
+        Event::Place { .. } => "Place",
         Event::Loot { .. } => "Loot",
         Event::Activity { .. } => "Activity",
         Event::Build { .. } => "Build",
@@ -94,7 +94,7 @@ pub fn write_do(
     entered: Res<crate::plugins::shell::Entered>,
     mut l2r: ResMut<EntityMap>,
     mut buffers: ResMut<InputQueues>,
-    dens: Res<crate::systems::den::Dens>,
+    places: Res<crate::systems::places::Places>,
     mut network_metrics: ResMut<NetworkMetrics>,
     time: Res<Time>,
     client_timers: Res<crate::resources::Metrics>,
@@ -145,10 +145,10 @@ pub fn write_do(
                     warn!("View: the server's {ent} is not held here");
                     continue
                 };
-                // The server tells the actor of every den in its sight
-                // anew, and of none told to the character
-                for &at in dens.0.keys() {
-                    do_writer.write(Do { event: Event::Den { ent: Entity::PLACEHOLDER, at, den: None } });
+                // The server tells the actor of every den and hub within
+                // its reach anew, and of none told to the character
+                for &at in places.0.keys() {
+                    do_writer.write(Do { event: Event::Place { ent: Entity::PLACEHOLDER, at, place: None } });
                 }
                 let players: Vec<Entity> = buffers.entities().copied().collect();
                 for player in players {
@@ -208,9 +208,9 @@ pub fn write_do(
                     }
                 }
             }
-            // A den is about no entity here
-            Do { event: Event::Den { ent: _, at, den } } => {
-                do_writer.write(Do { event: Event::Den { ent: Entity::PLACEHOLDER, at, den } });
+            // A den or a hub is about no entity here
+            Do { event: Event::Place { ent: _, at, place } } => {
+                do_writer.write(Do { event: Event::Place { ent: Entity::PLACEHOLDER, at, place } });
             }
             Do { event: event @ (Event::Pong { .. } | Event::Calendar { .. } | Event::Settings { .. }) } => {
                 do_writer.write(Do { event });

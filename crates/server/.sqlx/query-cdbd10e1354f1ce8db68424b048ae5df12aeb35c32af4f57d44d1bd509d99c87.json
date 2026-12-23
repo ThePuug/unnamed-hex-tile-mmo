@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q, r, state AS \"state: Json<serde_json::Value>\" FROM den WHERE chunk = ANY($1)",
+  "query": "SELECT q, r, state AS \"state: Json<serde_json::Value>\" FROM den",
   "describe": {
     "columns": [
       {
@@ -38,9 +38,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8Array"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -48,5 +46,5 @@
       false
     ]
   },
-  "hash": "dff95be7102f884a14fee429304b150fd8d4b22b03d68cfc7716335624553f53"
+  "hash": "cdbd10e1354f1ce8db68424b048ae5df12aeb35c32af4f57d44d1bd509d99c87"
 }

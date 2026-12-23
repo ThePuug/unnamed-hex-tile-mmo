@@ -81,7 +81,8 @@ const COLOUR_ENTRY: &str = "fragment";
 /// One instance as the shader reads it: its place in its region's frame and
 /// its scale, then the cosine and sine of its turn; for a card, the first
 /// of its layers in the card texture, its mirror, one or minus one, and the
-/// model's height in world units. The last component of the second is the
+/// model's height in world units; for a model, one where it stands past
+/// the ring and not inside it. The last component of the second is the
 /// slot of its region's frame, which the stand writes. The third is the
 /// quaternion that tips a model, once turned, onto the ground.
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -99,6 +100,12 @@ impl Instance {
             turn: [yaw.cos(), yaw.sin(), 0.0, 0.0],
             tilt: tilt.to_array(),
         }
+    }
+
+    /// This model, drawn past the ring, where cards are, and not inside it.
+    pub fn far(mut self) -> Self {
+        self.turn[2] = 1.0;
+        self
     }
 
     /// Where the point `local` of a model, in the model's own frame, stands

@@ -19,8 +19,7 @@ use common_bevy::{
 use crate::resources::islands::Islands;
 use crate::plugins::metrics::Metrics;
 use common::metrics::server as m;
-use crate::systems::{dens::Dens, gathering::WorldChanges};
-use common::den::Site;
+use crate::systems::{dens::{Dens, Found}, gathering::WorldChanges};
 
 
 
@@ -42,7 +41,7 @@ pub struct VisibleChunkCache {
 /// async metrics.
 #[derive(Resource, Default)]
 pub struct ChunkTaskQueue {
-    tasks: Vec<(ChunkId, Task<(TerrainChunk, Vec<(Qrz, Site)>, f32)>)>,
+    tasks: Vec<(ChunkId, Task<(TerrainChunk, Found, f32)>)>,
     /// Chunks currently being generated (avoid duplicate tasks).
     in_flight: std::collections::HashSet<ChunkId>,
     /// Cache-missed chunks awaiting a task slot, drained nearest-first.
@@ -178,11 +177,9 @@ pub fn do_stream(
     }
 }
 
-/// Generate a chunk of terrain tiles, and the den sites among them (pure
-/// computation, no ECS access).
-pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainChunk, Vec<(Qrz, Site)>) {
+/// Generate a chunk of terrain tiles (pure computation, no ECS access).
+pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> TerrainChunk {
     let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]> = tinyvec::ArrayVec::new();
-    let mut dens = Vec::new();
     let mut under = Vec::new();
     let mut bends = Vec::new();
     let coords: Vec<(i32, i32)> = chunk::chunk_tiles(chunk_id).collect();
@@ -201,12 +198,9 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> (TerrainC
         if !bent.is_none() {
             bends.push((tiles.len() as u16 - 1, bent));
         }
-        if let Some(site) = registry.den_at(q, r) {
-            dens.push((qrz, site));
-        }
     }
 
-    (TerrainChunk::new(tiles, under, bends), dens)
+    TerrainChunk::new(tiles, under, bends)
 }
 
 /// A chunk's tiles as sent: those open to the sky, and those under them.
@@ -317,7 +311,7 @@ pub fn try_discover_chunk(
             let reg = registry.clone();
             let task = AsyncComputeTaskPool::get().spawn(async move {
                 let start = std::time::Instant::now();
-                let (chunk, dens) = generate_chunk(chunk_id, &reg);
+                let (chunk, dens) = (generate_chunk(chunk_id, &reg), Found::on(chunk_id, &reg));
                 let duration_ms = start.elapsed().as_secs_f64() as f32 * 1000.0;
                 (chunk, dens, duration_ms)
             });
@@ -378,9 +372,7 @@ pub fn poll_chunk_tasks(
             }
             world_cache.chunks.insert(chunk_id, Arc::clone(&chunk));
             world_cache.access_order.get_or_insert(chunk_id, || ());
-            for (tile, site) in dens {
-                den_sites.found(tile, site);
-            }
+            den_sites.found(dens);
 
             let (tiles, under) = merge_and_pack(&chunk, &map, &changes);
             for ent in task_queue.release(chunk_id, |ent| holders.get(ent).is_ok_and(|held| held.sent.contains(&chunk_id))) {

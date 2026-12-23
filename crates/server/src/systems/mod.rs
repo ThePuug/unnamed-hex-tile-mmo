@@ -14,6 +14,7 @@ pub mod haul;
 pub mod input;
 pub mod loot;
 pub mod mount;
+pub mod places;
 pub mod renet;
 pub mod settlers;
 pub mod world;

@@ -534,9 +534,10 @@ struct World<'w> {
 }
 
 /// From the first frame, a chunk's changes are on the map only once
-/// recalled; the calendar stands where an admin left it; and the hubs,
-/// which are known whole, are recalled before anything is built, as are
-/// the maps, with a run of numbers for those made from here on.
+/// recalled; the calendar stands where an admin left it; and the hubs and
+/// the dens, which are known whole, are recalled before anything is
+/// built, as are the maps, with a run of numbers for those made from here
+/// on.
 fn keep(
     mut changes: ResMut<WorldChanges>,
     mut hubs: ResMut<Hubs>,
@@ -544,6 +545,7 @@ fn keep(
     mut depots: ResMut<Depots>,
     mut dens: ResMut<Dens>,
     mut runtime: ResMut<combat::RunTime>,
+    islands: Res<Islands>,
     anchor: Res<crate::systems::world::Anchor>,
     settings: Res<Settings>,
     time: Res<Time>,
@@ -592,6 +594,17 @@ fn keep(
             keeper.deposited.insert(hub, unplayable);
         }
         depots.recall(hub, stacks);
+    }
+    let kept = block_on(keeper.store.dens()).unwrap_or_else(|e| panic!("the store's dens cannot be read: {e}"));
+    info!("store: recalled {} dens", kept.len());
+    for (site, state) in kept {
+        for (colony, tiles) in crate::systems::dens::colonies_about(&islands, site) {
+            dens.settle(colony, &tiles);
+        }
+        let Some(den) = den::recalled(state) else { continue };
+        if !dens.recall(site, den) {
+            warn!("store: the den kept at {site:?} is on no site; it stays kept and does not stand");
+        }
     }
     let colonies = block_on(keeper.store.colonies()).unwrap_or_else(|e| panic!("the store's colonies cannot be read: {e}"));
     info!("store: recalled {} colonies with nests broken", colonies.len());
@@ -748,14 +761,13 @@ fn ask(mut changes: ResMut<WorldChanges>, mut known: ResMut<Characters>, mut kee
     }
 }
 
-/// Lays what the store answered: a recalled chunk's tiles, piles and dens,
-/// then the chunk as held; a player's character, its account then held.
+/// Lays what the store answered: a recalled chunk's tiles and piles, then
+/// the chunk as held; a player's character, its account then held.
 #[allow(clippy::too_many_arguments)]
 fn receive(
     mut commands: Commands,
     mut changes: ResMut<WorldChanges>,
     mut piles: ResMut<Piles>,
-    mut dens: ResMut<Dens>,
     mut camps: ResMut<Camps>,
     mut constructs: ResMut<Constructs>,
     mut known: ResMut<Characters>,
@@ -796,11 +808,6 @@ fn receive(
                     if !unplayable.is_empty() {
                         error!("store: the pile at {key:?} holds {} things this build cannot lay there; they stay kept", unplayable.len());
                         keeper.lying.insert(key, unplayable);
-                    }
-                }
-                for (site, state) in recalled.dens {
-                    if let Some(den) = den::recalled(state) {
-                        dens.recall(site, den);
                     }
                 }
                 for (hearth, state) in recalled.camps {

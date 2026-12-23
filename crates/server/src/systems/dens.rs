@@ -1,53 +1,55 @@
-//! Dens: where creatures live, as the world puts them and players leave
+//! Dens: where creatures live, as the server puts them and players leave
 //! them.
 //!
-//! The world says where a den may stand and on what ground: a tile carries
-//! a den site's habitat and its place in its colony
-//! (`Islands::den_at`), and a chunk's sites are found as it is
-//! generated. A nest stands on every site unless it was broken: the
-//! country is full where no one has been, and only what players changed is
-//! kept. A den is a nest and the pack that lives in it. The nest is an
-//! actor of its own, standing where the den is drawn, that a player
-//! targets and strikes; its pack lives round it in groups, each an
-//! engagement at a post of its own. A creature with nothing to fight
-//! strolls round its post (`combat::behaviour::chase::STROLL`) and takes
-//! a target from [`NOTICE`] tiles of where it then is, alone: none calls
-//! another, of its group or the next. So the gaps in a pack open and
-//! close, and when a player steps in says how much of it comes. While
-//! the nest stands it brings back one of its pack's dead every
+//! A den may stand anywhere, and the world knows nothing of one. The server
+//! puts a few on each island, on the narrowest of its landings ([`sited`]):
+//! the island is their colony, whose sites are all known from the first of
+//! them on ([`Dens::settle`]), and what dens on one is by the ground there,
+//! told as its chunk is generated ([`Dens::found`]). A nest stands on every
+//! site unless it was broken: the country is full where no one has been,
+//! and only what players changed is kept. A den is a nest and the pack that
+//! lives in it. The nest is an actor of its own, standing where the den is
+//! drawn, that a player targets and strikes; its pack lives round it in
+//! groups, each an engagement at a post of its own. A creature with nothing
+//! to fight strolls round its post (`combat::behaviour::chase::STROLL`) and
+//! takes a target from [`NOTICE`] tiles of where it then is, alone: none
+//! calls another, of its group or the next. So the gaps in a pack open and
+//! close, and when a player steps in says how much of it comes. While the
+//! nest stands it brings back one of its pack's dead every
 //! `Setting::PackReturn`.
 //!
-//! Breaking the nest leaves the den broken, drawn as its wreck, whatever
-//! of its pack still lives the last of it. A broken nest is raised again
-//! while any nest of its colony stands, one each `Setting::NestReturn`; a colony
+//! Breaking the nest leaves the den broken, drawn as its wreck, whatever of
+//! its pack still lives the last of it. A broken nest is raised again while
+//! any nest of its colony stands, one each `Setting::NestReturn`; a colony
 //! with none standing is dead until a colony beside it has stood for
 //! `Setting::ColonyReturn`, and then one of its nests is raised from there
 //! ([`Dens::grow`]). Both go by the calendar, seen or not, so cleared
 //! country heals inward from its edge.
 //!
 //! A nest's creatures are at the level of the country where it stands
-//! (`Hubs::level`), read as they are made: a hub's push lowers them as
-//! the country gives way to it. On quiet ground (`Hubs::quiet`) no nest
-//! stands and no group has its post, and no site there raises a nest.
+//! (`Hubs::level`), read as they are made: a hub's push lowers them as the
+//! country gives way to it. On quiet ground (`Hubs::quiet`) no nest stands
+//! and no group has its post, and no site there raises a nest.
 //!
-//! A den outlives the server where it stands (`at`), and a colony which
-//! of its nests are broken: whatever keeps the world is told of each that
+//! A den outlives the server where it stands (`at`), and a colony which of
+//! its nests are broken: whatever keeps the world is told of each that
 //! changes ([`Dens::take_changed`], [`Dens::take_changed_colonies`]) and
-//! recalls those it kept. A nest and its pack do not, and come back whole
-//! as a player nears; the ground a den clears is laid again when it next
-//! stands.
+//! recalls those it kept as the server starts, so one a player has found is
+//! seen from afar by every player after. A nest and its pack do not, and
+//! come back whole as a player nears; the ground a den clears is laid again
+//! when it next stands.
 //!
 //! A den is drawn about the tile its pack first stood on, as its
 //! archetype's model, standing or wrecked, its seed and turn its site's:
 //! its pieces' circles stand on the map for every walker to go round, the
 //! ground it stands on and [`OPEN`] tiles past it is cleared of what grows
 //! and of boulders as long as it stands, thinning back into what stood
-//! there over [`THIN`] more, so the den is seen over the wood round it,
-//! and every player within `Setting::DenSight` is told of it as it is
-//! (`show_dens`). A den is drawn once the map holds all the ground it
-//! clears, which is cleared from the map's tiles, never read from the
-//! world's generator: that may be busy building elsewhere for longer than
-//! a frame.
+//! there over [`common_bevy::den::THIN`] more, so the den is seen over the
+//! wood round it (`show_dens`), and every player within the far ground's
+//! reach is told of it as it is (`places`). A den is drawn once the map
+//! holds all the ground it clears, which is cleared from the map's tiles,
+//! never read from the world's generator: that may be busy building
+//! elsewhere for longer than a frame.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -56,9 +58,10 @@ use qrz::{Qrz, DIRECTIONS};
 use serde::{Deserialize, Serialize};
 
 use combat::engagement::{Engagement, EngagementMember, Members};
+use common::den::Habitat;
 use common_bevy::{
     archetype::{calculate_enemy_attributes, EnemyArchetype},
-    den::DenLook,
+    den::{cleared_cover, cleared_ground, DenLook, OPEN},
     hubs::Hubs,
     message::{Do, Event},
     moment::Moment,
@@ -70,6 +73,7 @@ use common_bevy::{
         entity_type::{actor::{ActorIdentity, ActorImpl, Origin}, EntityType},
         Loc,
     },
+    place::Place,
     plugins::nntree::NearestNeighbor,
     resources::map::Map,
     systems::combat::resources::Fighter,
@@ -77,8 +81,8 @@ use common_bevy::{
 };
 
 use crate::{
-    resources::Lobby,
-    systems::gathering::{roll, Ground},
+    resources::{islands::Islands, Lobby},
+    systems::{gathering::Ground, places::Places},
 };
 
 /// How near a player a den's nest and pack are out in the world, in
@@ -119,25 +123,66 @@ const SEARCH: usize = 400;
 /// apart, and two under one water would else take the same shore.
 pub const APART: i32 = 24;
 
-/// Tiles past a den's furthest piece its ground stays open: from the
-/// camera's height and pitch, a tree nearer than this to its edge hides it.
-pub const OPEN: u32 = 4;
-
-/// Tiles past the open ground over which the wood thins back to the
-/// world's.
-pub const THIN: u32 = 3;
-
 // A hub's quiet ground is as wide as a den's creature follows a target
 // from its post, or a nest just past it still sends its pack to the wall.
 const _: () = assert!(common_bevy::hubs::QUIET as i32 == combat::behaviour::LEASH_DISTANCE);
 const _: () = assert!((NOTICE as i32) < GROUP_REACH, "a creature is noticed alone only from nearer than the next post stands");
 
-/// A den site the server has generated, and the den on it, if one has
-/// come out there.
+/// How many dens an island has, fewest and most.
+const FEW: [u64; 2] = [2, 6];
+
+/// The tiles the server puts a den on, of the island `cloud` is of: a few
+/// of its landings, as many as its own number says, and the narrowest, so
+/// the broad ones are left to build on.
+pub fn sited(cloud: &world::island::Cloud) -> Vec<(i32, i32)> {
+    let few = FEW[0] + cloud.seed % (FEW[1] - FEW[0] + 1);
+    let mut landings: Vec<((i32, i32), f64)> = cloud.landings().collect();
+    landings.sort_by(|a, b| a.1.total_cmp(&b.1));
+    landings.into_iter().take(few as usize).map(|(tile, _)| tile).collect()
+}
+
+/// Every colony with ground near the tile `(q, r)`, each with the tiles
+/// its sites are on.
+pub fn colonies_about(islands: &Islands, (q, r): (i32, i32)) -> Vec<((i32, i32), Vec<(i32, i32)>)> {
+    islands.cells_about(q, r, 1).into_iter().filter_map(|cell| Some((cell, sited(&islands.cloud(cell)?)))).collect()
+}
+
+/// What a chunk says of dens as it is generated: the colonies about it,
+/// each with the tiles its sites are on, and what the ground is at each
+/// site on the chunk's own.
+#[derive(Default)]
+pub struct Found {
+    pub colonies: Vec<((i32, i32), Vec<(i32, i32)>)>,
+    pub grounds: Vec<((i32, i32), Habitat)>,
+}
+
+impl Found {
+    pub fn on(chunk: ChunkId, islands: &Islands) -> Self {
+        let tiles: Vec<(i32, i32)> = common_bevy::chunk::chunk_tiles(chunk).collect();
+        let colonies = colonies_about(islands, tiles[0]);
+        let grounds = colonies.iter().flat_map(|(_, sites)| sites).filter(|site| tiles.contains(site)).map(|&(q, r)| ((q, r), islands.habitat_at(q, r))).collect();
+        Self { colonies, grounds }
+    }
+}
+
+/// Which den site one is: the island it is on, which is its colony, and
+/// which of that island's it is. The colonies beside one are the six a
+/// step of one from its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteId {
+    pub colony: (i32, i32),
+    pub nth: u8,
+}
+
+/// A den site, and the den on it, if one has come out there.
 #[derive(Clone, Debug)]
 pub struct Site {
+    /// Its column, at no height
     pub tile: Qrz,
-    pub place: common::den::Site,
+    pub id: SiteId,
+    /// What its ground is, once that is generated; no den comes out on it
+    /// before
+    pub habitat: Option<Habitat>,
     pub den: Option<Den>,
 }
 
@@ -170,15 +215,11 @@ pub struct Out {
 }
 
 /// A colony some of whose nests are broken, or were of late: the nests of
-/// a den lattice cell, as the world names it on each of their sites. One
-/// with every nest standing since the world was made is kept nowhere.
+/// one island. One with every nest standing since the world was made is
+/// kept nowhere.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Colony {
-    /// Its sites as the server has found them: which of its colony's
-    /// each is, and its tile. The world names a colony's candidates and
-    /// each one's own ground says whether it is a site, so how many it
-    /// has is how many were found: all of them once the ground round any
-    /// one is generated, which it is before a nest there is struck.
+    /// Every site it has: which of them each is, and its tile
     pub sites: Vec<(u8, i32, i32)>,
     /// Which of its sites hold a broken nest
     pub broken: Vec<u8>,
@@ -202,15 +243,6 @@ impl Colony {
 
     fn is_broken(&self, nth: u8) -> bool {
         self.broken.contains(&nth)
-    }
-
-    /// Notes its `nth` site, on `tile`; whether it was not known.
-    fn finds(&mut self, nth: u8, tile: (i32, i32)) -> bool {
-        let new = self.sites.iter().all(|&(known, ..)| known != nth);
-        if new {
-            self.sites.push((nth, tile.0, tile.1));
-        }
-        new
     }
 
     /// Breaks its `nth` nest at `now`; whether it stood.
@@ -256,15 +288,13 @@ impl Colony {
     }
 }
 
-/// Every den site the server has generated, by the chunk it lies in, with
+/// Every den site of the islands settled, by the chunk it lies in, with
 /// the dens on them; and every colony that is not whole, wherever it is.
 #[derive(Resource, Default)]
 pub struct Dens {
     sites: HashMap<ChunkId, Vec<Site>>,
-    /// Dens recalled for sites not yet found, by the site's `(q, r)`.
-    recalled: HashMap<(i32, i32), Den>,
-    /// Every site found, by its colony: which of it each is, and its tile.
-    found: HashMap<(i32, i32), Vec<(u8, i32, i32)>>,
+    /// The sites of each colony settled: which of it each is, and its tile.
+    settled: HashMap<(i32, i32), Vec<(u8, i32, i32)>>,
     colonies: HashMap<(i32, i32), Colony>,
     /// Sites whose den came to stand somewhere or went since the last
     /// [`Dens::take_changed`].
@@ -274,30 +304,42 @@ pub struct Dens {
 }
 
 impl Dens {
-    /// Records a site a generated chunk holds, with the den recalled for
-    /// it, if any; one already known is kept as it stands, den and all.
-    pub fn found(&mut self, tile: Qrz, place: common::den::Site) {
-        let sites = self.sites.entry(loc_to_chunk(tile)).or_default();
-        if !sites.iter().any(|site| site.tile == tile) {
-            sites.push(Site { tile, place, den: self.recalled.remove(&(tile.q, tile.r)) });
-            self.found.entry(place.colony).or_default().push((place.nth, tile.q, tile.r));
-            if self.colonies.get_mut(&place.colony).is_some_and(|colony| colony.finds(place.nth, (tile.q, tile.r))) {
-                self.changed_colonies.push(place.colony);
+    /// Has `colony` hold the sites on `tiles`, all it has; one settled
+    /// already keeps its own, dens and all.
+    pub fn settle(&mut self, colony: (i32, i32), tiles: &[(i32, i32)]) {
+        if self.settled.contains_key(&colony) {
+            return;
+        }
+        let numbered = || tiles.iter().enumerate().map(|(nth, &(q, r))| (nth as u8, q, r));
+        self.settled.insert(colony, numbered().collect());
+        for (nth, q, r) in numbered() {
+            let tile = Qrz { q, r, z: 0 };
+            self.sites.entry(loc_to_chunk(tile)).or_default().push(Site { tile, id: SiteId { colony, nth }, habitat: None, den: None });
+        }
+    }
+
+    fn site_mut(&mut self, (q, r): (i32, i32)) -> Option<&mut Site> {
+        let tile = Qrz { q, r, z: 0 };
+        self.sites.get_mut(&loc_to_chunk(tile))?.iter_mut().find(|site| site.tile == tile)
+    }
+
+    /// Notes what a chunk generated says of dens: one may come out from
+    /// here on at each site whose ground it told.
+    pub fn found(&mut self, found: Found) {
+        for (colony, tiles) in &found.colonies {
+            self.settle(*colony, tiles);
+        }
+        for (tile, habitat) in found.grounds {
+            if let Some(site) = self.site_mut(tile) {
+                site.habitat = Some(habitat);
             }
         }
     }
 
-    /// Lays `den`, kept from an earlier run, on the site at `(q, r)`,
-    /// where that site has none: on one already found, or when it is.
-    pub fn recall(&mut self, (q, r): (i32, i32), den: Den) {
-        match self.sites.values_mut().flatten().find(|site| (site.tile.q, site.tile.r) == (q, r)) {
-            Some(site) => {
-                site.den.get_or_insert(den);
-            }
-            None => {
-                self.recalled.insert((q, r), den);
-            }
-        }
+    /// Lays `den`, kept from an earlier run, on the site at `tile`, where
+    /// that has none; whether there is such a site.
+    pub fn recall(&mut self, tile: (i32, i32), den: Den) -> bool {
+        self.site_mut(tile).map(|site| site.den.get_or_insert(den)).is_some()
     }
 
     /// Lays `colony`, kept from an earlier run, as colony `id`.
@@ -322,20 +364,21 @@ impl Dens {
         self.colonies.get(&id)
     }
 
-    /// Whether the nest on the site at `place` is broken.
-    pub fn broken(&self, place: common::den::Site) -> bool {
-        self.colonies.get(&place.colony).is_some_and(|colony| colony.is_broken(place.nth))
+    /// Whether the nest on site `id` is broken.
+    pub fn broken(&self, id: SiteId) -> bool {
+        self.colonies.get(&id.colony).is_some_and(|colony| colony.is_broken(id.nth))
     }
 
     /// Whether a den's nest stands within `reach` tiles of `tile`.
     pub fn stands_within(&self, tile: Qrz, reach: i32) -> bool {
         self.sites.values().flatten().any(|site| {
-            site.den.is_some_and(|den| den.at.unwrap_or(site.tile).flat_distance(&tile) <= reach) && !self.broken(site.place)
+            site.den.is_some_and(|den| den.at.unwrap_or(site.tile).flat_distance(&tile) <= reach) && !self.broken(site.id)
         })
     }
 
     /// The den on the site at `tile` that has stood, as it is.
     pub fn den_on(&self, tile: Qrz) -> Option<Den> {
+        let tile = Qrz { z: 0, ..tile };
         self.sites.get(&loc_to_chunk(tile))?.iter().find(|site| site.tile == tile)?.den.filter(|den| den.at.is_some())
     }
 
@@ -356,13 +399,13 @@ impl Dens {
     /// broken from then, and what lives of its pack is the last of it.
     pub fn died(&mut self, actor: Entity, now: When) {
         let Some(site) = self.sites.values_mut().flatten().find(|site| site.den.is_some_and(|den| den.out.nest == Some(actor))) else { return };
-        let place = site.place;
+        let id = site.id;
         if let Some(den) = site.den.as_mut() {
             (den.out.nest, den.out.refill) = (None, None);
         }
-        let colony = self.colonies.entry(place.colony).or_insert_with(|| Colony::whole(self.found.get(&place.colony).cloned().unwrap_or_default(), now));
-        if colony.breaks(place.nth, now) {
-            self.changed_colonies.push(place.colony);
+        let colony = self.colonies.entry(id.colony).or_insert_with(|| Colony::whole(self.settled.get(&id.colony).cloned().unwrap_or_default(), now));
+        if colony.breaks(id.nth, now) {
+            self.changed_colonies.push(id.colony);
         }
     }
 
@@ -502,7 +545,7 @@ pub fn tend_dens(
     *next = now + TEND;
     dens.grow(when, &hubs, &settings);
 
-    let Dens { sites, found, colonies, changed, changed_colonies, .. } = &mut *dens;
+    let Dens { sites, settled, colonies, changed, changed_colonies } = &mut *dens;
     let mut taken: Vec<Qrz> = sites.values().flatten().filter_map(|site| site.den?.at).collect();
     let mut quieted: Vec<Entity> = Vec::new();
     let map = &*map;
@@ -513,26 +556,27 @@ pub fn tend_dens(
         for chunk in calculate_visible_chunks(loc_to_chunk(**loc), PLACE_CHUNKS) {
             let Some(sites) = sites.get_mut(&chunk) else { continue };
             for site in sites.iter_mut().filter(|site| site.tile.flat_distance(loc) <= PLACE_RANGE) {
-                let place = site.place;
+                let Some(habitat) = site.habitat else { continue };
+                let id = site.id;
                 if quiet(site.tile) || site.den.and_then(|den| den.at).is_some_and(quiet) {
                     if let Some(den) = site.den.take() {
                         info!("den gone from quiet ground at ({}, {})", site.tile.q, site.tile.r);
                         quieted.extend(den.out.groups.iter().flatten());
                         changed.push(site.tile);
                     }
-                    if colonies.entry(place.colony).or_insert_with(|| Colony::whole(found.get(&place.colony).cloned().unwrap_or_default(), when)).breaks(place.nth, when) {
-                        changed_colonies.push(place.colony);
+                    if colonies.entry(id.colony).or_insert_with(|| Colony::whole(settled.get(&id.colony).cloned().unwrap_or_default(), when)).breaks(id.nth, when) {
+                        changed_colonies.push(id.colony);
                     }
                     continue;
                 }
                 if let Some(den) = &mut site.den {
                     quieted.extend(den.out.groups.iter_mut().filter_map(|group| group.take_if(|group| engagements.get(*group).is_ok_and(|(post, _)| quiet(**post)))));
                 }
-                if colonies.get(&place.colony).is_some_and(|colony| colony.is_broken(place.nth)) {
+                if colonies.get(&id.colony).is_some_and(|colony| colony.is_broken(id.nth)) {
                     continue;
                 }
                 let den = site.den.get_or_insert_with(|| Den {
-                    archetype: EnemyArchetype::denning_on(place.habitat),
+                    archetype: EnemyArchetype::denning_on(habitat),
                     // Rolled by the site, so a seed packs the same dens
                     groups: GROUPS.0 + dice.roll(("pack", site.tile)).pick((GROUPS.1 - GROUPS.0 + 1) as usize) as u8,
                     at: None,
@@ -577,7 +621,7 @@ pub fn tend_dens(
                 }
                 let level = hubs.level((at.q, at.r));
                 let below = level.saturating_sub(PACK_BELOW);
-                info!("den of {} groups of {:?} at level {level} on {:?} ground at ({}, {})", den.groups, den.archetype, place.habitat, at.q, at.r);
+                info!("den of {} groups of {:?} at level {level} on {habitat:?} ground at ({}, {})", den.groups, den.archetype, at.q, at.r);
                 den.at = Some(at);
                 // What still lives of its pack stands on in it
                 for group in 0..den.groups as usize {
@@ -639,25 +683,6 @@ pub fn shown(site: &Site, broken: bool) -> Option<(Qrz, DenLook)> {
     Some((at, look))
 }
 
-/// Every tile of the ground the den on `at` clears or thins, each with
-/// the ring it lies on round the den's own tile.
-fn cleared_ground(at: Qrz, look: &DenLook) -> impl Iterator<Item = (Qrz, u32)> {
-    let home = Qrz { z: 0, ..at };
-    (0..=look.clearing() + OPEN + THIN).flat_map(move |k| home.ring(k).into_iter().map(move |tile| (tile, k)))
-}
-
-/// What a den leaves of `stood`, tile `(q, r)`'s cover before it, `ring`
-/// tiles out from the den's own where its ground stays open out to
-/// `open`: no growth and no boulder there, then each kept by its own
-/// roll, the more the further out, all of them past the thinning. What
-/// players left on the tile stays.
-fn cleared_cover(stood: common::Cover, (q, r): (i32, i32), ring: u32, open: u32) -> common::Cover {
-    let cut = 1.0 - ring.saturating_sub(open) as f64 / (THIN + 1) as f64;
-    let cleared = stood.filled().filter(|&(site, _)| roll(q, r, site) < cut).fold(stood, |cover, (site, _)| cover.with(site, common::Content::Empty));
-    let sites = common::SITES.len();
-    stood.boulders().filter(|&k| roll(q, r, sites + k) < cut).fold(cleared, |cover, k| cover.without_boulder(k))
-}
-
 /// `now` with every growth and boulder a den took of `stood`, leaving
 /// `left`, back where it stood, but for those whose slots something has
 /// come to since.
@@ -677,21 +702,16 @@ pub struct Drawn {
 /// Lays back what each den gone from the map took and takes its circles
 /// off, stands every den's circles on the map as it now is, clears the
 /// ground of each that has come to stand once the map holds all of it,
-/// and tells each player of every den drawn within `Setting::DenSight`
-/// it has not been told of as it is, and of each it was told of that is
-/// gone or out of sight.
+/// and has what stands of them told ([`Places`]).
 pub fn show_dens(
     dens: Res<Dens>,
     map: Res<Map>,
     mut ground: Ground,
-    lobby: Res<Lobby>,
-    settings: Res<Settings>,
-    players: Query<&Loc>,
+    mut places: ResMut<Places>,
     mut drawn: Local<HashMap<Qrz, Drawn>>,
-    mut told: Local<HashMap<Entity, HashMap<Qrz, DenLook>>>,
     mut writer: MessageWriter<Do>,
 ) {
-    let now: HashMap<Qrz, DenLook> = dens.sites.values().flatten().filter_map(|site| shown(site, dens.broken(site.place))).collect();
+    let now: HashMap<Qrz, DenLook> = dens.sites.values().flatten().filter_map(|site| shown(site, dens.broken(site.id))).collect();
     drawn.retain(|at, den| {
         if now.contains_key(at) {
             return true;
@@ -737,47 +757,35 @@ pub fn show_dens(
         drawn.insert(at, Drawn { look, took });
     }
 
-    let sight = settings.get(Setting::DenSight);
-    told.retain(|player, _| lobby.get_by_right(player).is_some());
-    for &player in lobby.right_values() {
-        let Ok(loc) = players.get(player) else { continue };
-        let known = told.entry(player).or_default();
-        for (&at, look) in drawn.iter().map(|(at, den)| (at, den.look)).filter(|(at, _)| at.flat_distance(loc) <= sight) {
-            if known.insert(at, look) != Some(look) {
-                writer.write(Do { event: Event::Den { ent: player, at, den: Some(look) } });
-            }
+    // One whose ground this server does not hold is told of as it was
+    // kept, and one told of stays so while its ground comes.
+    places.keep(|at, place| !matches!(place, Place::Den(_)) || now.contains_key(at));
+    for (&at, &look) in &now {
+        if drawn.contains_key(&at) || places.holds(at) || map.get_by_qr(at.q, at.r).is_none() {
+            places.put(at, Place::Den(look));
         }
-        known.retain(|at, _| {
-            let still = drawn.contains_key(at) && at.flat_distance(loc) <= sight;
-            if !still {
-                writer.write(Do { event: Event::Den { ent: player, at: *at, den: None } });
-            }
-            still
-        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::den::Habitat;
 
     const DAY: Duration = Duration::from_secs(86_400);
 
-    fn place(colony: (i32, i32), nth: u8, _of: u8) -> common::den::Site {
-        common::den::Site { habitat: Habitat::Open, colony, nth }
+    fn id(colony: (i32, i32), nth: u8) -> SiteId {
+        SiteId { colony, nth }
     }
 
-    /// A den out in the world on the `nth` of the `of` sites found of
-    /// `colony`, its nest and the engagements of its two groups.
+    /// A den out in the world on the `nth` of the `of` sites of `colony`,
+    /// its nest and the engagements of its two groups.
     fn out(dens: &mut Dens, colony: (i32, i32), nth: u8, of: u8, from: u32) -> (Qrz, Entity, [Entity; 2]) {
-        let tile = |nth: u8| Qrz { q: colony.0 * 500 + nth as i32 * 30, r: colony.1 * 500, z: 0 };
-        let site = tile(nth);
+        let tiles: Vec<(i32, i32)> = (0..of as i32).map(|nth| (colony.0 * 500 + nth * 30, colony.1 * 500)).collect();
+        let (q, r) = tiles[nth as usize];
+        let site = Qrz { q, r, z: 0 };
         let (nest, groups) = (Entity::from_raw_u32(from).unwrap(), [Entity::from_raw_u32(from + 1).unwrap(), Entity::from_raw_u32(from + 2).unwrap()]);
-        for other in 0..of {
-            dens.found(tile(other), place(colony, other, of));
-        }
-        dens.sites.get_mut(&loc_to_chunk(site)).unwrap().iter_mut().find(|held| held.tile == site).unwrap().den = Some(Den {
+        dens.settle(colony, &tiles);
+        dens.site_mut((q, r)).unwrap().den = Some(Den {
             archetype: EnemyArchetype::Berserker,
             groups: 2,
             at: Some(site),
@@ -796,15 +804,15 @@ mod tests {
         dens.ended(groups[1]);
         assert_eq!(out(&dens), Out { groups: [Some(groups[0]), None, None, None], ..whole }, "its nest stands, and brings the group back");
         dens.died(groups[1], When(5));
-        assert!(!dens.broken(place((0, 0), 0, 2)), "a creature dead, its nest stands");
+        assert!(!dens.broken(id((0, 0), 0)), "a creature dead, its nest stands");
 
         dens.ended(groups[0]);
         assert_eq!(out(&dens), Out::default(), "abandoned, it stands with nothing out");
-        assert!(!dens.broken(place((0, 0), 0, 2)));
+        assert!(!dens.broken(id((0, 0), 0)));
 
-        dens.sites.get_mut(&loc_to_chunk(site)).unwrap().iter_mut().find(|held| held.tile == site).unwrap().den.as_mut().unwrap().out = whole;
+        dens.site_mut((site.q, site.r)).unwrap().den.as_mut().unwrap().out = whole;
         dens.died(nest, When(10_000));
-        assert!(dens.broken(place((0, 0), 0, 2)), "its nest broken, it is broken");
+        assert!(dens.broken(id((0, 0), 0)), "its nest broken, it is broken");
         assert_eq!(out(&dens), Out { nest: None, ..whole }, "and has what still lives of its pack out");
         dens.ended(groups[1]);
         dens.ended(groups[0]);
@@ -833,12 +841,12 @@ mod tests {
             let (_, nest, _) = out(&mut dens, colony, 0, 1, from);
             dens.died(nest, broke);
         }
-        let broken = |dens: &Dens, colony| dens.broken(place(colony, 0, 1));
+        let broken = |dens: &Dens, colony| dens.broken(id(colony, 0));
 
         dens.grow(broke + regrow - Duration::from_secs(1), &hubs, &settings);
-        assert!(dens.broken(place((0, 0), 0, 2)), "not before its time");
+        assert!(dens.broken(id((0, 0), 0)), "not before its time");
         dens.grow(broke + regrow, &hubs, &settings);
-        assert!(!dens.broken(place((0, 0), 0, 2)), "a colony with a nest standing raises its broken one");
+        assert!(!dens.broken(id((0, 0), 0)), "a colony with a nest standing raises its broken one");
         assert!(broken(&dens, (1, 0)) && broken(&dens, (2, 0)), "a dead one waits far longer");
 
         dens.grow(broke + spread, &hubs, &settings);
@@ -866,8 +874,8 @@ mod tests {
         dens.died(nest, When(0));
         dens.died(far_nest, When(0));
         dens.grow(When(0) + DAY * 400, &hubs, &Settings::default());
-        assert!(dens.broken(place((0, 0), 0, 2)), "a hub holds its ground");
-        assert!(!dens.broken(place((9, 9), 0, 2)));
+        assert!(dens.broken(id((0, 0), 0)), "a hub holds its ground");
+        assert!(!dens.broken(id((9, 9), 0)));
     }
 
     /// Every piece of every den, at every seed and turn, stands on ground
@@ -913,21 +921,6 @@ mod tests {
         assert_eq!((back.content(1), back.growth(1), back.boulder(0), back.boulder(5)), (hide, Content::Deciduous, true, true), "no tree comes back over a pile laid since");
         let hearth = Construct { kind: Kind::Hearth, of: Material::Limestone }.raised(Cover::NONE).unwrap();
         assert_eq!(laid_back(hearth, stood, left), hearth, "nor anything over a hearth");
-    }
-
-    /// A den's open ground holds nothing, the wood past its thinning is the
-    /// world's own, and between them it thins out the further it lies.
-    #[test]
-    fn a_dens_ground_opens_then_thins_back_into_the_wood() {
-        let wood = common::Cover::NONE.with(0, common::Content::Pine).with(1, common::Content::Deciduous).with(2, common::Content::Brush).with_rock(common::Rock::Limestone);
-        let open = 6;
-        let kept = |ring: u32| -> usize {
-            (0..400).map(|q| cleared_cover(wood, (q, -q / 2), ring, open).filled().count()).sum()
-        };
-        assert_eq!(cleared_cover(wood, (3, 4), open, open), common::Cover::NONE.with_rock(common::Rock::Limestone));
-        assert_eq!(cleared_cover(wood, (3, 4), open + THIN + 1, open), wood);
-        let thinning: Vec<usize> = (open..=open + THIN + 1).map(kept).collect();
-        assert!(thinning.windows(2).all(|w| w[0] <= w[1]), "{thinning:?}");
     }
 
     #[test]

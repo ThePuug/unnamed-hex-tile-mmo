@@ -41,10 +41,10 @@
 //!
 //! A point is a **flat**: the ground about it stands level at its height
 //! as far as it is wide, its edge wandering, or to where another point is
-//! nearer, and is one piece. What a point is says what stands there: a
-//! nest at a den's middle, the island its colony ([`Island::den_at`]); a
-//! crag's boulders, every slot rock at its core and thinning to scattered
-//! stones at its edge ([`Island::cover_at`]).
+//! nearer, and is one piece. A landing's is bare, for whatever comes to
+//! live there, which the world knows nothing of; a crag's holds its
+//! boulders, every slot rock at its core and thinning to scattered stones
+//! at its edge ([`Island::cover_at`]).
 //! So whatever the world holds is a point the solver resolved, walked
 //! to by a way like any other, and nothing is laid over the solved
 //! ground.
@@ -105,7 +105,7 @@ use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use common::corner::{parted, Bend};
-use common::den::{Habitat, Site as Den};
+use common::den::Habitat;
 use common::grid::{walked, HEADROOM, JUMP};
 use common::{Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
 
@@ -281,13 +281,14 @@ const PLATFORM: f64 = 6.0;
 /// The side of the buckets ways are found by, in tiles.
 const BUCKET: f64 = 24.0;
 
-/// How many dens and how many crags an island has, fewest and most.
-const DENS: [usize; 2] = [2, 6];
+/// How many narrow landings an island has besides its [`LANDINGS`], and
+/// how many crags, fewest and most.
+const NOOKS: [usize; 2] = [2, 6];
 const CRAGS: [usize; 2] = [1, 3];
 
-/// How wide the level ground about a den is, and a crag across from its
-/// middle to its last stone, narrowest and widest, in tiles.
-const DEN_WIDE: [f64; 2] = [8.0, 12.0];
+/// How wide a narrow landing's level ground is, and a crag across from
+/// its middle to its last stone, narrowest and widest, in tiles.
+const NOOK_WIDE: [f64; 2] = [8.0, 12.0];
 const CRAG_WIDE: [f64; 2] = [6.0, 10.0];
 
 /// How far into a crag every slot is rock, its core, which no one walks
@@ -296,12 +297,15 @@ const CRAG_WIDE: [f64; 2] = [6.0, 10.0];
 const CRAG_CORE: f64 = 0.8;
 const SCATTER: f64 = 0.08;
 
-/// How near a peak a den stands to be a range's, and how near a river to
+/// How near a peak ground lies to be a range's, and how near a river to
 /// be a river's, in tiles.
 const RANGE: f64 = 70.0;
 const WATERSIDE: f64 = 16.0;
 
-/// The share of landings, dens and crags whose land is wooded; how far a
+/// The level hard rock begins at, underfoot.
+const HARD: i32 = 30;
+
+/// The share of landings and crags whose land is wooded; how far a
 /// wood spreads from its point at the least and the most, in tiles; and
 /// the share of that over which it thins to nothing at its edge.
 const WOODED: f64 = 0.2;
@@ -393,10 +397,8 @@ mod noise {
 pub enum Kind {
     /// The top of high ground.
     Peak,
-    /// A place to stand and to build.
+    /// A place to stand, to build and to den.
     Landing,
-    /// Where creatures den: level ground with a nest at its middle.
-    Den,
     /// A crag: a knot of rock standing out of level ground, thinning to
     /// scattered stones at its edge.
     Crag,
@@ -824,6 +826,18 @@ impl Cloud {
         let (points, shore) = compose(&h, &near, &bent);
         Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, rock, points, shore })
     }
+
+    /// The tile a place of the island, from its centre, lies on.
+    pub fn tile_at(&self, x: f64, y: f64) -> (i32, i32) {
+        let (ox, oy) = hex_to_world(self.centre.0, self.centre.1);
+        crate::world_to_hex(ox + x, oy + y)
+    }
+
+    /// Its landings, in the order they were drawn: the tile at the middle
+    /// of each, and how wide its level ground is, in tiles.
+    pub fn landings(&self) -> impl Iterator<Item = ((i32, i32), f64)> + '_ {
+        self.points.iter().filter(|p| p.kind == Kind::Landing).map(|p| (self.tile_at(p.x, p.y), p.wide))
+    }
 }
 
 impl Island {
@@ -1026,11 +1040,6 @@ impl Island {
         hex_to_world(q - self.centre.0, r - self.centre.1)
     }
 
-    fn tile_at(&self, x: f64, y: f64) -> (i32, i32) {
-        let (ox, oy) = hex_to_world(self.centre.0, self.centre.1);
-        crate::world_to_hex(ox + x, oy + y)
-    }
-
     /// The ways of `legs` a place lies within `reach` of, nearest first:
     /// how far off each one's line it lies, and the height the way has
     /// reached beside it. Of the legs of one way running on from each
@@ -1183,7 +1192,7 @@ impl Island {
         // Where water comes to the ground: at each spring, and then
         // wherever a river falls to ground its own course does not take.
         let springs = self.cloud.points.iter().filter(|p| p.kind == Kind::Spring);
-        let mut sources: VecDeque<Place> = springs.map(|spring| self.tile_at(spring.x, spring.y)).map(|(q, r)| (q, r, 0)).collect();
+        let mut sources: VecDeque<Place> = springs.map(|spring| self.cloud.tile_at(spring.x, spring.y)).map(|(q, r)| (q, r, 0)).collect();
         while let Some(source) = sources.pop_front() {
             if water.contains_key(&source) {
                 continue;
@@ -1462,7 +1471,7 @@ impl Island {
         let mut soil: HashMap<(i32, i32), Option<i32>> = HashMap::new();
         for point in self.cloud.points.iter().filter(|p| p.wood > 0.0) {
             let reach = STEP * point.wood;
-            let source = self.tile_at(point.x, point.y);
+            let source = self.cloud.tile_at(point.x, point.y);
             let mut ahead = BinaryHeap::from([Reverse((0, source, self.at(source.0, source.1).top.level))]);
             let mut seen = HashSet::new();
             while let Some(Reverse((far, tile, level))) = ahead.pop() {
@@ -1534,29 +1543,25 @@ impl Island {
         })
     }
 
-    /// The den site the tile at (q, r) is, where it is one: the tile a
-    /// den point stands on. The island is its colony, and the point's
-    /// place among the island's dens its number. Its ground is a
-    /// river's where one runs near, or the hard rock of the heights, or
-    /// a range's where a peak stands near, or open land.
-    pub fn den_at(&self, q: i32, r: i32) -> Option<Den> {
-        let dens = self.cloud.points.iter().filter(|p| p.kind == Kind::Den);
-        let (nth, den) = dens.enumerate().find(|(_, p)| self.tile_at(p.x, p.y) == (q, r))?;
-        let peaks = self.cloud.points.iter().filter(|p| p.kind == Kind::Peak);
+    /// What the ground at a tile is to what might den there: a river's
+    /// where one runs near, or the hard rock of the heights, or a range's
+    /// where a peak stands near, or open land.
+    pub fn habitat(&self, q: i32, r: i32) -> Habitat {
+        let (x, y) = self.local(q, r);
+        let mut peaks = self.cloud.points.iter().filter(|p| p.kind == Kind::Peak);
         let waterside = self.water.iter().any(|(&(q, r, _), over)| {
-            let (x, y) = self.local(q, r);
-            over.run != (0.0, 0.0) && (x - den.x).span(y - den.y) <= WATERSIDE
+            let (wx, wy) = self.local(q, r);
+            over.run != (0.0, 0.0) && (wx - x).span(wy - y) <= WATERSIDE
         });
-        let habitat = if waterside {
+        if waterside {
             Habitat::River
-        } else if den.z >= 30.0 {
+        } else if self.at(q, r).top.level >= HARD {
             Habitat::Rock
-        } else if peaks.map(|p| (p.x - den.x).span(p.y - den.y)).fold(f64::INFINITY, f64::min) <= RANGE {
+        } else if peaks.any(|p| (p.x - x).span(p.y - y) <= RANGE) {
             Habitat::Range
         } else {
             Habitat::Open
-        };
-        Some(Den { habitat, colony: self.cell, nth: nth as u8 })
+        }
     }
 }
 
@@ -1883,16 +1888,16 @@ fn compose(h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (
             }
         })
         .collect::<Vec<Point>>();
-    // Dens and crags are drawn after every peak and landing, so those
-    // stand where they would with none.
-    let dens = within(DENS[0] as f64, (DENS[1] + 1) as f64, draw()) as usize;
+    // The narrow landings and the crags are drawn after every peak and
+    // landing, so those stand where they would with none.
+    let nooks = within(NOOKS[0] as f64, (NOOKS[1] + 1) as f64, draw()) as usize;
     let crags = within(CRAGS[0] as f64, (CRAGS[1] + 1) as f64, draw()) as usize;
-    let more = (0..dens + crags).map(|k| {
+    let more = (0..nooks + crags).map(|k| {
         let (angle, out) = (2.0 * PI * draw(), draw().sqrt());
         let (x, y) = (0.92 * out * reach(angle) * angle.cosine(), 0.92 * out * reach(angle) * angle.sine());
         let (z, wide) = (within(LANDING_HIGH[0], LANDING_HIGH[1], lowly(draw())), draw());
-        if k < dens {
-            point(x, y, z, Kind::Den, within(DEN_WIDE[0], DEN_WIDE[1], wide))
+        if k < nooks {
+            point(x, y, z, Kind::Landing, within(NOOK_WIDE[0], NOOK_WIDE[1], wide))
         } else {
             point(x, y, z, Kind::Crag, within(CRAG_WIDE[0], CRAG_WIDE[1], wide))
         }
@@ -2013,9 +2018,9 @@ mod tests {
     #[test]
     fn every_point_is_walked_to() {
         for island in islands() {
-            let tile = |p: &Point| island.tile_at(p.x, p.y);
+            let tile = |p: &Point| island.cloud.tile_at(p.x, p.y);
             let &(x, y, _) = island.ways.last().and_then(|way| way.last()).expect("a way");
-            let (eq, er) = island.tile_at(x, y);
+            let (eq, er) = island.cloud.tile_at(x, y);
             let near = (-4..=4).flat_map(|dq: i32| ((-4).max(-4 - dq)..=4.min(4 - dq)).map(move |dr| (eq + dq, er + dr)));
             let swum = |&(q, r): &(i32, i32)| !island.at(q, r).top.sea() && island.at(q, r).top.level <= JUMP as i32 && DIRECTIONS.iter().any(|(dq, dr)| island.at(q + dq, r + dr).top.sea());
             let ashore = near.into_iter().find(swum).unwrap_or_else(|| panic!("no way out of the sea on the island at {:?}", island.centre));
@@ -2154,7 +2159,7 @@ mod tests {
         let ends = tiles().filter(|(_, floor)| floor.spot.sea() || floor.bored).map(|(tile, _)| tile).collect();
         let runs_on = spread(ends, &|here, up| up.spot.water.is_some() && water(up) >= water(here));
         let low = island.cloud.points.iter().min_by(|a, b| a.z.total_cmp(&b.z)).expect("a point");
-        let (q, r) = island.tile_at(low.x, low.y);
+        let (q, r) = island.cloud.tile_at(low.x, low.y);
         let left = spread(vec![(q, r, 0)], &|here, from| {
             let (to, at) = (footing(&here.spot), footing(&from.spot));
             !from.spot.sea() && to - at <= JUMP as i32 && here.roof.min(from.roof).saturating_sub(to.max(at)) >= HEADROOM

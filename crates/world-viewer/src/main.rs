@@ -26,8 +26,8 @@ enum Layer {
     /// dark.
     Ground,
     /// The islands' clouds over whatever is drawn beneath: each way a
-    /// line, each point a dot, a peak white, a landing yellow, a den red,
-    /// a crag grey and a spring blue.
+    /// line, each point a dot, a peak white, a landing yellow, a
+    /// crag grey and a spring blue.
     Cloud,
     /// A scenario: `--hearth`'s hearths settled into hubs by the game's
     /// rule, their cores, influence and what took what in, over whatever
@@ -207,7 +207,6 @@ fn main() {
                 let colour = match p.kind {
                     Kind::Peak => [255, 255, 255],
                     Kind::Landing => [245, 215, 60],
-                    Kind::Den => [220, 40, 40],
                     Kind::Crag => [120, 120, 125],
                     Kind::Spring => [40, 110, 235],
                 };

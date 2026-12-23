@@ -57,6 +57,11 @@ pub fn rings() -> u32 {
     ((reach + cell) / (0.75 * cell)).ceil() as u32 + 1
 }
 
+/// How far off the far ground is drawn, in tiles.
+pub fn reach_tiles() -> i32 {
+    (crate::summary::reach_wu() / (3f32.sqrt() * common::grid::HEX_RADIUS)) as i32
+}
+
 /// What lies across an edge at the rim of what is drawn: no region.
 const VOID: u32 = u32::MAX;
 

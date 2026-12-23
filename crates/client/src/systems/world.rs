@@ -1029,7 +1029,7 @@ pub fn dispatch_summary_tasks(
     loaded_chunks: Res<LoadedChunks>,
     map: Res<common_bevy::resources::map::Map>,
     mut summary_meshes: ResMut<SummaryMeshes>,
-    dens: Res<crate::systems::den::Dens>,
+    places: Res<crate::systems::places::Places>,
     client_timers: Res<crate::resources::Metrics>,
     edges: Res<crate::resources::EdgeCenters>,
     origin: Res<crate::resources::RenderOrigin>,
@@ -1176,12 +1176,12 @@ pub fn dispatch_summary_tasks(
 
         let rk = region_key;
         let map_snap = map.clone();
-        let dens_snap = dens.0.clone();
+        let places_snap = places.clone();
         let metrics = client_timers.clone();
 
         let task = pool.spawn(async move {
             let start = std::time::Instant::now();
-            let built = collect_and_build_summary_mesh(rk, &map_snap, &dens_snap);
+            let built = collect_and_build_summary_mesh(rk, &map_snap, &places_snap);
             metrics.record(&common::metrics::client::MESH_BUILD, start.elapsed().as_secs_f64() * 1000.0);
             built
         });
@@ -1482,7 +1482,7 @@ fn compute_band_regions(
 fn collect_and_build_summary_mesh(
     region_key: common_bevy::summary_mesh::MeshRegionKey,
     map: &common_bevy::resources::map::Map,
-    dens: &HashMap<qrz::Qrz, common_bevy::den::DenLook>,
+    places: &crate::systems::places::Places,
 ) -> SummaryMeshBuildResult {
     let height = |q: i32, r: i32| -> Option<common::grid::Ground> { map.ground_at(q, r) };
     let tile_water = |q: i32, r: i32| -> Option<common::grid::Water> { map.water_running_at(q, r) };
@@ -1503,7 +1503,7 @@ fn collect_and_build_summary_mesh(
     let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height, &bends, Some(&hollow));
     result.water = crate::resources::WaterGeometry { positions: w.positions, normals: w.normals, falls: w.falls, courses: w.courses, indices: w.indices, fall_indices: w.fall_indices };
     result.cover = crate::plugins::cover::place_cover(region_key, map, &height);
-    result.cover.extend(crate::plugins::cover::place_dens(region_key, dens, map, &height));
+    result.cover.extend(crate::plugins::cover::place_dens(region_key, places, map, &height));
     result
 }
 

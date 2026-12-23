@@ -259,6 +259,17 @@ pub fn sway(q: i32, r: i32, k: usize) -> Sway {
     }
 }
 
+/// A number in `[0, 1)` fixed by slot `k` of column `(q, r)`: a splitmix of
+/// the three.
+pub fn roll(q: i32, r: i32, k: usize) -> f64 {
+    let mut x = (q as u32 as u64) << 32 | r as u32 as u64;
+    x = x.wrapping_add((k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    (x >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// The sway of the boulder in slot `k` of tile `(q, r)`, in
 /// [`SLOT_TOWARD`] order: its own, apart from any site's.
 pub fn boulder_sway(q: i32, r: i32, k: usize) -> Sway {
@@ -476,6 +487,12 @@ impl Cover {
     /// stays.
     pub fn without_boulder(self, k: usize) -> Cover {
         if self.boulder(k) { self.with_content(k, Content::Empty) } else { self }
+    }
+
+    /// This cover with no pile on it: what stands there, and nothing
+    /// that lies.
+    pub fn without_piles(self) -> Cover {
+        (0..TILE_SLOTS as usize).filter(|&k| self.content(k).is_pile()).fold(self, |cover, k| cover.with_content(k, Content::Empty))
     }
 
     /// The slots boulders stand in.

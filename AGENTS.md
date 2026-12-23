@@ -232,15 +232,15 @@ every tile for the map and the wire, and takes it through `laid_over`:
 `server::systems::gathering::WorldChanges` in `actor::merge_and_pack`. The
 client keeps no change of its own: a chunk comes with its changes in it, and
 a later one comes behind it on the same stream. The far ground is the
-world as generated and takes no change. Where
-changes are kept, a chunk is built only once `WorldChanges::holds` it,
-its kept changes recalled. A path that skips either serves the tree a
-player felled.
+world as generated, and of what changed takes only the ground of the hubs
+and dens it is told of. Where changes are kept, a chunk is built only
+once `WorldChanges::holds` it, its kept changes recalled. A path that
+skips either serves the tree a player felled.
 
 **INV-009 — The world is read as tiles.** Outside `crates/world`, the
 game reads the world through `World::tile` (the server's `Islands`): a
-tile, whole, its ground, what is under it, its water, its cover and its
-den. No caller works the ground out by a rule of its own or reads the
+tile, whole, its ground, what is under it, its water and its cover; and
+`World::habitat`, what its ground is to a den. No caller works the ground out by a rule of its own or reads the
 solver's parts for what a tile already says. An island as solved
 (`World::island`), its cloud and its ways, is for drawing the world from
 afar and for the world viewer; whatever stands, moves or is kept reads
@@ -417,14 +417,15 @@ lit by its own tile's side alone, each stands out from the next.
 **The world.** The world is islands, one to a cell of a hex lattice,
 each solved from a cloud of points drawn from the world's seed and its
 cell's hash (`world::island`): a point is a place, a height, a width, a
-kind and how far a wood spreads from it. The solver resolves a cloud into ground, ways, what stands on it
-and its dens, knowing only the cloud and where the seats beside it
-stand, and the same cloud solves to the same island. A feature of the
-world is a kind of point, a den, a crag, or what the solver makes of one,
-a river of a spring, a wood of a wooded point (`Island::wooded`), never a
-layer over the solved ground, and no climate decides it. A drawn point is never moved or changed; how many are drawn and
-how their heights spread are the composer's. `design/islands.md` in the
-internal repo is the spec.
+kind and how far a wood spreads from it. The solver resolves a cloud into
+ground, ways and what stands on it, knowing only the cloud and where the
+seats beside it stand, and the same cloud solves to the same island. A
+feature of the world is a kind of point, a crag, or what the solver makes
+of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
+never a layer over the solved ground, and no climate decides it. A drawn
+point is never moved or changed; how many are drawn and how their heights
+spread are the composer's. What comes and goes, a den or a hub, is in no
+cloud (**Places**). `design/islands.md` in the internal repo is the spec.
 
 **NNTree.** `common-bevy/plugins/nntree.rs` wraps `RTree<NearestNeighbor>` keyed
 on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert on
@@ -561,9 +562,13 @@ thing built faces is the cover's (`Cover::facing`, one of
 settler drives them, and the client turns the model by it and asks no
 hub.
 
-**Nests.** A nest stands on every den site the world names unless its
-colony says it is broken (`server::systems::dens::Colony`): the country
-is full where no one has been, and only what players changed is kept.
+**Nests.** The world knows nothing of dens: its landings are bare, for
+whatever comes to live there. The server says where one stands, on any
+tile, and for now puts a few on each island's narrowest landings
+(`server::systems::dens::sited`), every one of a colony known at once. A
+nest stands on every site unless its colony says it is broken
+(`server::systems::dens::Colony`): the country is full where no one has
+been, and only what players changed is kept.
 Nothing breaks a nest or raises one but `Dens::died`, `Dens::grow` and
 quiet ground (`Hubs::quiet`); a path that puts a den on a site because a
 player is near refills what was cleared. A nest's creatures are at
@@ -574,6 +579,18 @@ strolls round its post (`chase::STROLL`), its spot a draw on the clock
 (`chase::spot`) and nothing kept, and takes a target from
 `dens::NOTICE` of where it is, alone: nothing calls another creature to
 its fight, of its group or the next.
+
+**Places.** A den and a hub are told to a client by one rule wherever
+they are, `Event::Place`, whole and again as they change
+(`server::systems::places`), out to the far ground's reach. The far ground
+is drawn from the clouds, which know nothing of either, so
+`client::systems::relief` stands them on their island (`settled`): a hub's
+tiles as the server told them, a den's pieces, and round those the wood
+the den leaves, by the rule the server clears it by
+(`common_bevy::den::cleared_cover`). A tree or a boulder stands there as
+its card; what faces a way, a den or anything built (`Kind::faces`), as
+its model, flagged far (`Instance::far`) so it is drawn past the ring as
+the tiles' is inside it.
 
 **Hubs.** A hub is the ground it claims, its zones and what stands in
 it: `common_bevy::plan` is the one rule for all three, and for the wall,

@@ -21,13 +21,13 @@ impl Plugin for WorldStreamingPlugin {
         app.init_resource::<TerrainMaterial>();
         app.of_the_world(crate::resources::EdgeCenters::default);
         app.init_resource::<crate::resources::CardBand>();
-        app.of_the_world(crate::systems::den::Dens::default);
+        app.of_the_world(crate::systems::places::Places::default);
 
         app.add_systems(Update, (
             crate::systems::gathering::apply,
-            crate::systems::den::apply,
+            crate::systems::places::apply.after(crate::systems::far::take),
             crate::systems::far::take,
-            crate::systems::relief::draw.after(crate::systems::far::take).run_if(resource_exists::<crate::plugins::cover::CoverKit>),
+            crate::systems::relief::draw.after(crate::systems::places::apply).run_if(resource_exists::<crate::plugins::cover::CoverKit>),
             world::dispatch_summary_tasks,
             world::poll_summary_meshes.after(world::dispatch_summary_tasks),
             world::update_terrain_cut,

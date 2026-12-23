@@ -155,7 +155,7 @@ fn main() {
         engagement_cleanup::update_engagement_proximity.run_if(on_timer(Duration::from_secs(1))),
         engagement_cleanup::cleanup_engagements.run_if(on_timer(Duration::from_secs(5))),
         (crate::systems::dens::age_hubs.run_if(on_timer(Duration::from_secs(1))), crate::systems::dens::tend_dens).chain(),
-        crate::systems::dens::show_dens.run_if(on_timer(Duration::from_secs(1))),
+        (crate::systems::dens::show_dens, crate::systems::places::stand_hubs, crate::systems::places::tell).chain().run_if(on_timer(Duration::from_secs(1))),
         world::do_spawn,
     ));
 
@@ -214,6 +214,7 @@ fn main() {
     app.insert_resource(registry);
     app.init_resource::<engagement_spawner::Parties>();
     app.init_resource::<crate::systems::dens::Dens>();
+    app.init_resource::<crate::systems::places::Places>();
     app.add_message::<crate::systems::dens::EngagementEnded>();
     app.add_message::<crate::systems::gathering::TileChanged>();
     app.add_message::<crate::systems::gathering::Spilled>();

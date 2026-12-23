@@ -10,6 +10,7 @@ pub mod outline;
 pub mod path;
 pub mod plan;
 pub mod picture;
+pub mod place;
 pub mod relief;
 pub mod sky;
 pub mod plugins;

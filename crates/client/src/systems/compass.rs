@@ -29,7 +29,7 @@ use qrz::Qrz;
 use crate::{
     components::{ViewHud, Viewed},
     resources::RenderOrigin,
-    systems::{camera::CameraPose, den::Dens, target_frame::{Lane, LANES}},
+    systems::{camera::CameraPose, places::Places, target_frame::{Lane, LANES}},
 };
 
 /// The strip's width and height, in px.
@@ -284,14 +284,14 @@ fn pin(mark: Mark, fill: Color, border: Color) -> (Node, BackgroundColor, Border
 
 /// Stands a pin for each den the server has told of, anew whenever they
 /// change: red while its pack stands, grey once cleared.
-pub fn sync_dens(mut commands: Commands, dens: Res<Dens>, pins: Query<Entity, With<DenPins>>) {
-    if !dens.is_changed() {
+pub fn sync_dens(mut commands: Commands, places: Res<Places>, pins: Query<Entity, With<DenPins>>) {
+    if !places.is_changed() {
         return;
     }
     let Ok(pins) = pins.single() else { return };
     commands.entity(pins).despawn_related::<Children>();
     commands.entity(pins).with_children(|pins| {
-        for (&at, look) in dens.0.iter() {
+        for (at, look) in places.dens() {
             let fill = if look.cleared { Color::srgb(0.45, 0.45, 0.45) } else { Color::srgb(0.75, 0.15, 0.1) };
             pins.spawn(pin(Mark::Den(at), fill, Color::BLACK));
         }
@@ -340,12 +340,13 @@ pub fn update(
         let xz = Vec2::new(to.x, to.z);
         (xz.length_squared() > f32::EPSILON).then(|| relative(bearing(xz), view))
     };
+    let sight = settings.get(Setting::DenSight) as f32 * 3f32.sqrt() * common::grid::HEX_RADIUS;
     let mut dens: Vec<(f32, Qrz)> = marks
         .iter()
         .filter_map(|(mark, ..)| {
             let &Mark::Den(tile) = mark else { return None };
             let to = origin.render_tile(&map, tile) - seer?.1.current();
-            Some((Vec2::new(to.x, to.z).length_squared(), tile))
+            Some((Vec2::new(to.x, to.z).length_squared(), tile)).filter(|&(off, _)| off <= sight * sight)
         })
         .collect();
     let shown = settings.get(Setting::DensShown) as usize;

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dashmap::DashMap;
 
 use common::corner::{parted, Bend, Bends, CORNER_NEIGHBOURS};
-use common::den::Site;
+use common::den::Habitat;
 use common::grid::{Floor, Ground, Water};
 use common::{Cover, HexLattice, Rock};
 
@@ -26,8 +26,6 @@ pub struct Tile {
     pub water: Option<Water>,
     /// What stands in its slots.
     pub cover: Cover,
-    /// The den site it is, where it is one.
-    pub den: Option<Site>,
     /// Whether a way runs over it.
     pub road: bool,
     /// The rock at its surface, none under the sea.
@@ -136,6 +134,13 @@ impl World {
         (!sunk).then_some(cell)
     }
 
+    /// What the ground at (q, r) is to what might den there, none in open
+    /// sea and where the island is one whose cloud this world does not
+    /// hold.
+    pub fn habitat(&self, q: i32, r: i32) -> Option<Habitat> {
+        Some(self.island(self.cell_of(q, r)?)?.habitat(q, r))
+    }
+
     /// How many islands are held solved, and how many tiles read.
     pub fn held(&self) -> (usize, usize) {
         (self.islands.len(), self.tiles.len())
@@ -152,7 +157,7 @@ impl World {
         if let Some(tile) = self.tiles.get(&(q, r)) {
             return Some(tile.clone());
         }
-        let sea = |ground: Ground| Tile { ground, under: Vec::new(), water: Some(SEA), cover: Cover::NONE, den: None, road: false, rock: None };
+        let sea = |ground: Ground| Tile { ground, under: Vec::new(), water: Some(SEA), cover: Cover::NONE, road: false, rock: None };
         let tile = match self.cell_of(q, r) {
             None => sea(Ground::level(island::SEA_FLOOR as i32)),
             Some(cell) => {
@@ -167,7 +172,6 @@ impl World {
                         under: column.under.iter().map(|floor| (lies(&floor.spot), through(floor.roof, floor.lid))).map(|((ground, water), roof)| Floor { ground, roof, water }).collect(),
                         water,
                         cover: island.cover_at(q, r, &column.top),
-                        den: island.den_at(q, r),
                         road: column.top.road,
                         rock: Some(island.rock_at(column.top.level)),
                     }
@@ -262,37 +266,36 @@ mod tests {
         }
     }
 
-    /// Every island has dens and a crag, each found on its own tile: a
-    /// den's site names its island and its number, and a crag's middle
-    /// is rock, but where a lake lies over it.
+    /// Every island has landings to live on and a crag, each on the tile
+    /// its point names: a landing's middle is bare and level with the
+    /// tiles beside it, and a crag's is rock, but where a lake lies over
+    /// it.
     #[test]
-    fn dens_and_crags_stand_where_their_points_do() {
+    fn landings_and_crags_lie_where_their_points_do() {
         let world = World::new(crate::WORLD_SEED);
-        let (mut dens, mut crags) = (0, 0);
+        let (mut landings, mut crags) = (0, 0);
         for cell in [(0, 0), (1, 0), (-3, 2), (7, -5)] {
             let Some(island) = world.island(cell) else { continue };
-            let mut nth = 0;
-            for p in &island.cloud.points {
-                let (dq, dr) = crate::world_to_hex(p.x, p.y);
-                let (q, r) = (island.centre.0 + dq, island.centre.1 + dr);
-                match p.kind {
-                    island::Kind::Den => {
-                        assert_eq!(world.tile(q, r).den.map(|site| (site.colony, site.nth)), Some((cell, nth)), "the den at ({q}, {r})");
-                        (nth, dens) = (nth + 1, dens + 1);
-                    }
-                    island::Kind::Crag => {
-                        if world.tile(q, r).water.is_some() {
-                            continue;
-                        }
-                        let stones = (-6..=6).flat_map(|dq| (-6..=6).map(move |dr| (dq, dr))).filter(|&(dq, dr)| !world.tile(q + dq, r + dr).cover.is_empty()).count();
-                        assert!(stones > 0, "no stone at the crag at ({q}, {r})");
-                        crags += 1;
-                    }
-                    _ => {}
+            for ((q, r), wide) in island.cloud.landings() {
+                let tile = world.tile(q, r);
+                if tile.water.is_some() {
+                    continue;
                 }
+                assert!(wide >= 8.0 && tile.cover.is_empty(), "a landing {wide} wide at ({q}, {r}) holds {:?}", tile.cover);
+                assert!(world.habitat(q, r).is_some());
+                landings += 1;
+            }
+            for p in island.cloud.points.iter().filter(|p| p.kind == island::Kind::Crag) {
+                let (q, r) = island.cloud.tile_at(p.x, p.y);
+                if world.tile(q, r).water.is_some() {
+                    continue;
+                }
+                let stones = (-6..=6).flat_map(|dq| (-6..=6).map(move |dr| (dq, dr))).filter(|&(dq, dr)| !world.tile(q + dq, r + dr).cover.is_empty()).count();
+                assert!(stones > 0, "no stone at the crag at ({q}, {r})");
+                crags += 1;
             }
         }
-        assert!(dens > 0 && crags > 0, "{dens} dens and {crags} crags");
+        assert!(landings > 0 && crags > 0, "{landings} landings and {crags} crags");
     }
 
     /// A corner is bent at a cliff and nowhere else, is one place told
@@ -415,5 +418,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x808571c25399628b), ((1, 2), 0x43d3e4ab526ab0c5), ((-14, 3), 0x978fd4cd41194f68)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x94ba6ec4ca2b467c), ((1, 2), 0xe7325477e79a95bb), ((-14, 3), 0x49e17ba3f235354d)];
 }

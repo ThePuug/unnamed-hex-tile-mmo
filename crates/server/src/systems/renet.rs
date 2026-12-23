@@ -580,7 +580,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Confirm { ent, .. }
         | Event::SetLoadout { ent, .. }
         | Event::Inventory { ent, .. }
-        | Event::Den { ent, .. }
+        | Event::Place { ent, .. }
         | Event::Home { ent, .. }
         | Event::Lives { ent, .. }
         | Event::Wants { ent, .. }

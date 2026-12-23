@@ -1,9 +1,9 @@
 //! The cover drawn: each tile's trees, bushes and stumps at its sites,
 //! and its boulders and piles in its slots, as instances of a kind's
 //! model. A mesh region says what it stands, as its [`draw::RegionCover`],
-//! in its own frame; an island of the far ground says its trees the same
-//! way, as cards ([`cards`]). Each stand — one entity of its own for each
-//! model — gathers every region's instances into one instance buffer
+//! in its own frame; an island of the far ground says what stands on it
+//! the same way ([`far_cover`]). Each stand — one entity of its own for
+//! each model — gathers every region's instances into one instance buffer
 //! (`draw`), so a region going or re-basing takes its instances with it
 //! and the stand stays. A kind's GLB carries its variations as its
 //! meshes; each is merged once into one mesh coloured by its materials.
@@ -70,6 +70,13 @@ impl From<Content> for Kind {
 }
 
 impl Kind {
+    /// Whether which way it faces is seen: a den's or a hub's, and what a
+    /// player builds. A card shows its front whoever looks and wherever
+    /// from, so nothing of these is drawn as one.
+    fn faces(self) -> bool {
+        matches!(self, Kind::Den(..) | Kind::Hearth(_) | Kind::Raised(..) | Kind::Blockade)
+    }
+
     /// The pile `content` draws as.
     fn pile(content: Content) -> Option<Kind> {
         match content {
@@ -402,18 +409,16 @@ fn load_kit(
             continue;
         };
         // The model's cards, declared on its first node; a model without
-        // them is drawn as nothing past the models' reach.
+        // them stands as itself on the far ground.
         let cards = gltf
             .nodes
             .first()
+            .filter(|_| !kind.faces())
             .and_then(|n| gltf_nodes.get(n))
             .and_then(|n| n.extras.as_ref())
             .and_then(|e| CardDecl::parse(&e.value))
             .and_then(|d| d.cards(&asset_server))
             .map(Arc::new);
-        if cards.is_none() && !matches!(kind, Kind::Den(..)) {
-            info!("model for {kind:?} ships no cards; nothing of it stands past the models' reach");
-        }
         for (seed, mesh_handle) in gltf.meshes.iter().enumerate() {
             let Some(gm) = gltf_meshes.get(mesh_handle) else { continue };
             let merged = merge(gm, &meshes, &materials);
@@ -592,44 +597,56 @@ pub fn place_cover(
     out
 }
 
-/// The dens a mesh region stands: each piece whose origin lies in a tile of
-/// the region, on the drawn surface at its origin, from the region's origin tile, turned with its den; a lying piece
-/// tipped onto that surface's slope there, a standing one upright. A piece
-/// whose ground is not there yet stands nowhere.
-pub fn place_dens(
-    region_key: MeshRegionKey,
-    dens: &HashMap<qrz::Qrz, common_bevy::den::DenLook>,
+/// Each piece of the den on `at` as drawn, its place measured from the
+/// centre of tile `from`, with the tile it stands in: on the surface that
+/// `surface` gives, its height and slope, for that tile and place, turned
+/// with its den; a lying piece tipped onto the slope, a standing one
+/// upright. A piece it gives none for stands nowhere.
+pub fn den_pieces(
+    at: qrz::Qrz,
+    look: common_bevy::den::DenLook,
+    from: qrz::Qrz,
     map: &common_bevy::resources::map::Map,
-    height: &dyn Fn(i32, i32) -> Option<common::grid::Ground>,
-) -> Vec<CoverInstance> {
+    mut surface: impl FnMut((i32, i32), Vec2) -> Option<(f32, Vec3)>,
+) -> Vec<((i32, i32), CoverInstance)> {
     use qrz::Convert;
-    let origin = region_key.origin();
-    let bends = |q: i32, r: i32| map.bends_at(q, r);
-    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height, &bends);
-    let mut out = Vec::new();
-    for (&at, look) in dens {
-        let Some(model) = common::den::MODELS.iter().position(|m| m.stem == look.archetype.den_model()) else { continue };
-        let kind = Kind::Den(model as u8, look.cleared);
-        let centre = map.convert(qrz::Qrz { z: 0, ..at } - origin).xz();
-        for (piece, about, tile) in crate::systems::den::standing(at, *look, map) {
-            if crate::systems::den::region_of(tile) != region_key {
-                continue;
-            }
+    let Some(model) = common::den::MODELS.iter().position(|m| m.stem == look.archetype.den_model()) else { return Vec::new() };
+    let centre = map.convert(qrz::Qrz { z: 0, ..at } - qrz::Qrz { z: 0, ..from }).xz();
+    crate::systems::places::standing(at, look, map)
+        .filter_map(|(piece, about, tile)| {
             let stands = centre + about;
-            let Some((y, normal)) = surface.at(stands).or_else(|| height(tile.0, tile.1).map(|z| (height_y(z.above(0)), Vec3::Y))) else { continue };
-            out.push(CoverInstance {
+            let (y, normal) = surface(tile, stands)?;
+            Some((tile, CoverInstance {
                 translation: Vec3::new(stands.x, y, stands.y),
                 // The models' turn runs the other way about the vertical
                 // from the GLB's.
                 yaw: -(look.yaw + piece.yaw),
                 tilt: if piece.lies { Quat::from_rotation_arc(Vec3::Y, normal) } else { Quat::IDENTITY },
                 growth: 1.0,
-                kind,
+                kind: Kind::Den(model as u8, look.cleared),
                 variation: piece.mesh as u32,
-            });
-        }
-    }
-    out
+            }))
+        })
+        .collect()
+}
+
+/// The dens a mesh region stands: each piece whose origin lies in a tile of
+/// the region, on the drawn surface at its origin, from the region's origin
+/// tile. A piece whose ground is not there yet stands nowhere.
+pub fn place_dens(
+    region_key: MeshRegionKey,
+    places: &crate::systems::places::Places,
+    map: &common_bevy::resources::map::Map,
+    height: &dyn Fn(i32, i32) -> Option<common::grid::Ground>,
+) -> Vec<CoverInstance> {
+    let origin = region_key.origin();
+    let bends = |q: i32, r: i32| map.bends_at(q, r);
+    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height, &bends);
+    let mut on = |tile: (i32, i32), stands: Vec2| {
+        let here = crate::systems::places::region_of(tile) == region_key;
+        here.then(|| surface.at(stands).or_else(|| height(tile.0, tile.1).map(|z| (height_y(z.above(0)), Vec3::Y)))).flatten()
+    };
+    places.dens().flat_map(|(at, look)| den_pieces(at, look, origin, map, &mut on)).map(|(_, piece)| piece).collect()
 }
 
 /// A region's cover as models: one part per variation present, each the
@@ -660,15 +677,17 @@ fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> Vec<draw::CoverPart> 
 /// cost the CPU more than the cards they keep out cost the GPU.
 const PATCH_RADIUS: u32 = 19;
 
-/// What a far island stands, as cards, each with the tile it stands on:
-/// one part per model whose cards stand there, each the shared quad and
-/// every instance drawn from that model's pictures. A model's variations differ only by which layer of its
-/// texture an instance names, so they go in together, patch by patch
-/// ([`PATCH_RADIUS`]). The cards stand past
-/// the ring, far enough that their overlaps do not show, so they keep the
-/// quad's own depth. None where nothing of it has a card.
-pub fn cards(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit, island: world::CellId) -> Option<draw::RegionCover> {
+/// What a far island stands, each with the tile it stands on, patch by
+/// patch ([`PATCH_RADIUS`]) and past the ring alone. What has cards stands
+/// as them: one part per model, the shared quad and every instance drawn
+/// from that model's pictures, whose variations differ only by which layer
+/// of its texture an instance names and so go in together. What has none,
+/// a den's pieces and what is built ([`Kind::faces`]), stands as its
+/// model: there are few of them to an island. The cards are far enough that their overlaps do
+/// not show, so they keep the quad's own depth. None where nothing stands.
+pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit, island: world::CellId) -> Option<draw::RegionCover> {
     let mut parts: HashMap<AssetId<Image>, (Arc<draw::Cards>, Vec<draw::Placed>)> = HashMap::new();
+    let mut models: HashMap<(Kind, usize), Vec<draw::Placed>> = HashMap::new();
     let patches = common::HexLattice::new(PATCH_RADIUS);
     for ((q, r), t) in cover {
         let all = kit.of(t.kind);
@@ -677,16 +696,24 @@ pub fn cards(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit
         }
         let k = t.variation as usize % all.len();
         let v = &all[k];
-        let Some(cards) = &v.cards else { continue };
         let scale = kit.drawn_scale(t.kind, k, t.growth);
+        let Some(cards) = &v.cards else {
+            models.entry((t.kind, k)).or_default().push(draw::Placed {
+                instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far(),
+                reach: v.height.max(v.width) * scale,
+                patch: patches.cell_id(q, r),
+            });
+            continue;
+        };
         parts.entry(cards.texture.id()).or_insert_with(|| (cards.clone(), Vec::new())).1.push(draw::Placed {
             instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale),
             reach: cards.side.height.max(cards.side.width) * scale,
             patch: patches.cell_id(q, r),
         });
     }
-    let parts: Vec<draw::CoverPart> =
-        parts.into_iter().map(|(texture, (cards, placed))| draw::CoverPart::new(draw::StandKey::Cards(texture, island), kit.quad.clone(), Some(cards), placed)).collect();
+    let cards = parts.into_iter().map(|(texture, (cards, placed))| draw::CoverPart::new(draw::StandKey::Cards(texture, island), kit.quad.clone(), Some(cards), placed));
+    let models = models.into_iter().map(|((kind, k), placed)| draw::CoverPart::new(draw::StandKey::Model(kind, k), kit.of(kind)[k].mesh.clone(), None, placed));
+    let parts: Vec<draw::CoverPart> = cards.chain(models).collect();
     (!parts.is_empty()).then(|| draw::RegionCover::new(parts))
 }
 

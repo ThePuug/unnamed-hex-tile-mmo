@@ -35,14 +35,13 @@ pub struct Settled {
 }
 
 /// What a claim of chunks found: each chunk's new ownership number, and
-/// every tile, pile, den, camp and construct's record kept on them, a
-/// pile as the JSON of what it holds, a den as its JSON by its site's
-/// `(q, r)` and a camp as its JSON by its hearth's.
+/// every tile, pile, camp and construct's record kept on them, a pile as
+/// the JSON of what it holds and a camp as its JSON by its hearth's
+/// `(q, r)`.
 pub struct Recalled {
     pub epochs: Vec<(ChunkId, i64)>,
     pub tiles: Vec<(Qrz, Cover)>,
     pub piles: Vec<(PileKey, Vec<serde_json::Value>)>,
-    pub dens: Vec<((i32, i32), serde_json::Value)>,
     pub camps: Vec<((i32, i32), serde_json::Value)>,
     pub constructs: Vec<((i32, i32), BuiltRow)>,
 }
@@ -231,12 +230,6 @@ impl Store {
         .into_iter()
         .map(|row| ((Qrz { q: row.q, r: row.r, z: row.z }, row.slot as usize), row.stacks.0))
         .collect();
-        let dens = sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM den WHERE chunk = ANY($1)"#, &keys)
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .map(|row| ((row.q, row.r), row.state.0))
-            .collect();
         let camps = sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM camp WHERE chunk = ANY($1)"#, &keys)
             .fetch_all(&mut *tx)
             .await?
@@ -250,7 +243,7 @@ impl Store {
             .map(|row| ((row.q, row.r), BuiltRow { provider: row.provider, name: row.name, camp: row.camp_q.zip(row.camp_r) }))
             .collect();
         tx.commit().await?;
-        Ok(Recalled { epochs, tiles, piles, dens, camps, constructs })
+        Ok(Recalled { epochs, tiles, piles, camps, constructs })
     }
 
     /// Rolls everything kept of the world back `ms` milliseconds from now:
@@ -309,6 +302,16 @@ impl Store {
     pub async fn trips(&self) -> Result<Vec<ChunkId>, sqlx::Error> {
         let chunks = sqlx::query_scalar!("SELECT DISTINCT chunk FROM camp WHERE jsonb_typeof(state->'trip') = 'object'").fetch_all(&self.pool).await?;
         Ok(chunks.into_iter().map(chunk).collect())
+    }
+
+    /// Every den kept, by its site's `(q, r)`, as its JSON.
+    pub async fn dens(&self) -> Result<Vec<((i32, i32), serde_json::Value)>, sqlx::Error> {
+        Ok(sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM den"#)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| ((row.q, row.r), row.state.0))
+            .collect())
     }
 
     /// Every colony kept, by its number, as its JSON.
@@ -855,14 +858,10 @@ mod tests {
             let epochs = store.recall(&[here]).await.unwrap().epochs;
             let stands = Batch { epochs: epochs.clone(), dens: vec![(here, (20, 21), Some(r#"{"level":4}"#.into()))], ..Default::default() };
             assert!(store.write(stands).await.unwrap().is_empty());
-            let epochs = {
-                let again = store.recall(&[here]).await.unwrap();
-                assert_eq!(again.dens, vec![((20, 21), serde_json::json!({"level": 4}))]);
-                again.epochs
-            };
+            assert_eq!(store.dens().await.unwrap(), vec![((20, 21), serde_json::json!({"level": 4}))]);
             let gone = Batch { epochs, dens: vec![(here, (20, 21), None)], ..Default::default() };
             assert!(store.write(gone).await.unwrap().is_empty());
-            assert!(store.recall(&[here]).await.unwrap().dens.is_empty());
+            assert!(store.dens().await.unwrap().is_empty());
         });
     }
 

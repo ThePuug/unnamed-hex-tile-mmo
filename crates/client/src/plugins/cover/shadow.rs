@@ -2,8 +2,8 @@
 //! into each of the sun's shadow maps, from the one instance buffer the
 //! camera draws it from, the patches each map can hold and no other
 //! (`draw::prepare_stand_draws`). A stand has no material, so Bevy queues it
-//! into no shadow map of its own accord. Cards cast none: the maps reach as
-//! far as the tiles, and past them is all cards.
+//! into no shadow map of its own accord. The maps reach as far as
+//! the tiles, and nothing past them casts, card or model.
 
 use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 use bevy::mesh::MeshVertexBufferLayoutRef;

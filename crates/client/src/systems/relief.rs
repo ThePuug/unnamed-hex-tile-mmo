@@ -5,9 +5,10 @@
 //! once, off the main thread; its meshes are made again from them as the
 //! tiles' edge moves a share of the way to it. Nothing of it is drawn
 //! under the tiles, and round their edge it is the tiles' own surface, a
-//! little under them where the two lap. Its trees are read with its tiles
-//! and stand on its ground as cards, the very trees the tiles stand as
-//! models inside the ring.
+//! little under them where the two lap. Its trees and boulders are read
+//! with its tiles and stand on its ground as cards, the very ones the
+//! tiles stand as models inside the ring, but where a den or a hub the
+//! server told of lies (`places`): its ground holds what stands there now.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +18,10 @@ use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 use bevy_light::NotShadowCaster;
 use common::corner::Bends;
 use common::grid::Ground;
+use common::Cover;
+use common_bevy::den::{cleared_cover, cleared_ground, OPEN};
 use common_bevy::geometry::flat_top_tile_center;
+use common_bevy::place::Place;
 use common_bevy::relief::{rank, Ranked, Surface};
 use common_bevy::resources::map::Map;
 use common_bevy::summary::{level_depth_bias, reach_wu, LOD_LEVELS, TILES_REACH_WU};
@@ -28,7 +32,7 @@ use world::island::Cloud;
 
 use crate::plugins::cover::{self, draw::RegionCover, CoverInstance, CoverKit, Kind};
 use crate::resources::{RenderOrigin, TerrainMaterial, TerrainMaterialAsset};
-use crate::systems::far::Solved;
+use crate::systems::{far::Solved, places::Places};
 
 /// The far ground's place in the ladder of levels: the one its material
 /// is made for, and the one whose horizons its ground reads.
@@ -67,32 +71,33 @@ const PAST_SHORE: i32 = 24;
 #[derive(Component)]
 pub struct ReliefMesh;
 
-/// The trees of an island: the tile each stands on, by its place from the
-/// island's centre, and how it stands there, from that centre.
-#[derive(Default)]
-struct Trees {
+/// What stands on an island: the tile each thing stands on, by its place
+/// from the island's centre, and how it stands there, from that centre.
+#[derive(Clone, Default)]
+struct Standing {
     tiles: Vec<(i32, i32)>,
     stand: Vec<CoverInstance>,
 }
 
-/// What an island is drawn as: its ground's mesh, its water's and its
-/// trees' cards, where it has any.
+/// What an island is drawn as: its ground's mesh, its water's and the
+/// cards of what stands on it, where it has any.
 struct Drawn {
     ground: Mesh,
     water: Option<Mesh>,
-    trees: Option<RegionCover>,
+    cover: Option<RegionCover>,
 }
 
 /// An island of the far ground: the tile its mesh is drawn from, how far
-/// its tiles are read about that, its regions once ranked and its trees,
-/// what it is drawn as while that is being made, and where the tiles' edge
-/// was centred, from its centre, when it was last asked for.
+/// its tiles are read about that, its regions once ranked and what the
+/// world grew on it, what it is drawn as while that is being made, and
+/// where the tiles' edge was centred, from its centre, when it was last
+/// asked for, none where it is to be drawn again wherever that is.
 struct Shown {
     centre: (i32, i32),
     radius: i32,
     ranked: Option<Arc<Ranked>>,
-    trees: Arc<Trees>,
-    ranking: Option<Task<(Arc<Ranked>, Arc<Trees>)>>,
+    standing: Arc<Standing>,
+    ranking: Option<Task<(Arc<Ranked>, Arc<Standing>)>>,
     meshing: Option<Task<Drawn>>,
     eye: Option<Vec2>,
     entity: Option<Entity>,
@@ -146,6 +151,13 @@ impl Reliefs {
         self.islands.values().filter(|shown| shown.ranking.is_some() || shown.meshing.is_some()).count()
     }
 
+    /// Has the island of `cell` drawn again: what stands on it changed.
+    pub fn redraw(&mut self, cell: CellId) {
+        if let Some(shown) = self.islands.get_mut(&cell) {
+            shown.eye = None;
+        }
+    }
+
     /// Lets go of every island and its mesh: the world they were read
     /// from has changed.
     pub fn clear(&mut self, commands: &mut Commands) {
@@ -166,33 +178,88 @@ fn read_radius(cloud: &Cloud) -> i32 {
 
 /// The island of `cell` read from the world and ranked: every tile
 /// within `radius` of `centre` that is the island's own, its ground and
-/// the water over it, and sea for the rest; and its trees, each standing
-/// on the tiles' own surface as the tiles stand it
-/// (`cover::place_cover`), so its card stands where its model does.
-fn read(world: &world::World, cell: CellId, centre: (i32, i32), radius: i32) -> (Ranked, Trees) {
-    let mut wooded = Vec::new();
+/// the water over it, and sea for the rest; and what the world grew on it.
+fn read(world: &world::World, cell: CellId, centre: (i32, i32), radius: i32) -> (Ranked, Standing) {
+    let mut covered = Vec::new();
     let ranked = rank(radius, |q, r| {
         let at = (centre.0 + q, centre.1 + r);
         let tile = (world.cell_of(at.0, at.1) == Some(cell)).then(|| world.known(at.0, at.1)).flatten()?;
         if !tile.cover.is_empty() {
-            wooded.push(((q, r), tile.cover));
+            covered.push(((q, r), tile.cover));
         }
         Some((tile.ground, tile.water.map(|water| water.surface)))
     });
+    let standing = on_surface(&ranked, centre, |surface| {
+        let mut standing = Standing::default();
+        standing.covered(centre, covered, surface);
+        standing
+    });
+    (ranked, standing)
+}
+
+/// What `stand` makes with the surface of the island about `centre`, each
+/// place on it measured from that centre: the tiles' own, sea where the
+/// island has none.
+fn on_surface<T>(ranked: &Ranked, centre: (i32, i32), stand: impl FnOnce(&mut LevelSurface) -> T) -> T {
     let height = |q: i32, r: i32| Some(ranked.ground_at(q - centre.0, r - centre.1).unwrap_or(Ground::level(world::island::SEA_FLOOR as i32)));
     let straight = |_: i32, _: i32| Bends::default();
-    let mut surface = LevelSurface::new(0, Qrz { q: centre.0, r: centre.1, z: 0 }, &height, &straight);
-    let mut trees = Trees::default();
-    for ((q, r), cover) in wooded {
-        cover::standing_on(cover, (centre.0 + q, centre.1 + r), centre, |stood| {
-            if matches!(stood.kind, Kind::Pine | Kind::Deciduous) {
-                let (y, _) = surface.on((centre.0 + q, centre.1 + r), stood.at).expect("every tile about it is read, or sea");
-                trees.tiles.push((q, r));
-                trees.stand.push(stood.upright(y));
-            }
-        });
+    stand(&mut LevelSurface::new(0, Qrz { q: centre.0, r: centre.1, z: 0 }, &height, &straight))
+}
+
+/// Whether a thing of this kind is seen past the tiles.
+fn seen_from_afar(kind: Kind) -> bool {
+    matches!(kind, Kind::Pine | Kind::Deciduous | Kind::Boulder | Kind::Hearth(_) | Kind::Raised(..) | Kind::Blockade)
+}
+
+impl Standing {
+    /// Adds what each of `covers` stands on its tile, given by its place
+    /// from `centre`, as the tiles stand it (`cover::place_cover`), so its
+    /// card stands where its model does.
+    fn covered(&mut self, centre: (i32, i32), covers: impl IntoIterator<Item = ((i32, i32), Cover)>, surface: &mut LevelSurface) {
+        for ((q, r), cover) in covers {
+            let at = (centre.0 + q, centre.1 + r);
+            cover::standing_on(cover, at, centre, |stood| {
+                if seen_from_afar(stood.kind) {
+                    let (y, _) = surface.on(at, stood.at).expect("every tile about it is read, or sea");
+                    self.tiles.push((q, r));
+                    self.stand.push(stood.upright(y));
+                }
+            });
+        }
     }
-    (ranked, trees)
+}
+
+/// What stands on the island about `centre`, on which the world grew
+/// `grown`, with `places` on it: a hub's tiles as the server told them,
+/// a den's pieces, and round them what the den leaves of the world's.
+fn settled(grown: &Standing, places: &[(Qrz, Place)], world: &world::World, centre: (i32, i32), ranked: &Ranked, map: &Map) -> Standing {
+    let mut covers: HashMap<(i32, i32), Cover> = HashMap::new();
+    for (at, place) in places {
+        let from = (at.q - centre.0, at.r - centre.1);
+        match place {
+            Place::Hub(tiles) => covers.extend(tiles.iter().map(|&(q, r, cover)| ((from.0 + q as i32, from.1 + r as i32), cover))),
+            Place::Den(look) => covers.extend(cleared_ground(*at, look).map(|(tile, ring)| {
+                let grew = world.known(tile.q, tile.r).map_or(Cover::NONE, |tile| tile.cover);
+                ((tile.q - centre.0, tile.r - centre.1), cleared_cover(grew, (tile.q, tile.r), ring, look.clearing() + OPEN))
+            })),
+        }
+    }
+    let mut standing = Standing::default();
+    for (&tile, &stood) in grown.tiles.iter().zip(&grown.stand).filter(|(tile, _)| !covers.contains_key(tile)) {
+        standing.tiles.push(tile);
+        standing.stand.push(stood);
+    }
+    on_surface(ranked, centre, |surface| {
+        standing.covered(centre, covers, surface);
+        for (at, place) in places {
+            let Place::Den(look) = place else { continue };
+            for ((q, r), piece) in cover::den_pieces(*at, *look, Qrz { q: centre.0, r: centre.1, z: 0 }, map, |_, stands| surface.at(stands)) {
+                standing.tiles.push((q - centre.0, r - centre.1));
+                standing.stand.push(piece);
+            }
+        }
+    });
+    standing
 }
 
 /// Keeps the far ground drawn: reads and ranks each island in reach
@@ -209,7 +276,7 @@ pub fn draw(
     mut terrain_material: ResMut<TerrainMaterial>,
     mut materials: ResMut<Assets<TerrainMaterialAsset>>,
     (water_material, edges): (Res<crate::plugins::water::WaterMaterial>, Res<crate::resources::EdgeCenters>),
-    kit: Res<CoverKit>,
+    (kit, places): (Res<CoverKit>, Res<Places>),
     player: Query<&Transform, With<crate::components::Viewed>>,
 ) {
     let Ok(player) = player.single() else { return };
@@ -245,7 +312,7 @@ pub fn draw(
     // Each island not yet read is read and ranked, the nearest first.
     let pool = AsyncComputeTaskPool::get();
     for (&cell, &(_, centre, radius)) in &wanted {
-        reliefs.islands.entry(cell).or_insert(Shown { centre, radius, ranked: None, trees: Arc::default(), ranking: None, meshing: None, eye: None, entity: None, water: None });
+        reliefs.islands.entry(cell).or_insert(Shown { centre, radius, ranked: None, standing: Arc::default(), ranking: None, meshing: None, eye: None, entity: None, water: None });
     }
     let mut busy = reliefs.islands.values().filter(|shown| shown.ranking.is_some()).count();
     let mut unread: Vec<(f32, CellId)> = reliefs.islands.iter().filter(|(_, shown)| shown.ranked.is_none() && shown.ranking.is_none()).map(|(&cell, _)| (wanted[&cell].0, cell)).collect();
@@ -258,16 +325,16 @@ pub fn draw(
         let (_, centre, radius) = wanted[&cell];
         let world = solved.0.clone();
         reliefs.islands.get_mut(&cell).expect("every island wanted is held").ranking = Some(pool.spawn(async move {
-            let (ranked, trees) = read(&world, cell, centre, radius);
-            (Arc::new(ranked), Arc::new(trees))
+            let (ranked, standing) = read(&world, cell, centre, radius);
+            (Arc::new(ranked), Arc::new(standing))
         }));
     }
 
     for (&cell, shown) in reliefs.islands.iter_mut() {
-        if let Some((ranked, trees)) = shown.ranking.as_mut().and_then(|task| block_on(future::poll_once(task))) {
-            (shown.ranked, shown.trees, shown.ranking) = (Some(ranked), trees, None);
+        if let Some((ranked, standing)) = shown.ranking.as_mut().and_then(|task| block_on(future::poll_once(task))) {
+            (shown.ranked, shown.standing, shown.ranking) = (Some(ranked), standing, None);
         }
-        if let Some(Drawn { ground, water, trees }) = shown.meshing.as_mut().and_then(|task| block_on(future::poll_once(task))) {
+        if let Some(Drawn { ground, water, cover }) = shown.meshing.as_mut().and_then(|task| block_on(future::poll_once(task))) {
             shown.meshing = None;
             let mesh = meshes.add(ground);
             let entity = match shown.entity {
@@ -289,8 +356,8 @@ pub fn draw(
                     entity.id()
                 }
             };
-            match trees {
-                Some(trees) => commands.entity(entity).insert(trees),
+            match cover {
+                Some(cover) => commands.entity(entity).insert(cover),
                 None => commands.entity(entity).remove::<RegionCover>(),
             };
             // Its rivers and lakes, solid as the tiles' water is at
@@ -317,17 +384,19 @@ pub fn draw(
         let off = (eye.length() - shown.radius as f32 * tile_wu - STRIP_WU.1).max(0.0);
         let moved = shown.eye.is_none_or(|was| was.distance(eye) > STEP_WU + MOVED * off);
         if let (Some(ranked), None, true) = (&shown.ranked, &shown.meshing, moved) {
-            let (ranked, trees, kit, world, centre) = (ranked.clone(), shown.trees.clone(), kit.kit.clone(), solved.0.clone(), shown.centre);
+            let (ranked, grown, kit, world, centre) = (ranked.clone(), shown.standing.clone(), kit.kit.clone(), solved.0.clone(), shown.centre);
+            let (places, map): (Vec<_>, _) = (places.0.iter().filter(|(at, _)| world.cell_of(at.q, at.r) == Some(cell)).map(|(at, place)| (*at, place.clone())).collect(), map.clone());
             shown.eye = Some(eye);
             shown.meshing = Some(pool.spawn(async move {
                 let bends = |q: i32, r: i32| world.bends(centre.0 + q, centre.1 + r);
-                let relief = ranked.mesh(eye, SLOPE, STRIP_WU, &bends, &trees.tiles);
-                // Each tree goes with the ground under it, where that is
+                let standing = if places.is_empty() { grown } else { Arc::new(settled(&grown, &places, &world, centre, &ranked, &map)) };
+                let relief = ranked.mesh(eye, SLOPE, STRIP_WU, &bends, &standing.tiles);
+                // Each goes with the ground under it, where that is
                 // drawn off its own height.
-                let raised = trees.stand.iter().zip(&relief.raised).map(|(&tree, raised)| CoverInstance { translation: tree.translation + Vec3::Y * *raised, ..tree });
-                let standing = trees.tiles.iter().copied().zip(raised);
+                let raised = standing.stand.iter().zip(&relief.raised).map(|(&stood, raised)| CoverInstance { translation: stood.translation + Vec3::Y * *raised, ..stood });
+                let placed = standing.tiles.iter().copied().zip(raised);
                 Drawn {
-                    trees: cover::cards(standing, &kit, cell),
+                    cover: cover::far_cover(placed, &kit, cell),
                     ground: ground_mesh(&relief.ground),
                     water: (!relief.water.positions.is_empty()).then(|| water_mesh(&relief.water)),
                 }
@@ -364,31 +433,75 @@ fn water_mesh(water: &Surface) -> Mesh {
 mod tests {
     use super::*;
 
-    /// An island's trees are its tiles' own, every one of them, each on the
-    /// tile it grows on and no higher or lower than a walk from its middle.
+    /// An island's trees and boulders are its tiles' own, every one of
+    /// them, each on the tile it stands on and no higher or lower than a
+    /// walk from its middle.
     #[test]
-    fn an_island_stands_the_trees_of_its_tiles() {
+    fn an_island_stands_the_trees_and_boulders_of_its_tiles() {
         let world = world::World::new(world::WORLD_SEED);
         let haven = common_bevy::haven::launch();
         let cell = world.cell_of(haven.q, haven.r).expect("the haven stands on an island");
-        let centre = world.cloud(cell).expect("its cloud").centre;
-        let (_, trees) = read(&world, cell, centre, 80);
-        let mut grown = 0;
-        for q in -80..=80i32 {
-            for r in (-80).max(-80 - q)..=80.min(80 - q) {
+        let cloud = world.cloud(cell).expect("its cloud");
+        let (centre, radius) = (cloud.centre, read_radius(&cloud));
+        let (_, standing) = read(&world, cell, centre, radius);
+        let (mut grown, mut lain) = (0, 0);
+        for q in -radius..=radius {
+            for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
                 let (q, r) = (centre.0 + q, centre.1 + r);
                 if world.cell_of(q, r) == Some(cell) {
-                    grown += world.tile(q, r).cover.filled().filter(|(_, growth)| *growth != common::Content::Brush).count();
+                    let cover = world.tile(q, r).cover;
+                    grown += cover.filled().filter(|(_, growth)| *growth != common::Content::Brush).count();
+                    lain += cover.boulders().count();
                 }
             }
         }
-        assert!(grown > 0 && trees.stand.len() == grown && trees.tiles.len() == grown, "{} trees stand of {grown}", trees.stand.len());
-        for (&(q, r), tree) in trees.tiles.iter().zip(&trees.stand) {
+        let boulders = standing.stand.iter().filter(|stood| stood.kind == Kind::Boulder).count();
+        assert!(grown > 0 && standing.stand.len() - boulders == grown, "{} trees stand of {grown}", standing.stand.len() - boulders);
+        assert!(lain > 0 && boulders == lain, "{boulders} boulders lie of {lain}");
+        assert_eq!(standing.tiles.len(), standing.stand.len());
+        for (&(q, r), stood) in standing.tiles.iter().zip(&standing.stand) {
             let (x, z) = flat_top_tile_center(q, r, 1.0);
             let ground = common_bevy::surface::height_y(world.tile(centre.0 + q, centre.1 + r).ground.above(0));
-            assert!(tree.translation.xz().distance(Vec2::new(x, z)) < 1.0, "a tree of ({q}, {r}) off its tile");
-            assert!((tree.translation.y - ground).abs() <= common::grid::RISE as f32, "a tree at ({q}, {r}) stands {} over its ground", tree.translation.y - ground);
+            assert!(stood.translation.xz().distance(Vec2::new(x, z)) < 1.0, "a {:?} of ({q}, {r}) off its tile", stood.kind);
+            assert!((stood.translation.y - ground).abs() <= common::grid::RISE as f32, "a {:?} at ({q}, {r}) stands {} over its ground", stood.kind, stood.translation.y - ground);
         }
+    }
+
+    /// On a hub's ground stands what the server told of it, on a den's its
+    /// pieces and what it left of the wood, and everywhere else what the
+    /// world grew.
+    #[test]
+    fn an_island_stands_the_dens_and_hubs_on_it() {
+        use common_bevy::{archetype::EnemyArchetype, den::DenLook};
+        let world = world::World::new(world::WORLD_SEED);
+        let haven = common_bevy::haven::launch();
+        let cell = world.cell_of(haven.q, haven.r).expect("the haven stands on an island");
+        let cloud = world.cloud(cell).expect("its cloud");
+        let centre = cloud.centre;
+        let (ranked, grown) = read(&world, cell, centre, read_radius(&cloud));
+        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE as f32));
+        // A den where a tree stands, and a hub far enough off to share none of its ground
+        let tree = grown.stand.iter().position(|stood| stood.kind == Kind::Pine).or_else(|| grown.stand.iter().position(|stood| stood.kind == Kind::Deciduous)).expect("a tree");
+        let den = Qrz { q: centre.0 + grown.tiles[tree].0, r: centre.1 + grown.tiles[tree].1, z: 0 };
+        let look = DenLook { archetype: EnemyArchetype::ALL[0], seed: 0, yaw: 0.7, cleared: false };
+        let hub = *grown.tiles.iter().find(|tile| (tile.0 - grown.tiles[tree].0).abs() > 60).expect("a tree far from the den");
+        let hearth = Qrz { q: centre.0 + hub.0, r: centre.1 + hub.1, z: 0 };
+        let laid = common::building::Construct { kind: common::building::Kind::Hearth, of: common::gathering::Material::Limestone }.raised(Cover::NONE).unwrap();
+        let places = [(den, Place::Den(look)), (hearth, Place::Hub(vec![(0, 0, laid), (1, 0, Cover::NONE)]))];
+        let standing = settled(&grown, &places, &world, centre, &ranked, &map);
+
+        assert_eq!(standing.tiles.len(), standing.stand.len());
+        let on = |standing: &Standing, tile: (i32, i32)| standing.tiles.iter().zip(&standing.stand).filter(|(on, _)| **on == tile).map(|(_, stood)| stood.kind).collect::<Vec<_>>();
+        assert_eq!(on(&standing, hub), [Kind::Hearth(common::gathering::Material::Limestone)]);
+        assert!(on(&standing, (hub.0 + 1, hub.1)).is_empty());
+        assert_eq!(standing.stand.iter().filter(|stood| matches!(stood.kind, Kind::Den(..))).count(), look.pieces().len());
+        let trees = |standing: &Standing, tile| on(standing, tile).iter().filter(|kind| matches!(kind, Kind::Pine | Kind::Deciduous | Kind::Boulder)).count();
+        for (tile, ring) in cleared_ground(den, &look).filter(|&(_, ring)| ring <= look.clearing() + OPEN) {
+            assert_eq!(trees(&standing, (tile.q - centre.0, tile.r - centre.1)), 0, "the wood stands {ring} from the den");
+        }
+        let changed: std::collections::HashSet<(i32, i32)> = cleared_ground(den, &look).map(|(tile, _)| (tile.q - centre.0, tile.r - centre.1)).chain([hub, (hub.0 + 1, hub.1)]).collect();
+        let elsewhere = |standing: &Standing| standing.tiles.iter().filter(|tile| !changed.contains(tile)).count();
+        assert_eq!(elsewhere(&standing), elsewhere(&grown));
     }
 
     /// An island's tiles are read far enough out to hold all its land:
