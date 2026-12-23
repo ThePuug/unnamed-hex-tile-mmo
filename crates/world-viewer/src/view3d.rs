@@ -516,7 +516,7 @@ fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32
 }
 
 /// The ways of the islands within the view, each leg a segment a little
-/// over the way's own height, in the view's frame.
+/// over the way's own height, and the flights, in the view's frame.
 fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
     let mut cells: Vec<(i32, i32)> = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]
         .into_iter()
@@ -537,6 +537,7 @@ fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
         for way in &island.ways {
             lines.extend(way.windows(2).map(|leg| [place(leg[0]), place(leg[1])]));
         }
+        lines.extend(island.flights.iter().map(|&(i, from)| (island.cloud.points[i], from)).map(|(p, from)| [place(from), place((p.x, p.y, p.z))]));
     }
     lines
 }

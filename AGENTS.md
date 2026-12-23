@@ -422,7 +422,11 @@ ground, ways and what stands on it, knowing only the cloud and where the
 seats beside it stand, and the same cloud solves to the same island. A
 feature of the world is a kind of point, a crag, or what the solver makes
 of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
-never a layer over the solved ground, and no climate decides it. A drawn
+never a layer over the solved ground, and no climate decides it. What
+joins a point to the rest is the solver's too: a way, or a flight, a glide
+from higher ground with no way up (`Island::flights`), whichever asks the
+least, so no point is drawn to be flown to. Ground laid
+where a walker can step up by it to one undoes it. A drawn
 point is never moved or changed; how many are drawn and how their heights
 spread are the composer's. What comes and goes, a den or a hub, is in no
 cloud (**Places**). `design/islands.md` in the internal repo is the spec.

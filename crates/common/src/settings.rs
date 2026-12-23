@@ -124,16 +124,20 @@ macro_rules! settings {
 
 settings! {
     /// The share of its own speed a glide carries an actor ahead at,
-    /// whatever its keys and whatever slows it on the ground.
+    /// whatever its keys and whatever slows it on the ground. Some of the
+    /// land is come to only by gliding: the least this is and the most
+    /// [`Setting::GlideSink`] is together just make every flight the world
+    /// lays (`world::island::FLIGHT`).
     GlidePace = Row {
-        id: 10, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Speed", unit: Unit::Percent, default: 150, range: (50, 500),
+        id: 10, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Speed", unit: Unit::Percent, default: 150, range: (140, 500),
         says: "How fast a glider flies, against its bearer's run",
     },
     /// How fast a glide sinks, in hundredths of a level a second: one
     /// rate, so a glide sliced any way sinks the same. Never none, or a
-    /// glider would hover, nor near a fall's fastest.
+    /// glider would hover, nor more than makes the world's flights at the
+    /// least [`Setting::GlidePace`].
     GlideSink = Row {
-        id: 11, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Sink", unit: Unit::Percent, default: 150, range: (10, 1000),
+        id: 11, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Sink", unit: Unit::Percent, default: 175, range: (10, 180),
         says: "How much of a level a glider sinks each second",
     },
     /// The share of its turn a glider keeps: under whole, it steers a

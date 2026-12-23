@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn the_settings_come_off_the_wire_as_they_went_on() {
         let mut settings = Settings::default();
-        settings.set(Setting::GlideSink, 900);
+        settings.set(Setting::GlideSink, 90);
         let told: Vec<i32> = settings.into();
         assert_eq!(Settings::try_from(told.clone()), Ok(settings));
         assert!(Settings::try_from(told[1..].to_vec()).is_err(), "another build's are refused");

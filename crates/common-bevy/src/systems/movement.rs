@@ -2415,6 +2415,24 @@ mod tests {
         }
     }
 
+    /// However slow and steep an admin sets the glide, it sinks no faster
+    /// over the ground than the world lays the flights to what is come to
+    /// only by gliding, on the bearing furthest off the flight's own.
+    #[test]
+    fn a_glide_makes_every_flight_the_world_lays() {
+        let map = create_test_map();
+        flat_ground(&map, 26);
+        let mut settings = Settings::default();
+        settings.set(Setting::GlidePace, i32::MIN);
+        settings.set(Setting::GlideSink, i32::MAX);
+        let from = MovementInput { settings, ..aloft(Air::Gliding) };
+        let (before, after) = (from.position.offset, calculate_movement(from, 1000, &map).position.offset);
+        let sunk = (before.y - after.y) as f64 / RISE as f64;
+        let ahead = before.xz().distance(after.xz()) as f64 / (common::grid::HEX_RADIUS as f64 * 3f64.sqrt());
+        let along = ahead * (std::f64::consts::PI / 24.0).cos();
+        assert!(sunk <= world::island::FLIGHT * along, "it sinks {sunk} levels over {along} tiles");
+    }
+
     /// The ground ends a glide, and a glider let go falls on from the
     /// glide's own speed.
     #[test]
