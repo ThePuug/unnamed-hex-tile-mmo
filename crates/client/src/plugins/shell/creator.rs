@@ -5,11 +5,11 @@
 //! once; nothing is the character's until Enter is pressed and pressed
 //! again.
 //!
-//! It is worked as the character panel is: + and - turn its pages, Up and
-//! Down choose a row, a digit the thing in that column of the row, 4 and 6
-//! move a slider. What may be chosen is the assets' to say
-//! (`common::look`), so a face, a hair or a people they add is in it with
-//! nothing done here.
+//! It is worked on the numpad as it lies: 8 and 2 choose the row above and
+//! below, 4 and 6 the thing before and after in it or move its slider, +
+//! and - turn the pages, and 0 closes. What may be chosen is the assets' to
+//! say (`common::look`), so a face, a hair or a people they add is in it
+//! with nothing done here.
 
 use std::collections::HashMap;
 
@@ -27,9 +27,9 @@ use common_bevy::{
 use crate::systems::{
     closeup::{Frame, Said},
     equipment_panel::{CloseupView, CURSOR_ROW, UNWORN},
-    gathering::ENTRY_KEYS,
+    gathering::KEYCODE_CLOSE,
     help::Keys,
-    keycap::keycap,
+    keycap::{keycap, Cap},
 };
 
 const FONT: &str = "fonts/IosevkaNerdFont-Regular.ttf";
@@ -52,12 +52,14 @@ const DICE: &str = "\u{F076E}"; // md-dice_multiple
 const YES: &str = "\u{F0E1E}"; // md-check_bold
 const NO: &str = "\u{F1398}"; // md-close_thick
 
-/// How many things a row shows at once, one to a digit key.
-const COLUMNS: usize = ENTRY_KEYS.len();
+/// How many things a row shows at once.
+const COLUMNS: usize = 9;
 const CELL: f32 = 46.0;
 const GAP: f32 = 4.0;
 /// A row's sign, before its things.
 const SIGN: f32 = 40.0;
+/// The place of a key's cap at either end of a row.
+const CAP: f32 = 44.0;
 const STRIP: f32 = COLUMNS as f32 * (CELL + GAP) - GAP;
 const PADDING: f32 = 16.0;
 /// The most rows any page has room for before it grows.
@@ -169,18 +171,18 @@ impl Row {
         }
     }
 
-    /// What the digits do on it, as help says it.
-    fn does(self) -> &'static str {
+    /// What the keys back and on do on it, as help says it.
+    fn does(self) -> [&'static str; 2] {
         match self {
-            Row::People => "Be of the people in this column",
-            Row::Build => "Have the build in this column",
-            Row::Skin => "Have the skin in this column",
-            Row::Face => "Have the face in this column",
-            Row::Iris => "Have eyes of the colour in this column",
-            Row::Hair => "Wear the hair in this column",
-            Row::Dye => "Have hair of the colour in this column",
-            Row::Beard => "Wear the beard in this column",
-            Row::Slide(_) => "Move the slider with 4 and 6",
+            Row::People => ["Be of the people before", "Be of the next people"],
+            Row::Build => ["Have the build before", "Have the next build"],
+            Row::Skin => ["Have the skin before", "Have the next skin"],
+            Row::Face => ["Have the face before", "Have the next face"],
+            Row::Iris => ["Have eyes of the colour before", "Have eyes of the next colour"],
+            Row::Hair => ["Wear the hair before", "Wear the next hair"],
+            Row::Dye => ["Have hair of the colour before", "Have hair of the next colour"],
+            Row::Beard => ["Wear the beard before", "Wear the next beard"],
+            Row::Slide(_) => ["Move the slider back", "Move the slider on"],
         }
     }
 
@@ -246,22 +248,19 @@ impl Row {
         }
     }
 
-    /// `look` as this frame's keys have it, with the row the cursor's: the
-    /// digits choose, and 4 and 6 move a slider.
+    /// `look` with the thing `by` places on in its row: round from the last
+    /// to the first, but a slider stops at its ends.
+    fn moved(self, look: Look, by: isize) -> Look {
+        let (at, count) = (self.chosen(&look) as isize + by, self.count(&look) as isize);
+        let place = if matches!(self, Row::Slide(_)) { at.clamp(0, count - 1) } else { at.rem_euclid(count) };
+        self.choose(look, place as usize)
+    }
+
+    /// `look` as this frame's keys have it, with the row the cursor's.
     fn worked(self, look: Look, keys: &mut Keys) -> Look {
-        let at = self.chosen(&look);
-        if let Row::Slide(_) = self {
-            let less = keys.pressed(SLIDE_LESS, "Move the slider back");
-            let more = keys.pressed(SLIDE_MORE, "Move the slider on");
-            return self.choose(look, (at + more as usize).saturating_sub(less as usize));
-        }
-        // The things past the ninth are shown nine further on
-        let (first, count) = (at / COLUMNS * COLUMNS, self.count(&look));
-        if count > COLUMNS && keys.pressed(KeyCode::Numpad0, "Show the row's next nine") {
-            return self.choose(look, if first + COLUMNS < count { first + COLUMNS } else { 0 });
-        }
-        let pressed = ENTRY_KEYS.iter().position(|&key| keys.pressed(key, self.does()));
-        pressed.map_or(look, |column| self.choose(look, first + column))
+        let [back, on] = self.does();
+        let by = keys.pressed(ON, on) as isize - keys.pressed(BACK, back) as isize;
+        if by == 0 { look } else { self.moved(look, by) }
     }
 
     /// What the cell of the thing at `place` shows.
@@ -362,7 +361,7 @@ impl Creator {
         let Some(mut draft) = creator.draft else { return false };
         let enter = |keys: &mut Keys, does: &'static str| keys.pressed(KeyCode::Enter, does) | keys.pressed(KeyCode::NumpadEnter, does);
         if draft.confirming {
-            if keys.pressed(KeyCode::Escape, "Go on choosing") {
+            if keys.pressed(KEYCODE_CLOSE, "Go on choosing") {
                 creator.draft = Some(Draft { confirming: false, ..draft });
                 return false;
             }
@@ -377,7 +376,7 @@ impl Creator {
             creator.draft = None;
             return true;
         }
-        if keys.pressed(KeyCode::Escape, "Leave the look as it was") {
+        if keys.pressed(KEYCODE_CLOSE, "Leave the look as it was") {
             creator.draft = None;
             return false;
         }
@@ -396,10 +395,10 @@ impl Creator {
         }
         let rows = draft.page.rows(draft.look.people);
         if let Some(&row) = rows.get(draft.row) {
-            if keys.pressed(KeyCode::ArrowDown, "Choose the row below") | keys.pressed(KeyCode::NumpadDecimal, "Choose the row below") {
+            if keys.pressed(BELOW, "Choose the row below") {
                 draft.row = (draft.row + 1) % rows.len();
             }
-            if keys.pressed(KeyCode::ArrowUp, "Choose the row above") {
+            if keys.pressed(ABOVE, "Choose the row above") {
                 draft.row = (draft.row + rows.len() - 1) % rows.len();
             }
             draft.look = row.worked(draft.look, keys);
@@ -416,9 +415,26 @@ impl Creator {
     }
 }
 
-/// The keys that move a slider, on the numpad as it lies.
-const SLIDE_LESS: KeyCode = KeyCode::Numpad4;
-const SLIDE_MORE: KeyCode = KeyCode::Numpad6;
+/// The keys that move about it, on the numpad as it lies.
+const ABOVE: KeyCode = KeyCode::Numpad8;
+const BELOW: KeyCode = KeyCode::Numpad2;
+const BACK: KeyCode = KeyCode::Numpad4;
+const ON: KeyCode = KeyCode::Numpad6;
+
+/// The cap before row `at` of `rows`, with the cursor on `cursor`: the key
+/// that leads to it, or on the cursor's own row the one that goes back in it.
+fn leading(at: usize, cursor: usize, rows: usize) -> Option<Cap> {
+    let (above, below) = ((cursor + rows - 1) % rows, (cursor + 1) % rows);
+    if at == cursor {
+        Some(crate::cap!(BACK))
+    } else if at == below && (at > cursor || above != below) {
+        Some(crate::cap!(BELOW))
+    } else if at == above {
+        Some(crate::cap!(ABOVE))
+    } else {
+        None
+    }
+}
 
 /// Opens the creator, on the character screen, for a player the server
 /// says has yet to choose a look, once each time it says so.
@@ -466,7 +482,7 @@ pub fn setup(mut commands: Commands) {
             screen.spawn((
                 Choices,
                 Node {
-                    width: Val::Px(SIGN + STRIP + 2.0 * PADDING),
+                    width: Val::Px(SIGN + 2.0 * CAP + STRIP + 2.0 * PADDING),
                     padding: UiRect::all(Val::Px(PADDING)),
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
@@ -522,14 +538,6 @@ pub fn draw(
             }
             keycap(pages, crate::cap!(KeyCode::NumpadAdd));
         });
-        // A digit to each column, over all the rows
-        panel.spawn(Node { column_gap: Val::Px(GAP), margin: UiRect::left(Val::Px(SIGN)), ..default() }).with_children(|digits| {
-            for cap in crate::caps!(ENTRY_KEYS) {
-                digits.spawn(Node { width: Val::Px(CELL), justify_content: JustifyContent::Center, ..default() }).with_children(|column| {
-                    keycap(column, cap);
-                });
-            }
-        });
         panel.spawn(Node { flex_direction: FlexDirection::Column, min_height: Val::Px(ROWS as f32 * ROW), ..default() }).with_children(|list| {
             for (at, &row) in rows.iter().enumerate() {
                 let cursor = at == draft.row && !draft.confirming;
@@ -541,22 +549,32 @@ pub fn draw(
                     line.spawn(Node { width: Val::Px(SIGN), justify_content: JustifyContent::Center, ..default() }).with_children(|label| {
                         label.spawn(sign(row.sign(), 20.0, if cursor { PICKED } else { PLAIN }));
                     });
+                    let key = |line: &mut ChildSpawnerCommands, cap: Option<Cap>| {
+                        line.spawn(Node { width: Val::Px(CAP), justify_content: JustifyContent::Center, ..default() }).with_children(|place| {
+                            if let Some(cap) = cap.filter(|_| !draft.confirming) {
+                                keycap(place, cap);
+                            }
+                        });
+                    };
+                    key(line, leading(at, draft.row, rows.len()));
                     match row {
-                        Row::Slide(slider) => slide(line, draft.look, slider, cursor, &sign, &mut load),
+                        Row::Slide(slider) => slide(line, draft.look, slider, &sign, &mut load),
                         _ => {
                             let (count, chosen) = (row.count(&draft.look), row.chosen(&draft.look));
+                            // The things past the ninth are shown nine further on
                             let first = chosen / COLUMNS * COLUMNS;
-                            line.spawn(Node { column_gap: Val::Px(GAP), ..default() }).with_children(|strip| {
+                            line.spawn(Node { width: Val::Px(STRIP), column_gap: Val::Px(GAP), ..default() }).with_children(|strip| {
                                 for place in first..count.min(first + COLUMNS) {
                                     cell(strip, row.shown(&draft.look, place), place == chosen, &sign, &mut load);
                                 }
                             });
                         }
                     }
+                    key(line, cursor.then_some(crate::cap!(ON)));
                 });
             }
         });
-        // What Enter and Escape do, and the look drawn at random
+        // What Enter and 0 do, and the look drawn at random
         panel.spawn(Node { justify_content: JustifyContent::SpaceBetween, height: Val::Px(36.0), ..line() }).with_children(|foot| {
             let mut key = |cap, text: &str, colour: Color| {
                 foot.spawn((
@@ -568,7 +586,7 @@ pub fn draw(
                     hint.spawn(sign(text, 22.0, colour));
                 });
             };
-            key(crate::cap!(KeyCode::Escape), NO, if draft.confirming { PLAIN } else { FAINT });
+            key(crate::cap!(KEYCODE_CLOSE), NO, if draft.confirming { PLAIN } else { FAINT });
             key(crate::cap!(KeyCode::NumpadMultiply), DICE, if draft.confirming { FAINT } else { PLAIN });
             key(crate::cap!(KeyCode::NumpadEnter), YES, if draft.confirming { PICKED } else { PLAIN });
         });
@@ -617,19 +635,16 @@ fn pictured(cell: &mut ChildSpawnerCommands, picture: Handle<Image>, instead: im
     });
 }
 
-/// A slider under `line`: its two ends as the assets picture them, the
-/// keys that move toward each on the cursor's row, and between them a
-/// mark to each step, the one it stands at lit.
-fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, slider: usize, cursor: bool, sign: &impl Fn(&str, f32, Color) -> S, load: &mut impl FnMut(String) -> Handle<Image>) {
+/// A slider under `line`: its two ends as the assets picture them, and
+/// between them a mark to each step, the one it stands at lit.
+fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, slider: usize, sign: &impl Fn(&str, f32, Color) -> S, load: &mut impl FnMut(String) -> Handle<Image>) {
     let of = look.people.declared();
     let mut end = |line: &mut ChildSpawnerCommands, which: &str, instead: &str| {
         let shown = Shown::Picture(picture(of.body, &format!("{}-{which}", of.sliders[slider].morph)), instead.to_owned());
         cell(line, shown, false, sign, load);
     };
-    let seen = |cursor: bool| if cursor { Visibility::Inherited } else { Visibility::Hidden };
     line.spawn(Node { width: Val::Px(STRIP), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|line| {
         end(line, "low", LESS);
-        keycap(line, crate::cap!(SLIDE_LESS)).insert(seen(cursor));
         line.spawn(Node { flex_grow: 1.0, margin: UiRect::horizontal(Val::Px(8.0)), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|marks| {
             for step in -STEPS..=STEPS {
                 let lit = step == look.slides[slider];
@@ -647,7 +662,6 @@ fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, slider: usize, 
                 });
             }
         });
-        keycap(line, crate::cap!(SLIDE_MORE)).insert(seen(cursor));
         end(line, "high", MORE);
     });
 }
@@ -684,6 +698,52 @@ mod tests {
                     }
                     assert_eq!(row.choose(look, row.count(&look)), look, "past the last is nothing");
                 }
+            }
+        }
+    }
+
+    /// Going on along a row comes to everything in it and round to where it
+    /// began, and going back undoes it; a slider stops at its ends.
+    #[test]
+    fn a_row_goes_round_and_a_slider_stops() {
+        for people in People::all() {
+            for row in Page::ALL.into_iter().flat_map(|page| page.rows(people)).filter(|&row| row != Row::People) {
+                let look = Look::plain(people);
+                let count = row.count(&look);
+                if matches!(row, Row::Slide(_)) {
+                    let last = (0..count).fold(look, |look, _| row.moved(look, 1));
+                    assert_eq!(row.chosen(&last), count - 1, "{row:?}");
+                    assert_eq!(row.chosen(&(0..count).fold(last, |look, _| row.moved(look, -1))), 0, "{row:?}");
+                    continue;
+                }
+                let mut met = vec![look];
+                for _ in 1..count {
+                    let next = row.moved(met[met.len() - 1], 1);
+                    assert_eq!(row.moved(next, -1), met[met.len() - 1], "{row:?}");
+                    assert!(!met.contains(&next), "{row:?}");
+                    met.push(next);
+                }
+                assert_eq!(row.moved(met[count - 1], 1), look, "{row:?}");
+            }
+        }
+    }
+
+    /// Each row's cap is the key that does lead to it.
+    #[test]
+    fn a_row_is_led_to_by_the_key_before_it() {
+        for rows in 1..5 {
+            for cursor in 0..rows {
+                for at in 0..rows {
+                    let key = leading(at, cursor, rows).map(Cap::key);
+                    let led = match key {
+                        Some(ABOVE) => (cursor + rows - 1) % rows,
+                        Some(BELOW) => (cursor + 1) % rows,
+                        Some(_) => cursor,
+                        None => continue,
+                    };
+                    assert_eq!(led, at, "{key:?} from {cursor} of {rows}");
+                }
+                assert!(rows < 2 || (0..rows).any(|at| at != cursor && leading(at, cursor, rows).is_some()));
             }
         }
     }
