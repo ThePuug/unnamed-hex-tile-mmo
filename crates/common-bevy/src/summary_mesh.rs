@@ -20,7 +20,7 @@ use crate::{
     outline::{corners, Outline},
     summary::{SummaryLattice, canonical_vertex_id, level_depth_bias, mesh_region_lattice, summary_lattice},
     surface::{
-        banded, centre_normal, corner_normal, fan_weights, own_corner_z, Band, Rock,
+        banded, centre_normal, fan_weights, own_corner_normal, own_corner_z, Band, Rock,
         height_y, tile_walks,
     },
 };
@@ -136,14 +136,11 @@ pub fn cell_fan(
         let na = (cell.0 + a.0, cell.1 + a.1);
         let nb = (cell.0 + b.0, cell.1 + b.1);
         let tiles = [Some(z), Some(height(na.0, na.1)?), Some(height(nb.0, nb.1)?)];
-        let [to_a, between, to_b] = tile_walks(tiles);
-        let cz = own_corner_z(tiles, [to_a, between, to_b])?;
+        let walks = tile_walks(tiles);
+        let cz = own_corner_z(tiles, walks)?;
         corner_y[i] = height_y(cz);
         corner_pos[i] = (centre + outline.corners[i]).extend(corner_y[i]).xzy();
-        // Across a cliff the ground is taken to run on as it is at the
-        // corner: what lies past the cliff tilts nothing on this side of it.
-        let beside = |c: (i32, i32), joined: bool| centre_3d(c).map(|centre| if joined { centre } else { centre.with_y(corner_y[i]) });
-        corner_n[i] = corner_normal([centre_3d(cell), beside(na, to_a || (to_b && between)), beside(nb, to_b || (to_a && between))]);
+        corner_n[i] = own_corner_normal([centre_3d(cell)?, centre_3d(na)?, centre_3d(nb)?], walks, corner_y[i]);
     }
     let centre_n = centre_normal(Vec3::new(centre.x, centre_y, centre.y), corner_pos);
     Some(Fan { outline, centre_y, corner_y, centre_n, corner_n })
@@ -303,7 +300,13 @@ pub fn build_summary_mesh_region(
                 spans.extend(heights.get(&column).map(|&top| (from, stands(top))));
                 spans
             });
-            Rc::new(Rock { about, spans })
+            // The tiles beside one another in turn, as a side of each has
+            // the next.
+            let faces = std::array::from_fn(|n| {
+                let ((q, r), (nq, nr)) = (about[n], about[(n + 1) % 3]);
+                Outline::new(Vec2::ZERO, bends(q, r)).toward((nq - q, nr - r)).map(|side| side.out)
+            });
+            Rc::new(Rock { spans, faces })
         };
         rocks.borrow_mut().entry(canonical_vertex_id(cell.0, cell.1, k)).or_insert_with(gather).clone()
     };
@@ -311,7 +314,7 @@ pub fn build_summary_mesh_region(
     // heights of its top at its two ends to those of its foot.
     let bands = |cell: (i32, i32), i: usize, top: (f32, f32), foot: (f32, f32)| -> Vec<Band> {
         let ends = [rock_at(cell, i), rock_at(cell, (i + 1) % 6)];
-        banded([(&ends[0], foot.0, top.0), (&ends[1], foot.1, top.1)], bends)
+        banded([(&ends[0], foot.0, top.0), (&ends[1], foot.1, top.1)])
     };
 
     for &cell in &region_cells {
@@ -1374,26 +1377,8 @@ mod tests {
         // Some of the high ground is hollow.
         let hollow = |q: i32, r: i32| if map.ground_at(q, r).is_some_and(|top| top.z == 11) && drawn(q, r, 3) % 2 == 0 { vec![floor(0, 8)] } else { Vec::new() };
         let mesh = build_summary_mesh_region(0, MeshRegionKey { r: 0, mn: 0, mm: 0 }, &|q, r| map.ground_at(q, r), &|q, r| map.bends_at(q, r), Some(&hollow)).unwrap();
-        // Each face's two upright edges, by where they stand: the heights
-        // each runs between and the way it looks there.
-        let mut edges: HashMap<(i64, i64), Vec<(f32, f32, Vec3)>> = HashMap::new();
-        for face in mesh.indices.chunks_exact(6).filter(|face| face.iter().all(|&i| mesh.normals[i as usize][1].abs() < 1e-3)) {
-            let at = |k: usize| (Vec3::from_array(mesh.positions[face[0] as usize + k]), Vec3::from_array(mesh.normals[face[0] as usize + k]));
-            for (top, foot) in [(0, 3), (1, 2)] {
-                let ((high, looks), (low, looked)) = (at(top), at(foot));
-                assert!(looks.distance(looked) < 1e-4, "a band turns between its top and its foot");
-                edges.entry(((high.x as f64 * 100.0).round() as i64, (high.z as f64 * 100.0).round() as i64)).or_default().push((low.y, high.y, looks));
-            }
-        }
-        let mut met = 0;
-        for (place, edges) in &edges {
-            for (i, a) in edges.iter().enumerate() {
-                for b in edges[..i].iter().filter(|b| a.1.min(b.1) - a.0.max(b.0) > 0.05) {
-                    met += 1;
-                    assert!(a.2.distance(b.2) < 1e-3, "at {place:?} one face looks {a:?} and one {b:?}");
-                }
-            }
-        }
+        let faces = mesh.indices.chunks_exact(6).filter(|face| face.iter().all(|&i| mesh.normals[i as usize][1].abs() < 1e-3));
+        let met = crate::surface::tests::faces_look_one_way(faces, &mesh.positions, &mesh.normals);
         assert!(met > 200, "{met} stretches of edges met");
     }
 }

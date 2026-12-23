@@ -16,7 +16,7 @@
 
 use bevy::math::{Vec2, Vec3};
 
-use common::corner::{Bends, CORNER_NEIGHBOURS};
+use common::corner::CORNER_NEIGHBOURS;
 use common::grid::{Ground, RISE};
 
 use crate::outline::{sector, Outline};
@@ -65,6 +65,13 @@ pub fn own_corner_z(cells: [Option<Ground>; 3], walk: [bool; 3]) -> Option<f32> 
 pub fn tile_walks(tiles: [Option<Ground>; 3]) -> [bool; 3] {
     let walk = |a: usize, b: usize| matches!((tiles[a], tiles[b]), (Some(a), Some(b)) if common::grid::walked(a.z, b.z));
     [walk(0, 1), walk(1, 2), walk(2, 0)]
+}
+
+/// Whether the second and the third of three cells at a corner share the
+/// first's ground there, by the `walks` among them ([`tile_walks`]): a walk
+/// from it, or from the other that is.
+pub fn joined([to_a, between, to_b]: [bool; 3]) -> [bool; 2] {
+    [to_a || (to_b && between), to_b || (to_a && between)]
 }
 
 /// Height of a corner from the cells meeting there, in z units: the mean of
@@ -156,6 +163,18 @@ pub fn corner_normal(centres: [Option<Vec3>; 3]) -> Vec3 {
     if n.y < 0.0 { -n } else { n }
 }
 
+/// Normal of the surface at a corner, from the first of the three cells
+/// that meet there: `walks` are those among them ([`tile_walks`]) and `y`
+/// is the height that cell's own ground meets the corner at. Across a cliff
+/// the ground is taken to run on as it is at the corner: what lies past the
+/// cliff tilts nothing on this side of it. Cells that share the corner's
+/// ground find the one normal, whichever is the first.
+pub fn own_corner_normal([own, a, b]: [Vec3; 3], walks: [bool; 3], y: f32) -> Vec3 {
+    let [with_a, with_b] = joined(walks);
+    let beside = |centre: Vec3, with: bool| Some(if with { centre } else { centre.with_y(y) });
+    corner_normal([Some(own), beside(a, with_a), beside(b, with_b)])
+}
+
 /// Normal of the surface at a cell centre: the area-weighted mean of its six
 /// fan triangles.
 pub fn centre_normal(centre: Vec3, corners: [Vec3; 6]) -> Vec3 {
@@ -171,12 +190,14 @@ pub fn centre_normal(centre: Vec3, corners: [Vec3; 6]) -> Vec3 {
     if n.y < 0.0 { -n } else { n }
 }
 
-/// The rock at a corner: the three columns `about` it in turn, and the
-/// heights each is rock between there, in world Y, as its ground and what
-/// is hollow under that meet the corner.
+/// The rock at a corner: for each of the three columns about it in turn,
+/// the heights it is rock between there, in world Y, as its ground and what
+/// is hollow under that meet the corner, and the way the face between it
+/// and the next looks there, out of it; none where no face is drawn between
+/// the two.
 pub struct Rock {
-    pub about: [(i32, i32); 3],
     pub spans: [Vec<(f32, f32)>; 3],
+    pub faces: [Option<Vec2>; 3],
 }
 
 impl Rock {
@@ -184,15 +205,12 @@ impl Rock {
     /// midway between the two faces that meet there, so one lights on into
     /// the next as the rock turns, whatever tile's either is. None where all
     /// three columns are rock, or air.
-    fn looks(&self, y: f32, bends: &impl Fn(i32, i32) -> Bends) -> Option<Vec2> {
+    fn looks(&self, y: f32) -> Option<Vec2> {
         let solid: [bool; 3] = std::array::from_fn(|k| self.spans[k].iter().any(|&(from, to)| from < y && y < to));
         // The one of the three that is not as the others are has both faces.
         let of = (0..3).find(|&k| solid[k] != solid[(k + 1) % 3] && solid[k] != solid[(k + 2) % 3])?;
-        let (q, r) = self.about[of];
-        let outline = Outline::new(Vec2::ZERO, bends(q, r));
-        let facing = [1, 2].map(|k| self.about[(of + k) % 3]).map(|(nq, nr)| (nq - q, nr - r));
-        let out = facing.into_iter().filter_map(|facing| outline.toward(facing)).map(|side| side.out).sum::<Vec2>();
-        Some(out.normalize_or_zero() * if solid[of] { 1.0 } else { -1.0 })
+        let out = [self.faces[of], self.faces[(of + 2) % 3].map(|out| -out)].into_iter().flatten().sum::<Vec2>().try_normalize()?;
+        Some(if solid[of] { out } else { -out })
     }
 }
 
@@ -210,7 +228,7 @@ pub struct Band {
 /// column beside it meets either corner: there another face joins it or
 /// leaves it, and the way the rock looks changes at once. So two faces
 /// that share an edge look one way at every height of it.
-pub fn banded(ends: [(&Rock, f32, f32); 2], bends: impl Fn(i32, i32) -> Bends) -> Vec<Band> {
+pub fn banded(ends: [(&Rock, f32, f32); 2]) -> Vec<Band> {
     // How near a height is to an end of the face, or to the last, to part
     // nothing.
     const THIN: f32 = 0.02;
@@ -223,15 +241,44 @@ pub fn banded(ends: [(&Rock, f32, f32); 2], bends: impl Fn(i32, i32) -> Bends) -
     parts.dedup_by(|b, a| *b - *a < 1e-3);
     let band = |pair: &[f32]| {
         let middle = (pair[0] + pair[1]) / 2.0;
-        Band { from: pair[0], to: pair[1], looks: ends.map(|(rock, foot, top)| if top - foot > THIN { rock.looks(foot + (top - foot) * middle, &bends) } else { None }) }
+        Band { from: pair[0], to: pair[1], looks: ends.map(|(rock, foot, top)| if top - foot > THIN { rock.looks(foot + (top - foot) * middle) } else { None }) }
     };
     parts.windows(2).map(band).collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bevy::math::Vec3Swizzles;
+
+    /// Holds that of the `faces` of a mesh, six indices to each from its
+    /// top's first end round, those that share an upright edge look one way
+    /// at every height of it, and gives how many stretches of edges met. The
+    /// two sides of a sliver thinned to no width, back to back, share none.
+    pub(crate) fn faces_look_one_way<'a>(faces: impl Iterator<Item = &'a [u32]>, positions: &[[f32; 3]], normals: &[[f32; 3]]) -> usize {
+        // Each face's two upright edges, by where they stand: the heights
+        // each runs between, the way it looks there and the way it faces.
+        let mut edges: std::collections::HashMap<(i64, i64), Vec<(f32, f32, Vec3, Vec3)>> = Default::default();
+        for face in faces {
+            let at = |k: usize| (Vec3::from_array(positions[face[0] as usize + k]), Vec3::from_array(normals[face[0] as usize + k]));
+            let faces = (at(1).0 - at(0).0).with_y(0.0).cross(Vec3::NEG_Y).normalize_or_zero();
+            for (top, foot) in [(0, 3), (1, 2)] {
+                let ((high, looks), (low, looked)) = (at(top), at(foot));
+                assert!(looks.distance(looked) < 1e-4, "a band turns between its top and its foot");
+                edges.entry(((high.x as f64 * 100.0).round() as i64, (high.z as f64 * 100.0).round() as i64)).or_default().push((low.y, high.y, looks, faces));
+            }
+        }
+        let mut met = 0;
+        for (place, edges) in &edges {
+            for (i, a) in edges.iter().enumerate() {
+                for b in edges[..i].iter().filter(|b| a.1.min(b.1) - a.0.max(b.0) > 0.05 && a.3.dot(b.3) > -0.98) {
+                    met += 1;
+                    assert!(a.2.distance(b.2) < 1e-3, "at {place:?} one face looks {a:?} and one {b:?}");
+                }
+            }
+        }
+        met
+    }
 
     /// A fan rises between any two points of it by no more than its
     /// steepness has it, and by all of that somewhere.

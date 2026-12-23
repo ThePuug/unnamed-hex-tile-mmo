@@ -243,9 +243,12 @@ its corners bent as its are (`common::corner::Bend`),
 and nearer than that nothing is: the two are one surface wherever one
 hands over. A river or a lake is regions of its own, drawn as water, and
 water and ground never merge into each other. A corner of an outline is
-kept or not for both regions it bounds. A second rule for a far height
-opens a seam where the tiles hand over, a corner decided per region opens
-a gap, and a bank merged over its river buries it.
+kept or not for both regions it bounds, and lit as one for both: a top by
+all the ground a walk apart there, a wall by `surface::banded` as a tile's
+face is. A second rule for a far height opens a seam where the tiles hand
+over, a corner decided per region opens a gap, a region or a wall lit by
+itself stands out from the next in hard stripes, and a bank merged over
+its river buries it.
 
 **INV-007 — Client-timed input is credit-bound.** Every millisecond of
 player physics the server runs came from a `Try::Input` the client timed,
