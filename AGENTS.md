@@ -475,6 +475,15 @@ The dev console's Client menu steps the culling back (`Culling`), so what
 each step is worth is measured in one scene; a frame's cost swings with
 where the camera looks and is never compared across runs.
 
+**Gel.** A material its asset gives an alpha is gel, a slime's body
+(`plugins::cel`, `Cel::gel`): blended, sorted over the water, thicker to
+look through at its edge, and written to the frame's depth as it is drawn,
+once everything in it and behind it is there. The ink lines it from that
+depth (`shaders/ink.wesl`) and leaves what shows through a fainter line. In
+the prepass it would hide what is behind it, so a pass that reads the
+prepass knows nothing of it. A solid body drawn see-through for a while, a
+lurker (`systems::ghost`), is no gel and gets no edge.
+
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,

@@ -4,13 +4,17 @@
 //! the ground and the cover are (`shaders/cel.wesl`). The water builds its
 //! own cel material (`plugins::water`); the markers, built in code, keep
 //! the standard light. A worn piece's materials are then turned to the
-//! colour its item is made in, and a body's to its look's (`Dye`).
+//! colour its item is made in, and a body's to its look's (`Dye`). A
+//! material its asset gives an alpha is gel, a slime's body: drawn over all
+//! that is in it and behind it, water too, and lined by the ink as a solid
+//! body is.
 
 use bevy::{
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     platform::collections::HashMap,
     prelude::*,
-    render::render_resource::AsBindGroup,
+    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError},
     shader::ShaderRef,
 };
 
@@ -31,14 +35,56 @@ pub type CelMaterial = ExtendedMaterial<StandardMaterial, Cel>;
 /// the land's horizons it reads its shade from
 /// (`plugins::horizon::HorizonCells`).
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
+#[bind_group_data(CelKey)]
 pub struct Cel {
     #[texture(100, dimension = "2d_array", sample_type = "float", filterable = false)]
     horizon: Handle<Image>,
+    /// Whether it is gel, as its asset authored it: see-through, but a body
+    /// with an edge. A solid body drawn see-through for a while, a lurker,
+    /// is none.
+    gel: bool,
 }
+
+/// What of a cel material its pipeline is built by.
+#[repr(C)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct CelKey {
+    gel: bool,
+}
+
+impl From<&Cel> for CelKey {
+    fn from(cel: &Cel) -> Self {
+        Self { gel: cel.gel }
+    }
+}
+
+/// How far ahead of its place gel is sorted among what is blended, in world
+/// units: past the sea's one disc and any lake, which are sorted by their
+/// middles and would be painted over a body standing before them.
+const GEL_AHEAD: f32 = 1000.0;
 
 impl MaterialExtension for Cel {
     fn fragment_shader() -> ShaderRef {
         "shaders/cel_material.wesl".into()
+    }
+
+    /// Gel writes its depth as it is drawn, when all that shows through it is
+    /// already there, so the ink finds its edge (`plugins::ink`).
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.gel {
+            if let Some(depth) = &mut descriptor.depth_stencil {
+                depth.depth_write_enabled = Some(true);
+            }
+            if let Some(fragment) = &mut descriptor.fragment {
+                fragment.shader_defs.push("GEL".into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -69,7 +115,12 @@ fn swap_materials(
                     continue;
                 }
                 let Some(base) = standard.get(id) else { continue };
-                let handle = cel.add(CelMaterial { base: base.clone(), extension: Cel { horizon: horizon.0.clone() } });
+                let mut base = base.clone();
+                let gel = base.alpha_mode == AlphaMode::Blend;
+                if gel {
+                    base.depth_bias = GEL_AHEAD;
+                }
+                let handle = cel.add(CelMaterial { base, extension: Cel { horizon: horizon.0.clone(), gel } });
                 swapped.0.insert(id, handle.clone());
                 handle
             }
@@ -111,7 +162,8 @@ fn dye(
             Some(handle) => handle.clone(),
             None => {
                 let Some(mut painted) = cel.get(came).cloned() else { continue };
-                painted.base.base_color = Color::linear_rgb(rgb[0], rgb[1], rgb[2]);
+                let alpha = painted.base.base_color.alpha();
+                painted.base.base_color = Color::linear_rgba(rgb[0], rgb[1], rgb[2], alpha);
                 let handle = cel.add(painted);
                 dyed.0.insert(key, handle.clone());
                 handle

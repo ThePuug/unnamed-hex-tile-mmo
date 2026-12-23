@@ -1,7 +1,10 @@
 //! Ink: dark lines where a surface stands in front of what is behind it,
 //! drawn over the graded image from the depth prepass. Every opaque draw
 //! writes that depth, so the terrain, the wood and the actors are lined by
-//! one rule and none of them carries a line of its own. A camera takes the
+//! one rule and none of them carries a line of its own. Gel (`plugins::cel`)
+//! is in no prepass, or nothing would be drawn behind it: it is lined from
+//! the frame's own depth, which it writes as it is blended, and what shows
+//! through it keeps a fainter line. A camera takes the
 //! lines by carrying [`Ink`] and a `DepthPrepass`; the lines' look — width,
 //! threshold, fade and colour — is the shader's, `shaders/ink.wesl`. A
 //! line is hazed with the surface it lies on, by the camera's fog, so the
@@ -31,11 +34,11 @@ use bevy::{
             PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
             RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
             ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
-            TextureFormat, TextureSampleType,
+            TextureFormat, TextureSampleType, TextureUsages,
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
         sync_component::SyncComponent,
-        view::{ExtractedView, Msaa, ViewTarget},
+        view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget},
         Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
@@ -49,7 +52,8 @@ impl Plugin for InkPlugin {
         app.add_plugins((
             ExtractComponentPlugin::<Ink>::default(),
             UniformComponentPlugin::<InkUniform>::default(),
-        ));
+        ))
+        .add_observer(read_depth);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -66,6 +70,15 @@ impl Plugin for InkPlugin {
                     .after(tonemapping)
                     .before(fullscreen_material_system::<VignetteSettings>),
             );
+    }
+}
+
+/// Has a camera that takes the lines keep its depth where the ink can read
+/// it.
+fn read_depth(added: On<Add<Ink>>, mut cameras: Query<&mut Camera3d>) {
+    if let Ok(mut camera) = cameras.get_mut(added.entity) {
+        let usages = TextureUsages::from(camera.depth_texture_usages) | TextureUsages::TEXTURE_BINDING;
+        camera.depth_texture_usages = usages.into();
     }
 }
 
@@ -204,6 +217,7 @@ fn init_pipeline(
                     sampler(SamplerBindingType::Filtering),
                     if multisampled { texture_depth_2d_multisampled() } else { texture_depth_2d() },
                     uniform_buffer::<InkUniform>(true),
+                    if multisampled { texture_depth_2d_multisampled() } else { texture_depth_2d() },
                 ),
             ),
         )
@@ -236,6 +250,7 @@ fn ink(
     view: ViewQuery<(
         &ViewTarget,
         &ViewPrepassTextures,
+        &ViewDepthStencilTexture,
         &Msaa,
         &DynamicUniformIndex<InkUniform>,
         &InkPipelineId,
@@ -245,7 +260,7 @@ fn ink(
     uniforms: Res<ComponentUniforms<InkUniform>>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, msaa, uniform_index, pipeline_id) = view.into_inner();
+    let (target, prepass, drawn, msaa, uniform_index, pipeline_id) = view.into_inner();
     // A frame whose sample count changed after the pipeline was chosen
     // would bind a depth texture of the other kind: skip it.
     if pipeline_id.multisampled != (*msaa != Msaa::Off) {
@@ -257,6 +272,13 @@ fn ink(
     let Some(depth) = prepass.depth_only_view() else {
         return;
     };
+    // Bound only where the camera has kept it readable (`read_depth`).
+    if !drawn.texture().usage().contains(TextureUsages::TEXTURE_BINDING) {
+        return;
+    }
+    let Some(front) = drawn.attachment.depth_stencil_views().depth_only_view() else {
+        return;
+    };
     let Some(uniform) = uniforms.uniforms().binding() else {
         return;
     };
@@ -265,7 +287,7 @@ fn ink(
     let bind_group = ctx.render_device().create_bind_group(
         "ink bind group",
         &pipeline_cache.get_bind_group_layout(ink_pipeline.layout(pipeline_id.multisampled)),
-        &BindGroupEntries::sequential((post_process.source, &ink_pipeline.sampler, depth, uniform)),
+        &BindGroupEntries::sequential((post_process.source, &ink_pipeline.sampler, depth, uniform, front)),
     );
     let pass = RenderPassDescriptor {
         label: Some("ink"),
