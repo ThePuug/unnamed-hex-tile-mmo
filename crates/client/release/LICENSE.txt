@@ -30,5 +30,7 @@ change:
   assets/soundfonts/GeneralUser-LICENSE.txt
 - Iosevka Nerd Font and Fira Mono, under the SIL Open Font License:
   licenses/fonts-OFL.txt
+- The libraries the program is built from, each under its own licence:
+  licenses/libraries.txt
 
 The game's credits name everyone whose work is in it.

@@ -3,7 +3,9 @@
 # crates/client/Cargo.toml. The release is a draft, which only the repo's
 # writers see, and is made public where `publish` is ticked, or by hand.
 # A version already public is refused: raise it in Cargo.toml first. A
-# draft of the same version is filled again, its notes kept.
+# draft of the same version is filled again, its notes kept. A version with
+# a hyphen, 0.0.1-alpha, is marked a pre-release: not ready, and never the
+# repo's latest.
 #
 # The assets are a private repo, read with the deploy key in the secret
 # ASSETS_DEPLOY_KEY. The packages go straight to the draft and never through
@@ -53,6 +55,7 @@ jobs:
           tag="client-v$version"
           sha=$(git rev-parse HEAD)
           assets=$(git rev-parse HEAD:assets)
+          case "$version" in *-*) early=true ;; *) early=false ;; esac
           # A draft has no tag until it is made public.
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "::error::$tag is already public; raise the version in crates/client/Cargo.toml"
@@ -61,9 +64,9 @@ jobs:
           if held=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
             # Emptied first, so a draft never holds packages of two commits.
             for package in $held; do gh release delete-asset "$tag" "$package" --yes; done
-            gh release edit "$tag" --target "$sha"
+            gh release edit "$tag" --target "$sha" --prerelease=$early
           else
-            gh release create "$tag" --draft --target "$sha" --title "$tag" --notes ""
+            gh release create "$tag" --draft --prerelease=$early --target "$sha" --title "$tag" --notes ""
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -76,8 +79,10 @@ jobs:
         include:
           - os: ubuntu-22.04
             name: linux-x86_64
+            target: x86_64-unknown-linux-gnu
           - os: windows-latest
             name: windows-x86_64
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -122,6 +127,7 @@ jobs:
       - name: Gather the game
         run: |
           cp -r crates/client/release "$DIR"
+          "$(command -v python3 || command -v python)" .github/library-licenses.py client ${{ matrix.target }} "$DIR/licenses/libraries.txt"
           cp "target/release/client${{ runner.os == 'Windows' && '.exe' || '' }}" "$DIR/"
           rm -rf assets/.git
           mv assets "$DIR/"
