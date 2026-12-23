@@ -553,6 +553,42 @@ mod tests {
         assert!(reached.x <= window.max.x && reached.y <= window.max.y, "the page reaches {reached:?} of {:?}", window.max);
     }
 
+    /// The switch as it is worked: a click arms it and a second makes the
+    /// player an admin; one click unmakes one.
+    #[test]
+    fn a_player_is_made_an_admin_by_a_second_click_and_unmade_by_the_first() {
+        let ctx = egui::Context::default();
+        load_fonts(&ctx);
+        let mut page = Page::new();
+        let (asks, asked) = mpsc::channel();
+        page.asks = asks;
+        let listed = |admin| Some(Ok(Kept { settings: Vec::new(), players: vec![Player { account: 5, admin, name: Some("Reed".to_owned()), since: Some(0) }], more: false }));
+        let frame = |page: &mut Page, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into())), events, ..Default::default() };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| page.draw_players(ui));
+            }).platform_output.cursor_icon
+        };
+        page.kept = listed(false);
+        (0..2).for_each(|_| { frame(&mut page, Vec::new()); });
+        // The switch is the one thing there that shows a hand
+        let places = (0..12).flat_map(|row| (0..60).map(move |column| egui::pos2(10.0 * column as f32, 10.0 * row as f32)));
+        let switch = places.into_iter().find(|&at| {
+            frame(&mut page, vec![egui::Event::PointerMoved(at)]);
+            frame(&mut page, Vec::new()) == egui::CursorIcon::PointingHand
+        }).expect("a switch");
+        let click = |page: &mut Page| {
+            for pressed in [true, false] {
+                frame(page, vec![egui::Event::PointerButton { pos: switch, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+            asked.try_iter().filter_map(|ask| if let Ask::Mark(account, admin) = ask { Some((account, admin)) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(click(&mut page), [], "armed, and nothing asked");
+        assert_eq!(click(&mut page), [(5, true)]);
+        page.kept = listed(true);
+        assert_eq!(click(&mut page), [(5, false)]);
+    }
+
     #[test]
     fn how_long_ago_is_said_in_its_largest_measure() {
         const MINUTE: i64 = 60_000;
