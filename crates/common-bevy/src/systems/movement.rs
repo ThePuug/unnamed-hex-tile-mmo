@@ -45,18 +45,20 @@ pub const GRAVITY: f32 = 2.5e-5 * RISE;
 /// is, and well past a walk down any slope a tile may be entered from.
 pub const TERMINAL_SPEED: f32 = 0.04 * RISE;
 
-/// A jump's ascent: its speed in world units per millisecond, held for
-/// `JUMP_DURATION_MS`, then the fall. A jump climbs one level more than a
-/// step does: a ledge two levels up, never three.
-pub const JUMP_ASCENT: f32 = 0.025;
+/// What slows a jump's rise, in world units per millisecond squared: it
+/// leaves the ground at the speed this stops by its top, where the fall
+/// takes over from rest, so nothing jolts there. Harder than [`GRAVITY`],
+/// or a jump this high would hang.
+pub const JUMP_PULL: f32 = 1.0e-4;
 
-/// Jump duration in milliseconds
-pub const JUMP_DURATION_MS: i16 = 125;
+/// How long a jump rises, in milliseconds. It climbs one level more than a
+/// step does ([`rise`]): a ledge two levels up, never three.
+pub const JUMP_DURATION_MS: i16 = 250;
 
 /// How long a wild creature's jump rises in a chase, in milliseconds: it
 /// climbs [`common::grid::BOUND`] levels, one more than a player's, never
 /// two more.
-pub const BOUND_DURATION_MS: i16 = 150;
+pub const BOUND_DURATION_MS: i16 = 274;
 
 /// How a body gets from a tile to the one beside it: what a way may ask of
 /// it ([`crate::path`]), and what it does to take the step.
@@ -228,6 +230,16 @@ pub fn fall_time(height: f32, fallen_ms: f32) -> f32 {
     }
     let v = GRAVITY * fallen_ms;
     ((v * v + 2.0 * GRAVITY * height).sqrt() - v) / GRAVITY
+}
+
+/// How far a jump with `left_ms` milliseconds of its rise to go climbs yet.
+pub fn rise(left_ms: f32) -> f32 {
+    JUMP_PULL * left_ms * left_ms / 2.0
+}
+
+/// How long a jump rises that climbs `height`, in milliseconds.
+pub fn rise_time(height: f32) -> f32 {
+    (2.0 * height.max(0.0) / JUMP_PULL).sqrt()
 }
 
 /// World height of the standing level over `floor`: one z-level up.
@@ -535,7 +547,7 @@ impl Walker<'_> {
     fn risen(&self, ms: f32) -> f32 {
         match self.air {
             Air::Grounded => 0.0,
-            Air::Rising(_) => JUMP_ASCENT * ms,
+            Air::Rising(left) => JUMP_PULL * ms * (left as f32 - ms / 2.0),
             Air::Falling(age) => -fall(age as f32, ms),
             Air::Gliding => -glide_sink(self.settings) * ms,
         }
@@ -552,10 +564,13 @@ impl Walker<'_> {
     }
 
     /// The first whole millisecond at which its feet, rising, stand at
-    /// `height`.
+    /// `height`: none where they never do.
     fn clears(&self, height: f32) -> i16 {
         match self.air {
-            Air::Rising(_) => (((height - self.y) / JUMP_ASCENT).ceil() as i16).max(1),
+            Air::Rising(left) => {
+                let past = rise(left as f32) - (height - self.y);
+                if past >= 0.0 { ((left as f32 - rise_time(past)).ceil() as i16).max(1) } else { i16::MAX }
+            }
             _ => i16::MAX,
         }
     }
@@ -568,11 +583,18 @@ impl Walker<'_> {
         // How fast the two close, and how that gathers speed.
         let (rate, pull) = match self.air {
             Air::Grounded => return f32::INFINITY,
-            Air::Rising(_) => (climb - JUMP_ASCENT, 0.0),
+            Air::Rising(left) => (climb - JUMP_PULL * (left as f32 - ms), JUMP_PULL),
             Air::Falling(age) => (climb + GRAVITY * (age as f32 + ms), GRAVITY),
             Air::Gliding => (climb + glide_sink(self.settings), 0.0),
         };
-        ms + if gap > 0.0 { 2.0 * gap / (rate + (rate * rate + 2.0 * pull * gap).sqrt()).max(0.0) } else { 0.0 }
+        let root = (rate * rate + 2.0 * pull * gap).sqrt();
+        ms + match (gap > 0.0, rate < 0.0) {
+            (false, _) => 0.0,
+            (true, false) => 2.0 * gap / (rate + root),
+            // Parting still, where the other form is a small gap over the
+            // difference of two like numbers
+            (true, true) => (root - rate) / pull,
+        }
     }
 
     /// The air it is in `ms` later, if nothing holds it up.
@@ -1863,7 +1885,7 @@ mod tests {
 
         // Each way the time is sliced, the first of its slices that ends on
         // the ground, and one that ends a millisecond before it does not.
-        let lands = JUMP_DURATION_MS + fall_time(JUMP_ASCENT * JUMP_DURATION_MS as f32, 0.0).ceil() as i16;
+        let lands = JUMP_DURATION_MS + fall_time(rise(JUMP_DURATION_MS as f32), 0.0).ceil() as i16;
         for slice in [1, 7, 10, 50, 125, lands] {
             let before = run(run(input, lands - 1, slice, &map), (lands - 1) % slice, 1, &map);
             let whole = calculate_movement(input, lands - 1, &map);
@@ -2047,7 +2069,7 @@ mod tests {
                 ..walking(Heading::from_degrees(150.0), true)
             };
             let mut trace = Vec::new();
-            for tick in 0..120 {
+            for tick in 0..140 {
                 if tick == 60 { input.airtime = Air::Rising(JUMP_DURATION_MS); }
                 let out = calculate_movement(input, 16, &map);
                 input.position = out.position;
@@ -2073,7 +2095,7 @@ mod tests {
     /// three levels up: one level past what a step climbs.
     #[test]
     fn a_jump_climbs_one_level_past_a_step() {
-        let top = JUMP_ASCENT * JUMP_DURATION_MS as f32;
+        let top = rise(JUMP_DURATION_MS as f32);
         assert!(top > 2.0 * RISE, "a jump of {top} misses a two-level ledge");
         assert!(top < 3.0 * RISE, "a jump of {top} clears a three-level ledge");
     }

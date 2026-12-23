@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use qrz::Qrz;
     use crate::components::entity_type::{decorator::Decorator, EntityType};
-    use crate::systems::movement::{JUMP_ASCENT, JUMP_DURATION_MS, MOVEMENT_SPEED};
+    use crate::systems::movement::{JUMP_DURATION_MS, MOVEMENT_SPEED};
     use crate::components::heading::HEADING_SLOTS;
 
     fn create_test_map() -> Map {
@@ -128,10 +128,14 @@ mod tests {
     #[test]
     fn jump_ascends_and_counts_down() {
         let map = create_test_map();
-        let (offset, airtime) = apply(standing(), Heading::NORTH, false, Air::Rising(JUMP_DURATION_MS), MOVEMENT_SPEED, 125, &map);
-        let expected = JUMP_ASCENT * 125.0;
-        assert!((offset.y - expected).abs() < 0.01, "ascent is JUMP_ASCENT per ms: {} vs {expected}", offset.y);
+        let half = JUMP_DURATION_MS / 2;
+        let (midway, airtime) = apply(standing(), Heading::NORTH, false, Air::Rising(JUMP_DURATION_MS), MOVEMENT_SPEED, half, &map);
+        assert_eq!(airtime, Air::Rising(JUMP_DURATION_MS - half));
+        let (top, airtime) = apply(standing(), Heading::NORTH, false, Air::Rising(JUMP_DURATION_MS), MOVEMENT_SPEED, JUMP_DURATION_MS, &map);
         assert_eq!(airtime, Air::Falling(0));
+        let expected = movement::rise(JUMP_DURATION_MS as f32);
+        assert!((top.y - expected).abs() < 0.01, "a jump tops out at its rise: {} vs {expected}", top.y);
+        assert!(midway.y > top.y - midway.y, "it climbs less as it goes: {} then {}", midway.y, top.y - midway.y);
     }
 
     #[test]
