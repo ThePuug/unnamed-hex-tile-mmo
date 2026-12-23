@@ -163,7 +163,8 @@ pub fn draw(
             Link::Connecting { failures: 0 } => ("Connecting to server".to_string(), String::new()),
             Link::Connecting { failures } => ("Connecting to server".to_string(), format!("attempt {}", failures + 1)),
             Link::Waiting { failures: 0, .. } => ("Connecting to server".to_string(), String::new()),
-            Link::Waiting { retry_at, reason, .. } => {
+            Link::Waiting { retry_at: None, reason, .. } => ("Not connected".to_string(), reason.clone()),
+            Link::Waiting { retry_at: Some(retry_at), reason, .. } => {
                 let wait = retry_at.saturating_sub(time.elapsed()).as_secs_f32().ceil();
                 (format!("Server unreachable, retrying in {wait:.0}s"), reason.clone())
             }

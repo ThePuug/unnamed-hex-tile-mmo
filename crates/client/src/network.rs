@@ -9,6 +9,7 @@ use renet_netcode::{ClientAuthentication, ConnectToken, NetcodeClientTransport};
 
 use common::network::*;
 use common_bevy::message::{Do, Event};
+use login::service::Refusal;
 
 use crate::plugins::shell::Entered;
 
@@ -16,6 +17,10 @@ use crate::plugins::shell::Entered;
 /// to `BACKOFF_CAP`.
 const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(30);
+/// How many failures in a row the client tries again after by itself, ten
+/// minutes of them. Every try asks the login service, which is paid for by
+/// the ask, so a client left open by a world that is down stops asking.
+const TRIES: u32 = 24;
 
 // ── Added latency ──
 
@@ -129,6 +134,19 @@ fn identity() -> Identity {
     }))
 }
 
+/// Why there is no way in, and whether there may be one later: a client
+/// out of date stays so for as long as it runs.
+struct NoWay {
+    reason: String,
+    later: bool,
+}
+
+impl From<String> for NoWay {
+    fn from(reason: String) -> Self {
+        Self { reason, later: true }
+    }
+}
+
 /// What a client connects with: the token that lets it in and says where
 /// the server is, and the socket the server's router was opened to.
 struct Way {
@@ -167,11 +185,11 @@ impl Route {
 
 /// Finds the way in by `route`, which blocks for as long as the login
 /// service takes.
-fn find_way(route: Route) -> Result<Way, String> {
+fn find_way(route: Route) -> Result<Way, NoWay> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
     match route {
         #[cfg(feature = "admin")]
-        Route::Unchosen => Err("Not told how to connect".to_owned()),
+        Route::Unchosen => Err("Not told how to connect".to_owned().into()),
         #[cfg(feature = "admin")]
         Route::Local => Ok(Way { token: own_token()?, socket }),
         Route::Login => ask_way(socket),
@@ -180,9 +198,10 @@ fn find_way(route: Route) -> Result<Way, String> {
 
 /// The way in by the login service, which has the server's router opened
 /// to `socket`.
-fn ask_way(socket: UdpSocket) -> Result<Way, String> {
+fn ask_way(socket: UdpSocket) -> Result<Way, NoWay> {
     let identity = identity();
-    let token = login::service::join(&socket, identity.provider(), identity.name(), PROTOCOL_ID).map_err(|refused| refused.to_string())?;
+    let token = login::service::join(&socket, identity.provider(), identity.name(), PROTOCOL_ID)
+        .map_err(|refused| NoWay { later: refused != Refusal::OutOfDate, reason: refused.to_string() })?;
     Ok(Way { token: ConnectToken::read(&mut token.as_slice()).map_err(|e| e.to_string())?, socket })
 }
 
@@ -311,15 +330,16 @@ pub enum Link {
     /// An attempt is under way; `failures` came before it.
     Connecting { failures: u32 },
     /// Waiting out the back-off after `failures` in a row, until `retry_at`
-    /// on the real clock. `reason` is why the last one failed.
-    Waiting { failures: u32, retry_at: Duration, reason: String },
+    /// on the real clock, or until the player asks where that is none.
+    /// `reason` is why the last one failed.
+    Waiting { failures: u32, retry_at: Option<Duration>, reason: String },
     Connected,
 }
 
 impl Default for Link {
     /// The first attempt is due at once.
     fn default() -> Self {
-        Link::Waiting { failures: 0, retry_at: Duration::ZERO, reason: String::new() }
+        Link::Waiting { failures: 0, retry_at: Some(Duration::ZERO), reason: String::new() }
     }
 }
 
@@ -336,14 +356,15 @@ impl Link {
             Link::Connecting { failures } | Link::Waiting { failures, .. } => failures + 1,
             Link::Connected => 1,
         };
-        Link::Waiting { failures, retry_at: now + backoff(failures), reason }
+        Link::Waiting { failures, retry_at: backoff(failures).map(|wait| now + wait), reason }
     }
 }
 
-/// The wait after `failures` failed attempts in a row.
-fn backoff(failures: u32) -> Duration {
+/// The wait after `failures` failed attempts in a row, or none where they
+/// are enough to stop at.
+fn backoff(failures: u32) -> Option<Duration> {
     let doublings = failures.saturating_sub(1).min(16);
-    (BACKOFF_FIRST * 2u32.pow(doublings)).min(BACKOFF_CAP)
+    (failures < TRIES).then(|| (BACKOFF_FIRST * 2u32.pow(doublings)).min(BACKOFF_CAP))
 }
 
 // ── Plugin ──
@@ -364,7 +385,7 @@ impl Plugin for NetworkPlugin {
 /// The way in as it is looked for, on a thread of its own: asking the
 /// login service takes seconds.
 #[derive(Resource, Default)]
-struct Finding(Option<JoinHandle<Result<Way, String>>>);
+struct Finding(Option<JoinHandle<Result<Way, NoWay>>>);
 
 /// Looks for the way in when the back-off is out, and at once where a
 /// route is chosen, whatever was under way by another.
@@ -377,7 +398,7 @@ fn find(mut commands: Commands, route: Res<Route>, mut finding: ResMut<Finding>,
         commands.remove_resource::<ClientNet>();
         *link = Link::default();
     }
-    let Link::Waiting { failures, retry_at, .. } = *link else { return };
+    let Link::Waiting { failures, retry_at: Some(retry_at), .. } = *link else { return };
     if time.elapsed() < retry_at {
         return;
     }
@@ -389,12 +410,15 @@ fn find(mut commands: Commands, route: Res<Route>, mut finding: ResMut<Finding>,
 /// Opens a connection by the way in once it is found.
 fn connect(mut commands: Commands, mut finding: ResMut<Finding>, mut link: ResMut<Link>, time: Res<Time<Real>>) {
     let Some(found) = finding.0.take_if(|finding| finding.is_finished()) else { return };
-    let net = found.join().unwrap_or_else(|_| Err("Looking for the server failed".to_owned())).and_then(ClientNet::new);
+    let net = found.join().unwrap_or_else(|_| Err("Looking for the server failed".to_owned().into())).and_then(|way| Ok(ClientNet::new(way)?));
     match net {
         Ok(net) => commands.insert_resource(net),
-        Err(reason) => {
+        Err(NoWay { reason, later }) => {
             info!("No way in to the server: {reason}");
             *link = link.failed(reason, time.elapsed());
+            if let (Link::Waiting { retry_at, .. }, false) = (&mut *link, later) {
+                *retry_at = None;
+            }
         }
     }
 }
@@ -452,7 +476,8 @@ mod tests {
 
     #[test]
     fn backoff_doubles_to_its_cap() {
-        let waits: Vec<Duration> = (1..=12).map(backoff).collect();
+        let waits: Vec<Duration> = (1..TRIES).map_while(backoff).collect();
+        assert_eq!(waits.len(), TRIES as usize - 1);
         assert_eq!(waits[0], BACKOFF_FIRST);
         assert!(waits.windows(2).all(|w| w[1] >= w[0]), "never shrinks");
         assert!(waits.windows(2).take(3).all(|w| w[1] == w[0] * 2), "doubles at first");
@@ -460,11 +485,22 @@ mod tests {
     }
 
     #[test]
+    fn enough_failures_in_a_row_wait_for_the_player_until_it_connects() {
+        let mut link = Link::default();
+        for _ in 0..TRIES {
+            assert!(matches!(link, Link::Waiting { retry_at: Some(_), .. }), "{link:?}");
+            link = link.failed("down".into(), Duration::ZERO);
+        }
+        assert!(matches!(link, Link::Waiting { retry_at: None, .. }), "{link:?}");
+        assert!(matches!(Link::Connected.failed("lost".into(), Duration::ZERO), Link::Waiting { retry_at: Some(_), .. }));
+    }
+
+    #[test]
     fn a_dropped_connection_retries_after_the_shortest_wait() {
         let now = Duration::from_secs(100);
         let Link::Waiting { failures, retry_at, .. } = Link::Connected.failed("lost".into(), now) else { panic!() };
         assert_eq!(failures, 1);
-        assert_eq!(retry_at, now + BACKOFF_FIRST);
+        assert_eq!(retry_at, Some(now + BACKOFF_FIRST));
     }
 
     #[test]
@@ -475,7 +511,7 @@ mod tests {
         let second = Link::Connecting { failures }.failed("b".into(), now);
         let Link::Waiting { failures, retry_at, .. } = second else { panic!() };
         assert_eq!(failures, 2);
-        assert_eq!(retry_at, BACKOFF_FIRST * 2);
+        assert_eq!(retry_at, Some(BACKOFF_FIRST * 2));
     }
 
     #[test]
