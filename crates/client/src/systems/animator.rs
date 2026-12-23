@@ -37,6 +37,9 @@ pub enum Clip {
     Swim,
     /// Afloat and still.
     Tread,
+    /// Stepping round on the spot, a body on four legs, to its left; played
+    /// backward, to its right.
+    Turn,
     /// A jump from a stand, or a fall.
     Jump,
     /// A jump taken at a run by a body on four legs: the forelegs planted,
@@ -65,9 +68,9 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 25] = [
+    pub const ALL: [Clip; 26] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
-        Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
+        Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
     ];
@@ -96,6 +99,7 @@ impl Clip {
             Clip::Back => "back",
             Clip::Swim => "swim",
             Clip::Tread => "tread",
+            Clip::Turn => "turn",
             Clip::Jump => "jump",
             Clip::Hurdle => "hurdle",
             Clip::HurdleLeft => "hurdle_left",
@@ -179,8 +183,8 @@ pub struct Rig(pub Handle<Gltf>);
 /// What a clip declares in the asset's extras, under `animgen` on the
 /// armature node, keyed by the clip's name: its length in seconds, the
 /// ground one cycle covers in the model's units — zero for a clip that
-/// covers none — a jump's three moments, and the moment a blow meets what
-/// it hits.
+/// covers none — a jump's three moments, the moment a blow meets what it
+/// hits, and how far a cycle turns the body to its left, in degrees.
 #[derive(Clone, Debug, Deserialize)]
 struct Declaration {
     stride: Option<f32>,
@@ -190,6 +194,7 @@ struct Declaration {
     freeze: Option<f32>,
     land: Option<f32>,
     strike: Option<f32>,
+    turns: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +294,9 @@ impl Swing {
     }
 }
 
+/// The slowest a turn on the spot is stepped, against its authored rate.
+const SLOWEST_STEP: f32 = 0.25;
+
 /// How much nearer its authored pace the other gait must play before an
 /// actor changes to it, as a ratio, so a pace between the two holds one.
 const GAIT_SWITCH: f32 = 1.25;
@@ -304,6 +312,9 @@ pub struct Clips {
     strides: HashMap<Clip, Stride>,
     freezes: HashMap<Clip, f32>,
     strikes: HashMap<Clip, f32>,
+    /// How fast [`Clip::Turn`] turns the body as authored, in radians a
+    /// second
+    turns: Option<f32>,
 }
 
 impl Clips {
@@ -343,6 +354,7 @@ impl Clips {
                 clips.strikes.insert(clip, strike);
             }
         }
+        clips.turns = declared.animgen.get(Clip::Turn.name()).and_then(|d| Some(d.turns?.to_radians() / d.seconds?)).filter(|&pace| pace > 0.0);
         for clip in Clip::STRIDED {
             let Some(d) = declared.animgen.get(clip.name()) else { continue };
             if let (Some(length), Some(seconds)) = (d.stride, d.seconds) {
@@ -391,6 +403,14 @@ impl Clips {
     /// The moments of the jump `node` plays, where it plays one.
     fn jumping(&self, node: AnimationNodeIndex) -> Option<Moments> {
         self.jumps.iter().find(|&(&clip, _)| self.is(node, clip)).map(|(_, &moments)| moments)
+    }
+
+    /// The steps of a body whose trunk comes round at `pace` on the spot, in
+    /// radians a second to its left, and their rate, backward to its right,
+    /// where its asset has them: none too slow to be a step.
+    fn turn(&self, pace: f32) -> Option<(AnimationNodeIndex, f32)> {
+        let rate = pace / self.turns?;
+        Some((self.node(Clip::Turn)?, rate)).filter(|_| rate.abs() > SLOWEST_STEP)
     }
 
     /// Whether `node` plays a gait, ahead or back.
@@ -707,6 +727,7 @@ pub fn update(
     mut commands: Commands,
     mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>)>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
+    trunks: Query<&crate::systems::trunk::Trunk>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
     time: Res<Time>,
@@ -841,6 +862,15 @@ pub fn update(
                     _ => rate * direction,
                 };
                 anim.set_speed(speed);
+            }
+        } else if let Some((node, rate)) = trunks.get(mount.map_or(entity, |mount| mount.horse())).ok()
+            .filter(|_| !afloat).and_then(|trunk| clips.turn(trunk.pace()))
+        {
+            // Its trunk comes round after its head, on its own feet.
+            if main != Some(node) {
+                transitions.play(&mut player, node, SETTLE).set_speed(rate).repeat();
+            } else if let Some(anim) = player.animation_mut(node) {
+                anim.set_speed(rate);
             }
         } else {
             // Afloat and still it treads the water, where its asset can.

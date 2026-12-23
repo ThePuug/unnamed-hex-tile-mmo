@@ -340,6 +340,22 @@ messages. A rider that opens one is off its horse by the same press, so
 a press leaves a status as well as an air, and a replay carries both
 from each queued input to the next.
 
+**Four legs.** The position of a body on four legs is `body::NOSE` behind
+its nose, and the client draws it to that. The walk carries the nose
+ahead of the position as a second point (`Faces::led`), held by the faces
+of the tile it is over as the position is by its own, and only the way
+the body faces: held off a wall all round, it would go through no way a
+tile wide, whose narrowest is one side. A turn is never refused: a nose
+turned into a face is stepped back out of (`Walker::nosed_in`), off no
+edge. What is behind the position is drawn and no more: the trunk trails
+it and tilts with the ground (`systems::trunk`), laid over the clip and
+taken off again before the clip goes on. How far the back, the neck and
+the head turn is the rig's to say, `turns` on the root of the body's file,
+about the upright: a neck that stands up twists more than it bends, so its
+stated bends are no measure of it. A body that stands while its trunk
+comes round steps by its `turn`, which declares how far a cycle turns it
+to its left, and is played backward to its right.
+
 **Render origin.** The client draws about `client::resources::RenderOrigin`,
 a tile near the player at `z = 0`. A rendered position is
 `map.convert(tile − origin.tile) + offset`, never `map.convert(tile) − origin`:

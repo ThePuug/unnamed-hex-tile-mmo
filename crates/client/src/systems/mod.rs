@@ -50,6 +50,7 @@ pub mod target_indicator;
 pub mod targeting;
 pub mod telegraph;
 pub mod text_box;
+pub mod trunk;
 pub mod typing;
 pub mod ui;
 pub mod world;

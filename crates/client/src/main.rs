@@ -223,7 +223,7 @@ fn main() {
         crate::systems::rune::bind,
         crate::systems::rope::throw,
         mount::request,
-        (mount::saddle, mount::seat).chain(),
+        (mount::saddle, mount::seat, crate::systems::trunk::find).chain(),
         crate::systems::focus::track,
         crate::systems::loot_window::update,
         common_bevy::systems::movement::update_burden,
@@ -233,6 +233,9 @@ fn main() {
     app.add_systems(PostUpdate, (
         renet::send_try,
         world::follow_camera.in_set(camera::Follows),
+        // Laid over what the clips made of the joints this frame
+        crate::systems::trunk::unbend.before(bevy::app::AnimationSystems),
+        crate::systems::trunk::bend.after(bevy::app::AnimationSystems).before(bevy::transform::TransformSystems::Propagate),
         // A rope's ends are joints the animation moved this frame
         crate::systems::rope::draw.after(bevy::transform::TransformSystems::Propagate),
         // Bounds are lowered from where the camera now stands, once each

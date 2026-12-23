@@ -101,6 +101,17 @@ pub fn request(
     writer.write(Try { event: Event::Mount { ent, on } });
 }
 
+impl Mount {
+    pub fn horse(&self) -> Entity {
+        self.horse
+    }
+
+    /// Whether it is ridden, and draws no wagon.
+    pub fn ridden(&self) -> bool {
+        self.wagon.is_none()
+    }
+}
+
 /// Brings a horse under each actor that rides, once its own scene is
 /// animated, and takes it away from each that got down: the rider stands
 /// back where it stood. An actor on the road with a wagon gets the horse

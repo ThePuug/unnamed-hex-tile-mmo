@@ -311,6 +311,23 @@ fn heights(bodies: &[(String, serde_json::Value)]) -> String {
     format!("pub static HEIGHTS: &[(&str, f32)] = &[{}];\n", entries.join(", "))
 }
 
+/// How far each body's mesh reaches ahead of its root, by the stem of its
+/// rig, as it is modelled.
+fn reaches_ahead(bodies: &[(String, serde_json::Value)]) -> String {
+    let entries: Vec<String> = bodies
+        .iter()
+        .map(|(stem, json)| {
+            let ahead = json["meshes"].as_array().unwrap_or_else(|| panic!("{stem}: no mesh"))
+                .iter()
+                .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
+                .filter_map(|primitive| json["accessors"][primitive["attributes"]["POSITION"].as_u64()? as usize]["min"][2].as_f64())
+                .fold(0.0, f64::min) as f32;
+            format!("({stem:?}, {:?})", -ahead)
+        })
+        .collect();
+    format!("pub static REACHES: &[(&str, f32)] = &[{}];\n", entries.join(", "))
+}
+
 /// The bodies that go on four legs, by the stems of their rigs: those with
 /// a forefoot.
 fn four_legged(bodies: &[(String, serde_json::Value)]) -> String {
@@ -344,7 +361,7 @@ fn waterlines(bodies: &[(String, serde_json::Value)]) -> String {
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let bodies = bodies();
-    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies) + &four_legged(&bodies)).unwrap();
+    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies) + &four_legged(&bodies) + &reaches_ahead(&bodies)).unwrap();
     fs::write(Path::new(&out).join("reaches.rs"), reaches()).unwrap();
     fs::write(Path::new(&out).join("dens.rs"), dens()).unwrap();
     fs::write(Path::new(&out).join("kit.rs"), kit()).unwrap();
