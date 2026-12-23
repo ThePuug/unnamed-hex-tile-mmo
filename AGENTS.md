@@ -434,6 +434,24 @@ on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert 
 tree's own `locate_within_distance` takes it squared, and handed 100
 searches radius 10.
 
+**What the cover draws.** A region's trees are drawn a patch at a time
+(`cover::draw::Patch`), each with a box of its own, since a far island is
+one region of many thousand trees and a corner of it in sight would draw
+them all. A patch is dropped where it is out of the frustum or under the
+sea's horizon (`cover::cull::Sight`), and on the GPU where its box was
+behind what the last frame drew (`cull::cull`, `cull::read_depth`). It is
+the last frame's depth because this frame's costs more than it saves: a
+depth pass of the cover's own and the whole depth copied over again. So a
+box is looked for a square past its edges, and what every view last drew
+is let go when the render origin moves (`follow_origin`). The depth
+prepass and the opaque pass draw from one list (`StandDraws`), and so drop
+the same patches. `Placed::reach` is how far a thing stands from its foot:
+a shader that draws it past that, or anywhere but where
+`curve::lowered_at` puts its box, makes trees wink out at a hill's edge.
+The dev console's Client menu steps the culling back (`Culling`), so what
+each step is worth is measured in one scene; a frame's cost swings with
+where the camera looks and is never compared across runs.
+
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
@@ -803,6 +821,9 @@ that break loudly:
   the ears: in Update it reads this frame's place or the last's, as the
   executor has it, and trails or shakes. The bars and numbers over actors
   are placed there too, before the UI is laid out.
+- `cover::cull::cull.before(early_prepass)`, in `Core3d` — it empties the
+  draws of hidden trees: between the prepass and the opaque pass, a tree
+  would be in the depth and never coloured, a hole in its shape.
 - `cover::draw::init_pipelines.after(MeshPipelineSystems)` — `MeshPipeline`
   is itself built in `RenderStartup`, so a system that clones it there finds
   no resource without the pin. Every render pipeline built on the mesh

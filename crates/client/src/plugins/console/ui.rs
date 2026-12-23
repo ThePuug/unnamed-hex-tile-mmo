@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use super::state::{DevConsole, MenuPath};
+use crate::plugins::cover::cull::Culling;
 use crate::plugins::diagnostics::{DateField, DiagnosticsState, WeatherHold};
 use common_bevy::systems::{Date, DAY_MS, HOUR_MS, MINUTE_MS, SEASONS, WEEKS};
 
@@ -101,6 +102,7 @@ pub fn update_console_menu(
     console: Res<DevConsole>,
     diagnostics_state: Res<DiagnosticsState>,
     added: Res<crate::network::AddedLatency>,
+    culling: Res<Culling>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
     mut breadcrumb_query: Query<&mut Text, (With<BreadcrumbText>, Without<MenuItemsContainer>)>,
@@ -110,7 +112,7 @@ pub fn update_console_menu(
 ) {
     // The clock's row reads the calendar the server last sent
     let calendar_changed = shown.replace(server.calendar) != Some(server.calendar);
-    if !console.is_changed() && !diagnostics_state.is_changed() && !added.is_changed() && !calendar_changed {
+    if !console.is_changed() && !diagnostics_state.is_changed() && !added.is_changed() && !culling.is_changed() && !calendar_changed {
         return;
     }
 
@@ -144,7 +146,8 @@ pub fn update_console_menu(
                     let rows = [
                         (format!("1. Camera Close-up          [{}]", if diagnostics_state.camera_closeup { "On" } else { "Off" }), !diagnostics_state.camera_closeup),
                         (format!("2. Weather                  [{:?}]", diagnostics_state.weather), diagnostics_state.weather == WeatherHold::Forecast),
-                        (format!("3. Added Latency            [{}ms]", added.0.as_millis()), added.0.is_zero()),
+                        (format!("3. Cover Culling            [{:?}]", *culling), *culling == Culling::default()),
+                        (format!("4. Added Latency            [{}ms]", added.0.as_millis()), added.0.is_zero()),
                     ];
                     for (text, on) in rows {
                         line(parent, text, 16.0, state_color(on));

@@ -28,7 +28,9 @@ pub use state::{DevConsole, MenuPath};
 /// goto by world units or q,r, and the view. Stage (3): a den, a party
 /// or an opposition ahead of the actor seen as. Client (4): what
 /// this client alone draws and sends: the camera close-up, the weather
-/// held in each pattern in turn or the forecast, and added latency.
+/// held in each pattern in turn or the forecast, what the cover is kept
+/// from drawing, so each step of it is measured in one scene, and added
+/// latency.
 pub struct DevConsolePlugin;
 
 impl Plugin for DevConsolePlugin {

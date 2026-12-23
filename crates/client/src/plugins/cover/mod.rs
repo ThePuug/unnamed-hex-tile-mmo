@@ -8,6 +8,7 @@
 //! and the stand stays. A kind's GLB carries its variations as its
 //! meshes; each is merged once into one mesh coloured by its materials.
 
+pub mod cull;
 pub mod draw;
 pub mod fire;
 pub mod outline;
@@ -344,44 +345,11 @@ pub struct CoverInstance {
     pub variation: u32,
 }
 
-/// What the cover costs to draw: the stands drawing and the instances
-/// in them, models and cards apart. A stand is one call a pass however
-/// many regions its instances stand in, so the two numbers say which of the two a
-/// frame is paying for.
-#[cfg(feature = "admin")]
-#[derive(Resource, Default)]
-pub struct CoverDraws {
-    pub models: u32,
-    pub model_instances: u32,
-    pub cards: u32,
-    pub card_instances: u32,
-}
-
-#[cfg(feature = "admin")]
-fn count_draws(mut draws: ResMut<CoverDraws>, models: Query<&draw::ModelStand>, cards: Query<&draw::CardStand>) {
-    use draw::Stand;
-    *draws = CoverDraws::default();
-    let standing = |stand: &draw::StandDraw| stand.ranges.iter().map(|r| r.count).sum::<u32>();
-    for stand in models.iter().filter(|s| s.draw().buffer.is_some()) {
-        draws.models += 1;
-        draws.model_instances += standing(stand.draw());
-    }
-    for stand in cards.iter().filter(|s| s.draw().buffer.is_some()) {
-        draws.cards += 1;
-        draws.card_instances += standing(stand.draw());
-    }
-}
-
 pub struct CoverPlugin;
 
 impl Plugin for CoverPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((draw::CoverDrawPlugin, outline::OutlinePlugin));
-        #[cfg(feature = "admin")]
-        {
-            app.init_resource::<CoverDraws>();
-            app.add_systems(Update, count_draws);
-        }
+        app.add_plugins((draw::CoverDrawPlugin, cull::CullPlugin, outline::OutlinePlugin));
         app.add_systems(Startup, begin_loading);
         app.add_systems(Update, draw::update_stands);
         app.add_systems(Update, (fire::kindle.run_if(resource_exists::<CoverKit>), fire::flicker).chain());
@@ -664,11 +632,10 @@ pub fn place_dens(
 }
 
 /// A region's cover as models: one part per variation present, each the
-/// variation's mesh and every instance drawn with it; and the furthest any
-/// stands up or out from its foot.
-fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> (Vec<draw::CoverPart>, f32) {
-    let mut parts: HashMap<(Kind, usize), Vec<draw::Instance>> = HashMap::new();
-    let mut reach = 0.0f32;
+/// variation's mesh and every instance drawn with it, one patch of them,
+/// since a region of tiles is no wider than a patch.
+fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> Vec<draw::CoverPart> {
+    let mut parts: HashMap<(Kind, usize), Vec<draw::Placed>> = HashMap::new();
     for t in cover {
         let all = kit.kit.of(t.kind);
         if all.is_empty() {
@@ -677,31 +644,32 @@ fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> (Vec<draw::CoverPart>
         let k = t.variation as usize % all.len();
         let v = &all[k];
         let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
-        reach = reach.max(v.height.max(v.width) * scale);
-        parts.entry((t.kind, k)).or_default().push(draw::Instance::model(t.translation, t.yaw, t.tilt, scale));
+        parts.entry((t.kind, k)).or_default().push(draw::Placed {
+            instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale),
+            reach: v.height.max(v.width) * scale,
+            patch: (0, 0),
+        });
     }
-    let parts = parts
-        .into_iter()
-        .map(|((kind, k), instances)| draw::CoverPart {
-            key: draw::StandKey::Model(kind, k),
-            mesh: kit.kit.of(kind)[k].mesh.clone(),
-            cards: None,
-            instances,
-        })
-        .collect();
-    (parts, reach)
+    parts.into_iter().map(|((kind, k), placed)| draw::CoverPart::new(draw::StandKey::Model(kind, k), kit.kit.of(kind)[k].mesh.clone(), None, placed)).collect()
 }
 
-/// What a far island stands, as cards: one part per model whose cards stand
-/// there, each the shared quad and every instance drawn from that model's
-/// pictures. A model's variations differ only by which layer of its
-/// texture an instance names, so they go in together. The cards stand past
+/// How far a patch of cards reaches from its middle, in tiles: some 67
+/// world units across, twice a region of tiles. Each patch is told in or out
+/// of sight every frame, and a card is two triangles: patches half as wide
+/// cost the CPU more than the cards they keep out cost the GPU.
+const PATCH_RADIUS: u32 = 19;
+
+/// What a far island stands, as cards, each with the tile it stands on:
+/// one part per model whose cards stand there, each the shared quad and
+/// every instance drawn from that model's pictures. A model's variations differ only by which layer of its
+/// texture an instance names, so they go in together, patch by patch
+/// ([`PATCH_RADIUS`]). The cards stand past
 /// the ring, far enough that their overlaps do not show, so they keep the
 /// quad's own depth. None where nothing of it has a card.
-pub fn cards(cover: impl Iterator<Item = CoverInstance>, kit: &Kit, island: world::CellId) -> Option<draw::RegionCover> {
-    let mut parts: HashMap<AssetId<Image>, (Arc<draw::Cards>, Vec<draw::Instance>)> = HashMap::new();
-    let mut reach = 0.0f32;
-    for t in cover {
+pub fn cards(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit, island: world::CellId) -> Option<draw::RegionCover> {
+    let mut parts: HashMap<AssetId<Image>, (Arc<draw::Cards>, Vec<draw::Placed>)> = HashMap::new();
+    let patches = common::HexLattice::new(PATCH_RADIUS);
+    for ((q, r), t) in cover {
         let all = kit.of(t.kind);
         if all.is_empty() {
             continue;
@@ -710,34 +678,26 @@ pub fn cards(cover: impl Iterator<Item = CoverInstance>, kit: &Kit, island: worl
         let v = &all[k];
         let Some(cards) = &v.cards else { continue };
         let scale = kit.drawn_scale(t.kind, k, t.growth);
-        reach = reach.max(cards.side.height.max(cards.side.width) * scale);
-        parts
-            .entry(cards.texture.id())
-            .or_insert_with(|| (cards.clone(), Vec::new()))
-            .1
-            .push(draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale));
+        parts.entry(cards.texture.id()).or_insert_with(|| (cards.clone(), Vec::new())).1.push(draw::Placed {
+            instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale),
+            reach: cards.side.height.max(cards.side.width) * scale,
+            patch: patches.cell_id(q, r),
+        });
     }
-    let parts: Vec<draw::CoverPart> = parts
-        .into_iter()
-        .map(|(texture, (cards, instances))| draw::CoverPart {
-            key: draw::StandKey::Cards(texture, island),
-            mesh: kit.quad.clone(),
-            cards: Some(cards),
-            instances,
-        })
-        .collect();
-    (!parts.is_empty()).then(|| draw::RegionCover::new(parts, reach))
+    let parts: Vec<draw::CoverPart> =
+        parts.into_iter().map(|(texture, (cards, placed))| draw::CoverPart::new(draw::StandKey::Cards(texture, island), kit.quad.clone(), Some(cards), placed)).collect();
+    (!parts.is_empty()).then(|| draw::RegionCover::new(parts))
 }
 
 /// Stand a region of tiles' cover as models, in place of whatever it stood:
 /// one left standing nothing takes down what it stood. None casts a shadow:
 /// the cascades would draw every tree four times over for it.
 pub fn spawn_models(commands: &mut Commands, entity: Entity, cover: &[CoverInstance], kit: &CoverKit) {
-    let (parts, reach) = model_parts(cover, kit);
+    let parts = model_parts(cover, kit);
     if parts.is_empty() {
         commands.entity(entity).remove::<draw::RegionCover>();
     } else {
-        commands.entity(entity).insert(draw::RegionCover::new(parts, reach));
+        commands.entity(entity).insert(draw::RegionCover::new(parts));
     }
 }
 

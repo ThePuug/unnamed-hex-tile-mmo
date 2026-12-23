@@ -60,7 +60,6 @@ pub fn publish(
     network: Res<NetworkMetrics>,
     metrics: Res<crate::resources::Metrics>,
     census: Res<RenderCensus>,
-    cover: Res<crate::plugins::cover::CoverDraws>,
     lod: Res<crate::resources::LodTriangleStats>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
@@ -132,17 +131,11 @@ pub fn publish(
         metrics.record_in(&m::BAND_CHUNKS, &r.to_string(), chunks);
     }
 
-    metrics.record(&m::MODELS, cover.model_instances);
-    metrics.record(&m::MODEL_DRAWS, cover.models);
-    metrics.record(&m::CARDS, cover.card_instances);
-    metrics.record(&m::CARD_DRAWS, cover.cards);
-
-    for (told, group) in [(&m::TERRAIN, &census.terrain), (&m::COVER, &census.cover), (&m::ACTORS, &census.actors), (&m::OTHER, &census.other)] {
+    for (told, group) in [(&m::TERRAIN, &census.terrain), (&m::ACTORS, &census.actors), (&m::OTHER, &census.other)] {
         metrics.record(&told.draws, group.draws);
-        metrics.record(&told.instances, group.instances);
+        metrics.record(&told.instances, group.draws);
         metrics.record(&told.triangles, group.triangles as f64);
     }
-    metrics.record(&m::TRIANGLES, census.total_triangles() as f64);
 
     // The server's corrections to the local player since the last
     // publication, read once and cleared.
@@ -163,6 +156,8 @@ pub fn publish(
                 metrics.record_in(&m::PASS_CPU, pass, value);
             } else if let Some(pass) = pass.strip_suffix("/elapsed_gpu") {
                 metrics.record_in(&m::PASS_GPU, pass, value);
+            } else if let Some(pass) = pass.strip_suffix("/vertex_shader_invocations") {
+                metrics.record_in(&m::PASS_VERTICES, pass, value);
             }
         }
     }

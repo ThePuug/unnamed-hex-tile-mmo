@@ -144,7 +144,7 @@ fn handle_client_menu(
     console: &mut DevConsole,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
-    let toggles = [DevConsoleAction::ToggleCameraCloseup, DevConsoleAction::CycleWeather];
+    let toggles = [DevConsoleAction::ToggleCameraCloseup, DevConsoleAction::CycleWeather, DevConsoleAction::CycleCulling];
     let latency = ROW_KEYS[toggles.len()];
     for (key, action) in ROW_KEYS.into_iter().zip(toggles) {
         if keyboard.just_pressed(key) {

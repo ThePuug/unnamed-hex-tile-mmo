@@ -60,14 +60,13 @@ crate::metrics! {
     /// Regions the server took back (INV-005).
     REGIONS_DROPPED = Metric::count("terrain", "regions_dropped");
 
-    /// The cover: what it draws, and the draws it is drawn in.
+    /// The cover: what each frame hands the GPU of it, and the draws that
+    /// comes in, a patch each. What the GPU then finds hidden is not known
+    /// here: it shows in the vertices of the passes.
     MODELS = Metric::gauge("cover", "models");
     MODEL_DRAWS = Metric::gauge("cover", "model_draws");
     CARDS = Metric::gauge("cover", "cards");
     CARD_DRAWS = Metric::gauge("cover", "card_draws");
-
-    /// Triangles reaching the clipper, of everything the camera sees.
-    TRIANGLES = Metric::gauge("census", "total_triangles");
 
     /// The land's shadows (`client::plugins::horizon`): times its texture
     /// was uploaded whole, the levels the last reading looked over, the
@@ -161,3 +160,5 @@ pub static OTHER: Counted = Counted { draws: Metric::gauge("census", "draws/othe
 /// encoding it spent, and the GPU.
 pub static PASS_CPU: Family = Metric::gauge("diag", "pass_cpu").family();
 pub static PASS_GPU: Family = Metric::gauge("diag", "pass_gpu").family();
+/// The vertices each pass that draws ran its shaders for.
+pub static PASS_VERTICES: Family = Metric::gauge("diag", "pass_vertices").family();

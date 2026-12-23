@@ -292,11 +292,11 @@ impl Recorder {
 /// order it draws them.
 const PAGES: &[(&str, &[&str])] = &[
     ("frame", &["client*/frame/*", "client*/timings/render.p95", "client*/process/memory_mb"]),
-    ("memory", &["client*/process/*", "client*/heap/rust_mb", "client*/heap/large_mb", "client*/world/tiles", "client*/diag/entity_count", "client*/cover/models", "client*/cover/cards", "client*/census/total_triangles"]),
+    ("memory", &["client*/process/*", "client*/heap/rust_mb", "client*/heap/large_mb", "client*/world/tiles", "client*/diag/entity_count", "client*/cover/models", "client*/cover/cards", "client*/census/triangles/*"]),
     ("heap", &["client*/process/committed_mb", "client*/heap/rust_mb", "client*/heap/large_mb", "client*/heap/site/*"]),
     ("terrain", &["client*/world/*", "client*/terrain/*"]),
     ("render", &["client*/cover/*", "client*/census/*", "client*/diag/entity_count"]),
-    ("passes", &["client*/diag/pass_cpu/*", "client*/diag/pass_gpu/*"]),
+    ("passes", &["client*/diag/pass_cpu/*", "client*/diag/pass_gpu/*", "client*/diag/pass_vertices/*"]),
     ("shadows", &["client*/shadows/*", "client*/timings/horizon*.p95", "client*/diag/pass_*/*shadow*"]),
     ("network", &["client*/network/*"]),
     ("timings", &["client*/timings/*.p95"]),

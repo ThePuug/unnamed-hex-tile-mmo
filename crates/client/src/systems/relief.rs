@@ -324,7 +324,8 @@ pub fn draw(
                 let relief = ranked.mesh(eye, SLOPE, STRIP_WU, &bends, &trees.tiles);
                 // Each tree goes with the ground under it, where that is
                 // drawn off its own height.
-                let standing = trees.stand.iter().zip(&relief.raised).map(|(&tree, raised)| CoverInstance { translation: tree.translation + Vec3::Y * *raised, ..tree });
+                let raised = trees.stand.iter().zip(&relief.raised).map(|(&tree, raised)| CoverInstance { translation: tree.translation + Vec3::Y * *raised, ..tree });
+                let standing = trees.tiles.iter().copied().zip(raised);
                 Drawn {
                     trees: cover::cards(standing, &kit, cell),
                     ground: ground_mesh(&relief.ground),

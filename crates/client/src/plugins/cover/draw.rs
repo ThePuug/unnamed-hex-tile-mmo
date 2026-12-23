@@ -10,10 +10,12 @@
 //! frames, so the instances stay in their regions' frames and the render
 //! origin moves them all without an instance being rewritten.
 //!
-//! Every frame each view keeps the runs whose region's box it can see, as
-//! the arguments of one indirect draw each, and a stand is one multi-draw
-//! of them: the GPU draws what the regions' own culling leaves, and the
-//! CPU records a call a stand rather than a call a region and model.
+//! A region's instances of a model lie patch by patch ([`Patch`]): those
+//! that stand near each other, with a box of their own. Every frame each
+//! view keeps the patches it can see, as the arguments of one indirect draw
+//! each, and a stand is one multi-draw of them, less what the GPU finds
+//! hidden (`cull`): the CPU records a call a stand rather than a call a
+//! patch and model.
 //! Models and cards are opaque and cast no shadow, and go into the depth
 //! prepass and then the opaque pass: the prepass writes every silhouette,
 //! so the opaque pass shades each pixel of the cover once and never shades
@@ -21,17 +23,17 @@
 //! camera, with the model's baked picture on it.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use bevy::asset::UntypedAssetId;
-use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{self, NoFrustumCulling, VisibilityClass};
 use bevy::core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey};
 use bevy::core_pipeline::prepass::{Opaque3dPrepass, OpaqueNoLightmap3dBatchSetKey, OpaqueNoLightmap3dBinKey};
 use bevy::ecs::query::QueryItem;
 use bevy::ecs::system::{lifetimeless::*, SystemParamItem};
-use bevy::math::Affine3A;
-use bevy::shape::ViewFrustum;
+use bevy::math::Vec3A;
 use bevy::mesh::{MeshVertexBufferLayoutRef, VertexBufferLayout};
 use bevy::pbr::{MeshPipeline, MeshPipelineKey, MeshPipelineSystems, RenderMeshInstances, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache, MATERIAL_BIND_GROUP_INDEX};
 use bevy::prelude::*;
@@ -57,6 +59,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RenderVisibleEntities, RetainedViewEntity};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bytemuck::{Pod, Zeroable};
+use super::cull::{Culling, DrawBox, Sight};
 use super::{Kind, Marked};
 
 use crate::resources::CardBand;
@@ -131,13 +134,51 @@ pub enum StandKey {
     Cards(AssetId<Image>, world::CellId),
 }
 
+/// One thing on its way into a part: its instance, how far any of it
+/// stands up or out from its foot, and the patch it goes in.
+pub struct Placed {
+    pub instance: Instance,
+    pub reach: f32,
+    pub patch: (i32, i32),
+}
+
+/// So many of a part's instances, one after another, that stand near each
+/// other, and the box they stand in, in the region's frame: the least that
+/// is drawn or not.
+#[derive(Clone, Copy, Debug)]
+pub struct Patch {
+    pub bounds: Aabb,
+    pub count: u32,
+}
+
 /// One stand's share of a region: the mesh the stand draws, the kind's
-/// cards where it is a stand of cards, and the region's instances in it.
+/// cards where it is a stand of cards, and the region's instances in it,
+/// patch by patch.
 pub struct CoverPart {
     pub key: StandKey,
     pub mesh: Handle<Mesh>,
     pub cards: Option<Arc<Cards>>,
     pub instances: Vec<Instance>,
+    pub patches: Vec<Patch>,
+}
+
+impl CoverPart {
+    pub fn new(key: StandKey, mesh: Handle<Mesh>, cards: Option<Arc<Cards>>, mut placed: Vec<Placed>) -> Self {
+        placed.sort_by_key(|p| p.patch);
+        let patches = placed.chunk_by(|a, b| a.patch == b.patch).map(|run| Patch { bounds: boxed(run), count: run.len() as u32 }).collect();
+        CoverPart { key, mesh, cards, instances: placed.into_iter().map(|p| p.instance).collect(), patches }
+    }
+}
+
+/// The box `placed` stand in, from each one's foot up and about it.
+fn boxed(placed: &[Placed]) -> Aabb {
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for Placed { instance, reach, .. } in placed {
+        let [x, y, z, _] = instance.pos_scale;
+        lo = lo.min(Vec3::new(x - reach, y, z - reach));
+        hi = hi.max(Vec3::new(x + reach, y + reach, z + reach));
+    }
+    Aabb::from_min_max(lo, hi)
 }
 
 /// What a region stands, by stand, and the box they stand in, in the
@@ -150,34 +191,32 @@ pub struct RegionCover {
 }
 
 impl RegionCover {
-    /// The cover of `parts`, boxed about every instance's foot and up to
-    /// `reach` above and about it.
-    pub fn new(parts: Vec<CoverPart>, reach: f32) -> Self {
-        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for i in parts.iter().flat_map(|p| &p.instances) {
-            let p = Vec3::new(i.pos_scale[0], i.pos_scale[1], i.pos_scale[2]);
-            lo = lo.min(p);
-            hi = hi.max(p);
+    /// The cover of `parts`, boxed about every patch.
+    pub fn new(parts: Vec<CoverPart>) -> Self {
+        let (mut lo, mut hi) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
+        for patch in parts.iter().flat_map(|p| &p.patches) {
+            lo = lo.min(patch.bounds.min());
+            hi = hi.max(patch.bounds.max());
         }
-        let margin = Vec3::new(reach, 0.0, reach);
-        RegionCover { parts, bounds: Aabb::from_min_max(lo - margin, hi + margin + Vec3::Y * reach) }
+        RegionCover { parts, bounds: Aabb::from_min_max(lo.into(), hi.into()) }
     }
 }
 
-/// One region's run of a stand's instance buffer.
-#[derive(Clone, Copy, Debug)]
-pub struct StandRange {
-    pub slot: u32,
-    pub start: u32,
-    pub count: u32,
+/// One region's run of a stand's instance buffer, and the patches it lies
+/// in, one after another.
+struct StandRange {
+    slot: u32,
+    start: u32,
+    count: u32,
+    patches: Vec<Patch>,
 }
 
 /// What a stand draws from: its instance buffer, none while it stands
 /// nothing, and each region's run of it.
 #[derive(Clone, Default)]
 pub struct StandDraw {
-    pub buffer: Option<Buffer>,
-    pub ranges: Arc<Vec<StandRange>>,
+    buffer: Option<Buffer>,
+    ranges: Arc<Vec<StandRange>>,
 }
 
 /// A stand of models. The entity holds the model's mesh and no material,
@@ -203,12 +242,19 @@ pub trait Stand: Component {
     const TIMER: &'static common::metrics::Metric;
     const DEPTH_TIMER: &'static common::metrics::Metric;
 
+    /// What the metrics call the instances of this kind a frame draws, and
+    /// the draws they come in.
+    const DRAWN: &'static common::metrics::Metric;
+    const DRAWS: &'static common::metrics::Metric;
+
     fn draw(&self) -> &StandDraw;
 }
 
 impl Stand for ModelStand {
     const TIMER: &'static common::metrics::Metric = &common::metrics::client::MODEL_Q;
     const DEPTH_TIMER: &'static common::metrics::Metric = &common::metrics::client::MODEL_Z;
+    const DRAWN: &'static common::metrics::Metric = &common::metrics::client::MODELS;
+    const DRAWS: &'static common::metrics::Metric = &common::metrics::client::MODEL_DRAWS;
 
     fn draw(&self) -> &StandDraw { &self.0 }
 }
@@ -216,6 +262,8 @@ impl Stand for ModelStand {
 impl Stand for CardStand {
     const TIMER: &'static common::metrics::Metric = &common::metrics::client::CARD_Q;
     const DEPTH_TIMER: &'static common::metrics::Metric = &common::metrics::client::CARD_Z;
+    const DRAWN: &'static common::metrics::Metric = &common::metrics::client::CARDS;
+    const DRAWS: &'static common::metrics::Metric = &common::metrics::client::CARD_DRAWS;
 
     fn draw(&self) -> &StandDraw { &self.draw }
 }
@@ -295,7 +343,7 @@ struct RegionEntry {
 impl Stands {
     /// Each region standing cover: its entity, its slot, and its box in
     /// its own frame.
-    pub fn regions(&self) -> impl Iterator<Item = (Entity, u32, &Aabb)> {
+    fn regions(&self) -> impl Iterator<Item = (Entity, u32, &Aabb)> {
         self.regions.iter().map(|(&e, r)| (e, r.slot, &r.bounds))
     }
 
@@ -374,7 +422,7 @@ pub fn update_stands(
         let Some(region) = stands.regions.get(&entity) else { continue };
         for part in &cover.parts {
             let Some((instances, ranges)) = gathered.get_mut(&part.key) else { continue };
-            ranges.push(StandRange { slot: region.slot, start: instances.len() as u32, count: part.instances.len() as u32 });
+            ranges.push(StandRange { slot: region.slot, start: instances.len() as u32, count: part.instances.len() as u32, patches: part.patches.clone() });
             instances.extend(part.instances.iter().map(|i| {
                 let mut i = *i;
                 i.turn[3] = region.slot as f32;
@@ -755,11 +803,13 @@ fn queue_stands<S: Stand, P: BatchPipeline, D: 'static, I: BatchPhase>(
 
 /// Each region's frame and box by slot, as of this frame: read from the
 /// regions themselves as the render world takes the frame, so the render
-/// origin's moves arrive with it. A slot no region holds has no box.
+/// origin's moves arrive with it. A region's frame moves it and never
+/// turns it, so its box goes with where it is moved to. A slot no region
+/// holds has no box.
 #[derive(Resource, Default)]
-struct RegionTable {
+pub struct RegionTable {
     frames: Vec<Mat4>,
-    bounds: Vec<Option<(Affine3A, Aabb)>>,
+    bounds: Vec<Option<(Vec3A, Aabb)>>,
 }
 
 fn extract_region_table(mut table: ResMut<RegionTable>, stands: Extract<Res<Stands>>, transforms: Extract<Query<&GlobalTransform>>) {
@@ -772,7 +822,7 @@ fn extract_region_table(mut table: ResMut<RegionTable>, stands: Extract<Res<Stan
     for (entity, slot, bounds) in stands.regions() {
         let Ok(transform) = transforms.get(entity) else { continue };
         table.frames[slot as usize] = transform.to_matrix();
-        table.bounds[slot as usize] = Some((transform.affine(), *bounds));
+        table.bounds[slot as usize] = Some((transform.translation_vec3a(), *bounds));
     }
 }
 
@@ -872,27 +922,62 @@ fn prepare_cover_bind_groups(
 }
 
 /// Every view's draws of every stand, in one indirect buffer written once
-/// a frame: for a view and a stand, where its draws start and how many.
+/// a frame: for a view and a stand, where its draws start and how many;
+/// for a view, which are its; and beside each draw the box of what it draws.
 #[derive(Resource)]
-struct StandDraws {
+pub struct StandDraws {
     args: RawBufferVec<DrawIndexedIndirectArgs>,
+    boxes: RawBufferVec<DrawBox>,
     at: HashMap<(RetainedViewEntity, Entity), (u32, u32)>,
+    views: HashMap<RetainedViewEntity, Range<u32>>,
 }
 
 impl Default for StandDraws {
     fn default() -> Self {
-        StandDraws { args: RawBufferVec::new(BufferUsages::INDIRECT), at: HashMap::new() }
+        StandDraws {
+            args: RawBufferVec::new(BufferUsages::INDIRECT | BufferUsages::STORAGE),
+            boxes: RawBufferVec::new(BufferUsages::STORAGE),
+            at: HashMap::new(),
+            views: HashMap::new(),
+        }
     }
 }
 
-/// For each view drawing the cover and each stand, the runs whose region's
-/// box the view can see, as one indirect draw each of the stand's mesh.
+impl StandDraws {
+    /// Which of the draws are this view's; none where it draws no cover.
+    pub fn of(&self, view: RetainedViewEntity) -> Option<Range<u32>> {
+        self.views.get(&view).cloned()
+    }
+
+    pub fn args(&self) -> Option<BindingResource<'_>> {
+        self.args.binding()
+    }
+
+    pub fn boxes(&self) -> Option<BindingResource<'_>> {
+        self.boxes.binding()
+    }
+}
+
+/// A stand's mesh as an indirect draw names it: its index count and where
+/// its indices and vertices sit in their slabs.
+struct StandMesh {
+    entity: Entity,
+    ranges: Arc<Vec<StandRange>>,
+    index_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    models: bool,
+}
+
+/// For each view drawing the cover and each stand, the patches the view
+/// can see, as one indirect draw each of the stand's mesh.
 #[allow(clippy::too_many_arguments)]
-fn prepare_stand_draws(
+pub fn prepare_stand_draws(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     draws: ResMut<StandDraws>,
     table: Res<RegionTable>,
+    culling: Res<Culling>,
     views: Query<&ExtractedView>,
     phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
     model_stands: Query<(Entity, &MainEntity, &ModelStand)>,
@@ -905,15 +990,15 @@ fn prepare_stand_draws(
     let _t = timers.time(&common::metrics::client::STAND_DRAWS);
     let draws = draws.into_inner();
     draws.args.clear();
+    draws.boxes.clear();
     draws.at.clear();
-    // Each stand's mesh as an indirect draw names it: its index count and
-    // where its indices and vertices sit in their slabs.
+    draws.views.clear();
     let mut stand_meshes = Vec::new();
     let stands = model_stands
         .iter()
-        .map(|(e, m, s)| (e, *m, &s.0))
-        .chain(card_stands.iter().map(|(e, m, s)| (e, *m, &s.draw)));
-    for (entity, main_entity, stand) in stands {
+        .map(|(e, m, s)| (e, *m, s.draw(), true))
+        .chain(card_stands.iter().map(|(e, m, s)| (e, *m, s.draw(), false)));
+    for (entity, main_entity, stand, models) in stands {
         if stand.buffer.is_none() {
             continue;
         }
@@ -924,49 +1009,67 @@ fn prepare_stand_draws(
         let (Some(vertices), Some(indices)) = (mesh_allocator.mesh_vertex_slice(&id), mesh_allocator.mesh_index_slice(&id)) else {
             continue;
         };
-        stand_meshes.push((entity, stand.ranges.clone(), count, indices.range.start, vertices.range.start as i32));
+        stand_meshes.push(StandMesh { entity, ranges: stand.ranges.clone(), index_count: count, first_index: indices.range.start, base_vertex: vertices.range.start as i32, models });
     }
+    let (mut models, mut cards, mut triangles) = ([0u32; 2], [0u32; 2], 0u64);
     for view in &views {
         if !phases.contains_key(&view.retained_view_entity) {
             continue;
         }
-        let clip_from_world = view
-            .clip_from_world
-            .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
-        let frustum = Frustum(ViewFrustum::from_clip_from_world(&clip_from_world));
-        // A light's view is orthographic and sees the flat world.
-        let eye = (view.clip_from_view.w_axis.w != 1.0).then(|| view.world_from_view.translation());
-        let seen: Vec<bool> = table
-            .bounds
-            .iter()
-            .map(|b| {
-                b.as_ref().is_some_and(|(frame, bounds)| {
-                    let bounds = eye.map_or(*bounds, |eye| crate::systems::curve::lowered(bounds, frame, eye));
-                    frustum.intersects_obb(&bounds, frame, true, true)
-                })
-            })
-            .collect();
-        for (entity, ranges, index_count, first_index, base_vertex) in &stand_meshes {
+        let sight = Sight::of(view);
+        // Each region the view sees, by its slot: where it stands, and its
+        // box as drawn.
+        let seen: Vec<Option<(Vec3A, Aabb)>> = table.bounds.iter().map(|b| b.and_then(|(at, bounds)| Some((at, sight.framed(&bounds, at)?)))).collect();
+        let of_view = draws.args.len() as u32;
+        for stand in &stand_meshes {
             let start = draws.args.len() as u32;
-            for range in ranges.iter() {
-                if !seen.get(range.slot as usize).copied().unwrap_or(false) {
+            let mut drawn = 0;
+            let mut draw = |bounds: Aabb, first_instance: u32, instance_count: u32| {
+                draws.args.push(DrawIndexedIndirectArgs {
+                    index_count: stand.index_count,
+                    instance_count,
+                    first_index: stand.first_index,
+                    base_vertex: stand.base_vertex,
+                    first_instance,
+                });
+                draws.boxes.push(bounds.into());
+                drawn += instance_count;
+            };
+            for range in stand.ranges.iter() {
+                let Some(&Some((at, bounds))) = seen.get(range.slot as usize) else { continue };
+                if *culling == Culling::Regions {
+                    draw(bounds, range.start, range.count);
                     continue;
                 }
-                draws.args.push(DrawIndexedIndirectArgs {
-                    index_count: *index_count,
-                    instance_count: range.count,
-                    first_index: *first_index,
-                    base_vertex: *base_vertex,
-                    first_instance: range.start,
-                });
+                let mut first = range.start;
+                for patch in &range.patches {
+                    if let Some(bounds) = sight.sees(&patch.bounds, at) {
+                        draw(bounds, first, patch.count);
+                    }
+                    first += patch.count;
+                }
             }
             let count = draws.args.len() as u32 - start;
             if count > 0 {
-                draws.at.insert((view.retained_view_entity, *entity), (start, count));
+                draws.at.insert((view.retained_view_entity, stand.entity), (start, count));
             }
+            let told = if stand.models { &mut models } else { &mut cards };
+            told[0] += drawn;
+            told[1] += count;
+            triangles += drawn as u64 * stand.index_count as u64 / 3;
         }
+        draws.views.insert(view.retained_view_entity, of_view..draws.args.len() as u32);
     }
     draws.args.write_buffer(&render_device, &render_queue);
+    draws.boxes.write_buffer(&render_device, &render_queue);
+    timers.record(ModelStand::DRAWN, models[0]);
+    timers.record(ModelStand::DRAWS, models[1]);
+    timers.record(CardStand::DRAWN, cards[0]);
+    timers.record(CardStand::DRAWS, cards[1]);
+    let cover = &common::metrics::client::COVER;
+    timers.record(&cover.draws, models[1] + cards[1]);
+    timers.record(&cover.instances, models[0] + cards[0]);
+    timers.record(&cover.triangles, triangles as f64);
 }
 
 type DrawModels = (
@@ -1066,5 +1169,42 @@ impl<P: PhaseItem, S: Stand> RenderCommand<P> for DrawStand<S> {
         pass.set_index_buffer(indices.buffer.slice(..), index_format);
         pass.multi_draw_indexed_indirect(args, start as u64 * size_of::<DrawIndexedIndirectArgs>() as u64, count);
         RenderCommandResult::Success
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part's instances come out patch by patch, none lost, each patch's
+    /// box holding everything in it from the foot up, and the region's box
+    /// holding every patch's.
+    #[test]
+    fn a_part_lies_patch_by_patch() {
+        let placed = (0..200i32).map(|i| {
+            let at = Vec3::new((i * 37 % 101) as f32, (i % 7) as f32, (i * 53 % 97) as f32);
+            Placed { instance: Instance::card(at, 0.0, 1.0, i as u32, 3.0), reach: 1.0 + (i % 3) as f32, patch: (at.x as i32 / 20, at.z as i32 / 20) }
+        });
+        let part = CoverPart::new(StandKey::Model(Kind::Pine, 0), Handle::default(), None, placed.collect());
+        let mut named: Vec<u32> = part.instances.iter().map(|i| i.turn[0] as u32).collect();
+        named.sort();
+        assert_eq!(named, (0..200).collect::<Vec<_>>());
+        assert_eq!(part.patches.iter().map(|p| p.count).sum::<u32>(), 200);
+        let cover = RegionCover::new(vec![part]);
+        let part = &cover.parts[0];
+        let mut first = 0;
+        for patch in &part.patches {
+            let run = &part.instances[first..first + patch.count as usize];
+            first += patch.count as usize;
+            let (lo, hi) = (patch.bounds.min(), patch.bounds.max());
+            let wide = hi - lo;
+            assert!(wide.x <= 26.0 && wide.z <= 26.0, "a patch {wide} across");
+            for i in run {
+                let [x, y, z, _] = i.pos_scale;
+                let reach = 1.0 + (i.turn[0] as u32 % 3) as f32;
+                assert!(lo.x <= x - reach + 1e-3 && lo.y <= y && hi.x >= x + reach - 1e-3 && hi.y >= y + reach - 1e-3 && hi.z >= z + reach - 1e-3);
+            }
+            assert!(cover.bounds.min().cmple(lo + 1e-3).all() && cover.bounds.max().cmpge(hi - 1e-3).all());
+        }
     }
 }

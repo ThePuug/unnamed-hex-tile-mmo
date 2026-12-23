@@ -19,6 +19,8 @@ pub enum DevConsoleAction {
     ToggleCameraCloseup,
     /// Hold the sky in the next weather, round again to the forecast.
     CycleWeather,
+    /// Keep the cover from drawing the next of what it can be kept from.
+    CycleCulling,
 
     // Admin actions
     GotoWorldUnits(f64, f64),
@@ -40,6 +42,7 @@ pub enum DevConsoleAction {
 pub fn execute_console_actions(
     mut state: ResMut<DiagnosticsState>,
     mut added: ResMut<crate::network::AddedLatency>,
+    mut culling: ResMut<crate::plugins::cover::cull::Culling>,
     mut reader: MessageReader<DevConsoleAction>,
 ) {
     for action in reader.read() {
@@ -51,6 +54,10 @@ pub fn execute_console_actions(
             DevConsoleAction::CycleWeather => {
                 state.weather = state.weather.next();
                 info!("Weather: {:?}", state.weather);
+            }
+            DevConsoleAction::CycleCulling => {
+                *culling = culling.next();
+                info!("Cover culling: {:?}", *culling);
             }
 
             DevConsoleAction::GotoWorldUnits(_, _) => {}

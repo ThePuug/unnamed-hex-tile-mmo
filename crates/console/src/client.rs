@@ -247,10 +247,11 @@ static GROUPS: [(&str, &m::Counted); 4] = [("GROUND", &m::TERRAIN), ("COVER", &m
 /// Everything the rasteriser is handed: its triangles, and how many
 /// draws they came in.
 fn render_summary(ui: &mut egui::Ui, v: &View) {
-    let draws: f64 = GROUPS.iter().map(|(_, group)| v.latest(&group.draws)).sum();
+    let sum = |of: fn(&m::Counted) -> &common::metrics::Metric| GROUPS.iter().map(|(_, group)| v.latest(of(group))).sum::<f64>();
+    let (draws, triangles) = (sum(|group| &group.draws), sum(|group| &group.triangles));
     v.row(ui, |s| {
         s.half(&format!("{:<2}TRIS ", GLYPH_TRIANGLES), COLOR_DIM);
-        s.half(&format!("{:>5}  ", COUNT5.fmt(v.latest(&m::TRIANGLES))), COLOR_DIM);
+        s.half(&format!("{:>5}  ", COUNT5.fmt(triangles)), COLOR_DIM);
         s.half(&format!("{:>7}", "DRAWS"), COLOR_DIM);
         s.half(&format!("{:>5}  ", COUNT5.fmt(draws)), ALARM_DRAWS.color(draws));
     });
@@ -311,12 +312,15 @@ fn passes<'a>(v: &View<'a>) -> Vec<(&'a str, f64, f64)> {
 
 const PASS_MS: NumFmt = NumFmt { width: 5, precision: Precision::Collapsing, overflow: Overflow::Suffix };
 
-/// A pass by the last part of its path, whose tail is the telling part.
+/// A pass by the last part of its path, whose tail is the telling part,
+/// and the vertices it ran, where it draws.
 fn pass(ui: &mut egui::Ui, v: &View, &(path, cpu, gpu): &(&str, f64, f64)) {
     let leaf = path.rsplit('/').next().unwrap_or(path);
-    let shown: String = leaf.chars().rev().take(31).collect::<Vec<_>>().into_iter().rev().collect();
+    let vertices = v.latest_in(&m::PASS_VERTICES, path);
+    let vertices = if vertices > 0.0 { format!("{:>5}{:<2}", COUNT5.fmt(vertices), "v") } else { " ".repeat(7) };
+    let shown: String = leaf.chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
     v.row(ui, |s| {
-        s.wide(&format!("{shown:<31}"), COLOR_DIM);
+        s.wide(&format!("{shown:<24}{vertices}"), COLOR_DIM);
         s.half(&format!("{:>5}{:<2}", PASS_MS.fmt(cpu), "c"), COLOR_DIM);
         s.half(&format!("{:>5}{:<2}", PASS_MS.fmt(gpu), "g"), COLOR_DIM);
     });
