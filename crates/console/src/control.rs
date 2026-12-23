@@ -155,6 +155,15 @@ impl Page {
             return;
         }
 
+        ui.label(colored_mono("  Click a value to type it, or drag it; click a switch to flip it. A change applies immediately, for every player, but where it says otherwise.", COLOR_BORDER));
+        ui.add_space(8.0);
+        // The settings alone scroll, the processes over them always in reach
+        self.editing = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.draw_settings(ui)).inner;
+    }
+
+    /// Every subject's panel, in two columns. The setting being typed or
+    /// dragged, if one is.
+    fn draw_settings(&mut self, ui: &mut egui::Ui) -> Option<Setting> {
         let mut editing = None;
         ui.columns(2, |halves| {
             for (half, subjects) in halves.iter_mut().zip(Subject::ALL.chunks(Subject::ALL.len().div_ceil(2))) {
@@ -164,8 +173,7 @@ impl Page {
                 }
             }
         });
-        self.editing = editing;
-        ui.label(colored_mono("  Click a value to type it, or drag it; click a switch to flip it. A change applies immediately, for every player, but where it says otherwise.", COLOR_BORDER));
+        editing
     }
 
     /// One subject's panel: its settings, the advanced after the rest and
@@ -392,10 +400,10 @@ mod tests {
         assert_eq!(address_of("postgres://localhost/mmo"), "localhost/mmo");
     }
 
-    /// The window neither scrolls nor grows, so the page with every
-    /// subject open, and each row in its half, has to fit it.
+    /// The window does not grow, so the page with every subject open keeps
+    /// to it, the settings scrolling, and each row fits its half.
     #[test]
-    fn every_setting_shows_at_once_in_the_window() {
+    fn the_page_keeps_to_the_window_with_every_subject_open() {
         let ctx = egui::Context::default();
         load_fonts(&ctx);
         let mut page = Page::new();
