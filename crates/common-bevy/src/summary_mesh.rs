@@ -7,7 +7,9 @@
 //! and meet without seams. The ground past the tiles is the islands' own
 //! meshes (`crate::relief`).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use common::corner::{Bends, CORNER_NEIGHBOURS};
@@ -18,7 +20,7 @@ use crate::{
     outline::{corners, Outline},
     summary::{SummaryLattice, canonical_vertex_id, level_depth_bias, mesh_region_lattice, summary_lattice},
     surface::{
-        centre_normal, rock_faces, corner_normal, fan_weights, own_corner_z, FACE_END,
+        banded, centre_normal, corner_normal, fan_weights, own_corner_z, Band, Rock,
         height_y, tile_walks,
     },
 };
@@ -280,23 +282,36 @@ pub fn build_summary_mesh_region(
         Some((lid_at(cell, mouth.ground.z, mouth.roof, about(i)), lid_at(cell, mouth.ground.z, mouth.roof, about((i + 1) % 6))))
     };
 
-    // Whether a column is rock at a height, in levels: under its ground,
-    // and not in the air over what is hollow there.
-    let solid = |(q, r): (i32, i32), at: f32| {
-        let hollow = hollows.get(&(q, r)).into_iter().flatten().any(|floor| (floor.ground.z as f32..floor.roof.z as f32).contains(&at));
-        !hollow && heights.get(&(q, r)).is_some_and(|top| at < top.z as f32)
+    // The rock at corner `k` of `cell`: each column about it from under its
+    // lowest tile up to its ground, less the air over what is hollow there.
+    let rocks: RefCell<HashMap<(i32, i32), Rc<Rock>>> = RefCell::default();
+    let rock_at = |cell: (i32, i32), k: usize| -> Rc<Rock> {
+        let gather = || {
+            let about = [(0, 0), CORNER_NEIGHBOURS[k][0], CORNER_NEIGHBOURS[k][1]].map(|(dq, dr)| (cell.0 + dq, cell.1 + dr));
+            let spans = std::array::from_fn(|n| {
+                let (column, others) = (about[n], [about[(n + 1) % 3], about[(n + 2) % 3]]);
+                let stands = |own: Ground| {
+                    let [a, b] = others.map(|(q, r)| met(q, r, own.z).map_or(own, |(ground, _)| ground));
+                    height_y(own_at(own, a, b).unwrap_or(own.above(0))) - bias
+                };
+                let mut from = f32::NEG_INFINITY;
+                let mut spans = Vec::new();
+                for floor in hollows.get(&column).into_iter().flatten().rev() {
+                    spans.push((from, stands(floor.ground)));
+                    from = lid_at(column, floor.ground.z, floor.roof, others);
+                }
+                spans.extend(heights.get(&column).map(|&top| (from, stands(top))));
+                spans
+            });
+            Rc::new(Rock { about, spans })
+        };
+        rocks.borrow_mut().entry(canonical_vertex_id(cell.0, cell.1, k)).or_insert_with(gather).clone()
     };
-    // The ways a face down the side from corner `i` of `cell` looks, at its
-    // four vertices as [`TileMesh::quad`] has them, from its top at one
-    // level to its foot at another: at each as the rock does there, and
-    // square to itself, `n`, where that says nothing.
-    let looks = |cell: (i32, i32), i: usize, (top, foot): (f32, f32), n: Vec3| -> [Vec3; 4] {
-        let (high, low) = (top - FACE_END, foot + FACE_END);
-        let (high, low) = if high < low { ((top + foot) / 2.0, (top + foot) / 2.0) } else { (high, low) };
-        [(i, high), (i + 1, high), (i + 1, low), (i, low)].map(|(k, at)| {
-            let about = [(0, 0), CORNER_NEIGHBOURS[k % 6][0], CORNER_NEIGHBOURS[k % 6][1]].map(|(dq, dr)| (cell.0 + dq, cell.1 + dr));
-            rock_faces(about, about.map(|column| solid(column, at)), bends).map_or(n, |out| out.extend(0.0).xzy())
-        })
+    // The bands of a face down the side from corner `i` of `cell`, from the
+    // heights of its top at its two ends to those of its foot.
+    let bands = |cell: (i32, i32), i: usize, top: (f32, f32), foot: (f32, f32)| -> Vec<Band> {
+        let ends = [rock_at(cell, i), rock_at(cell, (i + 1) % 6)];
+        banded([(&ends[0], foot.0, top.0), (&ends[1], foot.1, top.1)], bends)
     };
 
     for &cell in &region_cells {
@@ -328,8 +343,8 @@ pub fn build_summary_mesh_region(
             let (Some(facing), Some(zi), Some(zj)) = (at(CORNER_NEIGHBOURS[i][0]), at(CORNER_NEIGHBOURS[i][1]), at(CORNER_NEIGHBOURS[j][0])) else { continue };
             let low = (own_at(facing, own, zi)?, own_at(facing, zj, own)?);
             let Some((bot0, bot1, n)) = face_down((corner_pos[i], corner_pos[j]), low, lintel(cell, below, facing, i), bias) else { continue };
-            let foot = below.iter().find(|floor| facing.z < floor.roof.z).map_or(facing.z, |mouth| mouth.roof.z) as f32;
-            built.quad([(corner_pos[i], 0.0), (corner_pos[j], 0.0), (bot1, 0.0), (bot0, 0.0)], looks(cell, i, (own.z as f32, foot), n), false);
+            let bands = bands(cell, i, (corner_pos[i].y, corner_pos[j].y), (bot0.y, bot1.y));
+            built.face([(corner_pos[i], 0.0), (corner_pos[j], 0.0), (bot1, 0.0), (bot0, 0.0)], &bands, n, false);
         }
     }
 
@@ -385,8 +400,7 @@ pub fn build_summary_mesh_region(
                 if let (Some(facing), Some(zi), Some(zj)) = (at(CORNER_NEIGHBOURS[i][0]), at(CORNER_NEIGHBOURS[i][1]), at(CORNER_NEIGHBOURS[j][0])) {
                     let low = (own_at(facing, ground, zi)?, own_at(facing, zj, ground)?);
                     if let Some((low_a, low_b, n)) = face_down((a, b), low, lintel(cell, &deeper, there, i), bias) {
-                        let foot = deeper.iter().find(|floor| there.z < floor.roof.z).map_or(there.z, |mouth| mouth.roof.z) as f32;
-                        built.quad([(a, shut[i]), (b, shut[j]), (low_b, shut[j]), (low_a, shut[i])], looks(cell, i, (ground.z as f32, foot), n), false);
+                        built.face([(a, shut[i]), (b, shut[j]), (low_b, shut[j]), (low_a, shut[i])], &bands(cell, i, (a.y, b.y), (low_a.y, low_b.y)), n, false);
                     }
                 }
                 // Rock from the floor up where the tile met stands in the
@@ -396,15 +410,16 @@ pub fn build_summary_mesh_region(
                 if !rock(CORNER_NEIGHBOURS[i][0]) {
                     continue;
                 }
-                let (foot_a, foot_b, foot) = match lid_there {
-                    Some(lower) if there.z < roof.z => (lid_at(beside, there.z, lower, [cell, past_a]), lid_at(beside, there.z, lower, [cell, past_b]), lower.z as f32),
-                    _ => (a.y, b.y, ground.z as f32),
+                let (foot_a, foot_b) = match lid_there {
+                    Some(lower) if there.z < roof.z => (lid_at(beside, there.z, lower, [cell, past_a]), lid_at(beside, there.z, lower, [cell, past_b])),
+                    _ => (a.y, b.y),
                 };
                 if lid[i].y <= foot_a + 1e-4 && lid[j].y <= foot_b + 1e-4 {
                     continue;
                 }
                 let inward = (a - b).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
-                built.quad([(lid[i], shut[i]), (lid[j], shut[j]), (Vec3::new(b.x, foot_b, b.z), shut[j]), (Vec3::new(a.x, foot_a, a.z), shut[i])], looks(cell, i, (roof.z as f32, foot), inward), true);
+                let bands = bands(cell, i, (lid[i].y, lid[j].y), (foot_a, foot_b));
+                built.face([(lid[i], shut[i]), (lid[j], shut[j]), (Vec3::new(b.x, foot_b, b.z), shut[j]), (Vec3::new(a.x, foot_a, a.z), shut[i])], &bands, inward, true);
             }
         }
     }
@@ -462,13 +477,22 @@ impl TileMesh {
         }
     }
 
-    /// A face of four vertices of its own, each its place and how far the
-    /// sky is shut out of it: the two along its top, then the two under
-    /// them back the other way, each facing its own of `n`. `inward` is a face seen from
-    /// the side its top runs right to left.
-    fn quad(&mut self, corners: [(Vec3, f32); 4], n: [Vec3; 4], inward: bool) {
-        let at: [u32; 4] = std::array::from_fn(|k| self.vertex(corners[k].0, n[k], corners[k].1));
-        self.indices.extend(if inward { [at[0], at[2], at[1], at[0], at[3], at[2]] } else { [at[0], at[1], at[2], at[0], at[2], at[3]] });
+    /// A face, a band at a time, each of four vertices of its own. Its
+    /// `corners` are its place and how far the sky is shut out of it at the
+    /// two along its top, then the two under them back the other way; it
+    /// looks as its bands do, and square to itself, `n`, where they do not
+    /// say. `inward` is a face seen from the side its top runs right to
+    /// left.
+    fn face(&mut self, corners: [(Vec3, f32); 4], bands: &[Band], n: Vec3, inward: bool) {
+        let up = |foot: (Vec3, f32), top: (Vec3, f32), share: f32| (foot.0 + (top.0 - foot.0) * share, foot.1 + (top.1 - foot.1) * share);
+        for band in bands {
+            let looks = band.looks.map(|looks| looks.map_or(n, |way| way.extend(0.0).xzy()));
+            let at = [(corners[3], corners[0], band.to, looks[0]), (corners[2], corners[1], band.to, looks[1]), (corners[2], corners[1], band.from, looks[1]), (corners[3], corners[0], band.from, looks[0])].map(|(foot, top, share, looks)| {
+                let (place, shut) = up(foot, top, share);
+                self.vertex(place, looks, shut)
+            });
+            self.indices.extend(if inward { [at[0], at[2], at[1], at[0], at[3], at[2]] } else { [at[0], at[1], at[2], at[0], at[2], at[3]] });
+        }
     }
 }
 
@@ -1212,7 +1236,7 @@ mod tests {
             (1, 0) => vec![floor(9, 16)],
             _ => Vec::new(),
         });
-        assert_eq!(facing(&ledge, 0.0), facing(&solid, 0.0) + 22, "the face down a ledge under the ground");
+        assert_eq!(facing(&ledge, 0.0), facing(&solid, 0.0) + 26, "the face down a ledge under the ground, and the rock it runs into on either side parted at its top");
 
         // Going on under ground that stands inside its height: the rock
         // between the two stands to that ground alone, and the air over
@@ -1334,33 +1358,42 @@ mod tests {
         }
     }
 
-    /// Where faces of a cliff meet at a corner, whichever tiles' they are
-    /// and however the cliff is bent, their tops at one height look one way
-    /// and so do their feet: no face is lit apart from the next.
+    /// Where faces of a cliff share an edge, whichever tiles' they are and
+    /// however the cliff is bent, they look one way at every height of it:
+    /// no face is lit apart from the next, a tall one beside a ledge no more
+    /// than any.
     #[test]
     fn faces_that_meet_look_one_way() {
         use crate::components::entity_type::{decorator::Decorator, EntityType};
         use crate::outline::bent::{bend, drawn};
         let map = crate::resources::map::Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
         for (q, r) in (-14..=14).flat_map(|q| (-14..=14).map(move |r| (q, r))) {
-            map.insert(qrz::Qrz { q, r, z: [0, 0, 5, 5, 11][drawn(q.div_euclid(2), r.div_euclid(2), 1) as usize % 5] }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+            map.insert(qrz::Qrz { q, r, z: [0, 0, 5, 6, 11][drawn(q.div_euclid(2), r.div_euclid(2), 1) as usize % 5] }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
         }
         bend(&map, qrz::Qrz { q: 0, r: 0, z: 0 }, 14, 2);
-        let mesh = build_summary_mesh_region(0, MeshRegionKey { r: 0, mn: 0, mm: 0 }, &|q, r| map.ground_at(q, r), &|q, r| map.bends_at(q, r), None).unwrap();
-        // A face's vertices are its own, and look along the ground.
-        let mut looks: HashMap<(i64, i64, i64, bool), Vec3> = HashMap::new();
-        let mut met = 0;
+        // Some of the high ground is hollow.
+        let hollow = |q: i32, r: i32| if map.ground_at(q, r).is_some_and(|top| top.z == 11) && drawn(q, r, 3) % 2 == 0 { vec![floor(0, 8)] } else { Vec::new() };
+        let mesh = build_summary_mesh_region(0, MeshRegionKey { r: 0, mn: 0, mm: 0 }, &|q, r| map.ground_at(q, r), &|q, r| map.bends_at(q, r), Some(&hollow)).unwrap();
+        // Each face's two upright edges, by where they stand: the heights
+        // each runs between and the way it looks there.
+        let mut edges: HashMap<(i64, i64), Vec<(f32, f32, Vec3)>> = HashMap::new();
         for face in mesh.indices.chunks_exact(6).filter(|face| face.iter().all(|&i| mesh.normals[i as usize][1].abs() < 1e-3)) {
-            for k in 0..4 {
-                let i = face[0] as usize + k;
-                let place = mesh.positions[i].map(|part| (part as f64 * 100.0).round() as i64);
-                let look = Vec3::from_array(mesh.normals[i]);
-                if let Some(other) = looks.insert((place[0], place[1], place[2], k < 2), look) {
+            let at = |k: usize| (Vec3::from_array(mesh.positions[face[0] as usize + k]), Vec3::from_array(mesh.normals[face[0] as usize + k]));
+            for (top, foot) in [(0, 3), (1, 2)] {
+                let ((high, looks), (low, looked)) = (at(top), at(foot));
+                assert!(looks.distance(looked) < 1e-4, "a band turns between its top and its foot");
+                edges.entry(((high.x as f64 * 100.0).round() as i64, (high.z as f64 * 100.0).round() as i64)).or_default().push((low.y, high.y, looks));
+            }
+        }
+        let mut met = 0;
+        for (place, edges) in &edges {
+            for (i, a) in edges.iter().enumerate() {
+                for b in edges[..i].iter().filter(|b| a.1.min(b.1) - a.0.max(b.0) > 0.05) {
                     met += 1;
-                    assert!(look.distance(other) < 1e-3, "at {place:?} one face looks {look} and one {other}");
+                    assert!(a.2.distance(b.2) < 1e-3, "at {place:?} one face looks {a:?} and one {b:?}");
                 }
             }
         }
-        assert!(met > 100, "{met} ends of faces met");
+        assert!(met > 200, "{met} stretches of edges met");
     }
 }

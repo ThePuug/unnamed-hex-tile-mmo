@@ -410,8 +410,9 @@ midway between them and a slope keeps its heights. The mesh, the physics,
 the camera, the water and the outlines drawn on the ground all read it. A
 bent tile may turn in at a corner, so nothing about it is asked of its
 sides as lines without end. Levels, steps, reach and plans are the grid's
-and know nothing of it. A face is lit by `surface::rock_faces`, by what is
-rock and what is air at each height of it.
+and know nothing of it. A face is lit by `surface::banded`, by what is
+rock and what is air at each height of it, and parted where that changes:
+lit by its own tile's side alone, each stands out from the next.
 
 **The world.** The world is islands, one to a cell of a hex lattice,
 each solved from a cloud of points drawn from the world's seed and its

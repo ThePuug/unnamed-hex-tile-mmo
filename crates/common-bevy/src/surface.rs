@@ -171,25 +171,62 @@ pub fn centre_normal(centre: Vec3, corners: [Vec3; 6]) -> Vec3 {
     if n.y < 0.0 { -n } else { n }
 }
 
-/// The way the rock looks at a corner at one height, out into the air,
-/// of the three columns `about` it in turn, each `solid` there or open:
-/// midway between the two faces that meet there, so one lights on into the
-/// next as the rock turns, whatever tile's either is. None where all three
-/// are solid, or open.
-pub fn rock_faces(about: [(i32, i32); 3], solid: [bool; 3], bends: impl Fn(i32, i32) -> Bends) -> Option<Vec2> {
-    // The one of the three that is not as the others are has both faces.
-    let of = (0..3).find(|&k| solid[k] != solid[(k + 1) % 3] && solid[k] != solid[(k + 2) % 3])?;
-    let (q, r) = about[of];
-    let outline = Outline::new(Vec2::ZERO, bends(q, r));
-    let facing = [1, 2].map(|k| about[(of + k) % 3]).map(|(nq, nr)| (nq - q, nr - r));
-    let out = facing.into_iter().filter_map(|facing| outline.toward(facing)).map(|side| side.out).sum::<Vec2>();
-    Some(out.normalize_or_zero() * if solid[of] { 1.0 } else { -1.0 })
+/// The rock at a corner: the three columns `about` it in turn, and the
+/// heights each is rock between there, in world Y, as its ground and what
+/// is hollow under that meet the corner.
+pub struct Rock {
+    pub about: [(i32, i32); 3],
+    pub spans: [Vec<(f32, f32)>; 3],
 }
 
-/// How far short of an end of a face, in levels, the rock about it is
-/// asked of there: past what a walk is, so ground a walk from the face's
-/// own is as solid or as open as that is.
-pub const FACE_END: f32 = 1.5;
+impl Rock {
+    /// The way the rock looks there at the height `y`, out into the air:
+    /// midway between the two faces that meet there, so one lights on into
+    /// the next as the rock turns, whatever tile's either is. None where all
+    /// three columns are rock, or air.
+    fn looks(&self, y: f32, bends: &impl Fn(i32, i32) -> Bends) -> Option<Vec2> {
+        let solid: [bool; 3] = std::array::from_fn(|k| self.spans[k].iter().any(|&(from, to)| from < y && y < to));
+        // The one of the three that is not as the others are has both faces.
+        let of = (0..3).find(|&k| solid[k] != solid[(k + 1) % 3] && solid[k] != solid[(k + 2) % 3])?;
+        let (q, r) = self.about[of];
+        let outline = Outline::new(Vec2::ZERO, bends(q, r));
+        let facing = [1, 2].map(|k| self.about[(of + k) % 3]).map(|(nq, nr)| (nq - q, nr - r));
+        let out = facing.into_iter().filter_map(|facing| outline.toward(facing)).map(|side| side.out).sum::<Vec2>();
+        Some(out.normalize_or_zero() * if solid[of] { 1.0 } else { -1.0 })
+    }
+}
+
+/// A band of a face: the shares of the way up from the face's foot to its
+/// top that it lies between, and the way it looks at the face's two ends,
+/// square to the face where that is not said.
+pub struct Band {
+    pub from: f32,
+    pub to: f32,
+    pub looks: [Option<Vec2>; 2],
+}
+
+/// A face between two corners, each the rock there and the heights of the
+/// face's foot and its top at it, parted where the ground or a roof of a
+/// column beside it meets either corner: there another face joins it or
+/// leaves it, and the way the rock looks changes at once. So two faces
+/// that share an edge look one way at every height of it.
+pub fn banded(ends: [(&Rock, f32, f32); 2], bends: impl Fn(i32, i32) -> Bends) -> Vec<Band> {
+    // How near a height is to an end of the face, or to the last, to part
+    // nothing.
+    const THIN: f32 = 0.02;
+    let mut parts = vec![0.0, 1.0];
+    for (rock, foot, top) in ends {
+        let heights = rock.spans.iter().flatten().flat_map(|&(from, to)| [from, to]);
+        parts.extend(heights.filter(|&y| y > foot + THIN && y < top - THIN).map(|y| (y - foot) / (top - foot)));
+    }
+    parts.sort_by(f32::total_cmp);
+    parts.dedup_by(|b, a| *b - *a < 1e-3);
+    let band = |pair: &[f32]| {
+        let middle = (pair[0] + pair[1]) / 2.0;
+        Band { from: pair[0], to: pair[1], looks: ends.map(|(rock, foot, top)| if top - foot > THIN { rock.looks(foot + (top - foot) * middle, &bends) } else { None }) }
+    };
+    parts.windows(2).map(band).collect()
+}
 
 #[cfg(test)]
 mod tests {

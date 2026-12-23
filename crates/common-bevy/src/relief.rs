@@ -45,7 +45,7 @@ use common::grid::{Ground, RISE};
 use crate::summary::{summary_lattice, VX2, VZ2};
 use crate::summary_mesh::cell_fan;
 use crate::outline;
-use crate::surface::{height_y, own_corner_z, rock_faces, tile_walks, water_under, FACE_END};
+use crate::surface::{banded, height_y, own_corner_z, tile_walks, water_under, Band, Rock};
 
 /// How many rings of the world's cells round a player's own hold land
 /// within the far ground's reach: as far as the reach and an island's
@@ -63,6 +63,9 @@ const VOID: u32 = u32::MAX;
 /// What lies across an edge where the tiles past it are drawn each as
 /// itself.
 const FANNED: u32 = u32::MAX - 1;
+
+/// A face of one band, square to itself.
+const WHOLE: [Band; 1] = [Band { from: 0.0, to: 1.0, looks: [None; 2] }];
 
 /// The level every tile under the sea is taken at, and every tile that is
 /// not the island's: the sea is one plane over it, and its bed is not
@@ -544,19 +547,6 @@ impl Ranked {
                 spot(q, r) + outline::corners(bends(q, r))[k]
             })
         };
-        // The ways a face from `over` down to `under` looks at a corner the
-        // two share, at its top and its foot, as the tiles' own mesh has
-        // it: none past the strip.
-        let faces = |over: (i32, i32), under: (i32, i32), corner: Corner| -> [Option<Vec3>; 2] {
-            let tiles = about(corner);
-            let level = |(q, r): (i32, i32)| ground_of(q, r).map_or(SEABED as f32, |ground| ground.z as f32);
-            if !tiles.iter().any(|&(q, r)| at(q, r) == FANNED) {
-                return [None; 2];
-            }
-            let (high, low) = (level(over) - FACE_END, level(under) + FACE_END);
-            let (high, low) = if high < low { ((high + low) / 2.0, (high + low) / 2.0) } else { (high, low) };
-            [high, low].map(|at| rock_faces(tiles, tiles.map(|tile| at < level(tile)), bends).map(|out| out.extend(0.0).xzy()))
-        };
         // How high a tile's ground stands at one of its corners, and its
         // water: where the corner rule puts it among the three that meet
         // there, the water among what water they hold.
@@ -573,6 +563,12 @@ impl Ranked {
             tiles.swap(0, own);
             let waters = tiles.map(|(q, r)| water_of(q, r));
             height_y(water_under(own_corner_z(waters, tile_walks(waters)).expect("the tile's own water is there"), 0.0))
+        };
+        // The rock at a corner, as the tiles' own mesh lights its faces by:
+        // each tile up to its ground.
+        let rock_at = |corner: Corner| {
+            let tiles = about(corner);
+            Rock { about: tiles, spans: tiles.map(|(q, r)| if inside(q, r) { vec![(f32::NEG_INFINITY, ground_y((q, r), corner))] } else { Vec::new() }) }
         };
         // What a tile shows the sky at a corner.
         let top_y = |tile: (i32, i32), corner: Corner| if wet(tile) { water_y(tile, corner) } else { ground_y(tile, corner) };
@@ -631,7 +627,7 @@ impl Ranked {
                     if other != VOID && other != FANNED {
                         let foot = |corner: Corner| foot_y(of(corner, own), of(corner, other), corner);
                         for pair in kept.windows(2) {
-                            into.wall(top(pair[0]), top(pair[1]), (foot(pair[0]), foot(pair[1])), [[None; 2]; 2]);
+                            into.wall(top(pair[0]), top(pair[1]), (foot(pair[0]), foot(pair[1])), &WHOLE);
                         }
                     }
                     thinned.extend(kept[..kept.len() - 1].iter().map(|&corner| top(corner)));
@@ -676,8 +672,9 @@ impl Ranked {
                         if draws(over) {
                             let top = |corner: Corner| place(corner).extend(top_y(over, corner)).xzy();
                             let into = if wet(over) { &mut out.water } else { &mut out.ground };
-                            let looks = if wet(over) { [[None; 2]; 2] } else { [a, b].map(|corner| faces(over, under, corner)) };
-                            into.wall(top(a), top(b), (foot_y(over, under, a), foot_y(over, under, b)), looks);
+                            let (tops, feet) = ((top(a), top(b)), (foot_y(over, under, a), foot_y(over, under, b)));
+                            let bands = if wet(over) { Vec::from(WHOLE) } else { banded([(&rock_at(a), feet.0.min(tops.0.y), tops.0.y), (&rock_at(b), feet.1.min(tops.1.y), tops.1.y)], bends) };
+                            into.wall(tops.0, tops.1, feet, &bands);
                         }
                     };
                     face(tile, beside, a, b);
@@ -731,20 +728,24 @@ impl Surface {
     /// A face under the edge from `a` to `b` of a top, down to where what
     /// lies across it stands at each end, facing that: none where that
     /// stands no lower, and closed on the top at an end where it does
-    /// not. It `looks` at each end, at its top and its foot, the way the
-    /// rock does there, and square to itself where that is not said.
-    fn wall(&mut self, a: Vec3, b: Vec3, across: (f32, f32), looks: [[Option<Vec3>; 2]; 2]) {
+    /// not. It looks as its `bands` do, and square to itself where they do
+    /// not say.
+    fn wall(&mut self, a: Vec3, b: Vec3, across: (f32, f32), bands: &[Band]) {
         if a.y <= across.0 + 1e-4 && b.y <= across.1 + 1e-4 {
             return;
         }
         let n = (b - a).with_y(0.0).cross(Vec3::NEG_Y).normalize_or_zero();
-        let base = self.positions.len() as u32;
         let (low_a, low_b) = (across.0.min(a.y), across.1.min(b.y));
-        self.positions.extend([a.to_array(), b.to_array(), [b.x, low_b, b.z], [a.x, low_a, a.z]]);
-        let [[top_a, foot_a], [top_b, foot_b]] = looks;
-        self.normals.extend([top_a, top_b, foot_b, foot_a].map(|looks| looks.unwrap_or(n).to_array()));
-        self.falls.extend([[0.0, a.y - low_a], [0.0, b.y - low_b], [1.0, b.y - low_b], [1.0, a.y - low_a]]);
-        self.faces.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        for band in bands {
+            let base = self.positions.len() as u32;
+            let looks = band.looks.map(|looks| looks.map_or(n, |way| way.extend(0.0).xzy()).to_array());
+            for (top, low, share, looks) in [(a, low_a, band.to, looks[0]), (b, low_b, band.to, looks[1]), (b, low_b, band.from, looks[1]), (a, low_a, band.from, looks[0])] {
+                self.positions.push([top.x, low + (top.y - low) * share, top.z]);
+                self.normals.push(looks);
+                self.falls.push([1.0 - share, top.y - low]);
+            }
+            self.faces.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
     }
 
     /// A tile's own top: the six triangles about its middle through its
