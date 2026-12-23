@@ -911,8 +911,9 @@ mod tests {
     }
 
     /// Round the edge of the eye's own tiles every tile is drawn as the
-    /// tile mesh draws it, and nothing is drawn under the tiles: terraces
-    /// a walk and a face apart, with a river through them.
+    /// tile mesh draws it, its corners bent as its are, and nothing is
+    /// drawn under the tiles: terraces a walk and a face apart, with a river
+    /// through them.
     #[test]
     fn round_the_tiles_edge_each_tile_is_drawn_as_itself() {
         let land = |q: i32, r: i32| {
@@ -921,9 +922,15 @@ mod tests {
         };
         let ranked = rank(26, land);
         let (from, to) = (9.0, 15.0);
-        let relief = ranked.mesh(Vec2::ZERO, 0.002, (from, to), &straight, &[]);
-        let lattice = summary_lattice(0);
         let ground = |q: i32, r: i32| Some(land(q, r).map_or(Ground::level(SEABED), |(ground, _)| ground));
+        let map = crate::resources::map::Map::new(qrz::Map::new(common::grid::HEX_RADIUS, RISE));
+        for (q, r) in (-24..=24).flat_map(|q| (-24..=24).map(move |r| (q, r))) {
+            map.insert(qrz::Qrz { q, r, z: ground(q, r).unwrap().z }, crate::components::entity_type::EntityType::Unset);
+        }
+        crate::outline::bent::bend(&map, qrz::Qrz { q: 0, r: 0, z: 0 }, 24, 1);
+        let bends = |q: i32, r: i32| map.bends_at(q, r);
+        let relief = ranked.mesh(Vec2::ZERO, 0.002, (from, to), &bends, &[]);
+        let lattice = summary_lattice(0);
         let (mut fanned, mut wet) = (0, 0);
         for q in -22..=22 {
             for r in -22..=22 {
@@ -937,7 +944,7 @@ mod tests {
                     assert!(drawn(&relief.water, spot(q, r).extend(height_y(water_under(water.above(0), 0.0))).xzy()), "no water at ({q}, {r})");
                 } else {
                     fanned += 1;
-                    let fan = cell_fan(&lattice, (q, r), Bends::default(), qrz::Qrz { q: 0, r: 0, z: 0 }, ground).expect("every tile about it is read");
+                    let fan = cell_fan(&lattice, (q, r), bends(q, r), qrz::Qrz { q: 0, r: 0, z: 0 }, ground).expect("every tile about it is read");
                     assert!(drawn(&relief.ground, fan.outline.middle.extend(fan.centre_y).xzy()), "no middle at ({q}, {r})");
                     for (k, offset) in fan.outline.corners.into_iter().enumerate() {
                         assert!(drawn(&relief.ground, (fan.outline.middle + offset).extend(fan.corner_y[k]).xzy()), "corner {k} of ({q}, {r}) is off the tile's");

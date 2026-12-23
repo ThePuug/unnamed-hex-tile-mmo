@@ -594,7 +594,6 @@ impl Walker<'_> {
         stands.top(self.tile, self.map) > self.feet(ms, at, floor, perched) + FOOTING
     }
 
-
     /// Whether its feet, at `at` over `floor`, stand lower than is `asked`
     /// of them to step over a face ([`entered_from`]) at either of
     /// `moments`, as it comes to the margin and to the face, for between

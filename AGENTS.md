@@ -211,6 +211,7 @@ regions merged and their outlines thinned only under a tolerance that
 grows from nothing at the tiles' edge, every corner placed by the corner
 rule (`common::corner::meet`). Through the strip the edge moves in before
 an island is drawn again, every tile is drawn as the tile mesh draws it,
+its corners bent as its are (`common::corner::Bend`),
 and nearer than that nothing is: the two are one surface wherever one
 hands over. A river or a lake is regions of its own, drawn as water, and
 water and ground never merge into each other. A corner of an outline is
@@ -262,6 +263,9 @@ server authority; `VisualPosition` is rendering interpolation only.
 `WORLD_POS = map.convert(Position.tile) + Position.offset`; the offset may
 leave the tile, and `Position::rebase` moves it onto the tile it `reached`
 — on the server in `actor::update`, on the client in `movement::do_loc`.
+Which tile a place is in is `Map::tile_at`'s to say, by the tiles'
+outlines; `convert` rounds to the hexagon, which by a cliff is not always
+the tile, and puts what asks it in the rock or over the edge.
 Movement is `Heading` (24 bearings) × speed × dt in
 `movement::calculate_movement()`, the canonical physics;
 `physics::steer()` is a thin wrapper for NPCs. Turning is physics too: a
@@ -278,7 +282,10 @@ drawn from the shared forms (`movement::footprints`,
 over it, it passes, and comes down on the top as on ground
 (`Walker::footing`). A full tile keeps out feet by the same tops, and
 one that is built on keeps them out at any height. Anything else walks
-through. The slide on the circle is solved in closed form
+through. A walk is held off a tile that refuses it at the lines round that
+tile's own outline (`Outline::grown`), never at a line of the tile it is
+in: those end with the tile, and where a bent wall runs on into the next
+the two part by a hair and the walk catches between them. The slide on the circle is solved in closed form
 (`movement::round`), never stepped, and ends where it meets the next
 circle or a face of the tile, so it holds to the same rule. What changes
 how a body moves, an edge walked off, a landing, a top cleared, ends the
@@ -392,6 +399,19 @@ stands or lies on a tile is that tile's (`Map::cover_on`), kept and
 sent by `(q, r, z)`: a pile laid under a roof lies on the floor there.
 What the world grows and what is built, a hub, a den, a construct,
 stand on open ground alone and are named by their column.
+
+**Outlines.** Where a tile's corners stand is its `Bends`, found by the
+solver (`Island::bend`), sent with its chunk and kept with its column, one
+plan for every tile of it (`Map::outline`, `common_bevy::outline`). A
+corner a cliff goes by is slid toward the cliff's line, and only along the
+line out of the tile the cliff parts from the other two
+(`common::corner::parted`), so a side between two a walk apart stays
+midway between them and a slope keeps its heights. The mesh, the physics,
+the camera, the water and the outlines drawn on the ground all read it. A
+bent tile may turn in at a corner, so nothing about it is asked of its
+sides as lines without end. Levels, steps, reach and plans are the grid's
+and know nothing of it. A face is lit by `surface::rock_faces`, by what is
+rock and what is air at each height of it.
 
 **The world.** The world is islands, one to a cell of a hex lattice,
 each solved from a cloud of points drawn from the world's seed and its
@@ -813,7 +833,8 @@ points `VisualPosition` at it, `actor::update` renders it.
 6. **A second ground function.** `common_bevy::surface` is the terrain
    surface: a tile is its whole level and the height its ground runs
    through before rounding (`common::grid::Ground`), which the wire and
-   the `Map` carry beside the level. Corners by the corner rule
+   the `Map` carry beside the level. Corners stand where the tile's
+   outline has them (`Map::outline`), at heights by the corner rule
    (`common::corner::meet`), which groups the cells at a corner by the
    walk between their levels (`common::grid::walked`) and places
    each group's one vertex on the heights, fans between, a vertical face
