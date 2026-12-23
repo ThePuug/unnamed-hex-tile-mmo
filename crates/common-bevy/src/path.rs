@@ -31,17 +31,19 @@ fn straight(map: &Map, from: Qrz, to: Qrz) -> bool {
     let end: Vec3 = map.convert(Qrz { q: to.q - from.q, r: to.r - from.r, z: 0 });
     let dir = end.xz().normalize_or_zero();
     // The line in the frame of `from`: its tiles as differences from it
-    let (mut pos, mut over, mut at) = (Vec2::ZERO, Qrz { q: 0, r: 0, z: 0 }, from);
+    let (mut pos, mut at) = (Vec2::ZERO, from);
     for _ in 0..=2 * from.flat_distance(&to) {
         if (at.q, at.r) == (to.q, to.r) {
             return true;
         }
-        let (far, next) = map.exit(pos, dir, over);
-        let Some(floor) = map.stood(Qrz { q: from.q + next.q, r: from.r + next.r, z: at.z + 1 }) else { return false };
+        let outline = map.outline(from, at);
+        let (far, side) = outline.exit(pos, dir);
+        let (q, r) = outline.side(side).facing;
+        let Some(floor) = map.stood(Qrz { q: at.q + q, r: at.r + r, z: at.z + 1 }) else { return false };
         if !far.is_finite() || !common::grid::walked(floor.z, at.z) || is_full(map, floor) {
             return false;
         }
-        (pos, over, at) = (pos + dir * far, next, floor);
+        (pos, at) = (pos + dir * far, floor);
     }
     false
 }

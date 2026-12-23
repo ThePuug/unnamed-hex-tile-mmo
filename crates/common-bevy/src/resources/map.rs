@@ -11,6 +11,7 @@ use qrz::{self, Convert, Qrz};
 use crate::{
     chunk::{ChunkId, loc_to_chunk},
     components::entity_type::*,
+    outline::Outline,
 };
 
 /// A circle a walker goes round, of a den's piece: its centre from the
@@ -25,9 +26,9 @@ pub struct Solid {
 }
 
 /// How far past a solid's circle a walker standing in a tile may stand
-/// from the tile's centre: the tile's own outer radius and a walker's
+/// from the tile's centre: as far out as a corner is bent and a walker's
 /// half-width, with room to spare.
-const SOLID_REACH: f32 = 1.5;
+const SOLID_REACH: f32 = common::grid::HEX_RADIUS + common::corner::Bend::MOST + 0.35;
 
 /// The levels of the tiles in one column, one under another: the open
 /// ground on top and whatever lies under it, highest first. A column
@@ -197,6 +198,30 @@ impl Map {
     /// nowhere for one the map does not hold.
     pub fn bends_at(&self, q: i32, r: i32) -> Bends {
         self.flat.get(&(q, r)).map_or(Bends::default(), |column| column.bends)
+    }
+
+    /// The outline of the column of `tile`, its middle given from that of
+    /// the tile `from`, as a tile difference: exact however far out.
+    pub fn outline(&self, from: Qrz, tile: Qrz) -> Outline {
+        let middle: Vec3 = self.convert(Qrz { q: tile.q - from.q, r: tile.r - from.r, z: 0 });
+        Outline::new(middle.xz(), self.bends_at(tile.q, tile.r))
+    }
+
+    /// The tile a place lies in, given as an offset from the middle of
+    /// `from`: the one whose hexagon it is in, or where a side of that is
+    /// bent in short of the place, the one across it.
+    pub fn tile_at(&self, from: Qrz, offset: Vec3) -> Qrz {
+        let mut tile = from + self.convert(offset);
+        // A corner slides along the sides that meet at it, so a place is
+        // no further than the tiles round its hexagon.
+        for _ in 0..2 {
+            if self.bends_at(tile.q, tile.r).is_none() {
+                break;
+            }
+            let Some((q, r)) = self.outline(from, tile).beyond(offset.xz()) else { break };
+            tile = tile + Qrz { q, r, z: 0 };
+        }
+        tile
     }
 
     /// Whether the tile at `tile` is its column's ground open to the sky.
@@ -453,7 +478,7 @@ impl Map {
         // About the column's foot, never the tile's world position: a mesh
         // built on these is exact however far out the tile is, and is
         // placed by its tile (`RenderOrigin::render_tile`).
-        let mut verts = self.geo.vertices(Qrz { q: 0, r: 0, z: 0 });
+        let mut verts: Vec<Vec3> = self.outline(qrz, qrz).corners.into_iter().chain([Vec2::ZERO]).map(|corner| corner.extend(0.0).xzy()).collect();
         let own = self.ground_of(qrz);
         let centre = own.above(0);
         // Beside it, the tile one standing on this one meets in each
@@ -465,19 +490,6 @@ impl Map {
         }
         verts[6].y = crate::surface::height_y(centre);
         verts
-    }
-
-    /// The face between two neighbours: its unit normal from `here` into
-    /// `next` and its midpoint, in the ground plane (`qrz::Map::face`).
-    pub fn face(&self, here: Qrz, next: Qrz) -> (Vec2, Vec2) {
-        self.geo.face(here, next)
-    }
-
-    /// Where a ray from `from` in `here` along `dir` leaves the tile: the
-    /// distance to the first face and the neighbour across it
-    /// (`qrz::Map::exit`).
-    pub fn exit(&self, from: Vec2, dir: Vec2, here: Qrz) -> (f32, Qrz) {
-        self.geo.exit(from, dir, here)
     }
 }
 

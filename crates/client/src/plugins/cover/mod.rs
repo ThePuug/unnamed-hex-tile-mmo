@@ -601,14 +601,15 @@ pub fn place_cover(
     height: &dyn Fn(i32, i32) -> Option<common::grid::Ground>,
 ) -> Vec<CoverInstance> {
     let origin = region_key.origin();
-    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height);
+    let bends = |q: i32, r: i32| map.bends_at(q, r);
+    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height, &bends);
     let mut out = Vec::new();
     for (q, r) in common_bevy::summary::mesh_region_lattice().tiles_in_cell((region_key.mn, region_key.mm)) {
         let Some(ground) = height(q, r) else { continue };
         let cover = map.cover_at(q, r);
         if !cover.is_empty() {
             standing_on(cover, (q, r), (origin.q, origin.r), |stood| {
-                let y = surface.at(stood.at).map_or(height_y(ground.above(0)), |(y, _)| y);
+                let y = surface.on((q, r), stood.at).map_or(height_y(ground.above(0)), |(y, _)| y);
                 out.push(stood.upright(y));
             });
         }
@@ -634,7 +635,8 @@ pub fn place_dens(
 ) -> Vec<CoverInstance> {
     use qrz::Convert;
     let origin = region_key.origin();
-    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height);
+    let bends = |q: i32, r: i32| map.bends_at(q, r);
+    let mut surface = common_bevy::summary_mesh::LevelSurface::new(0, origin, height, &bends);
     let mut out = Vec::new();
     for (&at, look) in dens {
         let Some(model) = common::den::MODELS.iter().position(|m| m.stem == look.archetype.den_model()) else { continue };

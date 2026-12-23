@@ -18,7 +18,6 @@ use common_bevy::{
     components::{behaviour::PlayerControlled, heading::Heading, Actor},
     resources::map::Map,
 };
-use qrz::Convert;
 
 use super::{network_ui::NetworkMetrics, RenderCensus};
 
@@ -96,7 +95,7 @@ pub fn publish(
 
     metrics.record(&m::TILES, map.len() as f64);
     if let Ok((transform, heading)) = player.single() {
-        let qrz: qrz::Qrz = map.convert(origin.world(transform.translation));
+        let qrz = origin.tile_at(&map, transform.translation);
         let z = map.stood(qrz).map_or(qrz.z, |real| real.z);
         let (wx, wy) = common::hex_to_world(qrz.q, qrz.r);
         metrics.record(&m::Q, qrz.q);
@@ -118,8 +117,7 @@ pub fn publish(
     }
     if let Ok(eye) = view.single() {
         let at = origin.world(eye.translation);
-        let under: qrz::Qrz = map.convert(at);
-        if let Some(floor) = map.stood(under) {
+        if let Some(floor) = map.stood(origin.tile_at(&map, eye.translation)) {
             let ground = common_bevy::systems::movement::surface_y(at.xz(), floor, &map);
             metrics.record(&m::CAM_ABOVE_GROUND, at.y - ground);
         }

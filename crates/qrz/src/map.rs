@@ -1,7 +1,7 @@
 //! The grid's geometry: the affine map between a tile's `Qrz` and the
-//! world, and what it gives — a tile's vertices, the faces between
-//! neighbours, where a ray leaves a tile. The grid is flat-top: a flat
-//! edge faces north, vertices point east and west. Tiles are kept
+//! world. The grid is flat-top: a flat edge faces north, vertices point
+//! east and west. Where a tile's corners stand is its outline's to say,
+//! which a cliff may bend (`common_bevy::outline`). Tiles are kept
 //! elsewhere (`common_bevy::resources::map::Map`); this `Map` holds only
 //! the grid's `radius` and `rise`.
 //!
@@ -18,7 +18,7 @@
 
 use std::f64::consts::SQRT_3;
 
-use glam::{Vec2, Vec3, Vec3Swizzles};
+use glam::Vec3;
 
 use crate::qrz::{ self, Qrz };
 
@@ -48,57 +48,6 @@ impl Map {
 
     pub fn radius(&self) -> f32 { self.radius }
     pub fn rise(&self) -> f32 { self.rise }
-
-    /// The tile's seven vertices, `rise` above its centre: six corners
-    /// clockwise from the north-east, `[NE, E, SE, SW, W, NW]`, then the
-    /// centre. Corners `i` and `i + 1` bound the edge facing
-    /// `DIRECTIONS[(4 - i) mod 6]`.
-    pub fn vertices(&self, qrz: Qrz) -> Vec<Vec3> {
-        let center = self.convert(qrz);
-        let w = (self.radius as f64 * SQRT_3 / 2.) as f32;
-        let h = self.radius / 2.;
-        vec![
-            center + Vec3 { x: h,  y: self.rise, z: -w },            // NE
-            center + Vec3 { x: self.radius, y: self.rise, z: 0. },   // E
-            center + Vec3 { x: h,  y: self.rise, z: w },             // SE
-            center + Vec3 { x: -h, y: self.rise, z: w },             // SW
-            center + Vec3 { x: -self.radius, y: self.rise, z: 0. },  // W
-            center + Vec3 { x: -h, y: self.rise, z: -w },            // NW
-            center + Vec3 { x: 0., y: self.rise, z: 0. },            // Center
-        ]
-    }
-
-    /// The face between `here` and its neighbour `next`, in the ground plane
-    /// (x, z): the unit normal from `here` into `next`, and the midpoint. A
-    /// face is the perpendicular bisector of the two centres.
-    pub fn face(&self, here: Qrz, next: Qrz) -> (Vec2, Vec2) {
-        let a: Vec3 = self.convert(here);
-        let b: Vec3 = self.convert(next);
-        let (a, b) = (a.xz(), b.xz());
-        ((b - a).normalize(), (a + b) * 0.5)
-    }
-
-    /// Where a ray from `from`, a ground-plane point in `here`, along `dir`
-    /// leaves the tile: the multiple of `dir` to the first face it meets,
-    /// world units for a unit `dir`, and the neighbour across that face. A
-    /// point a hair past a face, as rounding leaves it, exits through it at
-    /// zero. A ray meeting no face, `dir` zero, returns infinity and `here`.
-    pub fn exit(&self, from: Vec2, dir: Vec2, here: Qrz) -> (f32, Qrz) {
-        let mut nearest = (f32::INFINITY, here);
-        for offset in qrz::DIRECTIONS {
-            let next = here + offset;
-            let (normal, mid) = self.face(here, next);
-            let toward = dir.dot(normal);
-            if toward <= 0. {
-                continue;
-            }
-            let distance = (mid - from).dot(normal).max(0.) / toward;
-            if distance < nearest.0 {
-                nearest = (distance, next);
-            }
-        }
-        nearest
-    }
 
     /// The three tiles whose centres stand round the ground point `at`,
     /// each with its share of the point: the shares sum to one, a centre
@@ -202,85 +151,9 @@ mod tests {
     }
 
     #[test]
-    fn test_vertices_form_hexagon() {
-        let map = Map::new(1.0, 0.8);
-        let verts = map.vertices(Qrz { q: 0, r: 0, z: 0 });
-        let center = verts[6];
-        for i in 0..6 {
-            let dist = (verts[i] - center).length();
-            assert!((dist - map.radius()).abs() < 0.01, "vertex {i} should be at radius distance from center, got {dist}");
-        }
-    }
-
-    #[test]
     fn test_flat_top_q1r0_goes_right() {
         let map = Map::new(1.0, 0.8);
         let pos: Vec3 = map.convert(Qrz { q: 1, r: 0, z: 0 });
         assert!(pos.x > 0.0, "q=1 should have positive x");
-    }
-
-    /// Corners `i` and `i + 1` bound the edge facing `DIRECTIONS[(4 - i)
-    /// mod 6]`: the edge's midpoint lies on the line from the centre to
-    /// that neighbour's. `common_bevy::surface::CORNER_NEIGHBOURS` is
-    /// written to this order.
-    #[test]
-    fn an_edge_faces_its_direction() {
-        let map = Map::new(1.0, 0.8);
-        let here = Qrz { q: 2, r: -3, z: 1 };
-        let centre: Vec3 = map.convert(here);
-        let corners = map.vertices(here);
-        for i in 0..6 {
-            let out = ((corners[i] + corners[(i + 1) % 6]) * 0.5 - centre).xz();
-            let next: Vec3 = map.convert(here + qrz::DIRECTIONS[(4 + 6 - i) % 6]);
-            let toward = (next - centre).xz();
-            assert!(out.normalize().dot(toward.normalize()) > 1. - 1e-5, "edge {i}");
-        }
-    }
-
-    /// A face's normal points from the tile's centre to its neighbour's, and
-    /// the face lies halfway between them.
-    #[test]
-    fn a_face_bisects_the_centres() {
-        let map = Map::new(2.0, 0.8);
-        let here = Qrz { q: 3, r: -2, z: 0 };
-        for offset in qrz::DIRECTIONS {
-            let next = here + offset;
-            let (normal, mid) = map.face(here, next);
-            let a: Vec3 = map.convert(here);
-            let b: Vec3 = map.convert(next);
-            assert!((normal.length() - 1.).abs() < 1e-6);
-            assert!(normal.dot((b.xz() - a.xz()).normalize()) > 1. - 1e-6);
-            assert!((mid.distance(a.xz()) - mid.distance(b.xz())).abs() < 1e-6);
-        }
-    }
-
-    /// From the centre, a ray straight at a neighbour leaves through that
-    /// face at the inradius; a ray at a corner leaves at the circumradius,
-    /// farther; a ray from a hair past a face leaves through it at once.
-    #[test]
-    fn a_ray_leaves_through_the_face_it_meets_first() {
-        let map = Map::new(1.0, 0.8);
-        let here = Qrz { q: 0, r: 0, z: 0 };
-        let centre: Vec3 = map.convert(here);
-        let inradius = (SQRT_3 / 2.) as f32;
-
-        for offset in qrz::DIRECTIONS {
-            let (normal, _) = map.face(here, here + offset);
-            let (distance, next) = map.exit(centre.xz(), normal, here);
-            assert_eq!(next, here + offset);
-            assert!((distance - inradius).abs() < 1e-5, "{distance}");
-        }
-
-        let corner = map.vertices(here)[0].xz() - centre.xz();
-        let (distance, _) = map.exit(centre.xz(), corner.normalize(), here);
-        assert!((distance - 1.).abs() < 1e-5, "{distance}");
-        assert!(distance > inradius);
-
-        let east = here + qrz::DIRECTIONS[3];
-        let (normal, mid) = map.face(here, east);
-        let (distance, next) = map.exit(mid + normal * 1e-4, normal, here);
-        assert_eq!((distance, next), (0., east));
-
-        assert_eq!(map.exit(centre.xz(), Vec2::ZERO, here), (f32::INFINITY, here));
     }
 }

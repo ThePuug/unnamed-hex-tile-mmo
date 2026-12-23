@@ -64,7 +64,7 @@ pub struct Qrz {
 
 ### `Map` Struct
 
-The grid's geometry, holding no tiles. Terrain is `common_bevy::resources::map::Map`, which keeps the tiles and delegates conversion and vertices to a `qrz::Map`.
+The grid's geometry, holding no tiles. Terrain is `common_bevy::resources::map::Map`, which keeps the tiles and delegates conversion to a `qrz::Map`. Where a tile's corners and sides stand is its outline's (`common_bevy::outline`), which a cliff may bend out of the hexagon: a place is in the tile `Map::tile_at` gives, never the one `convert` rounds to.
 
 ```rust
 pub struct Map {
@@ -79,9 +79,6 @@ pub struct Map {
 - `convert(Qrz) -> Vec3` - Hex to world space
 - `convert(Vec3) -> Qrz` - World to hex space (with cube rounding)
 - `radius()` / `rise()` - Accessors for the construction parameters
-- `vertices(qrz) -> Vec<Vec3>` - **7** positions, `rise` above the centre: 6 corners clockwise `[NE, E, SE, SW, W, NW]`, then the centre
-- `face(here, next) -> (Vec2, Vec2)` - The face between neighbours in the ground plane (x, z): unit normal from `here` into `next`, and midpoint
-- `exit(from, dir, here) -> (f32, Qrz)` - Where a ground-plane ray leaves `here`: distance along `dir` to the first face, and the neighbour across it. Zero for a point already a hair past a face
 
 ### `Convert<T, U>` Trait
 
@@ -133,7 +130,7 @@ let dist_3d = a.distance(&b);    // Includes elevation
 ## Module Structure
 
 - `qrz.rs` - Core `Qrz` type, `DIRECTIONS`, `hex_distance`, rings, walks and lines
-- `map.rs` - `Map` geometry: world space conversion, vertices, faces, exits
+- `map.rs` - `Map` geometry: world space conversion
 - `outline.rs` - The tightest outline round a set of tiles on the flat: its corners (`outline`), its length (`girth`) and the tiles it holds (`enclosed`), which have no hollow. Lengths are in tiles; elevation plays no part
 - `lib.rs` - Public exports (`Qrz`, `DIRECTIONS`, `hex_distance`, `Map`, `Convert`)
 

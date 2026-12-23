@@ -15,6 +15,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 use bevy_light::NotShadowCaster;
+use common::corner::Bends;
 use common::grid::Ground;
 use common_bevy::geometry::flat_top_tile_center;
 use common_bevy::relief::{rank, Ranked, Surface};
@@ -179,12 +180,13 @@ fn read(world: &world::World, cell: CellId, centre: (i32, i32), radius: i32) -> 
         Some((tile.ground, tile.water.map(|water| water.surface)))
     });
     let height = |q: i32, r: i32| Some(ranked.ground_at(q - centre.0, r - centre.1).unwrap_or(Ground::level(world::island::SEA_FLOOR as i32)));
-    let mut surface = LevelSurface::new(0, Qrz { q: centre.0, r: centre.1, z: 0 }, &height);
+    let straight = |_: i32, _: i32| Bends::default();
+    let mut surface = LevelSurface::new(0, Qrz { q: centre.0, r: centre.1, z: 0 }, &height, &straight);
     let mut trees = Trees::default();
     for ((q, r), cover) in wooded {
         cover::standing_on(cover, (centre.0 + q, centre.1 + r), centre, |stood| {
             if matches!(stood.kind, Kind::Pine | Kind::Deciduous) {
-                let (y, _) = surface.at(stood.at).expect("every tile about it is read, or sea");
+                let (y, _) = surface.on((centre.0 + q, centre.1 + r), stood.at).expect("every tile about it is read, or sea");
                 trees.tiles.push((q, r));
                 trees.stand.push(stood.upright(y));
             }
@@ -315,10 +317,11 @@ pub fn draw(
         let off = (eye.length() - shown.radius as f32 * tile_wu - STRIP_WU.1).max(0.0);
         let moved = shown.eye.is_none_or(|was| was.distance(eye) > STEP_WU + MOVED * off);
         if let (Some(ranked), None, true) = (&shown.ranked, &shown.meshing, moved) {
-            let (ranked, trees, kit) = (ranked.clone(), shown.trees.clone(), kit.kit.clone());
+            let (ranked, trees, kit, world, centre) = (ranked.clone(), shown.trees.clone(), kit.kit.clone(), solved.0.clone(), shown.centre);
             shown.eye = Some(eye);
             shown.meshing = Some(pool.spawn(async move {
-                let relief = ranked.mesh(eye, SLOPE, STRIP_WU, &trees.tiles);
+                let bends = |q: i32, r: i32| world.bends(centre.0 + q, centre.1 + r);
+                let relief = ranked.mesh(eye, SLOPE, STRIP_WU, &bends, &trees.tiles);
                 // Each tree goes with the ground under it, where that is
                 // drawn off its own height.
                 let standing = trees.stand.iter().zip(&relief.raised).map(|(&tree, raised)| CoverInstance { translation: tree.translation + Vec3::Y * *raised, ..tree });

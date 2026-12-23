@@ -6,6 +6,7 @@ pub mod den;
 pub mod geometry;
 pub mod message;
 pub mod moment;
+pub mod outline;
 pub mod path;
 pub mod plan;
 pub mod picture;

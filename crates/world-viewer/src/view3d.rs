@@ -466,11 +466,12 @@ fn build(world: &World, centre: (i32, i32), radius: i32) -> Built {
         let key = MeshRegionKey { r: 0, mn, mm };
         let height = |a: i32, b: i32| grounds.get(&(a, b)).copied();
         let hollow = |a: i32, b: i32| hollows.get(&(a, b)).cloned().unwrap_or_default();
-        let Some(ground) = build_summary_mesh_region(0, key, &height, Some(&hollow)) else { continue };
+        let bends = |a: i32, b: i32| world.bends(a, b);
+        let Some(ground) = build_summary_mesh_region(0, key, &height, &bends, Some(&hollow)) else { continue };
         let origin = key.origin();
         let (x, z) = flat_top_tile_center(origin.q - centre.0, origin.r - centre.1, 1.0);
         let wet = |a: i32, b: i32| waters.get(&(a, b)).copied();
-        let water = Some(build_water_mesh_region(0, key, &wet, &height, Some(&hollow))).filter(|m| !m.indices.is_empty());
+        let water = Some(build_water_mesh_region(0, key, &wet, &height, &bends, Some(&hollow))).filter(|m| !m.indices.is_empty());
         built.push(Region {
             offset: Vec3::new(x, 0.0, z),
             ground: (ground.positions, ground.normals, ground.indices),
@@ -497,7 +498,7 @@ fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32
     let read = started.elapsed().as_secs_f64();
     let ranked = common_bevy::relief::rank(radius, |q, r| grounds.get(&(centre.0 + q, centre.1 + r)).copied());
     let ranking = started.elapsed().as_secs_f64() - read;
-    let relief = ranked.mesh(eye, slope, (0.0, 0.0), &[]);
+    let relief = ranked.mesh(eye, slope, (0.0, 0.0), &|_, _| common::corner::Bends::default(), &[]);
     let meshing = started.elapsed().as_secs_f64() - read - ranking;
     let heights: HashMap<(i32, i32), i32> = grounds.iter().map(|(&tile, (ground, _))| (tile, ground.z)).collect();
     let whole = |surface: common_bevy::relief::Surface| (surface.positions, surface.normals, [surface.indices, surface.faces].concat());

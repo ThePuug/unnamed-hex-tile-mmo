@@ -495,7 +495,7 @@ mod tests {
                 assert_eq!(lat.cell_at(bevy::math::Vec2::new(wx, wz)), cell);
                 // Just inside every corner is still this cell.
                 let radius = lat.scale as f32;
-                for o in crate::surface::corner_offsets(radius) {
+                for o in crate::outline::corners(Default::default()).map(|o| o * radius) {
                     let p = bevy::math::Vec2::new(wx, wz) + o * 0.999;
                     assert_eq!(lat.cell_at(p), cell, "r={r} corner {o:?}");
                 }
@@ -546,9 +546,8 @@ mod tests {
     fn shared_corners_have_one_canonical_id() {
         // Every corner of cell (0,0) is a corner of the two cells listed
         // for it in CORNER_NEIGHBOURS; all three must derive the same id.
-        use crate::surface::{CORNER_NEIGHBOURS, corner_offsets};
-        let offsets = corner_offsets(1.0);
-        for (i, [a, b]) in CORNER_NEIGHBOURS.iter().enumerate() {
+        let offsets = crate::outline::corners(Default::default());
+        for (i, [a, b]) in common::corner::CORNER_NEIGHBOURS.iter().enumerate() {
             let id = canonical_vertex_id(0, 0, i);
             for n in [a, b] {
                 // Find which corner index of the neighbour lands on the same

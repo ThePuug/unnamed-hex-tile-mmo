@@ -59,7 +59,7 @@ impl RenderOrigin {
     /// origin, added to the origin's, so the lookup is exact however far
     /// out the world is.
     pub fn tile_at(&self, map: &Map, render: Vec3) -> Qrz {
-        self.tile + map.convert(render)
+        map.tile_at(self.tile, render)
     }
 
     /// The world vector of a rendered one, in doubles, whose steps far out

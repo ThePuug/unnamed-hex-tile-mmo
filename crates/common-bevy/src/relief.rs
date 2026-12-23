@@ -28,19 +28,24 @@
 //! gap, and the tolerance is a slope times the distance past where the
 //! eye's own tiles end, so the one mesh is fine near the eye and coarse
 //! far from it. Round that edge the tolerance is nothing, and there each
-//! tile is drawn as the tile mesh draws it: the two are one surface
-//! where one hands over to the other. Nearer than that nothing is drawn:
+//! tile is drawn as the tile mesh draws it, its corners where a cliff
+//! bends them (`common::corner::Bend`): the two are one surface
+//! where one hands over to the other. Past it they stand at the hexagons',
+//! which from there is less than a pixel off. Nearer than that nothing is drawn:
 //! the tiles stand there.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
+use common::corner::{Bends, CORNER_NEIGHBOURS};
 use common::grid::{Ground, RISE};
 
 use crate::summary::{summary_lattice, VX2, VZ2};
 use crate::summary_mesh::cell_fan;
-use crate::surface::{height_y, own_corner_z, tile_walks, water_under, CORNER_NEIGHBOURS};
+use crate::outline;
+use crate::surface::{height_y, own_corner_z, rock_faces, tile_walks, water_under, FACE_END};
 
 /// How many rings of the world's cells round a player's own hold land
 /// within the far ground's reach: as far as the reach and an island's
@@ -64,8 +69,8 @@ const FANNED: u32 = u32::MAX - 1;
 /// drawn.
 const SEABED: i32 = -1;
 
-/// A tile corner: its place in halves of a unit east and in half rows
-/// south, whole numbers, so the tiles that share it name it alike.
+/// A tile corner: its hexagon's place in halves of a unit east and in half
+/// rows south, whole numbers, so the tiles that share it name it alike.
 type Corner = (i32, i32);
 
 fn place(corner: Corner) -> Vec2 {
@@ -386,10 +391,11 @@ impl Ranked {
     /// before this is drawn again, each tile is drawn as the tile mesh
     /// draws it; and past that nothing smaller than `slope` times its
     /// distance beyond is kept. The sea's bed is not drawn, nor the
-    /// ground under a river or a lake. `standing` are the tiles of the
-    /// island something stands on, which are told how their ground is
-    /// drawn ([`Relief::raised`]).
-    pub fn mesh(&self, eye: Vec2, slope: f32, tiles: (f32, f32), standing: &[(i32, i32)]) -> Relief {
+    /// ground under a river or a lake. `bends` is where a tile's corners
+    /// stand off its hexagon's, asked of the strip's alone. `standing` are
+    /// the tiles of the island something stands on, which are told how
+    /// their ground is drawn ([`Relief::raised`]).
+    pub fn mesh(&self, eye: Vec2, slope: f32, tiles: (f32, f32), bends: &dyn Fn(i32, i32) -> Bends, standing: &[(i32, i32)]) -> Relief {
         let count = self.level.len();
         let past = |p: Vec2| (eye.distance(p) - tiles.1).max(0.0);
         // The region each is drawn as: itself where its rank stands over
@@ -523,6 +529,34 @@ impl Ranked {
             let [a, b] = CORNER_NEIGHBOURS[i];
             [(q, r), (q + a.0, r + a.1), (q + b.0, r + b.1)]
         };
+        // Where a corner stands: bent, where a tile drawn as itself meets
+        // there, as the tiles' own mesh has it.
+        let bent: RefCell<HashMap<Corner, Vec2>> = RefCell::default();
+        let place = |corner: Corner| -> Vec2 {
+            let tiles = about(corner);
+            if !tiles.iter().any(|&(q, r)| at(q, r) == FANNED) {
+                return place(corner);
+            }
+            *bent.borrow_mut().entry(corner).or_insert_with(|| {
+                // Told from one of its tiles, whichever asks.
+                let (q, r) = *tiles.iter().min().expect("a corner has its tiles");
+                let k = (0..6).find(|&k| (3 * q + VX2[k], 2 * r + q + VZ2[k]) == corner).expect("the corner is the tile's");
+                spot(q, r) + outline::corners(bends(q, r))[k]
+            })
+        };
+        // The ways a face from `over` down to `under` looks at a corner the
+        // two share, at its top and its foot, as the tiles' own mesh has
+        // it: none past the strip.
+        let faces = |over: (i32, i32), under: (i32, i32), corner: Corner| -> [Option<Vec3>; 2] {
+            let tiles = about(corner);
+            let level = |(q, r): (i32, i32)| ground_of(q, r).map_or(SEABED as f32, |ground| ground.z as f32);
+            if !tiles.iter().any(|&(q, r)| at(q, r) == FANNED) {
+                return [None; 2];
+            }
+            let (high, low) = (level(over) - FACE_END, level(under) + FACE_END);
+            let (high, low) = if high < low { ((high + low) / 2.0, (high + low) / 2.0) } else { (high, low) };
+            [high, low].map(|at| rock_faces(tiles, tiles.map(|tile| at < level(tile)), bends).map(|out| out.extend(0.0).xzy()))
+        };
         // How high a tile's ground stands at one of its corners, and its
         // water: where the corner rule puts it among the three that meet
         // there, the water among what water they hold.
@@ -590,14 +624,14 @@ impl Ranked {
                         let least = (0..len).min_by_key(|&k| corners[k]).expect("a ring has corners");
                         corners = (0..=len).map(|k| corners[(least + k) % len]).collect();
                     }
-                    let kept = thin(&corners, &tolerance);
+                    let kept = thin(&corners, &place, &tolerance);
                     let top = |corner: Corner| place(corner).extend(top_y(of(corner, own), corner)).xzy();
                     // A tile drawn as itself stands its own faces, and
                     // those of the regions beside it.
                     if other != VOID && other != FANNED {
                         let foot = |corner: Corner| foot_y(of(corner, own), of(corner, other), corner);
                         for pair in kept.windows(2) {
-                            into.wall(top(pair[0]), top(pair[1]), (foot(pair[0]), foot(pair[1])));
+                            into.wall(top(pair[0]), top(pair[1]), (foot(pair[0]), foot(pair[1])), [[None; 2]; 2]);
                         }
                     }
                     thinned.extend(kept[..kept.len() - 1].iter().map(|&corner| top(corner)));
@@ -627,9 +661,9 @@ impl Ranked {
                     let rim = std::array::from_fn(|k| place(corner(k)).extend(water_y(tile, corner(k))).xzy());
                     out.water.fan(spot(q, r).extend(height_y(water_under(water.above(0), 0.0))).xzy(), Vec3::Y, rim, [Vec3::Y; 6]);
                 } else if draws(tile) {
-                    if let Some(fan) = cell_fan(&lattice, tile, qrz::Qrz { q: 0, r: 0, z: 0 }, &ground_of) {
+                    if let Some(fan) = cell_fan(&lattice, tile, bends(q, r), qrz::Qrz { q: 0, r: 0, z: 0 }, &ground_of) {
                         let rim = std::array::from_fn(|k| place(corner(k)).extend(fan.corner_y[k]).xzy());
-                        out.ground.fan(fan.centre.extend(fan.centre_y).xzy(), fan.centre_n, rim, fan.corner_n);
+                        out.ground.fan(fan.outline.middle.extend(fan.centre_y).xzy(), fan.centre_n, rim, fan.corner_n);
                     }
                 }
                 for k in 0..6 {
@@ -642,7 +676,8 @@ impl Ranked {
                         if draws(over) {
                             let top = |corner: Corner| place(corner).extend(top_y(over, corner)).xzy();
                             let into = if wet(over) { &mut out.water } else { &mut out.ground };
-                            into.wall(top(a), top(b), (foot_y(over, under, a), foot_y(over, under, b)));
+                            let looks = if wet(over) { [[None; 2]; 2] } else { [a, b].map(|corner| faces(over, under, corner)) };
+                            into.wall(top(a), top(b), (foot_y(over, under, a), foot_y(over, under, b)), looks);
                         }
                     };
                     face(tile, beside, a, b);
@@ -659,11 +694,11 @@ impl Ranked {
     }
 }
 
-/// A stretch of outline thinned: its ends, and every corner between that
-/// stands further off the line through those kept beside it than the
-/// tolerance where it stands. The same corners whichever end it is told
+/// A stretch of outline thinned: its ends, and every corner between that,
+/// at its `place`, stands further off the line through those kept beside
+/// it than the tolerance there. The same corners whichever end it is told
 /// from.
-fn thin(corners: &[Corner], tolerance: &impl Fn(Vec2) -> f32) -> Vec<Corner> {
+fn thin(corners: &[Corner], place: &impl Fn(Corner) -> Vec2, tolerance: &impl Fn(Vec2) -> f32) -> Vec<Corner> {
     let n = corners.len();
     let back = corners[0] > corners[n - 1] || (corners[0] == corners[n - 1] && n > 2 && corners[1] > corners[n - 2]);
     let points: Vec<Vec2> = if back { corners.iter().rev().map(|&c| place(c)).collect() } else { corners.iter().map(|&c| place(c)).collect() };
@@ -696,8 +731,9 @@ impl Surface {
     /// A face under the edge from `a` to `b` of a top, down to where what
     /// lies across it stands at each end, facing that: none where that
     /// stands no lower, and closed on the top at an end where it does
-    /// not.
-    fn wall(&mut self, a: Vec3, b: Vec3, across: (f32, f32)) {
+    /// not. It `looks` at each end, at its top and its foot, the way the
+    /// rock does there, and square to itself where that is not said.
+    fn wall(&mut self, a: Vec3, b: Vec3, across: (f32, f32), looks: [[Option<Vec3>; 2]; 2]) {
         if a.y <= across.0 + 1e-4 && b.y <= across.1 + 1e-4 {
             return;
         }
@@ -705,7 +741,8 @@ impl Surface {
         let base = self.positions.len() as u32;
         let (low_a, low_b) = (across.0.min(a.y), across.1.min(b.y));
         self.positions.extend([a.to_array(), b.to_array(), [b.x, low_b, b.z], [a.x, low_a, a.z]]);
-        self.normals.extend([n.to_array(); 4]);
+        let [[top_a, foot_a], [top_b, foot_b]] = looks;
+        self.normals.extend([top_a, top_b, foot_b, foot_a].map(|looks| looks.unwrap_or(n).to_array()));
         self.falls.extend([[0.0, a.y - low_a], [0.0, b.y - low_b], [1.0, b.y - low_b], [1.0, a.y - low_a]]);
         self.faces.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -776,6 +813,11 @@ impl Surface {
 mod tests {
     use super::*;
 
+    /// No corner bent.
+    fn straight(_: i32, _: i32) -> Bends {
+        Bends::default()
+    }
+
     fn tops(surface: &Surface) -> Vec<Vec3> {
         surface.positions.iter().zip(&surface.normals).filter(|(_, n)| n[1] > 0.5).map(|(p, _)| Vec3::from_array(*p)).collect()
     }
@@ -786,7 +828,7 @@ mod tests {
     #[test]
     fn a_plateau_is_a_level_top_within_its_outline() {
         let ranked = rank(24, |q, r| (hex_distance(q, r) <= 12).then_some((Ground::level(5), None)));
-        let (near, far) = (ranked.mesh(Vec2::ZERO, 0.0, (0.0, 0.0), &[]).ground, ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0), &[]).ground);
+        let (near, far) = (ranked.mesh(Vec2::ZERO, 0.0, (0.0, 0.0), &straight, &[]).ground, ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0), &straight, &[]).ground);
         for ground in [&near, &far] {
             assert!(tops(ground).iter().all(|p| (p.y - height_y(5.0)).abs() < 1e-3 || p.y < height_y(1.0)), "a top off its level");
             assert!(!ground.faces.is_empty(), "no wall stands round it");
@@ -806,8 +848,8 @@ mod tests {
         let level = |q: i32, r: i32| if hex_distance(q, r) <= 1 { 7 } else { 5 };
         let ranked = rank(24, |q, r| (hex_distance(q, r) <= 12).then_some((Ground::level(level(q, r)), None)));
         let standing = [(0, 0), (6, 0)];
-        assert_eq!(ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0), &standing).raised, [0.0, 0.0]);
-        let far = ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0), &standing);
+        assert_eq!(ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0), &straight, &standing).raised, [0.0, 0.0]);
+        let far = ranked.mesh(Vec2::new(4000.0, 0.0), 0.002, (0.0, 0.0), &straight, &standing);
         let drawn: Vec<f32> = tops(&far.ground).iter().map(|p| p.y).filter(|&y| y > height_y(1.0)).collect();
         for (&(q, r), raised) in standing.iter().zip(&far.raised) {
             let foot = height_y(level(q, r) as f32) + raised;
@@ -823,7 +865,7 @@ mod tests {
     fn a_ramp_far_off_is_one_slope() {
         let ramp = |q: i32, r: i32| ((0..=20).contains(&q) && r.abs() <= 3).then_some((Ground::level(q + 1), None));
         let ranked = rank(40, ramp);
-        let relief = ranked.mesh(Vec2::new(900.0, 0.0), 0.002, (0.0, 0.0), &[]);
+        let relief = ranked.mesh(Vec2::new(900.0, 0.0), 0.002, (0.0, 0.0), &straight, &[]);
         assert_eq!(relief.regions, 2, "the ramp and the sea");
         let heights: Vec<f32> = tops(&relief.ground).iter().map(|p| p.y).collect();
         let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(low, high), &y| (low.min(y), high.max(y)));
@@ -851,7 +893,7 @@ mod tests {
     fn a_river_is_water_at_its_surface_however_far() {
         let ranked = rank(24, river);
         for eye in [Vec2::ZERO, Vec2::new(3000.0, 0.0)] {
-            let relief = ranked.mesh(eye, 0.002, (0.0, 0.0), &[]);
+            let relief = ranked.mesh(eye, 0.002, (0.0, 0.0), &straight, &[]);
             let (upper, lower) = (height_y(7.5), height_y(2.5));
             let surface = tops(&relief.water);
             assert!(!surface.is_empty() && surface.iter().all(|p| (p.y - upper).abs() < 1e-3 || (p.y - lower).abs() < 1e-3), "water off its surface from {eye}");
@@ -860,7 +902,7 @@ mod tests {
             assert!((fall - (upper - lower)).abs() < 1e-3, "the fall stands {fall} from {eye}");
         }
         // Seen close, the land's tops lie wholly off the river's row.
-        let near = ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0), &[]).ground;
+        let near = ranked.mesh(Vec2::ZERO, 0.002, (0.0, 0.0), &straight, &[]).ground;
         let over = near.indices.chunks_exact(3).filter(|t| {
             let middle = t.iter().map(|&i| Vec3::from_array(near.positions[i as usize])).sum::<Vec3>() / 3.0;
             (-8..=8).any(|q| spot(q, 0).distance(middle.xz()) < 0.4)
@@ -879,7 +921,7 @@ mod tests {
         };
         let ranked = rank(26, land);
         let (from, to) = (9.0, 15.0);
-        let relief = ranked.mesh(Vec2::ZERO, 0.002, (from, to), &[]);
+        let relief = ranked.mesh(Vec2::ZERO, 0.002, (from, to), &straight, &[]);
         let lattice = summary_lattice(0);
         let ground = |q: i32, r: i32| Some(land(q, r).map_or(Ground::level(SEABED), |(ground, _)| ground));
         let (mut fanned, mut wet) = (0, 0);
@@ -895,10 +937,10 @@ mod tests {
                     assert!(drawn(&relief.water, spot(q, r).extend(height_y(water_under(water.above(0), 0.0))).xzy()), "no water at ({q}, {r})");
                 } else {
                     fanned += 1;
-                    let fan = cell_fan(&lattice, (q, r), qrz::Qrz { q: 0, r: 0, z: 0 }, ground).expect("every tile about it is read");
-                    assert!(drawn(&relief.ground, fan.centre.extend(fan.centre_y).xzy()), "no middle at ({q}, {r})");
-                    for (k, offset) in crate::surface::corner_offsets(1.0).into_iter().enumerate() {
-                        assert!(drawn(&relief.ground, (fan.centre + offset).extend(fan.corner_y[k]).xzy()), "corner {k} of ({q}, {r}) is off the tile's");
+                    let fan = cell_fan(&lattice, (q, r), Bends::default(), qrz::Qrz { q: 0, r: 0, z: 0 }, ground).expect("every tile about it is read");
+                    assert!(drawn(&relief.ground, fan.outline.middle.extend(fan.centre_y).xzy()), "no middle at ({q}, {r})");
+                    for (k, offset) in fan.outline.corners.into_iter().enumerate() {
+                        assert!(drawn(&relief.ground, (fan.outline.middle + offset).extend(fan.corner_y[k]).xzy()), "corner {k} of ({q}, {r}) is off the tile's");
                     }
                 }
             }

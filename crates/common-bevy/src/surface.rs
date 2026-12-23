@@ -8,40 +8,18 @@
 //! rule (`common::corner`): the three cells meeting there are grouped by
 //! the walk between them, a group shares one vertex at its mean, so ground
 //! lying in a plane is drawn as it, and cells in different groups stand
-//! apart, the edge between them a vertical face. What is walked is drawn
+//! apart, the edge between them a vertical face. Where a corner stands on
+//! the ground is the tile's outline's to say (`crate::outline`): slid
+//! toward the line of a cliff, so the face follows the land. What is walked is drawn
 //! as a slope and what is jumped or refused as a cliff, in the mesh and
 //! in physics alike.
 
 use bevy::math::{Vec2, Vec3};
 
+use common::corner::{Bends, CORNER_NEIGHBOURS};
 use common::grid::{Ground, RISE};
 
-/// Lattice offsets of the two cells sharing each corner with the cell that
-/// owns it, in flat-top corner order NE(0), E(1), SE(2), SW(3), W(4), NW(5).
-/// Corner i lies between the edges facing these two neighbours.
-pub const CORNER_NEIGHBOURS: [[(i32, i32); 2]; 6] = [
-    [(1, -1), (0, -1)], // NE: between the NE and N neighbours
-    [(1, 0), (1, -1)],  // E:  SE and NE
-    [(0, 1), (1, 0)],   // SE: S and SE
-    [(-1, 1), (0, 1)],  // SW: SW and S
-    [(-1, 0), (-1, 1)], // W:  NW and SW
-    [(0, -1), (-1, 0)], // NW: N and NW
-];
-
-/// Corner offsets from a cell centre for a flat-top hex of the given outer
-/// radius, in corner order.
-pub fn corner_offsets(outer_radius: f32) -> [Vec2; 6] {
-    let w = (outer_radius as f64 * 3.0_f64.sqrt() / 2.0) as f32;
-    let h = outer_radius / 2.0;
-    [
-        Vec2::new(h, -w),
-        Vec2::new(outer_radius, 0.0),
-        Vec2::new(h, w),
-        Vec2::new(-h, w),
-        Vec2::new(-outer_radius, 0.0),
-        Vec2::new(-h, -w),
-    ]
-}
+use crate::outline::{sector, Outline};
 
 /// World Y of a surface at a lattice height: one step above the cell's z,
 /// so a tile at z = 0 is walked on at `RISE`.
@@ -115,50 +93,44 @@ pub fn cell_corner_zs<G: Into<Ground>>(
     })
 }
 
-/// The fan triangle under `p` and its weights, for a cell centred at
-/// `centre` with the given outer radius: the corners `(i, j)` it spans and
-/// the weights `(centre, i, j)` that place `p` in it. Any per-vertex
-/// quantity — height, normal — interpolates across the fan by these
-/// weights, as the rasterizer interpolates the drawn triangle. `p` is
-/// assumed inside the cell; a point exactly on an edge weighs the same from
-/// either side because the edge is shared.
-pub fn fan_weights(p: Vec2, centre: Vec2, outer_radius: f32) -> ((usize, usize), Vec3) {
-    let d = p - centre;
+/// The fan triangle under `p` and its weights, for a cell of `outline`:
+/// the corners `(i, j)` it spans and the weights `(centre, i, j)` that
+/// place `p` in it. Any per-vertex quantity — height, normal —
+/// interpolates across the fan by these weights, as the rasterizer
+/// interpolates the drawn triangle. `p` is assumed inside the cell; a
+/// point exactly on an edge weighs the same from either side because the
+/// edge is shared.
+pub fn fan_weights(p: Vec2, outline: &Outline) -> ((usize, usize), Vec3) {
+    let d = p - outline.middle;
     if d.length_squared() < 1e-12 {
         return ((0, 1), Vec3::X);
     }
-    // Corners sit at -60°, 0°, 60°, … from the +x axis (E is corner 1), so
-    // the sector from corner i to corner i+1 starts at (i-1)·60°.
-    let angle = d.y.atan2(d.x).to_degrees();
-    let i = ((angle + 60.0) / 60.0).floor().rem_euclid(6.0) as usize;
+    let i = sector(&outline.corners, d);
     let j = (i + 1) % 6;
-    let offsets = corner_offsets(outer_radius);
-    let (a, b) = (offsets[i], offsets[j]);
+    let (a, b) = (outline.corners[i], outline.corners[j]);
     // d = u·a + v·b.
-    let det = a.x * b.y - a.y * b.x;
-    let u = (d.x * b.y - d.y * b.x) / det;
-    let v = (a.x * d.y - a.y * d.x) / det;
+    let det = a.perp_dot(b);
+    let (u, v) = (d.perp_dot(b) / det, a.perp_dot(d) / det);
     ((i, j), Vec3::new(1.0 - u - v, u, v))
 }
 
-/// Height (world Y) of the fan surface under `p`, for a cell centred at
-/// `centre` with the given outer radius, centre height and corner heights.
-pub fn fan_height(p: Vec2, centre: Vec2, outer_radius: f32, centre_y: f32, corner_y: [f32; 6]) -> f32 {
-    let ((i, j), w) = fan_weights(p, centre, outer_radius);
+/// Height (world Y) of the fan surface under `p`, for a cell of `outline`
+/// with the given centre height and corner heights.
+pub fn fan_height(p: Vec2, outline: &Outline, centre_y: f32, corner_y: [f32; 6]) -> f32 {
+    let ((i, j), w) = fan_weights(p, outline);
     w.x * centre_y + w.y * corner_y[i] + w.z * corner_y[j]
 }
 
 /// How steep the steepest triangle of a fan is, a height to a distance, for
-/// a cell of the given outer radius, centre height and corner heights.
-pub fn fan_steepness(outer_radius: f32, centre_y: f32, corner_y: [f32; 6]) -> f32 {
-    let steepest = (0..6)
+/// a cell of `outline` with the given centre height and corner heights.
+pub fn fan_steepness(outline: &Outline, centre_y: f32, corner_y: [f32; 6]) -> f32 {
+    (0..6)
         .map(|i| {
-            // A triangle of a fan has three even sides.
-            let (a, b) = (corner_y[i] - centre_y, corner_y[(i + 1) % 6] - centre_y);
-            a * a - a * b + b * b
+            let j = (i + 1) % 6;
+            let (a, b) = (outline.corners[i], outline.corners[j]);
+            (b * (corner_y[i] - centre_y) - a * (corner_y[j] - centre_y)).length() / a.perp_dot(b)
         })
-        .fold(0.0, f32::max);
-    (steepest * 4.0 / 3.0).sqrt() / outer_radius
+        .fold(0.0, f32::max)
 }
 
 /// The tile surface's heights (world Y) at the centre and the six corners
@@ -199,35 +171,67 @@ pub fn centre_normal(centre: Vec3, corners: [Vec3; 6]) -> Vec3 {
     if n.y < 0.0 { -n } else { n }
 }
 
+/// The way the rock looks at a corner at one height, out into the air,
+/// of the three columns `about` it in turn, each `solid` there or open:
+/// midway between the two faces that meet there, so one lights on into the
+/// next as the rock turns, whatever tile's either is. None where all three
+/// are solid, or open.
+pub fn rock_faces(about: [(i32, i32); 3], solid: [bool; 3], bends: impl Fn(i32, i32) -> Bends) -> Option<Vec2> {
+    // The one of the three that is not as the others are has both faces.
+    let of = (0..3).find(|&k| solid[k] != solid[(k + 1) % 3] && solid[k] != solid[(k + 2) % 3])?;
+    let (q, r) = about[of];
+    let outline = Outline::new(Vec2::ZERO, bends(q, r));
+    let facing = [1, 2].map(|k| about[(of + k) % 3]).map(|(nq, nr)| (nq - q, nr - r));
+    let out = facing.into_iter().filter_map(|facing| outline.toward(facing)).map(|side| side.out).sum::<Vec2>();
+    Some(out.normalize_or_zero() * if solid[of] { 1.0 } else { -1.0 })
+}
+
+/// How far short of an end of a face, in levels, the rock about it is
+/// asked of there: past what a walk is, so ground a walk from the face's
+/// own is as solid or as open as that is.
+pub const FACE_END: f32 = 1.5;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::math::Vec3Swizzles;
-    use common::grid::HEX_RADIUS;
 
     /// A fan rises between any two points of it by no more than its
     /// steepness has it, and by all of that somewhere.
     #[test]
     fn a_fan_is_nowhere_steeper_than_its_steepness() {
         let corners = [0.3, 1.1, -0.4, 0.9, 0.0, -1.2];
-        let steepness = fan_steepness(HEX_RADIUS, 0.2, corners);
-        let at = |p: Vec2| fan_height(p, Vec2::ZERO, HEX_RADIUS, 0.2, corners);
-        let mut steepest = 0f32;
-        for n in 0..3600 {
-            let way = Vec2::from_angle(n as f32 * 0.1_f32.to_radians());
-            for out in [0.2, 0.5, 0.7] {
-                for step in 0..72 {
-                    let along = Vec2::from_angle(step as f32 * 5_f32.to_radians()) * 0.01;
-                    steepest = steepest.max((at(way * out + along) - at(way * out)).abs() / 0.01);
+        for outline in [HEXAGON, Outline::new(Vec2::ZERO, bent())] {
+            let steepness = fan_steepness(&outline, 0.2, corners);
+            let at = |p: Vec2| fan_height(p, &outline, 0.2, corners);
+            let mut steepest = 0f32;
+            for n in 0..3600 {
+                let way = Vec2::from_angle(n as f32 * 0.1_f32.to_radians());
+                for out in [0.1, 0.25, 0.4] {
+                    for step in 0..72 {
+                        let along = Vec2::from_angle(step as f32 * 5_f32.to_radians()) * 0.01;
+                        steepest = steepest.max((at(way * out + along) - at(way * out)).abs() / 0.01);
+                    }
                 }
             }
+            assert!(steepest <= steepness + 1e-2 && steepest >= steepness * 0.99, "{steepest} against {steepness}");
         }
-        assert!(steepest <= steepness + 1e-2 && steepest >= steepness * 0.99, "{steepest} against {steepness}");
+    }
+
+    const HEXAGON: Outline = Outline {
+        middle: Vec2::ZERO,
+        corners: [Vec2::new(0.5, -0.866_025_4), Vec2::new(1.0, 0.0), Vec2::new(0.5, 0.866_025_4), Vec2::new(-0.5, 0.866_025_4), Vec2::new(-1.0, 0.0), Vec2::new(-0.5, -0.866_025_4)],
+    };
+
+    /// Corners slid every way a corner is.
+    fn bent() -> common::corner::Bends {
+        use common::corner::Bend;
+        common::corner::Bends([Bend::slid(0, 31), Bend::slid(0, -31), Bend::slid(1, 20), Bend::slid(2, 31), Bend::slid(1, -31), Bend::slid(0, 9)])
     }
 
     fn surface_y<G: Into<Ground>>(at: Vec2, cell: (i32, i32), floor: Ground, floor_centre: Vec3, ground: impl FnMut(i32, i32) -> Option<G>) -> f32 {
         let (centre, corners) = surface_fan(cell, floor, ground);
-        fan_height(at, floor_centre.xz(), HEX_RADIUS, centre, corners)
+        fan_height(at, &Outline { middle: floor_centre.xz(), ..HEXAGON }, centre, corners)
     }
 
     fn flat_at(z: i32) -> impl FnMut(i32, i32) -> Option<i32> {
@@ -259,7 +263,7 @@ mod tests {
             let (x, z) = crate::geometry::flat_top_tile_center(q, r, 1.0);
             Vec2::new(x, z)
         };
-        let offsets = corner_offsets(1.0);
+        let offsets = HEXAGON.corners;
         for (i, [a, b]) in CORNER_NEIGHBOURS.iter().enumerate() {
             let p = centre(0, 0) + offsets[i];
             for n in [a, b] {
@@ -274,39 +278,39 @@ mod tests {
     fn flat_ground_is_flat_everywhere() {
         let corners = [height_y(5.0); 6];
         for (x, z) in [(0.0, 0.0), (0.5, 0.3), (-0.9, 0.0), (0.2, -0.8)] {
-            let y = fan_height(Vec2::new(x, z), Vec2::ZERO, 1.0, height_y(5.0), corners);
+            let y = fan_height(Vec2::new(x, z), &HEXAGON, height_y(5.0), corners);
             assert!((y - height_y(5.0)).abs() < 1e-5);
         }
     }
 
     #[test]
     fn fan_weights_are_barycentric_and_pick_the_sector_under_the_point() {
-        let offsets = corner_offsets(1.0);
+        let offsets = HEXAGON.corners;
         for (i, o) in offsets.iter().enumerate() {
             let j = (i + 1) % 6;
             // A point a third of the way to each of corner i, corner j and
             // the centre lies in sector (i, j) with equal weights.
             let p = (*o + offsets[j]) / 3.0;
-            let ((si, sj), w) = fan_weights(p, Vec2::ZERO, 1.0);
+            let ((si, sj), w) = fan_weights(p, &HEXAGON);
             assert_eq!((si, sj), (i, j));
             assert!((w.x + w.y + w.z - 1.0).abs() < 1e-5);
             assert!((w - Vec3::splat(1.0 / 3.0)).length() < 1e-5, "sector {i}: {w:?}");
         }
-        assert_eq!(fan_weights(Vec2::ZERO, Vec2::ZERO, 1.0).1, Vec3::X);
+        assert_eq!(fan_weights(Vec2::ZERO, &HEXAGON).1, Vec3::X);
     }
 
     #[test]
     fn height_at_centre_is_the_cell_height() {
         let corners = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-        let y = fan_height(Vec2::ZERO, Vec2::ZERO, 1.0, 7.0, corners);
+        let y = fan_height(Vec2::ZERO, &HEXAGON, 7.0, corners);
         assert_eq!(y, 7.0);
     }
 
     #[test]
     fn height_at_a_corner_is_that_corner() {
         let corners = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
-        for (i, o) in corner_offsets(1.0).iter().enumerate() {
-            let y = fan_height(*o * 0.9999, Vec2::ZERO, 1.0, 7.0, corners);
+        for (i, o) in HEXAGON.corners.iter().enumerate() {
+            let y = fan_height(*o * 0.9999, &HEXAGON, 7.0, corners);
             assert!((y - corners[i]).abs() < 1e-2, "corner {i}: {y} vs {}", corners[i]);
         }
     }
@@ -407,7 +411,7 @@ mod tests {
     #[test]
     fn normals_point_up_on_flat_ground() {
         let centre = Vec3::new(0.0, 1.0, 0.0);
-        let corners = corner_offsets(1.0).map(|o| Vec3::new(o.x, 1.0, o.y));
+        let corners = HEXAGON.corners.map(|o| Vec3::new(o.x, 1.0, o.y));
         assert!((centre_normal(centre, corners) - Vec3::Y).length() < 1e-6);
         let c = [Some(Vec3::ZERO), Some(Vec3::X), Some(Vec3::Z)];
         assert!((corner_normal(c) - Vec3::Y).length() < 1e-6);

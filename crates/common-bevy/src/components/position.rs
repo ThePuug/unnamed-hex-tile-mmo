@@ -40,8 +40,7 @@ impl Position {
     /// The tile the offset has reached: the position's own while the offset
     /// is within it, the neighbour it has crossed into once it has left.
     pub fn reached(&self, map: &crate::resources::map::Map) -> Qrz {
-        use qrz::Convert;
-        self.tile + map.convert(self.offset)
+        map.tile_at(self.tile, self.offset)
     }
 
     /// Moves the position to `tile`, keeping where it stands: the offset
