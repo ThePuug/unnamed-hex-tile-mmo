@@ -1,0 +1,147 @@
+# Builds the client for Linux and Windows from the chosen commit and puts
+# both in the GitHub release `client-v<version>`, the version read from
+# crates/client/Cargo.toml. The release is a draft, which only the repo's
+# writers see, and is made public where `publish` is ticked, or by hand.
+# A version already public is refused: raise it in Cargo.toml first. A
+# draft of the same version is filled again, its notes kept.
+#
+# The assets are a private repo, read with the deploy key in the secret
+# ASSETS_DEPLOY_KEY. The packages go straight to the draft and never through
+# a workflow artifact, which anyone who can read this repo may download.
+#
+# Nothing is cached: GitHub drops a cache unread for seven days, and a
+# release is rarer than that.
+name: client release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit (its whole sha), branch or tag to release
+        required: true
+        default: main
+      publish:
+        description: Make the release public once both packages are in it
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency: client-release
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.draft.outputs.tag }}
+      sha: ${{ steps.draft.outputs.sha }}
+      assets: ${{ steps.draft.outputs.assets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Draft the release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/client/Cargo.toml | head -n1)
+          tag="client-v$version"
+          sha=$(git rev-parse HEAD)
+          assets=$(git rev-parse HEAD:assets)
+          # A draft has no tag until it is made public.
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag is already public; raise the version in crates/client/Cargo.toml"
+            exit 1
+          fi
+          if held=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+            # Emptied first, so a draft never holds packages of two commits.
+            for package in $held; do gh release delete-asset "$tag" "$package" --yes; done
+            gh release edit "$tag" --target "$sha"
+          else
+            gh release create "$tag" --draft --target "$sha" --title "$tag" --notes ""
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      DIR: ${{ needs.prepare.outputs.tag }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      # What is checked out here is what ships: every folder the client reads
+      # as it runs, and none of the sources the assets are generated from.
+      - name: Check out the assets the game ships
+        uses: actions/checkout@v7
+        with:
+          repository: ThePuug/unnamed-hex-tile-mmo-assets
+          ref: ${{ needs.prepare.outputs.assets }}
+          ssh-key: ${{ secrets.ASSETS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: assets
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /actors/
+            /fonts/IosevkaNerdFont-Regular.ttf
+            /icons/
+            /models/
+            /sfx/
+            /shaders/
+            /soundfonts/
+            /textures/
+      - name: Install the toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Install mold, which .cargo/config.toml links with, and the headers the client builds against
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mold pkg-config libasound2-dev libudev-dev libwayland-dev
+
+      - name: Build
+        run: cargo build --release --locked --no-default-features -p client
+
+      - name: Gather the game
+        run: |
+          cp -r crates/client/release "$DIR"
+          cp "target/release/client${{ runner.os == 'Windows' && '.exe' || '' }}" "$DIR/"
+          rm -rf assets/.git
+          mv assets "$DIR/"
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: XZ_OPT=-T0 tar cJf "$DIR.tar.xz" "$DIR"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: 7z a "$DIR.zip" "$DIR"
+      - name: Put the package in the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$DIR".*
+
+  publish:
+    if: inputs.publish
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false

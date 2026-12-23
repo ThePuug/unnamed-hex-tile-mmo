@@ -75,6 +75,17 @@ window (`music-player/src/banks.rs`). It must hold every file
 `music::voices` names; the assets repo's `banks/README.md` says how one is
 packed.
 
+A client release is built the same way, for Linux and Windows, by the
+*client release* workflow, into a draft, `client-v<version>`, that only the
+repo's writers see; ticking `publish` makes it public. It ships an `assets`
+folder beside the executable, where `client::ASSETS` looks first, holding
+what the workflow's sparse checkout names of the assets repo and nothing
+else: a new folder the client reads is named there, or a release lacks it.
+`crates/client/release/` ships beside them, the game's licence and those of
+the work of others in it: a part someone else made is named there and in the
+credits (`shell::credits`). The workflow reads the assets repo with a deploy
+key, the secret `ASSETS_DEPLOY_KEY`.
+
 `rust-toolchain.toml` names one nightly by its date, so a release builds
 with the compiler the game is developed on.
 

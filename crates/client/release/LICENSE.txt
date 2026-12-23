@@ -1,0 +1,34 @@
+Copyright (c) 2026 Yasno Games. All rights reserved.
+
+This licence covers the game in this package: the program and everything in
+its "assets" folder, but for the work of others named below.
+
+You may download the game, install it on your own machines and play it.
+
+Without written permission from Yasno Games you may not:
+
+- share, publish, sell or rent the game or any part of it;
+- take its models, animations, textures, icons, sounds, shaders or any other
+  file out of it, or use one, as it is or changed, for anything but playing
+  this game.
+
+That the files can be opened gives no right to them. Nothing here takes away
+a right the law gives you and does not let you give up.
+
+The game is provided as it is, without warranty of any kind. As far as the
+law allows, Yasno Games is not liable for any damage that comes of using it.
+
+To ask for permission, write to hello@yasno.games.
+
+
+The work of others
+
+These parts of the game keep their own licences, which this one does not
+change:
+
+- GeneralUser GS, by S. Christian Collins:
+  assets/soundfonts/GeneralUser-LICENSE.txt
+- Iosevka Nerd Font and Fira Mono, under the SIL Open Font License:
+  licenses/fonts-OFL.txt
+
+The game's credits name everyone whose work is in it.
