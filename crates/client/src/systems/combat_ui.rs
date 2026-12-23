@@ -2,7 +2,7 @@ use std::{collections::HashSet, time::Duration};
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::{activation::Activating, ally_target::AllyTarget, target::Target},
+    components::{activation::Activating, ally_target::AllyTarget, entity_type::EntityType, status::Status, target::Target},
     message::{AbilityType, Do, Event as GameEvent, Outcome},
     moment::Moment,
 };
@@ -61,8 +61,20 @@ pub fn update_floating_text(
 /// Width and height of a bar over an actor, in pixels
 const BAR_WIDTH: f32 = 50.0;
 const BAR_HEIGHT: f32 = 6.0;
-/// How far over an actor's origin its bars stand
-const OVER: f32 = 1.5;
+/// How far over the top of an actor its bars stand, clear of a plain helm
+const CLEAR: f32 = 0.3;
+/// How far over the origin of what has no body, a rune, its bars stand
+const BODILESS: f32 = 1.5;
+
+/// The point the bars over an actor hang from, standing at `stands`: just
+/// over its body, whichever that is, and over it on its horse as it rides.
+pub fn over(stands: &Transform, typ: Option<&EntityType>, status: Option<&Status>) -> Vec3 {
+    let height = match typ {
+        Some(EntityType::Actor(actor)) => actor.identity.height(status.is_some_and(|status| status.mounted)),
+        _ => None,
+    };
+    stands.translation + Vec3::Y * height.map_or(BODILESS, |height| height * stands.scale.y + CLEAR)
+}
 
 /// The decay constant a bar's fill eases toward what it measures by
 const FILL_SPEED: f32 = 5.0;
@@ -120,7 +132,7 @@ pub fn setup_health_bars(mut commands: Commands) {
 pub fn update_world_bars(
     mut bars: Query<(&Lane, &mut WorldBar, &Children, &mut Node, &mut Visibility)>,
     mut fills: Query<&mut Node, (With<WorldBarFill>, Without<WorldBar>)>,
-    targets: Query<(&common_bevy::components::resources::Health, &Transform)>,
+    targets: Query<(&common_bevy::components::resources::Health, &Transform, Option<&EntityType>, Option<&Status>)>,
     camera_query: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
     viewed: Query<(&Target, Option<&AllyTarget>), With<Viewed>>,
     scale: Res<UiScale>,
@@ -134,7 +146,7 @@ pub fn update_world_bars(
     };
 
     for (lane, mut bar, children, mut node, mut visibility) in &mut bars {
-        let Some((health, transform)) = lane.held(target, ally).and_then(|ent| targets.get(ent).ok()) else {
+        let Some((health, transform, typ, status)) = lane.held(target, ally).and_then(|ent| targets.get(ent).ok()) else {
             *visibility = Visibility::Hidden;
             continue;
         };
@@ -144,8 +156,7 @@ pub fn update_world_bars(
         bar.current_fill = crate::systems::ease(bar.current_fill, measured, FILL_SPEED, time.delta_secs());
 
         // Over the target's head, centred on it
-        let world_pos = transform.translation + Vec3::Y * OVER;
-        let Some(at) = node_at(camera, camera_transform, &scale, world_pos) else {
+        let Some(at) = node_at(camera, camera_transform, &scale, over(transform, typ, status)) else {
             node.left = Val::Px(OFF_SCREEN);
             continue;
         };
@@ -247,7 +258,7 @@ impl Showing {
 pub fn update_activation_bars(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
-    actors: Query<(Entity, &Activating, &Transform, Has<Viewed>)>,
+    actors: Query<(Entity, &Activating, &Transform, Option<&EntityType>, Option<&Status>, Has<Viewed>)>,
     mut bars: Query<(Entity, &ActivationBar, &mut Showing, &mut Node, &mut Visibility)>,
     children: Query<&Children>,
     mut fills: Query<(&mut Node, &mut BackgroundColor), (With<ActivationFill>, Without<ActivationBar>)>,
@@ -302,8 +313,8 @@ pub fn update_activation_bars(
             }
         };
         barred.extend(shows.0);
-        if let (Some(_), Some((_, _, transform, _))) = (shows.0, of) {
-            let over = transform.translation + Vec3::Y * OVER;
+        if let (Some(_), Some((_, _, transform, typ, status, _))) = (shows.0, of) {
+            let over = over(transform, typ, status);
             let at = camera.and_then(|(camera, transform)| node_at(camera, transform, &scale, over));
             match at {
                 Some(at) => {
@@ -329,7 +340,7 @@ pub fn update_activation_bars(
         }
     }
 
-    for (actor, activating, _, viewed) in &actors {
+    for (actor, activating, .., viewed) in &actors {
         if activating.0.is_some() && !viewed && !barred.contains(&actor) {
             let at = Node { position_type: PositionType::Absolute, left: Val::Px(OFF_SCREEN), ..default() };
             activation_bar(commands.spawn_empty(), Some(actor), BAR_WIDTH, at);

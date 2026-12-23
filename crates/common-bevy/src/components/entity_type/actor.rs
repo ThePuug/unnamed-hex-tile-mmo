@@ -69,6 +69,14 @@ impl ActorIdentity {
         }
     }
 
+    /// How high this actor stands, in its body's units, at least as high
+    /// as any of it: `mounted`, half its body over its horse, since it
+    /// sits below the horse's head. None where it has no body.
+    pub fn height(&self, mounted: bool) -> Option<f32> {
+        let body = common::body::height(self.body()?)?;
+        Some(if mounted { common::body::height(HORSE)? + body / 2.0 } else { body })
+    }
+
     /// Get human-readable display name for this actor
     pub fn display_name(&self) -> &'static str {
         match self {
@@ -98,6 +106,9 @@ mod tests {
             assert_eq!(ActorIdentity::Player(people).body(), Some(people.body()));
             assert_eq!(People::of_body(people.body()), Some(people));
             assert!(ActorIdentity::Player(people).draft(false).is_finite(), "{people:?} swims");
+            let height = |mounted| ActorIdentity::Player(people).height(mounted).expect("it has a body");
+            assert!(height(false) > ActorIdentity::Player(people).draft(false), "{people:?} treads with its head out");
+            assert!(height(true) > height(false));
         }
     }
 }

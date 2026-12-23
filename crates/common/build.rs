@@ -270,37 +270,66 @@ fn looks() -> String {
     out
 }
 
-/// Every body's waterline, by the stem of its rig: the height of the water
-/// over its root as its swim and its tread float it, which the two must
-/// agree on. A body whose asset declares neither is left out.
-fn waterlines() -> String {
+/// Every body as its rig ships, by the rig's stem.
+fn bodies() -> Vec<(String, serde_json::Value)> {
     println!("cargo:rerun-if-changed={ACTORS}");
-    let mut bodies: Vec<(String, f32)> = fs::read_dir(ACTORS)
+    let mut bodies: Vec<(String, serde_json::Value)> = fs::read_dir(ACTORS)
         .unwrap_or_else(|error| panic!("{ACTORS}: {error}; the assets submodule must be checked out"))
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
             let stem = name.strip_suffix("-basic.glb")?.to_string();
-            let path = format!("{ACTORS}/{name}");
-            let json = gltf(&path);
-            let declared = json["nodes"].as_array()?.iter().find_map(|node| node["extras"].get("animgen"))?.clone();
-            let lines: Vec<f32> = ["swim", "tread"].iter()
-                .filter_map(|clip| declared.get(*clip))
-                .map(|clip| clip["waterline"].as_f64().unwrap_or_else(|| panic!("{path}: a water clip declares no waterline")) as f32)
-                .collect();
-            let &first = lines.first()?;
-            assert!(lines.iter().all(|&line| line == first), "{path}: its swim and its tread float it at different waterlines");
-            Some((stem, first))
+            Some((stem, gltf(&format!("{ACTORS}/{name}"))))
         })
         .collect();
     bodies.sort_by(|a, b| a.0.cmp(&b.0));
-    let entries: Vec<String> = bodies.iter().map(|(stem, line)| format!("({stem:?}, {line:?})")).collect();
+    bodies
+}
+
+/// Every body's height, by the stem of its rig: how far the highest point
+/// of its mesh stands over its root, as it is modelled.
+fn heights(bodies: &[(String, serde_json::Value)]) -> String {
+    let entries: Vec<String> = bodies
+        .iter()
+        .map(|(stem, json)| {
+            let meshes = json["meshes"].as_array().unwrap_or_else(|| panic!("{stem}: no mesh"));
+            let height = meshes
+                .iter()
+                .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
+                .filter_map(|primitive| json["accessors"][primitive["attributes"]["POSITION"].as_u64()? as usize]["max"][1].as_f64())
+                .fold(0.0, f64::max) as f32;
+            assert!(height > 0.0, "{stem}: its mesh says nothing of how high it stands");
+            format!("({stem:?}, {height:?})")
+        })
+        .collect();
+    format!("pub static HEIGHTS: &[(&str, f32)] = &[{}];\n", entries.join(", "))
+}
+
+/// Every body's waterline, by the stem of its rig: the height of the water
+/// over its root as its swim and its tread float it, which the two must
+/// agree on. A body whose asset declares neither is left out.
+fn waterlines(bodies: &[(String, serde_json::Value)]) -> String {
+    let lines: Vec<(&String, f32)> = bodies
+        .iter()
+        .filter_map(|(stem, json)| {
+            let declared = json["nodes"].as_array()?.iter().find_map(|node| node["extras"].get("animgen"))?.clone();
+            let lines: Vec<f32> = ["swim", "tread"].iter()
+                .filter_map(|clip| declared.get(*clip))
+                .map(|clip| clip["waterline"].as_f64().unwrap_or_else(|| panic!("{stem}: a water clip declares no waterline")) as f32)
+                .collect();
+            let &first = lines.first()?;
+            assert!(lines.iter().all(|&line| line == first), "{stem}: its swim and its tread float it at different waterlines");
+            Some((stem, first))
+        })
+        .collect();
+    let entries: Vec<String> = lines.iter().map(|(stem, line)| format!("({stem:?}, {line:?})")).collect();
     format!("pub static WATERLINES: &[(&str, f32)] = &[{}];
 ", entries.join(", "))
 }
 
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
-    fs::write(Path::new(&out).join("waterlines.rs"), waterlines()).unwrap();
+    let bodies = bodies();
+    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies)).unwrap();
     fs::write(Path::new(&out).join("reaches.rs"), reaches()).unwrap();
     fs::write(Path::new(&out).join("dens.rs"), dens()).unwrap();
     fs::write(Path::new(&out).join("kit.rs"), kit()).unwrap();
