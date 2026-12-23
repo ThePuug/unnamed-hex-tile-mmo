@@ -82,14 +82,14 @@ use crate::{
     },
 };
 use character::Dormant;
-use store::{Batch, Entered, PileKey, Recalled, Refused, Store};
+use store::{Batch, Entered, PileKey, Recalled, Refused, Store, Told};
 
 use common::settings::{store_url as url, LOCAL_STORE as LOCAL};
 
-/// Every setting kept, as the store tells of a change to one
-/// (`Store::hear`), and the task hearing it.
+/// Every setting kept and who the admins are, as the store tells of a
+/// change to either (`Store::hear`), and the task hearing it.
 #[derive(Resource)]
-struct Heard(std::sync::Mutex<std::sync::mpsc::Receiver<Vec<(i32, i32)>>>, #[allow(dead_code)] Task<()>);
+struct Heard(std::sync::Mutex<std::sync::mpsc::Receiver<Told>>, #[allow(dead_code)] Task<()>);
 
 pub struct PersistencePlugin;
 
@@ -116,10 +116,11 @@ impl Plugin for PersistencePlugin {
         let hearing = store.clone();
         let hearing = IoTaskPool::get().spawn(async move {
             if let Err(e) = hearing.hear(tx).await {
-                error!("store: no longer listening, so a setting changed goes unheard until the server starts again: {e}");
+                error!("store: no longer listening, so a setting changed or an admin made goes unheard until the server starts again: {e}");
             }
         });
-        app.insert_resource(settings)
+        app.init_resource::<Admins>()
+            .insert_resource(settings)
             .insert_resource(Heard(std::sync::Mutex::new(rx), hearing))
             .insert_resource(Keeper::new(store))
             .add_systems(Startup, keep.after(crate::systems::world::setup))
@@ -646,15 +647,22 @@ fn number(store: &Store, charts: &mut Charts) {
 
 /// Takes the settings as the store tells of a change to one: each hot
 /// one is in force as it is now kept, one with no row as built, and
-/// every client is told; a cold one waits for the next start.
+/// every client is told; a cold one waits for the next start. And takes
+/// who the admins are, from the next thing one asks for.
 fn heed(
     heard: Res<Heard>,
     mut settings: ResMut<Settings>,
+    mut admins: ResMut<Admins>,
     mut waiting: Local<HashMap<Setting, i32>>,
     mut writer: MessageWriter<common_bevy::message::Do>,
 ) {
     let Ok(heard) = heard.0.lock() else { return };
-    for rows in heard.try_iter() {
+    for Told { settings: rows, admins: marked } in heard.try_iter() {
+        let marked: Admins = marked.iter().filter_map(|(provider, name)| Identity::named(provider, name)).collect();
+        if *admins != marked {
+            info!("store: {} players are admins", marked.count());
+            *admins = marked;
+        }
         let mut changed = false;
         for setting in Setting::ALL {
             let value = setting.held(rows.iter().find(|row| row.0 == setting.id()).map_or(setting.default(), |row| row.1));
@@ -789,7 +797,7 @@ fn receive(
     mut piles: ResMut<Piles>,
     mut camps: ResMut<Camps>,
     mut constructs: ResMut<Constructs>,
-    (mut known, mut admins): (ResMut<Characters>, ResMut<Admins>),
+    mut known: ResMut<Characters>,
     registry: Res<Islands>,
     mut keeper: ResMut<Keeper>,
 ) {
@@ -861,8 +869,7 @@ fn receive(
     for (identity, mut task) in std::mem::take(&mut keeper.entering) {
         match block_on(poll_once(&mut task)) {
             None => keeper.entering.push((identity, task)),
-            Some(Ok(Entered { account, epoch, admin, character, name, state })) => {
-                admins.mark(identity, admin);
+            Some(Ok(Entered { account, epoch, character, name, state })) => {
                 let kept = if state.is_null() {
                     None
                 } else {

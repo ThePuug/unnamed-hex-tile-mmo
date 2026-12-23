@@ -127,13 +127,20 @@ impl Refused {
     }
 }
 
+/// What the admin console may change under a running server, all of it as
+/// it stands: every setting kept, by its number, and who the admins are,
+/// each by a provider and its name for the player.
+pub struct Told {
+    pub settings: Vec<(i32, i32)>,
+    pub admins: Vec<(String, String)>,
+}
+
 /// What claiming a player's account found: the account, its new ownership
-/// number, whether it is marked an admin's, and its first character's id,
-/// name and state, JSON `null` where it has never been written.
+/// number, and its first character's id, name and state, JSON `null` where
+/// it has never been written.
 pub struct Entered {
     pub account: i64,
     pub epoch: i64,
-    pub admin: bool,
     pub character: i64,
     pub name: Option<String>,
     pub state: serde_json::Value,
@@ -332,14 +339,19 @@ impl Store {
         Ok(sqlx::query!("SELECT id, value FROM setting").fetch_all(&self.pool).await?.into_iter().map(|row| (row.id, row.value)).collect())
     }
 
-    /// Passes on every setting kept, read anew as it begins to listen,
-    /// each time one changes and each time a lost connection is back, for
-    /// as long as `tx` is heard: what is said while no one listens is
-    /// lost. Ends in the error that stopped it.
-    pub async fn hear(&self, tx: std::sync::mpsc::Sender<Vec<(i32, i32)>>) -> Result<(), sqlx::Error> {
+    /// Every player whose account is marked an admin's.
+    pub async fn admins(&self) -> Result<Vec<(String, String)>, sqlx::Error> {
+        Ok(sqlx::query!("SELECT i.provider, i.name FROM identity i JOIN account a ON a.id = i.account WHERE a.admin").fetch_all(&self.pool).await?.into_iter().map(|row| (row.provider, row.name)).collect())
+    }
+
+    /// Passes on every setting kept and every admin, read anew as it
+    /// begins to listen, each time one changes and each time a lost
+    /// connection is back, for as long as `tx` is heard: what is said while
+    /// no one listens is lost. Ends in the error that stopped it.
+    pub async fn hear(&self, tx: std::sync::mpsc::Sender<Told>) -> Result<(), sqlx::Error> {
         let mut listener = sqlx::postgres::PgListener::connect_with(&self.pool).await?;
         listener.listen(common::settings::SETTING_CHANNEL).await?;
-        while tx.send(self.settings().await?).is_ok() {
+        while tx.send(Told { settings: self.settings().await?, admins: self.admins().await? }).is_ok() {
             // None is a connection lost and made again
             listener.try_recv().await?;
         }
@@ -400,7 +412,7 @@ impl Store {
                 account
             }
         };
-        let claimed = sqlx::query!("UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch, admin", account, self.holder)
+        let epoch = sqlx::query_scalar!("UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch", account, self.holder)
             .fetch_one(&mut *tx)
             .await?;
         let first = sqlx::query!(
@@ -422,7 +434,7 @@ impl Store {
             }
         };
         tx.commit().await?;
-        Ok(Entered { account, epoch: claimed.epoch, admin: claimed.admin, character, name, state })
+        Ok(Entered { account, epoch, character, name, state })
     }
 
     /// Calls `character`, which has no name, `name`, for good, where no
@@ -799,17 +811,25 @@ mod tests {
         });
     }
 
-    /// No account is an admin's until it is marked, and one marked is
-    /// read as an admin's when it is next claimed, no other with it.
+    /// No account is an admin's until it is marked, no other with it, and
+    /// a mark is told as it is made and as it is taken away. A player
+    /// entering tells nothing.
     #[test]
     #[ignore = "needs the PostgreSQL the server keeps to"]
-    fn an_account_is_an_admins_once_marked() {
+    fn an_admins_mark_is_read_and_told() {
         scratch(async |store| {
-            let made = store.enter("key", "ab", 0).await.unwrap();
-            assert!(!made.admin);
-            sqlx::query("UPDATE account SET admin = TRUE WHERE id = $1").bind(made.account).execute(&store.pool).await.unwrap();
-            assert!(store.enter("key", "ab", 0).await.unwrap().admin);
-            assert!(!store.enter("key", "cd", 0).await.unwrap().admin);
+            let mut listener = sqlx::postgres::PgListener::connect_with(&store.pool).await.unwrap();
+            listener.listen(common::settings::SETTING_CHANNEL).await.unwrap();
+            let (one, _) = (store.enter("key", "ab", 0).await.unwrap(), store.enter("key", "cd", 0).await.unwrap());
+            assert!(store.admins().await.unwrap().is_empty());
+            for (admin, admins) in [(true, vec![("key".to_string(), "ab".to_string())]), (false, vec![])] {
+                sqlx::query("UPDATE account SET admin = $2 WHERE id = $1").bind(one.account).bind(admin).execute(&store.pool).await.unwrap();
+                listener.recv().await.unwrap();
+                assert_eq!(store.admins().await.unwrap(), admins);
+            }
+            store.enter("key", "ab", 1).await.unwrap();
+            assert!(listener.next_buffered().is_none(), "entering is no mark");
+            drop(listener);
         });
     }
 

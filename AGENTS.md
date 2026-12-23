@@ -56,12 +56,9 @@ psql -U postgres -c "CREATE ROLE mmo LOGIN PASSWORD 'mmo' CREATEDB" -c "CREATE D
 
 What the dev console asks of the server, a rollback, the calendar, a
 party, a teleport, a view, it does only for an account marked an admin's.
-A new account is not. Marking every account of a store you alone play on,
-from the server's next start:
-
-```bash
-psql postgres://mmo:mmo@localhost:5432/mmo -c "UPDATE account SET admin = TRUE"
-```
+A new account is not, the first of a new store among them: the admin
+console's Control page lists the players, each with the switch that marks
+it, and a running server follows at once.
 
 Builds never connect: sqlx checks queries against `crates/server/.sqlx/`,
 which `cargo sqlx prepare` (from `crates/server`, `DATABASE_URL` set)

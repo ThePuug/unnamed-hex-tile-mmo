@@ -61,11 +61,9 @@ impl Kept {
     }
 }
 
-/// The players whose accounts are marked admins', each as it was when its
-/// character was last recalled. It outlasts what [`Characters`] knows: an
-/// admin who views an actor has left its character, which is then
-/// forgotten.
-#[derive(Resource, Default)]
+/// The players whose accounts are marked admins', every one, in the world
+/// or not, as whatever keeps the marks last said.
+#[derive(Resource, Debug, Default, PartialEq)]
 pub struct Admins(HashSet<Identity>);
 
 impl Admins {
@@ -73,13 +71,14 @@ impl Admins {
         self.0.contains(&identity)
     }
 
-    /// Notes whether `identity`'s account is marked an admin's.
-    pub fn mark(&mut self, identity: Identity, admin: bool) {
-        if admin {
-            self.0.insert(identity);
-        } else {
-            self.0.remove(&identity);
-        }
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl FromIterator<Identity> for Admins {
+    fn from_iter<T: IntoIterator<Item = Identity>>(players: T) -> Self {
+        Self(players.into_iter().collect())
     }
 }
 

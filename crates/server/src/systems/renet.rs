@@ -729,8 +729,7 @@ mod tests {
     fn only_an_admin_changes_the_world_at_a_word() {
         use common::network::Identity;
         let (admin, player) = (Identity::Key([1; 16]), Identity::Key([2; 16]));
-        let mut admins = Admins::default();
-        admins.mark(admin, true);
+        let admins = Admins::from_iter([admin]);
         let ent = Entity::from_raw_u32(7).unwrap();
         let asked = [
             Event::Rollback { game: false, ms: 0 },
@@ -744,8 +743,7 @@ mod tests {
             assert!(!may_ask(event, None, &admins), "{event:?} of a client naming no player");
         }
         assert!(may_ask(&Event::Play, Some(player), &admins));
-        admins.mark(admin, false);
-        assert!(!may_ask(&asked[0], Some(admin), &admins), "marked no longer");
+        assert!(!may_ask(&asked[0], Some(admin), &Admins::default()), "marked no longer");
     }
 
     #[test]

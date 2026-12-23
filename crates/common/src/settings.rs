@@ -434,7 +434,8 @@ pub fn store_url() -> String {
     std::env::var("DATABASE_URL").unwrap_or_else(|_| LOCAL_STORE.to_owned())
 }
 
-/// The store's channel a server listens on: a setting changed.
+/// The store's channel a server listens on: a setting changed, or which
+/// accounts are admins'.
 pub const SETTING_CHANNEL: &str = "setting";
 
 /// Set in the environment of a server the admin console started. A
