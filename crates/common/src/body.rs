@@ -4,12 +4,18 @@
 // How high the water stands over each body's root as its swim and tread
 // float it, read from them at build time (`build.rs`). The root is the
 // floating body's lowest point, so water this deep holds it clear of the
-// bed. And how high each body stands over its root, read from its mesh.
+// bed. How high each body stands over its root, read from its mesh. And
+// which go on four legs, read from the feet of its rig.
 include!(concat!(env!("OUT_DIR"), "/bodies.rs"));
 
 /// How high the body `stem` stands, or None where there is no such body.
 pub fn height(stem: &str) -> Option<f32> {
     HEIGHTS.iter().find(|(body, _)| *body == stem).map(|&(_, height)| height)
+}
+
+/// Whether the body `stem` goes on four legs.
+pub fn four_legged(stem: &str) -> bool {
+    FOUR_LEGGED.contains(&stem)
 }
 
 /// The waterline the body `stem` floats at, or None for a body whose asset

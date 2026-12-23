@@ -22,6 +22,7 @@ use qrz::{Convert, Qrz};
 
 use crate::{
     components::{
+        entity_type::{actor::{ActorIdentity, Crouch}, EntityType},
         heading::Heading,
         position::Position,
         Air,
@@ -122,21 +123,29 @@ pub fn glide_fall(settings: &Settings) -> f32 {
 }
 
 /// What a press of the jump key makes of `air`, once, as the input that
-/// carries it opens: a jump from the ground, and in the air a glider
-/// opened, a jump's ascent ending there, or let go for a fall. The fall
-/// begins at the age gravity has gathered the glide's sink by, so the drop
-/// carries on from the speed it had. A rider that opens a glider gets off
-/// its horse to: `status` is left as the press leaves the actor, for this
-/// input and every one after it.
-pub fn press(air: Air, status: &mut Status, settings: &Settings) -> Air {
+/// carries it opens, for the actor `typ` names: a jump begun from the
+/// ground, and in the air a glider opened, a jump's ascent ending there, or
+/// let go for a fall. One that has begun its jump and not left the ground
+/// has nothing to open yet. The fall begins at the age gravity has gathered
+/// the glide's sink by, so the drop carries on from the speed it had. A
+/// rider that opens a glider gets off its horse to: `status` is left as the
+/// press leaves the actor, for this input and every one after it.
+pub fn press(air: Air, typ: Option<&EntityType>, status: &mut Status, settings: &Settings) -> Air {
     match air {
-        Air::Grounded => Air::Rising(JUMP_DURATION_MS),
+        Air::Grounded => jump(ActorIdentity::crouch_of(typ, Some(&*status), settings), JUMP_DURATION_MS),
+        Air::Crouching { .. } => air,
         Air::Rising(_) | Air::Falling(_) => {
             status.mounted = false;
             Air::Gliding
         }
         Air::Gliding => Air::Falling((glide_sink(settings) / GRAVITY) as i16),
     }
+}
+
+/// A jump begun on the ground: its `crouch`, where that has any length, and
+/// a rise of `rises` milliseconds behind it.
+pub fn jump(crouch: Crouch, rises: i16) -> Air {
+    if crouch.ms > 0 { Air::Crouching { left: crouch.ms, pace: crouch.pace, rises } } else { Air::Rising(rises) }
 }
 
 /// Longest sub-step in milliseconds: how far one walk goes, and so how many
@@ -546,7 +555,7 @@ impl Walker<'_> {
     /// How far its feet have risen `ms` milliseconds into the sub-step.
     fn risen(&self, ms: f32) -> f32 {
         match self.air {
-            Air::Grounded => 0.0,
+            Air::Grounded | Air::Crouching { .. } => 0.0,
             Air::Rising(left) => JUMP_PULL * ms * (left as f32 - ms / 2.0),
             Air::Falling(age) => -fall(age as f32, ms),
             Air::Gliding => -glide_sink(self.settings) * ms,
@@ -558,7 +567,7 @@ impl Walker<'_> {
     /// had come to by the last whole millisecond, where every call may end.
     fn feet(&self, ms: f32, at: Vec2, floor: Option<Qrz>, perched: bool) -> f32 {
         match floor {
-            Some(floor) if self.air.grounded() && !perched => support_y_from(self.tile, at, floor, self.draft, self.map),
+            Some(floor) if self.air.held_up() && !perched => support_y_from(self.tile, at, floor, self.draft, self.map),
             _ => self.y + self.risen(ms.floor()),
         }
     }
@@ -582,7 +591,7 @@ impl Walker<'_> {
         let gap = self.y + self.risen(ms) - height;
         // How fast the two close, and how that gathers speed.
         let (rate, pull) = match self.air {
-            Air::Grounded => return f32::INFINITY,
+            Air::Grounded | Air::Crouching { .. } => return f32::INFINITY,
             Air::Rising(left) => (climb - JUMP_PULL * (left as f32 - ms), JUMP_PULL),
             Air::Falling(age) => (climb + GRAVITY * (age as f32 + ms), GRAVITY),
             Air::Gliding => (climb + glide_sink(self.settings), 0.0),
@@ -597,9 +606,20 @@ impl Walker<'_> {
         }
     }
 
-    /// The air it is in `ms` later, if nothing holds it up.
+    /// The air it goes into where the ground ends under it: a fall, or the
+    /// jump it was wound up for.
+    fn leaving(&self) -> Air {
+        match self.air {
+            Air::Crouching { rises, .. } => Air::Rising(rises),
+            _ => Air::Falling(0),
+        }
+    }
+
+    /// The air it is in `ms` later, if it comes down on nothing.
     fn aged(&self, ms: i16) -> Air {
         match self.air {
+            Air::Crouching { left, rises, .. } if left <= ms => Air::Rising(rises),
+            Air::Crouching { left, pace, rises } => Air::Crouching { left: left - ms, pace, rises },
             Air::Rising(left) if left <= ms => Air::Falling(0),
             Air::Rising(left) => Air::Rising(left - ms),
             Air::Falling(age) => Air::Falling(age.saturating_add(ms)),
@@ -647,7 +667,7 @@ impl Walker<'_> {
     /// down on anything in a tile over `floor`, at `at` in it `ms` in, going
     /// on at no more than `speed` for no further than `reach`.
     fn aloft(&self, ms: f32, floor: Option<Qrz>, at: Vec2, speed: f32, reach: f32, about: &[Footprint]) -> f32 {
-        if self.air.grounded() {
+        if self.air.held_up() {
             return f32::INFINITY;
         }
         let ground = floor.map_or(f32::INFINITY, |floor| {
@@ -738,7 +758,7 @@ impl Walker<'_> {
     fn walk(&self, from: Vec2, heading: Vec2, speed: f32, ms: i16, mut here: Qrz, mut floor: Option<Qrz>) -> Walked {
         let (tile, map, whole) = (self.tile, self.map, ms as f32);
         let mut about = self.about(here);
-        let mut perch = self.air.grounded().then(|| self.footing(from, here, floor, self.y).1).flatten();
+        let mut perch = self.air.held_up().then(|| self.footing(from, here, floor, self.y).1).flatten();
         let mut walked = Walked { moved: Vec2::ZERO, leaves: None, clears: i16::MAX, aloft: self.aloft(0.0, floor, from, speed, whole * speed, &about) };
         let (mut pos, mut left) = (from, whole);
         // Speed along `dir` as a fraction of full: the cosine of the incidence
@@ -916,7 +936,7 @@ impl Walker<'_> {
             let Some(asked) = refused else {
                 let next = faces.next(face.0);
                 let next_floor = map.stood(next);
-                if self.air.grounded() && perch.is_none() && walked.leaves.is_none() && self.drops(floor, next_floor) {
+                if self.air.held_up() && perch.is_none() && walked.leaves.is_none() && self.drops(floor, next_floor) {
                     walked.leaves = floor.map(|floor| (whole - left, support_y_from(tile, pos, floor, self.draft, map)));
                 }
                 faces = Faces::of(self, next, next_floor);
@@ -1327,8 +1347,9 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             }
             dt = dt.min((interval - since_step_ms) as i16);
         }
-        // The descent starts on the millisecond the ascent ends.
-        if let Air::Rising(left) = walker.air {
+        // The ascent starts on the millisecond the crouch ends, and the
+        // descent on the one the ascent does.
+        if let Air::Rising(left) | Air::Crouching { left, .. } = walker.air {
             dt = dt.min(left.max(1));
         }
         let from = offset.xz();
@@ -1340,10 +1361,10 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         // the tile's level: on a slope the surface stands well above it in
         // the uphill part of a tile, and a level test read there falls
         // every few ticks.
-        if walker.air.grounded() {
+        if walker.air.held_up() {
             match walker.footing(from, here, floor, walker.y).0 {
-                None => walker.air = Air::Falling(0),
-                Some(ground) if walker.y > ground + map.rise() => walker.air = Air::Falling(0),
+                None => walker.air = walker.leaving(),
+                Some(ground) if walker.y > ground + map.rise() => walker.air = walker.leaving(),
                 Some(ground) => walker.y = ground,
             }
         }
@@ -1355,7 +1376,11 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             (false, true) => (heading.reversed(), input.pace * BACK_PACE),
             (false, false) => (heading, input.pace),
         };
-        let (dir, speed) = (dir.to_world_dir(), input.movement_speed * pace);
+        let kept = match walker.air {
+            Air::Crouching { pace, .. } => pace as f32 / 100.0,
+            _ => 1.0,
+        };
+        let (dir, speed) = (dir.to_world_dir(), input.movement_speed * pace * kept);
         let step = |dt: i16| match (input.moving || gliding) && speed > 0.0 {
             true => walker.walk(from, dir, speed, dt, here, floor),
             false => {
@@ -1385,8 +1410,9 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         let ground = walker.footing(offset.xz(), here, map.stood(here), was).0;
         let y = walker.y + walker.risen(dt as f32);
         (walker.y, walker.air) = match (walked.leaves, ground) {
-            (Some((_, edge)), _) => (edge, Air::Falling(0)),
-            (None, Some(ground)) if walker.air.grounded() || y <= ground => (ground, Air::Grounded),
+            (Some((_, edge)), _) => (edge, walker.leaving()),
+            (None, Some(ground)) if walker.air.held_up() => (ground, walker.aged(dt)),
+            (None, Some(ground)) if y <= ground => (ground, Air::Grounded),
             _ => (y, walker.aged(dt)),
         };
         offset.y = walker.y;
@@ -2472,9 +2498,10 @@ mod tests {
         MovementInput { airtime: air, ..input }
     }
 
-    /// A press jumps from the ground, opens a glider in the air and lets
-    /// it go again. A rider's jump is its horse's, and the glider it opens
-    /// gets it off the horse, and nothing else.
+    /// A press jumps from the ground, does nothing to a jump that has yet to
+    /// leave it, opens a glider in the air and lets it go again. A rider's
+    /// jump is its horse's, and the glider it opens gets it off the horse,
+    /// and nothing else.
     #[test]
     fn a_press_jumps_then_opens_a_glider_then_lets_it_go() {
         let settings = Settings::default();
@@ -2482,14 +2509,15 @@ mod tests {
             let riding = Status { mounted: true, ..afoot };
             for before in [afoot, riding] {
                 let mut status = before;
-                let jumped = press(Air::Grounded, &mut status, &settings);
-                assert!(matches!(jumped, Air::Rising(_)));
+                let jumped = press(Air::Grounded, None, &mut status, &settings);
+                assert!(matches!(jumped, Air::Crouching { .. }));
+                assert_eq!(press(jumped, None, &mut status, &settings), jumped, "a press in the crouch");
                 assert_eq!(status, before, "a rider jumps on its horse");
-                for air in [jumped, Air::Falling(300)] {
+                for air in [Air::Rising(100), Air::Falling(300)] {
                     let mut status = before;
-                    assert_eq!(press(air, &mut status, &settings), Air::Gliding, "from {air:?}");
+                    assert_eq!(press(air, None, &mut status, &settings), Air::Gliding, "from {air:?}");
                     assert_eq!(status, afoot, "it glides afoot");
-                    assert!(matches!(press(Air::Gliding, &mut status, &settings), Air::Falling(_)));
+                    assert!(matches!(press(Air::Gliding, None, &mut status, &settings), Air::Falling(_)));
                     assert_eq!(status, afoot, "and falls so");
                 }
             }
@@ -2560,11 +2588,77 @@ mod tests {
         let still = run(landed, 500, 16, &map);
         assert_eq!(still.position.offset.xz(), landed.position.offset.xz(), "it glided on along the ground");
 
-        let let_go = MovementInput { airtime: press(Air::Gliding, &mut Status::default(), &Settings::default()), ..aloft(Air::Gliding) };
+        let let_go = MovementInput { airtime: press(Air::Gliding, None, &mut Status::default(), &Settings::default()), ..aloft(Air::Gliding) };
         let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map), calculate_movement(let_go, 16, &map));
         let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
         assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
     }
+    /// A rider crouches as its horse does, and a crouch of no length is
+    /// none: the jump leaves the ground at once.
+    #[test]
+    fn a_crouch_is_as_long_as_its_body_asks() {
+        let mut settings = Settings::default();
+        settings.set(Setting::JumpCrouch, 40);
+        settings.set(Setting::JumpGather, 70);
+        settings.set(Setting::JumpCrouchPace, 30);
+        settings.set(Setting::JumpGatherPace, 60);
+        for (mounted, left, pace) in [(false, 40, 30), (true, 70, 60)] {
+            let player = EntityType::Actor(crate::components::entity_type::actor::ActorImpl::new(
+                crate::components::entity_type::actor::Origin::Evolved,
+                crate::components::entity_type::actor::Approach::Direct,
+                crate::components::entity_type::actor::Resilience::Vital,
+                ActorIdentity::Player(Default::default()),
+            ));
+            let pressed = press(Air::Grounded, Some(&player), &mut Status { mounted, ..default() }, &settings);
+            assert_eq!(pressed, Air::Crouching { left, pace, rises: JUMP_DURATION_MS }, "mounted {mounted}");
+        }
+        settings.set(Setting::JumpCrouch, 0);
+        assert_eq!(press(Air::Grounded, None, &mut Status::default(), &settings), Air::Rising(JUMP_DURATION_MS));
+    }
+
+    /// Winding up to jump it runs on over the ground at the share of its
+    /// pace it keeps, to a stand where that is none, and rises on the same
+    /// millisecond, at its whole pace again, however the time is sliced.
+    #[test]
+    fn a_crouch_is_run_through_and_then_rises() {
+        let map = create_test_map();
+        flat_ground(&map, 6);
+        let running = walking(Heading::NORTH, true);
+        let crouching = |pace: u8| MovementInput { airtime: Air::Crouching { left: 100, pace, rises: JUMP_DURATION_MS }, ..running };
+        let input = crouching(50);
+        for (pace, slice) in [0, 50, 100].into_iter().flat_map(|pace| [1, 9, 11, 33, 99].map(|slice| (pace, slice))) {
+            let ran = calculate_movement(MovementInput { pace: pace as f32 / 100.0, ..running }, 99, &map);
+            let crouched = run(crouching(pace), 99, slice, &map);
+            assert_eq!(crouched.airtime, Air::Crouching { left: 1, pace, rises: JUMP_DURATION_MS }, "{slice} ms slices");
+            assert!(crouched.position.offset.distance(ran.position.offset) < 1e-3, "at {pace}, {slice} ms slices: {:?} against {:?}", crouched.position.offset, ran.position.offset);
+        }
+        let (up, off) = (run(input, 100, 1, &map), run(input, 110, 1, &map));
+        let went = off.position.offset.xz().distance(up.position.offset.xz());
+        assert!((went - MOVEMENT_SPEED * 10.0).abs() < 1e-3, "off the ground it went {went} in ten milliseconds");
+        for slice in [1, 16, 40, 160] {
+            let risen = run(input, 160, slice, &map);
+            assert_eq!(risen.airtime, Air::Rising(JUMP_DURATION_MS - 60), "{slice} ms slices");
+            let height = rise(JUMP_DURATION_MS as f32) - rise((JUMP_DURATION_MS - 60) as f32);
+            assert!((risen.position.offset.y - height).abs() < 1e-3, "{slice} ms slices rose to {}", risen.position.offset.y);
+        }
+    }
+
+    /// Run off a ledge before its crouch is out, a jump rises from the edge
+    /// rather than falling, on the same moment however the time is sliced.
+    #[test]
+    fn a_crouch_run_off_a_ledge_still_jumps() {
+        let (map, start) = ledge();
+        let after = |slice: i16| run(MovementInput { airtime: Air::Crouching { left: 5000, pace: 100, rises: JUMP_DURATION_MS }, ..start }, 800, slice, &map);
+        let fell = run(start, 800, 1, &map);
+        let whole = after(800);
+        assert!(whole.position.offset.y > fell.position.offset.y + RISE, "it left the edge at {:?} in {:?}", whole.position.offset, whole.airtime);
+        for slice in [1, 16, 50, 100] {
+            let sliced = after(slice);
+            assert_eq!(sliced.airtime, whole.airtime, "{slice} ms slices");
+            assert!(sliced.position.offset.distance(whole.position.offset) < 1e-3, "{slice} ms slices: {:?} against {:?}", sliced.position.offset, whole.position.offset);
+        }
+    }
+
     /// Ground with one tall circle standing in the way north, its centre
     /// and its top over the level a walker there is measured from.
     fn pillar() -> (Map, Vec2, f32) {
@@ -2677,7 +2771,7 @@ mod tests {
             for tick in 0..500 {
                 // Now and again it jumps, as one held against a taller rock does
                 if tick % 60 == 59 && input.airtime == Air::Grounded {
-                    input.airtime = press(input.airtime, &mut Status::default(), &input.settings);
+                    input.airtime = press(input.airtime, None, &mut Status::default(), &input.settings);
                 }
                 let next = run(input, 16, 16, &map);
                 let moved = next.position.offset.xz().distance(input.position.offset.xz());

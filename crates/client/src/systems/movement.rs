@@ -155,7 +155,7 @@ pub fn replay(
     let Event::Input { key_bits, dt: unsent, .. } = &queued.input else { unreachable!() };
     // A held player's keys do nothing, as on the server
     let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
-    if key_bits.is_pressed(KB_JUMP) { air = press(air, status, settings); }
+    if key_bits.is_pressed(KB_JUMP) { air = press(air, typ, status, settings); }
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
     queued.sent.iter().chain([unsent]).fold(start, |at, &dt| advance(MovementInput {
         position: at.position,

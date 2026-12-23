@@ -23,6 +23,24 @@ pub const SETTLER_PACE: f32 = 0.5;
 /// The body every rider sits on.
 pub const HORSE: &str = "horse";
 
+/// How a body winds up on the ground before a jump leaves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crouch {
+    /// How long, in milliseconds
+    pub ms: i16,
+    /// The hundredths of its pace it keeps
+    pub pace: u8,
+}
+
+impl Crouch {
+    /// A body's on four legs, or on two.
+    fn of(four_legged: bool, settings: &crate::settings::Settings) -> Self {
+        use crate::settings::Setting;
+        let (ms, pace) = if four_legged { (Setting::JumpGather, Setting::JumpGatherPace) } else { (Setting::JumpCrouch, Setting::JumpCrouchPace) };
+        Self { ms: settings.get(ms) as i16, pace: settings.get(pace) as u8 }
+    }
+}
+
 impl ActorIdentity {
     /// The archetype a wild creature fights as: its bar, its build and its
     /// mind. None for a player, a settler, or a nest, which has no way of
@@ -89,6 +107,22 @@ impl ActorIdentity {
         match typ {
             Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.draft(status.is_some_and(|s| s.mounted)),
             _ => f32::INFINITY,
+        }
+    }
+
+    /// How this actor winds up to jump: as its body on two legs or on four
+    /// does, or its horse's while `mounted`.
+    pub fn crouch(&self, mounted: bool, settings: &crate::settings::Settings) -> Crouch {
+        let body = if mounted { Some(HORSE) } else { self.body() };
+        Crouch::of(body.is_some_and(common::body::four_legged), settings)
+    }
+
+    /// The crouch of the actor `typ` names, under `status`
+    /// ([`ActorIdentity::crouch`]); for what is no actor, one on two legs.
+    pub fn crouch_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>, settings: &crate::settings::Settings) -> Crouch {
+        match typ {
+            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.crouch(status.is_some_and(|s| s.mounted), settings),
+            _ => Crouch::of(false, settings),
         }
     }
 

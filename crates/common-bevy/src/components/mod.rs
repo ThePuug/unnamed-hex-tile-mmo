@@ -86,6 +86,10 @@ mod loc_tests {
 pub enum Air {
     #[default]
     Grounded,
+    /// On the ground, winding up to jump: it goes on as on the ground, at
+    /// `pace` hundredths of its pace, for the milliseconds `left`, and then,
+    /// or at the edge it runs off before, rises for `rises`.
+    Crouching { left: i16, pace: u8, rises: i16 },
     /// A jump's ascent, with the milliseconds of it left.
     Rising(i16),
     /// A fall, with its age in milliseconds, which its speed is read from.
@@ -95,12 +99,20 @@ pub enum Air {
 }
 
 impl Air {
+    /// Whether it is on the ground with no jump begun.
     pub fn grounded(self) -> bool {
         self == Air::Grounded
     }
 
+    /// Whether it is off the ground, or bound to leave it: a jump is gone
+    /// through with from its crouch on.
     pub fn airborne(self) -> bool {
         self != Air::Grounded
+    }
+
+    /// Whether the ground holds it up, a jump begun or not.
+    pub fn held_up(self) -> bool {
+        matches!(self, Air::Grounded | Air::Crouching { .. })
     }
 
     /// Whether `other` is the same kind of state, whatever its clock reads.

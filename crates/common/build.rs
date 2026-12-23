@@ -311,6 +311,14 @@ fn heights(bodies: &[(String, serde_json::Value)]) -> String {
     format!("pub static HEIGHTS: &[(&str, f32)] = &[{}];\n", entries.join(", "))
 }
 
+/// The bodies that go on four legs, by the stems of their rigs: those with
+/// a forefoot.
+fn four_legged(bodies: &[(String, serde_json::Value)]) -> String {
+    let on_four = |json: &serde_json::Value| json["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|node| node["name"] == "footF.L"));
+    let stems: Vec<&String> = bodies.iter().filter(|(_, json)| on_four(json)).map(|(stem, _)| stem).collect();
+    format!("pub static FOUR_LEGGED: &[&str] = &{stems:?};\n")
+}
+
 /// Every body's waterline, by the stem of its rig: the height of the water
 /// over its root as its swim and its tread float it, which the two must
 /// agree on. A body whose asset declares neither is left out.
@@ -336,7 +344,7 @@ fn waterlines(bodies: &[(String, serde_json::Value)]) -> String {
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let bodies = bodies();
-    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies)).unwrap();
+    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies) + &four_legged(&bodies)).unwrap();
     fs::write(Path::new(&out).join("reaches.rs"), reaches()).unwrap();
     fs::write(Path::new(&out).join("dens.rs"), dens()).unwrap();
     fs::write(Path::new(&out).join("kit.rs"), kit()).unwrap();

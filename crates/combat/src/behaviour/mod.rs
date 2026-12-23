@@ -15,7 +15,7 @@ use common_bevy::{
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
-    systems::{movement::{rise, rise_time, Climb}, physics::{self, Walk}, targeting::is_in_facing_cone},
+    systems::{movement::{self, rise, rise_time, Climb}, physics::{self, Walk}, targeting::is_in_facing_cone},
 };
 
 /// The skills an NPC weighs using: its archetype's
@@ -151,14 +151,16 @@ impl BodyItem<'_, '_> {
     /// `next` beside it, a ledge past a walk or a blockade, where the jump
     /// comes down on it, and returns whether it did. The jump is the next
     /// tick's, so this is a tick's last act: clients are told of a body
-    /// about to rise and draw it rising, where one that had would be at the
-    /// top of its jump when they heard.
+    /// about to jump and draw the whole of it, where one that had begun
+    /// would be well into it when they heard.
     #[allow(clippy::too_many_arguments)]
     pub fn jump(&mut self, at: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
         // A jump's rise is reckoned from the tile's level: from ground that
         // dips under it, one climbs the dip too
         let dip = ((at.z + 1 - self.position.tile.z) as f32 * map.rise() - self.position.offset.y).max(0.0);
-        let jump = Climb::rises(map, at, next).filter(|_| self.airtime.state.grounded()).map(|rises| Air::Rising(rise_time(rise(rises as f32) + dip).ceil() as i16));
+        let jump = Climb::rises(map, at, next).filter(|_| self.airtime.state.grounded()).map(|rises| {
+            movement::jump(ActorIdentity::crouch_of(self.typ, self.status, settings), rise_time(rise(rises as f32) + dip).ceil() as i16)
+        });
         let jump = jump.filter(|&jump| self.comes_down_on(next, jump, movement_speed, pace, dt, map, settings));
         self.airtime.state = jump.unwrap_or(self.airtime.state);
         jump.is_some()

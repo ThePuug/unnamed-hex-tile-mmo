@@ -349,7 +349,7 @@ mod tests {
                 for Try { event } in world.resource_mut::<Messages<Try>>().drain() {
                     let Event::Input { key_bits, dt, seq, .. } = event else { continue };
                     if seq != open && key_bits.is_pressed(KB_JUMP) {
-                        server.airtime = press(server.airtime, &mut Status::default(), &settings);
+                        server.airtime = press(server.airtime, None, &mut Status::default(), &settings);
                     }
                     open = seq;
                     server = run(server, key_bits, dt);

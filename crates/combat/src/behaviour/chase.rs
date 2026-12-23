@@ -210,9 +210,9 @@ pub fn chase(
         let (own, pace) = (attrs.map_or(0.005, |a| a.movement_speed()), Status::pace_of(status, &settings));
         let floor = map.stood(**loc);
 
-        // A step that left the ground it goes through with, on the way it
-        // faces while that brings it down where the step takes it, and else,
-        // or held, straight down
+        // A step off the ground, a jump from its crouch on, it goes through
+        // with, on the way it faces while that brings it down where the step
+        // takes it, and else, or held, straight down
         let airborne = body.airtime.state.airborne();
         if airborne && (stands || trail.onto.is_some()) {
             let on = trail.onto.filter(|_| !stands).is_some_and(|onto| body.comes_down_on(onto, body.airtime.state, own, pace, dt_ms, &map, &settings));
@@ -660,7 +660,7 @@ mod tests {
     /// From wherever in its tile and whichever way it faces, strolling, in a
     /// chase or slowed in one, over level ground or ground that dips at the
     /// ledge's foot, one goes up a ledge or a lone pillar in one jump, and is
-    /// seen to leave the ground before it has risen.
+    /// seen to begin it before it has left the ground.
     #[test]
     fn a_ledge_is_gone_up_in_one_jump() {
         const EDGE: i32 = 5;
@@ -700,13 +700,14 @@ mod tests {
                     Turn { heading: Heading::from_slot(n * 7), ..Turn::default() },
                 ));
                 let air = |app: &App| app.world().get::<AirTime>(climber).unwrap().state;
+                let crouch = common_bevy::components::entity_type::actor::ActorIdentity::crouch_of(app.world().get::<EntityType>(climber), None, &common_bevy::settings::Settings::default());
                 let (mut jumps, mut was) = (0, air(&app));
                 let came = (0..1200).any(|_| {
                     live(&mut app, 1, |_| false);
                     let is = air(&app);
                     if was.grounded() && is.airborne() {
                         jumps += 1;
-                        assert!(matches!(is, Air::Rising(_)), "clients hear of its jump as {is:?}");
+                        assert!(matches!(is, Air::Crouching { left, .. } if left == crouch.ms), "clients hear of its jump as {is:?}");
                     }
                     was = is;
                     is.grounded() && app.world().get::<Loc>(climber).unwrap().z == ledge + 1

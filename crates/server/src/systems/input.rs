@@ -272,7 +272,7 @@ pub fn apply(
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
-            airtime.state = press(airtime.state, &mut status, &settings);
+            airtime.state = press(airtime.state, typ, &mut status, &settings);
             if let Some(mut kept) = kept.filter(|kept| **kept != status) {
                 *kept = status;
                 commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });

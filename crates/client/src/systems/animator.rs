@@ -186,7 +186,8 @@ struct Extras {
 /// A jump's three moments, seconds into its clip: when the body leaves its
 /// stance, the pose held through the air, and when it takes the ground
 /// back. The clip never rises; the physics carries the actor, and the clip
-/// is played up to the freeze, held, then on to the end.
+/// is played through its push as the physics has the actor crouch, on to the
+/// freeze, held, then on to the end.
 #[derive(Clone, Copy, Debug)]
 pub struct Moments {
     pub leave: f32,
@@ -399,15 +400,17 @@ impl Clips {
     }
 }
 
-/// Where an actor's jump clip is, on the actor in the air: rising to the
-/// freeze; held there while the physics carries it; reaching for the
-/// ground as the arc ends; caught at the landing pose until the ground
-/// arrives; landed, playing out to the end where the actor stands.
+/// Where an actor's jump clip is, on the actor jumping or in the air:
+/// crouching up to the leave; rising to the freeze; held there while the
+/// physics carries it; reaching for the ground as the arc ends; caught at
+/// the landing pose until the ground arrives; landed, playing out to the end
+/// where the actor stands.
 #[derive(Component)]
 pub struct Jumping(Phase);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
+    Crouching,
     Rising,
     Held,
     Reaching,
@@ -416,16 +419,25 @@ enum Phase {
 }
 
 impl Jumping {
-    /// Starts the jump: from the leave for a jump, which is still rising;
-    /// straight to the held pose for a fall.
-    fn start(anim: &mut ActiveAnimation, moments: Moments, rising: bool) -> Jumping {
-        anim.set_speed(1.0);
-        if rising {
-            anim.set_seek_time(moments.leave);
-            Jumping(Phase::Rising)
-        } else {
-            Self::hold(anim, moments.freeze);
-            Jumping(Phase::Held)
+    /// Starts the clip for one in `air`: crouched, so the leave comes as the
+    /// crouch ends, as a blow comes as its activation does; from the leave
+    /// for one that rises; straight to the held pose for a fall.
+    fn start(anim: &mut ActiveAnimation, moments: Moments, air: Air) -> Jumping {
+        match air {
+            Air::Crouching { left, .. } => {
+                let left = left as f32 / 1000.0;
+                let swing = Swing::new(moments.leave, left);
+                anim.set_seek_time(swing.at(left).unwrap_or(0.0)).set_speed(swing.rate);
+                Jumping(Phase::Crouching)
+            }
+            Air::Rising(_) => {
+                anim.set_seek_time(moments.leave).set_speed(1.0);
+                Jumping(Phase::Rising)
+            }
+            _ => {
+                Self::hold(anim, moments.freeze);
+                Jumping(Phase::Held)
+            }
         }
     }
 
@@ -436,13 +448,13 @@ impl Jumping {
         anim.set_seek_time(seconds).set_speed(0.0);
     }
 
-    /// Moves the clip on for this frame: `airborne` whether the physics
-    /// still has the actor up, `to_land` how long its fall has left, if
-    /// falling, `travels` whether it covers ground. Returns whether the
-    /// jump is over: one that lands and travels on is in its gait at once,
-    /// since the clip's landing keeps its feet where they came down.
-    fn advance(&mut self, anim: &mut ActiveAnimation, moments: Moments, airborne: bool, to_land: Option<f32>, travels: bool) -> bool {
-        if !airborne && self.0 != Phase::Landed {
+    /// Moves the clip on for this frame: `air` what the physics has the
+    /// actor doing, `to_land` how long its fall has left, if falling,
+    /// `travels` whether it covers ground. Returns whether the jump is over:
+    /// one that lands and travels on is in its gait at once, since the
+    /// clip's landing keeps its feet where they came down.
+    fn advance(&mut self, anim: &mut ActiveAnimation, moments: Moments, air: Air, to_land: Option<f32>, travels: bool) -> bool {
+        if air.grounded() && self.0 != Phase::Landed {
             // The ground came: whatever was left before the landing pose
             // is skipped, and the clip plays out from there.
             anim.set_seek_time(anim.seek_time().max(moments.land)).set_speed(1.0);
@@ -450,6 +462,11 @@ impl Jumping {
             return travels;
         }
         match self.0 {
+            Phase::Crouching if !air.held_up() => {
+                anim.set_seek_time(moments.leave).set_speed(1.0);
+                self.0 = Phase::Rising;
+            }
+            Phase::Crouching if anim.seek_time() >= moments.leave => Self::hold(anim, moments.leave),
             Phase::Rising if anim.seek_time() >= moments.freeze => {
                 Self::hold(anim, moments.freeze);
                 self.0 = Phase::Held;
@@ -475,6 +492,9 @@ impl Jumping {
 #[derive(Component)]
 pub struct Held(Clip);
 
+/// How long a jump blends in: over before its push, or it is launched half
+/// in the gait it came from.
+const LAUNCH: Duration = Duration::from_millis(40);
 /// How long a one-shot blends in and the gaits and idle blend between.
 const BLEND: Duration = Duration::from_millis(120);
 /// How long a blow that springs its user clear waits to see the slide
@@ -679,12 +699,12 @@ pub fn update(
         let Some(idle) = clips.node(Clip::Idle) else { continue };
         let main = transitions.get_main_animation();
 
-        // The jump: started as the actor leaves the ground, held at its
+        // The jump: started as the actor crouches for it, held at its
         // freeze while the physics carries the actor, let reach for the
         // ground as the fall ends, and played out once the ground comes.
         // Anything else playing over it — an ability — ends it.
         let airborne = airtime.step.airborne();
-        let rising = matches!(airtime.step, Air::Rising(_));
+        let blend = if matches!(airtime.step, Air::Crouching { .. } | Air::Rising(_)) { LAUNCH } else { BLEND };
         // Under a glider it hangs from the bar for as long as it glides,
         // where its asset has the clip; one without holds its jump's air.
         if let Some(node) = clips.node(Clip::Glide).filter(|_| airtime.step == Air::Gliding) {
@@ -700,8 +720,8 @@ pub fn update(
         match (jump, jumping) {
             (Some((node, moments)), Some(mut jumping)) if main == Some(node) => {
                 if airborne && jumping.0 == Phase::Landed {
-                    let anim = transitions.play(&mut player, node, BLEND);
-                    *jumping = Jumping::start(anim, moments, rising);
+                    let anim = transitions.play(&mut player, node, blend);
+                    *jumping = Jumping::start(anim, moments, airtime.step);
                     continue;
                 }
                 let to_land = match airtime.step {
@@ -709,15 +729,15 @@ pub fn update(
                     _ => None,
                 };
                 let Some(anim) = player.animation_mut(node) else { continue };
-                if jumping.advance(anim, moments, airborne, to_land, travels) {
+                if jumping.advance(anim, moments, airtime.step, to_land, travels) {
                     commands.entity(entity).remove::<Jumping>();
                 } else {
                     continue;
                 }
             }
             (Some((node, moments)), None) if airborne => {
-                let anim = transitions.play(&mut player, node, BLEND);
-                commands.entity(entity).insert(Jumping::start(anim, moments, rising));
+                let anim = transitions.play(&mut player, node, blend);
+                commands.entity(entity).insert(Jumping::start(anim, moments, airtime.step));
                 continue;
             }
             (_, Some(_)) => {
@@ -839,16 +859,35 @@ mod tests {
         let moments = Moments { leave: 0.3, freeze: 0.4, land: 0.6 };
         let landed = |travels: bool| {
             let mut anim = ActiveAnimation::default();
-            let mut jumping = Jumping::start(&mut anim, moments, true);
-            assert!(!jumping.advance(&mut anim, moments, true, Some(0.1), travels), "in the air it is a jump, whatever it covers");
-            let over = jumping.advance(&mut anim, moments, false, None, travels);
+            let mut jumping = Jumping::start(&mut anim, moments, Air::Rising(100));
+            assert!(!jumping.advance(&mut anim, moments, Air::Falling(100), Some(0.1), travels), "in the air it is a jump, whatever it covers");
+            let over = jumping.advance(&mut anim, moments, Air::Grounded, None, travels);
             assert_eq!((anim.seek_time(), anim.speed()), (moments.land, 1.0), "from its landing pose");
             (over, jumping, anim)
         };
         assert!(landed(true).0);
         let (over, mut jumping, mut anim) = landed(false);
-        assert!(!over && !jumping.advance(&mut anim, moments, false, None, false));
-        assert!(jumping.advance(&mut anim, moments, false, None, true));
+        assert!(!over && !jumping.advance(&mut anim, moments, Air::Grounded, None, false));
+        assert!(jumping.advance(&mut anim, moments, Air::Grounded, None, true));
+    }
+
+    /// Its push is played on the ground, whatever the crouch's length and
+    /// however late a client hears of it, and the leave falls as the body
+    /// leaves; it waits there for a body that is late to.
+    #[test]
+    fn a_jump_is_pushed_off_as_its_crouch_ends() {
+        let moments = Moments { leave: 0.3, freeze: 0.4, land: 0.6 };
+        for left in [20, 60, 100, 300, 500] {
+            let mut anim = ActiveAnimation::default();
+            let mut jumping = Jumping::start(&mut anim, moments, Air::Crouching { left, pace: 40, rises: 250 });
+            let leaves = anim.seek_time() + anim.speed() * left as f32 / 1000.0;
+            assert!(anim.seek_time() < moments.leave && (leaves - moments.leave).abs() < 1e-3, "{left} ms out it starts at {} and leaves at {leaves}", anim.seek_time());
+            anim.set_seek_time(moments.leave + 0.01);
+            assert!(!jumping.advance(&mut anim, moments, Air::Crouching { left: 5, pace: 40, rises: 250 }, None, true));
+            assert_eq!((anim.seek_time(), anim.speed()), (moments.leave, 0.0), "it waits for the ground to go");
+            assert!(!jumping.advance(&mut anim, moments, Air::Rising(250), None, true));
+            assert_eq!((anim.seek_time(), anim.speed()), (moments.leave, 1.0), "and goes on as it does");
+        }
     }
 
     #[test]

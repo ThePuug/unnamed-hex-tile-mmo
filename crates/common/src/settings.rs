@@ -171,6 +171,32 @@ settings! {
         id: 16, subject: Subject::Travel, advanced: true, hot: true, name: "Walking Speed", unit: Unit::Percent, default: 20, range: (5, 100),
         says: "How fast the overburdened and a creature strolling go",
     },
+    /// How long a body on two legs crouches before a jump leaves the
+    /// ground.
+    JumpCrouch = Row {
+        id: 45, subject: Subject::Travel, advanced: false, hot: true, name: "Jump Crouch", unit: MILLIS, default: 100, range: (0, 500),
+        says: "How long a jump on two legs winds up on the ground",
+    },
+    /// How long a body on four legs, a horse with its rider among them,
+    /// gathers before a jump leaves the ground.
+    JumpGather = Row {
+        id: 46, subject: Subject::Travel, advanced: false, hot: true, name: "Horse Jump Crouch", unit: MILLIS, default: 200, range: (0, 500),
+        says: "How long a horse's jump, or a beast's, winds up on the ground",
+    },
+    /// The share of its pace a body on two legs keeps through
+    /// [`Setting::JumpCrouch`]: a foot planted to push off passes under it
+    /// no faster than a leg is long.
+    JumpCrouchPace = Row {
+        id: 47, subject: Subject::Travel, advanced: false, hot: true, name: "Jump Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
+        says: "How fast one on two legs goes as its jump winds up, against its run",
+    },
+    /// The share of its pace a body on four legs keeps through
+    /// [`Setting::JumpGather`]: its forefeet are planted while its hind
+    /// come under it.
+    JumpGatherPace = Row {
+        id: 48, subject: Subject::Travel, advanced: false, hot: true, name: "Horse Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
+        says: "How fast a horse or a beast goes as its jump winds up, against its run",
+    },
     /// A walker's pace through a tile one slot short of full, as a share
     /// of its own: the slowest it goes before the last refuses it.
     ThicketPace = Row {

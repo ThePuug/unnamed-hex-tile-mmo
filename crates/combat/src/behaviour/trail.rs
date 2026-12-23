@@ -65,10 +65,10 @@ impl Trail {
         }
     }
 
-    /// Whether it has left the ground, in `air`, for the tile it jumps to:
-    /// it goes on ahead there, though it may have stood until now.
+    /// Whether it has begun its jump, in `air`, to the tile it is for: it
+    /// goes on ahead there, though it may have stood until now.
     pub fn takes_off(&self, air: Air) -> bool {
-        self.onto.is_some() && matches!(air, Air::Rising(_))
+        self.onto.is_some() && matches!(air, Air::Crouching { .. } | Air::Rising(_))
     }
 
     /// The step its way takes after `next`, where that is the one it takes

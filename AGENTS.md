@@ -326,14 +326,19 @@ circle or a face of the tile, so it holds to the same rule. What changes
 how a body moves, an edge walked off, a landing, a top cleared, ends the
 sub-step on the first whole millisecond past it, as a call may end on any.
 What an actor is doing off the ground is one state, `Air`: grounded,
-rising, falling by its age, or gliding, which sinks at one rate and
-carries it ahead whatever it holds. The jump key is a press, and a press
-acts once, as the input carrying it opens (`movement::press`), on the
-server and in the client's replay alike: a jump from the ground, a
-glider opened or let go in the air. A press applied per message toggles
-a glide as many times as its input has messages. A rider that opens one
-is off its horse by the same press, so a press leaves a status as well as
-an air, and a replay carries both from each queued input to the next.
+crouching for a jump, rising, falling by its age, or gliding, which
+sinks at one rate and carries it ahead whatever it holds. A crouch is on
+the ground (`Air::held_up`) and in the jump (`Air::airborne`) at once:
+it runs on for its length at the share of its pace it keeps, settings for
+two legs and for four, and one that runs off an edge before it is out
+rises from there. The jump
+key is a press, and a press acts once, as the input carrying it opens
+(`movement::press`), on the server and in the client's replay alike: a
+jump from the ground, a glider opened or let go in the air. A press
+applied per message toggles a glide as many times as its input has
+messages. A rider that opens one is off its horse by the same press, so
+a press leaves a status as well as an air, and a replay carries both
+from each queued input to the next.
 
 **Render origin.** The client draws about `client::resources::RenderOrigin`,
 a tile near the player at `z = 0`. A rendered position is
@@ -559,8 +564,9 @@ it meets what it hits, and `animator::play_abilities` plays the wind-up
 against the activation so the strike falls as it ends; a clip declaring
 none plays as authored. The actor holds its `Gltf` root (`animator::Rig`) from spawn or the names are gone by then. A
 jump clip never rises: the armature node's `animgen` extras declare
-`leave`, `freeze` and `land` in seconds, and `animator::Jumping` plays it
-to the freeze as `AirTime` goes airborne, holds it there by speed (never
+`leave`, `freeze` and `land` in seconds, and `animator::Jumping` plays its
+push through the crouch, so the leave falls as the body rises, then on to
+the freeze, holds it there by speed (never
 `pause`, which `AnimationTransitions::play` will not fade out), resumes it
 when the fall at `GRAVITY` has `land − freeze` left, and plays it out from
 `land` once the ground comes, where the actor stands: a landing keeps its
@@ -687,9 +693,9 @@ one climb and walked by another ends at the foot of a ledge. A creature
 jumps only from where the jump comes down on the tile it is for, which
 is asked by flying it (`Body::comes_down_on`), never by a reach of its
 own: a slow, a thicket or a bent ledge shortens the one and not the
-other, and it hops at the foot. It takes off as its tick ends
+other, and it hops at the foot. It crouches as its tick ends
 (`chase::take_off`), at a run where that does not carry it past, so its
-clients hear of the rise and not of its top, and draw it. A step is
+clients hear of the whole jump and draw it. A step is
 walked at the middle of its tile, by the middle of the one it leaves
 where the straight way cuts across a third, and never off an edge onto
 any but its own (`Body::step_toward`): a walk along the grid's line
