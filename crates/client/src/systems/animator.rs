@@ -37,7 +37,14 @@ pub enum Clip {
     Swim,
     /// Afloat and still.
     Tread,
+    /// A jump from a stand, or a fall.
     Jump,
+    /// A jump taken at a run by a body on four legs: the forelegs planted,
+    /// the hind collected under it.
+    Hurdle,
+    /// One by a body on two, off its left foot, and off its right.
+    HurdleLeft,
+    HurdleRight,
     Attack,
     Counter,
     Frenzy,
@@ -58,14 +65,18 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 22] = [
-        Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread, Clip::Jump, Clip::Attack, Clip::Counter,
+    pub const ALL: [Clip; 25] = [
+        Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
+        Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
     const ONE_SHOTS: [Clip; 5] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
+
+    /// The jumps, each a whole one with moments of its own.
+    const JUMPS: [Clip; 4] = [Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight];
 
     /// The cycles that cover ground ahead, slowest first.
     const GAITS: [Clip; 3] = [Clip::Walk, Clip::Jog, Clip::Run];
@@ -86,6 +97,9 @@ impl Clip {
             Clip::Swim => "swim",
             Clip::Tread => "tread",
             Clip::Jump => "jump",
+            Clip::Hurdle => "hurdle",
+            Clip::HurdleLeft => "hurdle_left",
+            Clip::HurdleRight => "hurdle_right",
             Clip::Attack => "attack",
             Clip::Counter => "counter",
             Clip::Frenzy => "frenzy",
@@ -212,6 +226,14 @@ impl Stride {
         speed * self.seconds / (self.length * scale)
     }
 
+    /// The hurdle off the foot that is down `t` seconds into a run on two
+    /// legs, or is the next to land: the left lands as the cycle starts and
+    /// the right half way through it, each down until a flight begins.
+    fn foot(&self, t: f32) -> Clip {
+        let leaves = self.flights.first().map_or(0.0, |&[start, _]| start);
+        if (t - leaves).rem_euclid(self.seconds) < self.seconds / 2.0 { Clip::HurdleRight } else { Clip::HurdleLeft }
+    }
+
     /// The speed to play the gait at, `t` seconds into its cycle, when the
     /// ground asks `rate` of it. Faster than authored, a lofted gait keeps
     /// its footfall and its cycle: a contact plays at `rate`, so the
@@ -272,13 +294,13 @@ impl Swing {
 const GAIT_SWITCH: f32 = 1.25;
 
 /// The node in an actor's animation graph for each clip its asset holds,
-/// the jump's moments and each gait's stride where it declares them, on
+/// each jump's moments and each gait's stride where it declares them, on
 /// the entity with its `AnimationPlayer`; a clip the asset lacks has no
 /// node.
 #[derive(Component, Default)]
 pub struct Clips {
     nodes: HashMap<Clip, AnimationNodeIndex>,
-    jump: Option<Moments>,
+    jumps: HashMap<Clip, Moments>,
     strides: HashMap<Clip, Stride>,
     freezes: HashMap<Clip, f32>,
     strikes: HashMap<Clip, f32>,
@@ -308,8 +330,10 @@ impl Clips {
     /// Takes what the asset declares of each clip.
     fn declare(&mut self, declared: &Extras) {
         let clips = self;
-        clips.jump = declared.animgen.get(Clip::Jump.name())
-            .and_then(|d| Some(Moments { leave: d.leave?, freeze: d.freeze?, land: d.land? }));
+        for clip in Clip::JUMPS {
+            let moments = declared.animgen.get(clip.name()).and_then(|d| Some(Moments { leave: d.leave?, freeze: d.freeze?, land: d.land? }));
+            clips.jumps.extend(moments.map(|moments| (clip, moments)));
+        }
         for clip in Clip::ALL {
             let Some(d) = declared.animgen.get(clip.name()) else { continue };
             if let Some(freeze) = d.freeze {
@@ -354,9 +378,19 @@ impl Clips {
         self.strikes.get(&clip).copied()
     }
 
-    /// The jump and its moments, where the asset has one and declares them.
-    pub fn jump(&self) -> Option<(AnimationNodeIndex, Moments)> {
-        Some((self.node(Clip::Jump)?, self.jump?))
+    /// The jump one plays, and its moments, where the asset has one and
+    /// declares them: taken `at` a run, the gait it runs in and how many
+    /// seconds into it, the hurdle its body has, and else, or where it has
+    /// none, the jump from a stand.
+    fn jump(&self, at: Option<(AnimationNodeIndex, f32)>) -> Option<(AnimationNodeIndex, Moments)> {
+        let foot = at.and_then(|(gait, t)| Some(self.stride_of(gait)?.foot(t)));
+        at.map(|_| Clip::Hurdle).into_iter().chain(foot).chain([Clip::Jump])
+            .find_map(|clip| Some((self.node(clip)?, *self.jumps.get(&clip)?)))
+    }
+
+    /// The moments of the jump `node` plays, where it plays one.
+    fn jumping(&self, node: AnimationNodeIndex) -> Option<Moments> {
+        self.jumps.iter().find(|&(&clip, _)| self.is(node, clip)).map(|(_, &moments)| moments)
     }
 
     /// Whether `node` plays a gait, ahead or back.
@@ -716,10 +750,11 @@ pub fn update(
             }
             continue;
         }
-        let jump = clips.jump();
-        match (jump, jumping) {
-            (Some((node, moments)), Some(mut jumping)) if main == Some(node) => {
-                if airborne && jumping.0 == Phase::Landed {
+        let stood = clips.jump(None);
+        let playing = main.and_then(|node| Some((node, clips.jumping(node)?)));
+        match (playing, jumping) {
+            (Some((node, moments)), Some(mut jumping)) => {
+                if let Some((node, moments)) = stood.filter(|_| airborne && jumping.0 == Phase::Landed) {
                     let anim = transitions.play(&mut player, node, blend);
                     *jumping = Jumping::start(anim, moments, airtime.step);
                     continue;
@@ -735,7 +770,12 @@ pub fn update(
                     continue;
                 }
             }
-            (Some((node, moments)), None) if airborne => {
+            (_, None) if airborne && stood.is_some() => {
+                // At a jog or a run ahead, wound up or already off, it is
+                // the jump of one that runs.
+                let running = main.filter(|&node| [Clip::Jog, Clip::Run].iter().any(|&gait| clips.is(node, gait)) && blend == LAUNCH && direction > 0.0);
+                let at = running.and_then(|node| Some((node, player.animation(node)?.seek_time())));
+                let Some((node, moments)) = clips.jump(at) else { continue };
                 let anim = transitions.play(&mut player, node, blend);
                 commands.entity(entity).insert(Jumping::start(anim, moments, airtime.step));
                 continue;
@@ -771,7 +811,7 @@ pub fn update(
             continue;
         }
         // An actor with no jump keeps its gait in the air.
-        if is_moving || (airborne && jump.is_none()) {
+        if is_moving || (airborne && stood.is_none()) {
             let current = main.filter(|&node| clips.is_gait(node));
             // Afloat it swims, where its asset has a swim; moving back, an
             // actor with a gait for it plays that forward, and one without
@@ -888,6 +928,37 @@ mod tests {
             assert!(!jumping.advance(&mut anim, moments, Air::Rising(250), None, true));
             assert_eq!((anim.seek_time(), anim.speed()), (moments.leave, 1.0), "and goes on as it does");
         }
+    }
+
+    /// A run jumps off the foot that is down, or lands next; a body on four
+    /// legs has one hurdle; one with none jumps as from a stand, and so does
+    /// whatever does not run.
+    #[test]
+    fn a_run_jumps_off_the_foot_it_lands_on_next() {
+        let moments = |leave: f32| Moments { leave, freeze: leave + 0.1, land: leave + 0.3 };
+        let has = |jumps: &[Clip]| {
+            let mut clips = Clips::default();
+            for (k, &clip) in [Clip::Run].iter().chain(jumps).enumerate() {
+                clips.nodes.insert(clip, AnimationNodeIndex::new(k));
+            }
+            clips.strides.insert(Clip::Run, lofted());
+            clips.jumps.extend(jumps.iter().map(|&clip| (clip, moments(0.3))));
+            clips
+        };
+        let plays = |clips: &Clips, at: Option<f32>| {
+            let run = clips.node(Clip::Run).unwrap();
+            let (node, _) = clips.jump(at.map(|t| (run, t))).expect("it has a jump");
+            assert!(clips.jumping(node).is_some() && clips.jumping(run).is_none());
+            Clip::JUMPS.into_iter().find(|&clip| clips.is(node, clip)).unwrap()
+        };
+        let person = has(&[Clip::Jump, Clip::HurdleLeft, Clip::HurdleRight]);
+        for (t, foot) in [(0.05, Clip::HurdleLeft), (0.3, Clip::HurdleRight), (0.55, Clip::HurdleRight), (0.8, Clip::HurdleLeft), (3.8, Clip::HurdleLeft)] {
+            assert_eq!(plays(&person, Some(t)), foot, "{t} s into its run");
+        }
+        assert_eq!(plays(&person, None), Clip::Jump);
+        assert_eq!(plays(&has(&[Clip::Jump, Clip::Hurdle]), Some(0.3)), Clip::Hurdle);
+        assert_eq!(plays(&has(&[Clip::Jump]), Some(0.3)), Clip::Jump);
+        assert!(has(&[]).jump(None).is_none());
     }
 
     #[test]

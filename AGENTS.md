@@ -545,7 +545,9 @@ prepass knows nothing of it. A solid body drawn see-through for a while, a
 lurker (`systems::ghost`), is no gel and gets no edge.
 
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
-`jog`, `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
+`jog`, `run`, `back`, `swim`, `tread`, `jump`, the jumps taken at a run,
+`hurdle` on four legs and `hurdle_left` and `hurdle_right` off a person's
+one foot or the other, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
