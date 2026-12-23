@@ -38,6 +38,7 @@ pub fn steer(
     airtime: Air,
     movement_speed: f32,
     pace: f32,
+    nose: f32,
     draft: f32,
     dt: i16,
     map: &Map,
@@ -67,6 +68,7 @@ pub fn steer(
             pace,
             turn_pace: pace,
             collides: false,
+            nose,
             draft,
             settings: *settings,
         }, slice, map);
@@ -102,7 +104,7 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn apply(position: Position, heading: Heading, walk: bool, airtime: Air, movement_speed: f32, dt: i16, map: &Map) -> (Vec3, Air) {
         let mut turn = Turn { heading, ..Turn::default() };
-        steer(position, &mut turn, heading, if walk { Walk::Forward } else { Walk::Still }, airtime, movement_speed, 1.0, f32::INFINITY, dt, map, &Settings::default())
+        steer(position, &mut turn, heading, if walk { Walk::Forward } else { Walk::Still }, airtime, movement_speed, 1.0, 0.0, f32::INFINITY, dt, map, &Settings::default())
     }
 
     fn standing() -> Position {
@@ -181,7 +183,7 @@ mod tests {
     fn running_from_what_it_faces_costs_the_turn() {
         let map = create_test_map();
         let mut turn = Turn::default();
-        let (moved, _) = steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 125, &map, &Settings::default());
+        let (moved, _) = steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, 0.0, f32::INFINITY, 125, &map, &Settings::default());
         assert!(moved.xz().length() < 1e-6, "turns on the spot: {moved:?}");
         assert_ne!(turn.heading, Heading::NORTH, "and has begun to turn");
     }
@@ -191,10 +193,10 @@ mod tests {
         let map = create_test_map();
         for dt in [1, 79, 80, 81, 400, 1000] {
             let mut turn = Turn::default();
-            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, dt, &map, &Settings::default());
+            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, 1.0, 0.0, f32::INFINITY, dt, &map, &Settings::default());
             let held = movement::calculate_movement(movement::MovementInput {
                 position: standing(), heading: Heading::NORTH, moving: false, back: false, turn: 1,
-                since_step_ms: Turn::default().since_step_ms, airtime: Air::Grounded, movement_speed: MOVEMENT_SPEED, pace: 1.0, turn_pace: 1.0, collides: false, draft: f32::INFINITY, settings: Settings::default(),
+                since_step_ms: Turn::default().since_step_ms, airtime: Air::Grounded, movement_speed: MOVEMENT_SPEED, pace: 1.0, turn_pace: 1.0, collides: false, nose: 0.0, draft: f32::INFINITY, settings: Settings::default(),
             }, dt, &map);
             let goal_steps = HEADING_SLOTS / 2;
             assert_eq!(turn.heading.slot(), held.heading.slot().min(goal_steps), "after {dt}ms, stopping at the goal");
@@ -208,10 +210,10 @@ mod tests {
         let map = create_test_map();
         for (pace, dt) in [(0.5, 400), (0.5, 1000), (0.0, 1000)] {
             let mut turn = Turn::default();
-            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, pace, f32::INFINITY, dt, &map, &Settings::default());
+            steer(standing(), &mut turn, Heading::NORTH.reversed(), Walk::Still, Air::Grounded, MOVEMENT_SPEED, pace, 0.0, f32::INFINITY, dt, &map, &Settings::default());
             let held = movement::calculate_movement(movement::MovementInput {
                 position: standing(), heading: Heading::NORTH, moving: false, back: false, turn: 1,
-                since_step_ms: Turn::default().since_step_ms, airtime: Air::Grounded, movement_speed: MOVEMENT_SPEED, pace, turn_pace: pace, collides: false, draft: f32::INFINITY, settings: Settings::default(),
+                since_step_ms: Turn::default().since_step_ms, airtime: Air::Grounded, movement_speed: MOVEMENT_SPEED, pace, turn_pace: pace, collides: false, nose: 0.0, draft: f32::INFINITY, settings: Settings::default(),
             }, dt, &map);
             assert_eq!(turn.heading.slot(), held.heading.slot().min(HEADING_SLOTS / 2), "pace {pace}, after {dt}ms");
         }
@@ -222,7 +224,7 @@ mod tests {
         let map = create_test_map();
         let east = Heading::from_degrees(90.0);
         let mut turn = Turn::default();
-        let (moved, _) = steer(standing(), &mut turn, east, Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 1000, &map, &Settings::default());
+        let (moved, _) = steer(standing(), &mut turn, east, Walk::Forward, Air::Grounded, MOVEMENT_SPEED, 1.0, 0.0, f32::INFINITY, 1000, &map, &Settings::default());
         assert_eq!(turn.heading, east);
         assert!(Heading::from_world_dir(moved.xz()).is_some_and(|went| went.turn_toward(east).1 <= WALK_ARC), "walked toward the goal: {moved:?}");
     }
@@ -232,7 +234,7 @@ mod tests {
         let map = create_test_map();
         let east = Heading::from_degrees(90.0);
         let mut turn = Turn { heading: east, ..Turn::default() };
-        let (backed, _) = steer(standing(), &mut turn, east, Walk::Backward, Air::Grounded, MOVEMENT_SPEED, 1.0, f32::INFINITY, 125, &map, &Settings::default());
+        let (backed, _) = steer(standing(), &mut turn, east, Walk::Backward, Air::Grounded, MOVEMENT_SPEED, 1.0, 0.0, f32::INFINITY, 125, &map, &Settings::default());
         let (walked, _) = apply(standing(), east, true, Air::Grounded, MOVEMENT_SPEED, 125, &map);
         assert_eq!(turn.heading, east, "still faces the goal");
         assert!(backed.xz().dot(east.to_world_dir()) < 0.0, "gave ground: {backed:?}");

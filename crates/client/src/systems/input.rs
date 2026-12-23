@@ -320,6 +320,7 @@ mod tests {
             pace: 1.0,
             turn_pace: 1.0,
             collides: true,
+            nose: 0.0,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(None, None),
             settings,
         }, dt, &map);

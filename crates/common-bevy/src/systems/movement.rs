@@ -89,6 +89,12 @@ impl Climb {
         up.abs() <= self.levels && (!is_full(map, onto) || self.blockades && blockaded(map, onto) && up + BLOCKADE_LEVELS <= self.levels)
     }
 
+    /// How high feet on the floor tile `from` must rise to be over `onto`,
+    /// or what is built there.
+    pub fn height(map: &Map, from: Qrz, onto: Qrz) -> f32 {
+        (onto.z - from.z) as f32 * map.rise() + if blockaded(map, onto) { common::building::BLOCKADE_HEIGHT } else { 0.0 }
+    }
+
     /// How long a jump rises that takes a body from the floor tile `from`
     /// onto `onto`, or over what stands there; none for a step it walks or
     /// drops down.
@@ -249,6 +255,13 @@ pub fn rise(left_ms: f32) -> f32 {
 /// How long a jump rises that climbs `height`, in milliseconds.
 pub fn rise_time(height: f32) -> f32 {
     (2.0 * height.max(0.0) / JUMP_PULL).sqrt()
+}
+
+/// How far past a height a jump climbs that is over it for `ms`
+/// milliseconds, going up and coming down.
+pub fn over_for(ms: f32) -> f32 {
+    let root = ms / ((2.0 / JUMP_PULL).sqrt() + (2.0 / GRAVITY).sqrt());
+    root * root
 }
 
 /// World height of the standing level over `floor`: one z-level up.
@@ -427,6 +440,11 @@ pub struct MovementInput {
     /// tile's own rules stop it, and in a jump high enough it comes over a
     /// blockade ([`Climb`]).
     pub collides: bool,
+    /// How far ahead of its position its nose is
+    /// ([`ActorIdentity::nose`](crate::components::entity_type::actor::ActorIdentity::nose)):
+    /// a face that refuses it holds it by that too, and one it has turned
+    /// its nose into it steps back from.
+    pub nose: f32,
     /// How deep water must stand to float it, in world units
     /// ([`ActorIdentity::draft`](crate::components::entity_type::actor::ActorIdentity::draft)):
     /// shallower it wades, deeper it swims on the surface. Infinite for a
@@ -525,6 +543,8 @@ struct Walker<'a> {
     /// It goes round the footprints of what stands
     /// ([`MovementInput::collides`])
     collides: bool,
+    /// Where its nose is from its position, while it goes the way it faces
+    nose: Option<Vec2>,
     draft: f32,
     settings: &'a Settings,
     map: &'a Map,
@@ -724,6 +744,94 @@ impl Walker<'_> {
         n == 0 || !self.refused(faces.asked(beside), faces.floor, at, [ms; 2], perched) || faces.lines(beside)[0].off(at) < -FACE_MARGIN * 1e-2
     }
 
+    /// The first of `faces` that refuses a walk of `run` from `pos`, over
+    /// `floor`, along `dir`, `now` milliseconds in at `fast`: how far on, by
+    /// which face and line, and how high feet must stand for it. The walk
+    /// leaves the tile of `faces` after `to_face`, over `over`. What comes
+    /// to them is the point they are led by, and the feet the body's own.
+    ///
+    /// A refused face is met short of it by the margin square to it,
+    /// whatever the angle: a graze stands as far off it as a head-on push,
+    /// and a run that would end there or nearer is held there, so a walk
+    /// never stands inside the margin however it is sliced, and one of no
+    /// reach is held where it stands. The one it would leave over holds it
+    /// there at the latest.
+    #[allow(clippy::too_many_arguments)]
+    fn meets(&self, faces: &Faces, floor: Option<Qrz>, pos: Vec2, dir: Vec2, run: f32, (to_face, over): (f32, usize), (now, fast): (f32, f32), perched: bool) -> Option<(f32, (usize, usize), f32)> {
+        let at = pos + faces.lead;
+        (0..6)
+            .filter_map(|k| {
+                let side = &faces.sides[k];
+                let toward = dir.dot(side.out);
+                if side.off(at) > run.min(to_face) * toward.max(0.0) + FACE_NEAR || faces.asked(k) == f32::NEG_INFINITY {
+                    return None;
+                }
+                let line = faces.lines(k).iter().enumerate();
+                let line = line.filter_map(|(n, line)| Some((line.met(at, dir, FACE_MARGIN)?, n))).filter(|&(s, n)| self.bare(faces, k, n, at + dir * s, now + s / fast, perched)).min_by(|a, b| a.0.total_cmp(&b.0));
+                let (short, n) = if k == over { line.filter(|line| line.0 <= to_face).unwrap_or((to_face, 0)) } else { line? };
+                if short > run.min(to_face) + FACE_MARGIN * 1e-2 {
+                    return None;
+                }
+                let face = (side.off(at) / toward.max(1e-6)).clamp(short, to_face.max(short));
+                let asked = faces.asked(k);
+                self.refused(asked, floor, pos + dir * short, [now + short / fast, now + face / fast], perched).then_some((short, (k, n), asked))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// Where a walk at `pos` over `floor` stands, and how it goes on, `ms`
+    /// in, as the point that comes to `faces` has crossed into their tile
+    /// over side `over` of the last: along its `heading`, at whole speed,
+    /// sliding along nothing, but for what the two tiles hold it by between
+    /// them. It came the way `dir`, along what it had `slid`.
+    #[allow(clippy::too_many_arguments)]
+    fn goes_on(&self, faces: &Faces, over: usize, floor: Option<Qrz>, mut pos: Vec2, (dir, heading): (Vec2, Vec2), slid: Option<(Side, Vec2)>, ms: f32, perched: bool) -> (Vec2, (Vec2, f32, Option<(Side, Vec2)>)) {
+        // Come in beside a wall through its corner, from where that is
+        // none, it stands off it as from any.
+        for k in (0..6).filter(|&k| k != (over + 3) % 6) {
+            let at = pos + faces.lead;
+            if faces.sides[k].off(at) >= FACE_NEAR || faces.asked(k) == f32::NEG_INFINITY {
+                continue;
+            }
+            let inside = (0..3).filter(|&n| self.bare(faces, k, n, at, ms, perched)).map(|n| faces.lines(k)[n]).find(|line| line.off(at) < 0.0 && line.holds(at, dir, FACE_MARGIN));
+            if let Some(line) = inside.filter(|_| self.refused(faces.asked(k), floor, pos, [ms; 2], perched)) {
+                pos += line.out * line.off(at);
+            }
+        }
+        // Slid here along a face that refuses it from the last tile alone,
+        // on a heading straight back into that, it goes the way the two
+        // leave it: along the line between them, to the face's end.
+        let back = faces.sides[(over + 3) % 6];
+        let kept = heading.dot(back.along);
+        (pos, match slid.is_some_and(|(_, lead)| lead == faces.lead) && heading.dot(back.out) > 0.0 {
+            true => (back.along * kept.signum(), kept.abs(), Some((back, faces.lead))),
+            false => (heading, 1.0, None),
+        })
+    }
+
+    /// How far its nose is past a face that refuses it, turned to `heading`
+    /// at `pos` in `here` over `floor`: nothing with its nose clear.
+    fn nosed_in(&self, pos: Vec2, heading: Vec2, mut here: Qrz, mut floor: Option<Qrz>) -> f32 {
+        let Some(reach) = self.nose.map(|lead| lead.length()) else { return 0.0 };
+        let feet = self.y;
+        let mut gone = 0.0;
+        for _ in 0..FACES_PER_WALK {
+            let outline = self.map.outline(self.tile, here);
+            let (far, over) = outline.exit(pos + heading * gone, heading);
+            gone += far;
+            if gone >= reach {
+                return 0.0;
+            }
+            let (q, r) = outline.side(over).facing;
+            let next = here + Qrz { q, r, z: 0 };
+            if feet < entered_from(self.tile, floor, next, self.draft, !self.collides, self.map) {
+                return reach - gone;
+            }
+            (here, floor) = (next, self.map.stood(next));
+        }
+        0.0
+    }
+
     /// Whether the ground at `at` over `floor` lies under its perch.
     fn above(&self, at: Vec2, floor: Option<Qrz>) -> bool {
         floor.is_none_or(|floor| support_y_from(self.tile, at, floor, self.draft, self.map) < self.y - FOOTING)
@@ -766,8 +874,10 @@ impl Walker<'_> {
         let (mut dir, mut rate) = (heading, 1.0);
         let mut pace = self.pace(floor);
         let mut faces = Faces::of(self, here, floor);
-        // The line short of a refused face the walk slides along.
-        let mut slid: Option<Side> = None;
+        // The line short of a refused face the walk slides along,
+        // and where of the body it holds, from its position.
+        let mut slid: Option<(Side, Vec2)> = None;
+        let mut nose = self.nose.map(|lead| Faces::led(self, from, lead));
         // The footprint a round ended against, and whether it got anywhere.
         let mut against: Option<Footprint> = None;
         let mut stalled = false;
@@ -777,34 +887,19 @@ impl Walker<'_> {
             let run = left * fast;
             let (to_face, over) = faces.outline.exit(pos, dir);
 
-            // A refused face is met short of it by the margin square to it,
-            // whatever the angle: a graze stands as far off it as a head-on
-            // push, and a run that would end there or nearer is held there,
-            // so a walk never stands inside the margin however it is sliced,
-            // and one of no reach is held where it stands. The one it
-            // would leave over holds it there at the latest.
-            let held = (0..6)
-                .filter_map(|k| {
-                    let side = &faces.sides[k];
-                    let toward = dir.dot(side.out);
-                    if side.off(pos) > run.min(to_face) * toward.max(0.0) + FACE_NEAR || faces.asked(k) == f32::NEG_INFINITY {
-                        return None;
-                    }
-                    let line = faces.lines(k).iter().enumerate();
-                    let line = line.filter_map(|(n, line)| Some((line.met(pos, dir, FACE_MARGIN)?, n))).filter(|&(s, n)| self.bare(&faces, k, n, pos + dir * s, now + s / fast, perch.is_some())).min_by(|a, b| a.0.total_cmp(&b.0));
-                    let (short, n) = if k == over { line.filter(|line| line.0 <= to_face).unwrap_or((to_face, 0)) } else { line? };
-                    if short > run.min(to_face) + FACE_MARGIN * 1e-2 {
-                        return None;
-                    }
-                    let face = (side.off(pos) / toward.max(1e-6)).clamp(short, to_face.max(short));
-                    let asked = faces.asked(k);
-                    self.refused(asked, floor, pos + dir * short, [now + short / fast, now + face / fast], perch.is_some()).then_some((short, (k, n), asked))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let held = self.meets(&faces, floor, pos, dir, run, (to_face, over), (now, fast), perch.is_some());
             let gone = held.map_or(run.min(to_face), |(short, ..)| short);
             // A slide goes no further along its face than the face does.
-            let leaves = slid.map(|line| line.left(pos, dir)).filter(|&left| left < gone);
+            let leaves = slid.map(|(line, lead)| line.left(pos + lead, dir)).filter(|&left| left < gone);
             let (held, gone) = leaves.map_or((held, gone), |left| (None, left));
+            // Its nose comes to faces of its own, and what holds that holds it.
+            let nosed = nose.as_ref().and_then(|nose| {
+                let (to_face, over) = nose.outline.exit(pos + nose.lead, dir);
+                let held = self.meets(nose, floor, pos, dir, run, (to_face, over), (now, fast), perch.is_some());
+                let (far, face, asked) = held.map_or((to_face, (over, 0), None), |(short, face, asked)| (short, face, Some(asked)));
+                (far < gone).then_some((far, face, asked))
+            });
+            let gone = nosed.map_or(gone, |(far, ..)| far);
 
             // The first footprint the run meets before it is held or crosses:
             // the walker goes round it on its circle while the heading presses
@@ -890,6 +985,7 @@ impl Walker<'_> {
                 }
                 pos = end;
                 left -= spent;
+                nose = nose.map(|nose| Faces::led(self, pos, nose.lead));
                 (dir, rate) = (heading, 1.0);
                 match (faced, stand) {
                     (Some((swept, _, face, refused)), _) => {
@@ -924,6 +1020,21 @@ impl Walker<'_> {
                 }
                 pos += dir * gone;
                 left -= gone / fast;
+                if let Some((_, face, asked)) = nosed {
+                    let Some(ahead) = &nose else { break };
+                    let Some(asked) = asked else {
+                        let next = ahead.next(face.0);
+                        let ahead = Faces { lead: ahead.lead, ..Faces::of(self, next, map.stood(next)) };
+                        (pos, (dir, rate, slid)) = self.goes_on(&ahead, face.0, floor, pos, (dir, heading), slid, whole - left, perch.is_some());
+                        nose = Some(ahead);
+                        continue;
+                    };
+                    walked.clears = walked.clears.min(self.clears(asked));
+                    let line = ahead.lines(face.0)[face.1];
+                    let Some(slide) = slide(line, heading, slid) else { break };
+                    (dir, rate, slid) = (slide, heading.dot(slide), Some((line, ahead.lead)));
+                    continue;
+                }
                 if leaves.is_some() {
                     (dir, rate, slid) = (heading, 1.0, None);
                     continue;
@@ -940,45 +1051,18 @@ impl Walker<'_> {
                     walked.leaves = floor.map(|floor| (whole - left, support_y_from(tile, pos, floor, self.draft, map)));
                 }
                 faces = Faces::of(self, next, next_floor);
-                // Come in beside a wall through its corner, from where that is
-                // none, it stands off it as from any.
-                for k in (0..6).filter(|&k| k != (face.0 + 3) % 6) {
-                    if faces.sides[k].off(pos) >= FACE_NEAR || faces.asked(k) == f32::NEG_INFINITY {
-                        continue;
-                    }
-                    let inside = (0..3).filter(|&n| self.bare(&faces, k, n, pos, whole - left, perch.is_some())).map(|n| faces.lines(k)[n]).find(|line| line.off(pos) < 0.0 && line.holds(pos, dir, FACE_MARGIN));
-                    if let Some(line) = inside.filter(|_| self.refused(faces.asked(k), next_floor, pos, [whole - left; 2], perch.is_some())) {
-                        pos += line.out * line.off(pos);
-                    }
-                }
                 here = next;
                 floor = next_floor;
                 pace = self.pace(floor);
                 about = self.about(here);
                 walked.aloft = walked.aloft.min(self.aloft(whole - left, floor, pos, speed, left * speed, &about));
-                // Slid here along a face that refuses it from the last tile
-                // alone, on a heading straight back into that, it goes the
-                // way the two leave it: along the line between them, to the
-                // face's end.
-                let back = faces.sides[(face.0 + 3) % 6];
-                let kept = heading.dot(back.along);
-                (dir, rate, slid) = match slid.is_some() && heading.dot(back.out) > 0.0 {
-                    true => (back.along * kept.signum(), kept.abs(), Some(back)),
-                    false => (heading, 1.0, None),
-                };
+                (pos, (dir, rate, slid)) = self.goes_on(&faces, face.0, floor, pos, (dir, heading), slid, whole - left, perch.is_some());
                 continue;
             };
             walked.clears = walked.clears.min(self.clears(asked));
             let line = faces.lines(face.0)[face.1];
-            let along = line.out.perp();
-            let kept = heading.dot(along);
-            // With no way along this face, or none but back into the one
-            // the walk came along, it stands.
-            let slide = (kept.abs() >= 1e-6)
-                .then(|| along * kept.signum())
-                .filter(|slide| slid.is_none_or(|came| slide.dot(came.out) <= 1e-6));
-            let Some(slide) = slide else { break };
-            (dir, rate, slid) = (slide, kept.abs(), Some(line));
+            let Some(slide) = slide(line, heading, slid) else { break };
+            (dir, rate, slid) = (slide, heading.dot(slide), Some((line, Vec2::ZERO)));
         }
         walked.moved = pos - from;
         walked
@@ -992,9 +1076,22 @@ impl Walker<'_> {
     }
 }
 
+/// The way a walk on `heading` slides along `line`, which holds it: none
+/// with no way along it, or none but back into the one it came along.
+fn slide(line: Side, heading: Vec2, came: Option<(Side, Vec2)>) -> Option<Vec2> {
+    let along = line.out.perp();
+    let kept = heading.dot(along);
+    (kept.abs() >= 1e-6)
+        .then(|| along * kept.signum())
+        .filter(|slide| came.is_none_or(|(came, _)| slide.dot(came.out) <= 1e-6))
+}
+
 /// The faces of a tile as a walk over one floor of it meets them.
 struct Faces<'a> {
     walker: &'a Walker<'a>,
+    /// How far from the walker's position the point that comes to them is:
+    /// nothing, or its nose.
+    lead: Vec2,
     here: Qrz,
     floor: Option<Qrz>,
     outline: Outline,
@@ -1008,7 +1105,14 @@ struct Faces<'a> {
 impl<'a> Faces<'a> {
     fn of(walker: &'a Walker<'a>, here: Qrz, floor: Option<Qrz>) -> Self {
         let outline = walker.map.outline(walker.tile, here);
-        Faces { walker, here, floor, outline, sides: outline.sides(), asked: Default::default(), lines: Default::default() }
+        Faces { walker, lead: Vec2::ZERO, here, floor, outline, sides: outline.sides(), asked: Default::default(), lines: Default::default() }
+    }
+
+    /// Those round the point `lead` from a walker at `pos`.
+    fn led(walker: &'a Walker<'a>, pos: Vec2, lead: Vec2) -> Self {
+        let at = pos + lead;
+        let here = walker.map.tile_at(walker.tile, Vec3::new(at.x, walker.y, at.y));
+        Faces { lead, ..Faces::of(walker, here, walker.map.stood(here)) }
     }
 
     /// The tile past face `k`.
@@ -1330,6 +1434,7 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         y: offset.y,
         air: input.airtime,
         collides: input.collides,
+        nose: None,
         draft: input.draft,
         settings: &input.settings,
         map,
@@ -1380,8 +1485,21 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             Air::Crouching { pace, .. } => pace as f32 / 100.0,
             _ => 1.0,
         };
-        let (dir, speed) = (dir.to_world_dir(), input.movement_speed * pace * kept);
-        let step = |dt: i16| match (input.moving || gliding) && speed > 0.0 {
+        let (mut dir, mut speed) = (dir.to_world_dir(), input.movement_speed * pace * kept);
+        let ahead = heading.to_world_dir();
+        walker.nose = (input.nose > 0.0).then_some(ahead * input.nose);
+        // With its nose in a face it steps back until that is clear,
+        // whatever it holds.
+        let within = if walker.air.held_up() { walker.nosed_in(from, ahead, here, floor) } else { 0.0 };
+        let backs = within > 0.0;
+        if backs {
+            (dir, speed) = (-ahead, input.movement_speed * input.pace * BACK_PACE);
+            dt = dt.min((within / speed).ceil().clamp(1.0, dt as f32) as i16);
+        }
+        if backs || input.back && !gliding {
+            walker.nose = None;
+        }
+        let step = |dt: i16| match (input.moving || gliding || backs) && speed > 0.0 {
             true => walker.walk(from, dir, speed, dt, here, floor),
             false => {
                 let under = walker.footing(from, here, floor, walker.y).0;
@@ -1389,6 +1507,10 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             }
         };
         let mut walked = step(dt);
+        // It steps back off no edge.
+        if backs && walked.leaves.is_some() {
+            walked = Walked { moved: Vec2::ZERO, leaves: None, ..walked };
+        }
         // The sub-step ends on the first whole millisecond that changes how
         // the body moves: past an edge it leaves the ground by, over what
         // turned it aside, or where it may have come down.
@@ -1459,6 +1581,7 @@ mod tests {
             pace: 1.0,
             turn_pace: 1.0,
             collides: true,
+            nose: 0.0,
             draft: f32::INFINITY,
             settings: Settings::default(),
         }
@@ -3006,5 +3129,88 @@ mod tests {
             }
         }
         map
+    }
+
+    /// Ground at 0 round the origin, and five levels up wherever `wall` says.
+    fn walled(wall: impl Fn(i32, i32) -> bool) -> Map {
+        let map = create_test_map();
+        for q in -8..=8 {
+            for r in -8..=8 {
+                map.insert(Qrz { q, r, z: if wall(q, r) { 5 } else { 0 } }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+            }
+        }
+        map
+    }
+
+    /// A body on four legs, on the ground at `at`, facing `heading`.
+    fn four_legged(at: Vec2, heading: Heading, moving: bool) -> MovementInput {
+        let position = Position { offset: Vec3::new(at.x, 0.0, at.y), ..Position::at_tile(Qrz { q: 0, r: 0, z: 1 }) };
+        MovementInput { position, nose: common::body::NOSE, ..walking(heading, moving) }
+    }
+
+    /// Whether its nose is over the tiles a wall stands on.
+    fn nose_in(input: &MovementInput, map: &Map) -> bool {
+        let nose = input.position.offset.xz() + input.heading.to_world_dir() * input.nose;
+        map.stood(map.tile_at(input.position.tile, Vec3::new(nose.x, input.position.offset.y, nose.y))).is_some_and(|floor| floor.z > 0)
+    }
+
+    /// Whatever way it runs at a cliff, straight, bent or a corner, it is
+    /// held with its nose out of it, slides on where the cliff lets it, and
+    /// comes to the same place however the time is sliced.
+    #[test]
+    fn a_nose_stays_out_of_a_cliff() {
+        for wall in [(|q, _| q >= 2) as fn(i32, i32) -> bool, |q, r| q >= 2 || r >= 2, |q, r| q + r / 2 >= 2] {
+            let map = walled(wall);
+            for slot in 0..crate::components::heading::HEADING_SLOTS {
+                // Off the middle: dead on a point of rock it goes round
+                // either way, or stands, as the slices round.
+                let start = four_legged(Vec2::new(0.11, 0.07), Heading::from_slot(slot), true);
+                let mut at = start;
+                for tick in 0..120 {
+                    at = run(at, 16, 16, &map);
+                    assert!(!nose_in(&at, &map), "slot {slot}, tick {tick}: at {:?}", at.position.offset);
+                }
+                let (fine, coarse) = (run(start, 480, 5, &map), run(start, 480, 120, &map));
+                assert!(fine.position.offset.distance(coarse.position.offset) < 1e-2, "slot {slot}: {:?} and {:?}", fine.position.offset, coarse.position.offset);
+            }
+        }
+    }
+
+    /// A way one tile wide between cliffs lets it through, as it does a
+    /// body with nothing ahead of it.
+    #[test]
+    fn a_nose_goes_down_a_way_a_tile_wide() {
+        let map = walled(|q, _| q != 0);
+        let long = run(four_legged(Vec2::ZERO, Heading::NORTH, true), 1000, 16, &map).position.offset;
+        let short = run(MovementInput { nose: 0.0, ..four_legged(Vec2::ZERO, Heading::NORTH, true) }, 1000, 16, &map).position.offset;
+        assert!(long.distance(short) < 1e-3 && long.xz().length() > 5.0, "{long:?} and {short:?}");
+    }
+
+    /// Turned into a cliff it stands beside, it steps back until its nose is
+    /// clear, standing or not; and off no edge behind it.
+    #[test]
+    fn a_nose_turned_into_a_cliff_steps_back() {
+        let map = walled(|q, _| q >= 1);
+        let east = Heading::from_degrees(90.0);
+        for moving in [false, true] {
+            let input = four_legged(Vec2::new(0.6, 0.0), east, moving);
+            assert!(nose_in(&input, &map));
+            let out = run(input, 800, 16, &map);
+            assert!(!nose_in(&out, &map), "moving {moving}: {:?}", out.position.offset);
+            let on = run(out, 400, 16, &map);
+            assert!(on.position.offset.distance(out.position.offset) < 0.02, "it stands there, and does not shake");
+        }
+
+        // Behind it the ground falls away at once
+        let brink = walled(|q, _| q >= 1);
+        for r in -8..=8 {
+            for q in -8..=-1 {
+                brink.remove(Qrz { q, r, z: 0 });
+                brink.insert(Qrz { q, r, z: -6 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+            }
+        }
+        let mut at = four_legged(Vec2::new(-0.6, 0.0), Heading::from_degrees(90.0), false);
+        at.nose = 2.5;
+        assert!(run(at, 1500, 16, &brink).airtime.grounded(), "it backed off the edge");
     }
 }

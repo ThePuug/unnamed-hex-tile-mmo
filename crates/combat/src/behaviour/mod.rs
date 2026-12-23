@@ -101,7 +101,7 @@ impl BodyItem<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub fn steer(&mut self, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let draft = ActorIdentity::draft_of(self.typ, self.status);
-        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, draft, dt, map, settings);
+        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, ActorIdentity::nose_of(self.typ, self.status), draft, dt, map, settings);
         self.position.offset = offset;
         self.airtime.state = airtime;
         if *self.heading != self.turn.heading {
@@ -149,36 +149,57 @@ impl BodyItem<'_, '_> {
 
     /// Has it leave the ground of `at`, the floor tile it has come to, for
     /// `next` beside it, a ledge past a walk or a blockade, where the jump
-    /// comes down on it, and returns whether it did. The jump is the next
+    /// comes down on it, and returns whether it did: a jump that goes ahead
+    /// all the way, or, where it `holds`, one that stops over it. It is the next
     /// tick's, so this is a tick's last act: clients are told of a body
     /// about to jump and draw the whole of it, where one that had begun
     /// would be well into it when they heard.
     #[allow(clippy::too_many_arguments)]
-    pub fn jump(&mut self, at: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
+    pub fn jump(&mut self, at: Qrz, next: Qrz, holds: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
         // A jump's rise is reckoned from the tile's level: from ground that
         // dips under it, one climbs the dip too
         let dip = ((at.z + 1 - self.position.tile.z) as f32 * map.rise() - self.position.offset.y).max(0.0);
+        // Its nose is held at the ledge until its feet are over that, and it
+        // has as far to go before they come down: the slower it is, the
+        // higher it springs, by less than another level
+        let nose = ActorIdentity::nose_of(self.typ, self.status);
+        let across = if nose > 0.0 { Climb::height(map, at, next) + movement::over_for(1.1 * nose / (movement_speed * pace)).min(0.9 * map.rise()) } else { 0.0 };
         let jump = Climb::rises(map, at, next).filter(|_| self.airtime.state.grounded()).map(|rises| {
-            movement::jump(ActorIdentity::crouch_of(self.typ, self.status, settings), rise_time(rise(rises as f32) + dip).ceil() as i16)
+            movement::jump(ActorIdentity::crouch_of(self.typ, self.status, settings), rise_time(rise(rises as f32).max(across) + dip).ceil() as i16)
         });
-        let jump = jump.filter(|&jump| self.comes_down_on(next, jump, movement_speed, pace, dt, map, settings));
+        let jump = jump.filter(|&jump| self.flown(next, jump, holds, movement_speed, pace, dt, map, settings));
         self.airtime.state = jump.unwrap_or(self.airtime.state);
         jump.is_some()
     }
 
-    /// Whether one in `air`, going on the way it faces, comes down on
-    /// `onto` from the tile it is over, by no other: the flight itself, run
-    /// in the ticks of `dt` milliseconds it would take, so whatever slows
-    /// it or bends the ledge counts as it will.
+    /// How one in `air` goes on now to come down on `onto` from the tile it
+    /// is over, by no other: ahead the whole way, or, where that carries it
+    /// past, ahead until it is over that and then straight down. None where
+    /// neither does.
     #[allow(clippy::too_many_arguments)]
-    pub fn comes_down_on(&self, onto: Qrz, mut air: Air, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
-        let draft = ActorIdentity::draft_of(self.typ, self.status);
+    pub fn comes_down_on(&self, onto: Qrz, air: Air, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> Option<Walk> {
+        let flown = |holds: bool| self.flown(onto, air, holds, movement_speed, pace, dt, map, settings);
+        if flown(false) {
+            return Some(Walk::Forward);
+        }
+        let there = self.position.reached(map).flat_distance(&onto) == 0;
+        flown(true).then_some(if there { Walk::Still } else { Walk::Forward })
+    }
+
+    /// Whether one in `air`, going on the way it faces, comes down on
+    /// `onto`, holding once it is over it where it `holds`: the flight
+    /// itself, run in the ticks of `dt` milliseconds it would take, so
+    /// whatever slows it or bends the ledge counts as it will.
+    #[allow(clippy::too_many_arguments)]
+    fn flown(&self, onto: Qrz, mut air: Air, holds: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
+        let (nose, draft) = (ActorIdentity::nose_of(self.typ, self.status), ActorIdentity::draft_of(self.typ, self.status));
         let (mut position, mut turn) = (*self.position, *self.turn);
         let from = position.reached(map);
         let mut over = from;
         while dt > 0 && air.airborne() && [from, onto].iter().any(|tile| tile.flat_distance(&over) == 0) && map.stood(over).is_some() {
             let facing = turn.heading;
-            (position.offset, air) = physics::steer(position, &mut turn, facing, Walk::Forward, air, movement_speed, pace, draft, dt, map, settings);
+            let walk = if holds && over.flat_distance(&onto) == 0 { Walk::Still } else { Walk::Forward };
+            (position.offset, air) = physics::steer(position, &mut turn, facing, walk, air, movement_speed, pace, nose, draft, dt, map, settings);
             over = position.reached(map);
         }
         air.grounded() && over.flat_distance(&onto) == 0

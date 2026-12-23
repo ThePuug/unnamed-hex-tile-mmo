@@ -110,6 +110,23 @@ impl ActorIdentity {
         }
     }
 
+    /// How far ahead of this actor's position its nose is, in world units:
+    /// its body's on four legs, or its horse's while `mounted`; nothing on
+    /// two, which stand over their position.
+    pub fn nose(&self, mounted: bool) -> f32 {
+        let body = if mounted { Some(HORSE) } else { self.body() };
+        if body.is_some_and(common::body::four_legged) { common::body::NOSE } else { 0.0 }
+    }
+
+    /// The nose of the actor `typ` names, under `status`
+    /// ([`ActorIdentity::nose`]); none for what is no actor.
+    pub fn nose_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>) -> f32 {
+        match typ {
+            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.nose(status.is_some_and(|s| s.mounted)),
+            _ => 0.0,
+        }
+    }
+
     /// How this actor winds up to jump: as its body on two legs or on four
     /// does, or its horse's while `mounted`.
     pub fn crouch(&self, mounted: bool, settings: &crate::settings::Settings) -> Crouch {

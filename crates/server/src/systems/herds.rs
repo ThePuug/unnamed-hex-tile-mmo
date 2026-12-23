@@ -763,10 +763,14 @@ mod tests {
                 app.register_required_components::<Chase, Rolls>();
                 app.insert_resource(map.clone());
                 let place = app.world_mut().spawn(stand(way[0])).id();
+                let typ = {
+                    use common_bevy::components::entity_type::{actor::{ActorImpl, Approach, Origin, Resilience}, EntityType};
+                    EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Animal(Animal::Pig)))
+                };
                 let animals: Vec<Entity> = way.iter().take(5).map(|&tile| {
                     let chases = Chase { acquisition_range: 10, leash_distance: 60, roams: true };
                     let body = (Position::at_tile(*stand(tile)), Heading::default(), Turn::default(), AirTime::default(), Status::default(), ActorAttributes::default());
-                    app.world_mut().spawn((stand(tile), Side::WILD, chases, AttackRange(2), Target::default(), EngagementMember(place), body)).id()
+                    app.world_mut().spawn((typ, stand(tile), Side::WILD, chases, AttackRange(2), Target::default(), EngagementMember(place), body)).id()
                 }).collect();
                 let level = |app: &App, animal: Entity| {
                     let at = app.world().get::<Loc>(animal).unwrap();

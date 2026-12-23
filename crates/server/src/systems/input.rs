@@ -290,6 +290,7 @@ pub fn apply(
             pace: status.pace(&settings),
             turn_pace: status.turn_pace(&settings),
             collides: true,
+            nose: common_bevy::components::entity_type::actor::ActorIdentity::nose_of(typ, Some(&status)),
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             settings: *settings,
         }, dt, &map);

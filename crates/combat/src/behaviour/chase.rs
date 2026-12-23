@@ -120,13 +120,16 @@ fn amble(commands: &mut Commands, npc: Entity, walks: bool) {
 /// where that, or once it is there the step after it on its way, is up a
 /// ledge or over a blockade and a jump from where it now is comes down on
 /// it ([`BodyItem::jump`]): at a run, or where that would carry it past, at
-/// a walk. It is held to that pace until it is down.
+/// a walk, or where that is too slow to bring the length of it over, at a
+/// run it holds from once it is there. It is held to that pace until it is
+/// down.
 #[allow(clippy::too_many_arguments)]
 fn take_off(commands: &mut Commands, npc: Entity, status: Option<&Status>, body: &mut BodyItem, trail: &mut Trail, step: Qrz, speed: f32, dt: i16, map: &Map, settings: &Settings) {
     let Some(at) = map.stood(body.position.reached(map)) else { return };
     let Some(next) = (if at == step { trail.after(step) } else { Some(step) }) else { return };
     let pace = |walks: bool| status.map_or(1.0, |status| Status { burden: walks, ..*status }.pace(settings));
-    if let Some(walks) = [false, true].into_iter().find(|&walks| body.jump(at, next, speed, pace(walks), dt, map, settings)) {
+    let ways = [(false, false), (true, false), (false, true)];
+    if let Some((walks, _)) = ways.into_iter().find(|&(walks, holds)| body.jump(at, next, holds, speed, pace(walks), dt, map, settings)) {
         trail.onto = Some(next);
         amble(commands, npc, walks);
     }
@@ -211,13 +214,13 @@ pub fn chase(
         let floor = map.stood(**loc);
 
         // A step off the ground, a jump from its crouch on, it goes through
-        // with, on the way it faces while that brings it down where the step
-        // takes it, and else, or held, straight down
+        // with, as brings it down where the step takes it
+        // ([`BodyItem::comes_down_on`]), and else, or held, straight down
         let airborne = body.airtime.state.airborne();
         if airborne && (stands || trail.onto.is_some()) {
-            let on = trail.onto.filter(|_| !stands).is_some_and(|onto| body.comes_down_on(onto, body.airtime.state, own, pace, dt_ms, &map, &settings));
+            let on = trail.onto.filter(|_| !stands).and_then(|onto| body.comes_down_on(onto, body.airtime.state, own, pace, dt_ms, &map, &settings));
             let facing = *body.heading;
-            body.steer(facing, if on { Walk::Forward } else { Walk::Still }, own, pace, dt_ms, &map, &settings);
+            body.steer(facing, on.unwrap_or(Walk::Still), own, pace, dt_ms, &map, &settings);
             // Down with nothing to fight, it strolls on
             if body.airtime.state.grounded() && target.entity.is_none() && !status.is_some_and(|status| status.returning) {
                 amble(&mut commands, npc, true);
@@ -506,6 +509,16 @@ mod tests {
         ent
     }
 
+    /// Gives `npc` a pig's body and the speed one has, where it goes on
+    /// `four` legs: its nose is ahead of it, and held as it is.
+    fn on_four(app: &mut App, npc: Entity, four: bool) {
+        use common_bevy::{animal::Animal, components::entity_type::actor::{ActorIdentity, ActorImpl, Approach, Origin, Resilience}};
+        if four {
+            let body = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Animal(Animal::Pig)));
+            app.world_mut().entity_mut(npc).insert((body, ActorAttributes::default()));
+        }
+    }
+
     fn run(app: &mut App) {
         app.world_mut().run_system_once(chase).unwrap();
     }
@@ -675,10 +688,11 @@ mod tests {
             (Some(0.5), 3, pillar, level),
             (Some(0.3), 3, line, level),
         ] {
-            for n in 0..24 {
+            for (n, four) in (0..24).flat_map(|n| [(n, false), (n, true)]) {
                 let (mut app, home) = ground();
                 lay(&mut app, |q, r| (if up(q, r) { ledge } else { foot(r) }, common::Cover::NONE));
                 let climber = npc(&mut app, home, 1);
+                on_four(&mut app, climber, four);
                 match slowed {
                     // Strolling after its place, which is up there
                     None => {
@@ -712,7 +726,7 @@ mod tests {
                     was = is;
                     is.grounded() && app.world().get::<Loc>(climber).unwrap().z == ledge + 1
                 });
-                assert!(came && jumps == 1, "at {slowed:?} up {ledge} from {at}, slot {}: came {came}, {jumps} jumps", n * 7 % 24);
+                assert!(came && jumps == 1, "at {slowed:?} up {ledge} from {at}, slot {}, on four legs {four}: came {came}, {jumps} jumps", n * 7 % 24);
             }
         }
     }
@@ -722,10 +736,11 @@ mod tests {
     #[test]
     fn a_ledge_gone_up_is_not_come_back_down() {
         for ledge in [2, 3] {
-            for n in 0..24 {
+            for (n, four) in (0..24).flat_map(|n| [(n, false), (n, true)]) {
                 let (mut app, home) = ground();
                 lay(&mut app, |q, _| (if q >= 6 { ledge } else { 0 }, common::Cover::NONE));
                 let hunter = npc(&mut app, home, 1);
+                on_four(&mut app, hunter, four);
                 let prey = actor(&mut app, Side::PLAYERS, 10);
                 stand(&mut app, prey, Qrz { q: 10, r: 0, z: ledge });
                 let tile = Qrz { q: 1, r: 0, z: 1 };
@@ -749,10 +764,11 @@ mod tests {
     fn a_ridge_is_run_along_and_not_off() {
         const HIGH: i32 = 6;
         let ridge: Vec<(i32, i32)> = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (3, 1), (4, 0), (5, 0), (6, -1), (6, 0), (6, 1), (7, 1), (8, 1)].to_vec();
-        for n in 0..24 {
+        for (n, four) in (0..24).flat_map(|n| [(n, false), (n, true)]) {
             let (mut app, home) = ground();
             lay(&mut app, |q, r| (if ridge.contains(&(q, r)) { HIGH } else { 0 }, common::Cover::NONE));
             let hunter = npc(&mut app, home, 0);
+            on_four(&mut app, hunter, four);
             let prey = actor(&mut app, Side::PLAYERS, 8);
             stand(&mut app, prey, Qrz { q: 8, r: 1, z: HIGH });
             let tile = Qrz { q: 0, r: 0, z: HIGH + 1 };
@@ -774,12 +790,15 @@ mod tests {
     #[test]
     fn no_ring_of_blockades_keeps_it_off() {
         let blockade = common::building::Construct { kind: common::building::Kind::Blockade, of: common::Material::Hardwood }.raised(common::Cover::NONE).unwrap();
-        let (mut app, home) = ground();
-        lay(&mut app, |q, r| (0, if [3, 5].contains(&qrz::hex_distance((q, r), (9, 0))) { blockade } else { common::Cover::NONE }));
-        let hunter = npc(&mut app, home, 1);
-        let prey = actor(&mut app, Side::PLAYERS, 9);
-        stand(&mut app, prey, Qrz { q: 9, r: 0, z: 0 });
-        assert!(live(&mut app, 200, |app| strikes(app, hunter, prey)), "it stands at {:?}", app.world().get::<Loc>(hunter));
+        for four in [false, true] {
+            let (mut app, home) = ground();
+            lay(&mut app, |q, r| (0, if [3, 5].contains(&qrz::hex_distance((q, r), (9, 0))) { blockade } else { common::Cover::NONE }));
+            let hunter = npc(&mut app, home, 1);
+            on_four(&mut app, hunter, four);
+            let prey = actor(&mut app, Side::PLAYERS, 9);
+            stand(&mut app, prey, Qrz { q: 9, r: 0, z: 0 });
+            assert!(live(&mut app, 200, |app| strikes(app, hunter, prey)), "on four legs {four}, it stands at {:?}", app.world().get::<Loc>(hunter));
+        }
     }
 
     /// One whose target gets up where nothing leads lets it go and walks

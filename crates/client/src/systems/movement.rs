@@ -169,6 +169,7 @@ pub fn replay(
         pace: status.pace(settings),
         turn_pace: status.turn_pace(settings),
         collides: true,
+        nose: ActorIdentity::nose_of(typ, Some(&*status)),
         draft: ActorIdentity::draft_of(typ, Some(&*status)),
         settings: *settings,
     }, dt, map))
@@ -214,6 +215,7 @@ pub fn simulate_remote(
                 pace: identity.map_or(pace, |identity| identity.pace(pace)),
                 turn_pace: Status::turn_pace_of(status, &settings),
                 collides: player,
+                nose: ActorIdentity::nose_of(typ, status),
                 draft: ActorIdentity::draft_of(typ, status),
                 settings: *settings,
             }, dt as i16, &map);

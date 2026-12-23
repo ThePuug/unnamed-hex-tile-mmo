@@ -18,6 +18,11 @@ pub fn four_legged(stem: &str) -> bool {
     FOUR_LEGGED.contains(&stem)
 }
 
+/// How far ahead of an actor's position the nose of a body on four legs is,
+/// in world units: less than a tile's middle is from its sides, so from
+/// there it faces a cliff with its nose clear. The body is drawn to it.
+pub const NOSE: f32 = 0.8;
+
 /// The waterline the body `stem` floats at, or None for a body whose asset
 /// declares no swim: it walks the bed at any depth.
 pub fn waterline(stem: &str) -> Option<f32> {
