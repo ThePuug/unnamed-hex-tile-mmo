@@ -304,6 +304,9 @@ struct Draft {
 #[derive(Default, Resource)]
 pub struct Creator {
     draft: Option<Draft>,
+    /// The look left behind for each people turned from while it is open,
+    /// which it has again when turned back to.
+    left: Vec<Look>,
     /// Where the looks drawn at random come from; each is another.
     seed: u64,
 }
@@ -313,6 +316,7 @@ impl Creator {
     /// character with none.
     pub fn open(&mut self, look: Option<Look>) {
         let look = look.unwrap_or_else(|| Look::drawn(self.draws()));
+        self.left.clear();
         self.draft = Some(Draft { look, page: Page::default(), row: 0, confirming: false });
     }
 
@@ -329,6 +333,15 @@ impl Creator {
     /// again, as while nothing is being chosen.
     pub fn frame(&self) -> Frame {
         self.draft.filter(|draft| !draft.confirming).map_or(Frame::BODY, |draft| draft.page.frame())
+    }
+
+    /// The look for the people `to` is of, turned to from the look `from`,
+    /// which is left behind for its own: the one left there before, or
+    /// `to` where none was.
+    fn turned(&mut self, from: Look, to: Look) -> Look {
+        self.left.retain(|left| left.people != from.people);
+        self.left.push(from);
+        self.left.iter().copied().find(|left| left.people == to.people).unwrap_or(to)
     }
 
     /// A seed no look was drawn from before.
@@ -390,6 +403,9 @@ impl Creator {
                 draft.row = (draft.row + rows.len() - 1) % rows.len();
             }
             draft.look = row.worked(draft.look, keys);
+        }
+        if draft.look.people != was.look.people {
+            draft.look = creator.turned(was.look, draft.look);
         }
         // A people of fewer rows leaves the cursor on its last
         draft.row = draft.row.min(draft.page.rows(draft.look.people).len().saturating_sub(1));
@@ -669,6 +685,23 @@ mod tests {
                     assert_eq!(row.choose(look, row.count(&look)), look, "past the last is nothing");
                 }
             }
+        }
+    }
+
+    /// Turned to every other people and changed there, a look comes back as
+    /// it was left, with nothing of theirs.
+    #[test]
+    fn a_people_turned_back_to_is_as_it_was_left() {
+        let mut creator = Creator::default();
+        for (seed, own) in People::all().enumerate() {
+            let left = Look::drawn_as(own, seed as u64);
+            creator.open(Some(left));
+            let mut look = left;
+            for other in People::all().filter(|&other| other != own) {
+                creator.turned(look, look.as_one_of(other));
+                look = Look::drawn_as(other, 40);
+            }
+            assert_eq!(creator.turned(look, look.as_one_of(own)), left);
         }
     }
 
