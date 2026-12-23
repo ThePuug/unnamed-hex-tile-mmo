@@ -7,7 +7,7 @@ pub mod skills;
 pub mod trail;
 pub mod utility;
 
-use bevy::ecs::query::QueryData;
+use bevy::{ecs::query::QueryData, math::Vec3Swizzles};
 use qrz::{Convert, Qrz};
 
 use common_bevy::{
@@ -110,21 +110,41 @@ impl BodyItem<'_, '_> {
     }
 
     /// Carries it `dt` milliseconds toward `next`, a neighbour of the floor
-    /// tile `start` it stands on. What it has to jump onto it turns to the
-    /// middle of before it goes, since a turn taken walking is wider than a
-    /// tile and may lead round one for good, and stops at the foot of until
-    /// it jumps ([`Self::jump`]).
+    /// tile `start` it stands on: straight at its middle, or where that way
+    /// would cut across another tile, by the middle of its own, since a
+    /// tile's corners stand where a cliff bends them and from its middle
+    /// alone is every way on open. What it has to jump onto it turns to
+    /// before it goes, since a turn taken walking is wider than a tile and
+    /// may lead round one for good, and stops at the foot of until it jumps
+    /// ([`Self::jump`]).
     #[allow(clippy::too_many_arguments)]
     pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let Some(along) = Heading::between(start, next) else {
             return;
         };
-        let (goal, arc) = match Climb::rises(map, start, next) {
-            Some(_) => (Heading::toward(self.position.offset, map.convert(next - self.position.tile)).unwrap_or(along), 1),
-            None => (along, physics::WALK_ARC),
+        let (here, at) = (self.position.tile, self.position.offset);
+        let toward = |tile: Qrz| Heading::toward(at, map.convert(tile - here));
+        let outline = map.outline(here, start);
+        let leads = |goal: &Heading| {
+            let (_, side) = outline.exit(at.xz(), goal.to_world_dir());
+            outline.sides()[side].facing == (next.q - start.q, next.r - start.r)
         };
+        let goal = toward(next).filter(leads).or_else(|| toward(start)).unwrap_or(along);
+        let arc = if Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
         let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
+        self.go(next, goal, walk, movement_speed, pace, dt, map, settings);
+    }
+
+    /// Steers it ([`Self::steer`]) on its way to the tile `next`, but only
+    /// turns it where the walk would take it off an edge onto any other.
+    #[allow(clippy::too_many_arguments)]
+    fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
+        let stood = (*self.position, *self.turn, self.airtime.state);
         self.steer(goal, walk, movement_speed, pace, dt, map, settings);
+        if stood.2.grounded() && self.airtime.state.airborne() && self.position.reached(map).flat_distance(&next) != 0 {
+            (*self.position, *self.turn, self.airtime.state) = stood;
+            self.steer(goal, Walk::Still, movement_speed, pace, dt, map, settings);
+        }
     }
 
     /// Has it leave the ground of `at`, the floor tile it has come to, for
@@ -177,7 +197,7 @@ impl BodyItem<'_, '_> {
             facing if is_in_facing_cone(facing, *loc, Loc::new(watched)) => facing,
             facing => Heading::between(**loc, watched).unwrap_or(facing),
         };
-        self.steer(goal, Walk::Backward, movement_speed, pace, dt, map, settings);
+        self.go(next, goal, Walk::Backward, movement_speed, pace, dt, map, settings);
     }
 
     /// Turns it `dt` milliseconds toward the tile `to` at its `pace`,

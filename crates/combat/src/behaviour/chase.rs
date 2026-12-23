@@ -716,6 +716,33 @@ mod tests {
         }
     }
 
+    /// Along a ridge a tile wide that turns at every other tile, too high to
+    /// come back up, one runs to its target and never off the edge, from
+    /// wherever in its tile and whichever way it faces.
+    #[test]
+    fn a_ridge_is_run_along_and_not_off() {
+        const HIGH: i32 = 6;
+        let ridge: Vec<(i32, i32)> = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (3, 1), (4, 0), (5, 0), (6, -1), (6, 0), (6, 1), (7, 1), (8, 1)].to_vec();
+        for n in 0..24 {
+            let (mut app, home) = ground();
+            lay(&mut app, |q, r| (if ridge.contains(&(q, r)) { HIGH } else { 0 }, common::Cover::NONE));
+            let hunter = npc(&mut app, home, 0);
+            let prey = actor(&mut app, Side::PLAYERS, 8);
+            stand(&mut app, prey, Qrz { q: 8, r: 1, z: HIGH });
+            let tile = Qrz { q: 0, r: 0, z: HIGH + 1 };
+            let at = Vec2::from_angle(n as f32 * 2.4) * 0.7 * (n as f32 / 24.0).sqrt();
+            app.world_mut().entity_mut(hunter).insert((
+                Loc::new(tile),
+                Position::new(tile, Vec3::new(at.x, 0.0, at.y)),
+                Turn { heading: Heading::from_slot(n * 7), ..Turn::default() },
+                ActorAttributes::default(),
+            ));
+            app.update();
+            let came = live(&mut app, 400, |app| strikes(app, hunter, prey) || app.world().get::<AirTime>(hunter).unwrap().state.airborne());
+            assert!(came && strikes(&app, hunter, prey), "from {at}, slot {}: at {:?}", n * 7 % 24, app.world().get::<Loc>(hunter));
+        }
+    }
+
     /// A ring of blockades with one player in it, and one more ring round
     /// that: gone over, each.
     #[test]

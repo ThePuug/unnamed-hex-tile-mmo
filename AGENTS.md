@@ -686,15 +686,19 @@ is asked by flying it (`Body::comes_down_on`), never by a reach of its
 own: a slow, a thicket or a bent ledge shortens the one and not the
 other, and it hops at the foot. It takes off as its tick ends
 (`chase::take_off`), at a run where that does not carry it past, so its
-clients hear of the rise and not of its top, and draw it. A creature
-steps by what a step is worth to it (`moves`) wherever going straight
-serves (`path::open`), and by a way where it does not
-(`behaviour::trail::Trail`), found once and kept to while its goal
-stays. One that finds none lets its target go, and takes no target it
-has none to. A foe in the air is come at by the ground under it, or
-every hop would shake a creature off. A step that leaves the ground is
-gone through with (`Trail::onto`), whatever its creature decides
-meanwhile.
+clients hear of the rise and not of its top, and draw it. A step is
+walked at the middle of its tile, by the middle of the one it leaves
+where the straight way cuts across a third, and never off an edge onto
+any but its own (`Body::step_toward`): a walk along the grid's line
+keeps a body as far off it as it was, and a tile a cliff bends is
+narrower than its hexagon. A creature steps by what a step is worth to
+it (`moves`) wherever going straight serves (`path::open`), and by a way
+where it does not (`behaviour::trail::Trail`), found once and kept to
+while its goal stays. One that finds none lets its target go, and takes
+no target it has none to. A foe in the air is come at by the ground
+under it, or every hop would shake a creature off. A step that leaves
+the ground is gone through with (`Trail::onto`), whatever its creature
+decides meanwhile.
 
 **Herds.** Animals wander an island's landings (`server::systems::herds`).
 An animal is a kind (`animal::Animal`) that fights as an archetype does

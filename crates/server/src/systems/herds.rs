@@ -730,4 +730,63 @@ mod tests {
         }
         assert!(roam > 0, "some herd has another landing to go to");
     }
+
+    /// Animals following their place over real ground, its corners bent
+    /// where its cliffs go by, come down from an edge no further than a step
+    /// of their route goes.
+    #[test]
+    fn a_real_herd_never_walks_off_a_cliff() {
+        use bevy::ecs::system::RunSystemOnce;
+        use combat::{behaviour::{chase::{chase, Chase}, mind::Minds}, dice::{Dice, Rolls}, engagement::EngagementMember};
+        use common_bevy::components::{heading::Heading, position::Position, ActorAttributes, AirTime, AttackRange, Turn};
+
+        const TILES: usize = 90;
+        let islands = Islands::new(world::WORLD_SEED);
+        let cloud = islands.cloud(islands.cells_about(0, 0, 1)[0]).unwrap();
+        let ground = |q: i32, r: i32| (islands.elevation_at(q, r), islands.elevation_at(q, r) < 0 || islands.cover_at(q, r).fullness() >= COVER_FULL);
+        let country = Country::read(&cloud, 3, 500, ground, |q, r| islands.habitat_at(q, r));
+        let pairs = country.herds.iter().flat_map(|herd| herd.landings.windows(2).take(3));
+        let ways: Vec<Vec<Tile>> = pairs.map(|pair| country.route(pair[0], pair[1]).expect("a route joins them").into_iter().take(TILES).collect()).collect();
+        assert!(!ways.is_empty(), "some herd has another landing to go to");
+        std::thread::scope(|scope| for way in &ways {
+            let islands = &islands;
+            scope.spawn(move || {
+                let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+                let about: HashSet<ChunkId> = way.iter().flat_map(|&(q, r)| calculate_visible_chunks(loc_to_chunk(Qrz { q, r, z: 0 }), 1)).collect();
+                for chunk in about {
+                    crate::systems::actor::merge_and_pack(&crate::systems::actor::generate_chunk(chunk, islands), &map, &WorldChanges::default());
+                }
+                let stand = |(q, r): Tile| Loc::new(map.get_by_qr(q, r).unwrap().0 + Qrz::Z);
+                let mut app = App::new();
+                app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin).add_message::<Do>().init_resource::<Time>();
+                app.insert_resource(Dice::seeded(1)).insert_resource(Minds::tuned()).init_resource::<Tuning>().init_resource::<Settings>();
+                app.register_required_components::<Chase, Rolls>();
+                app.insert_resource(map.clone());
+                let place = app.world_mut().spawn(stand(way[0])).id();
+                let animals: Vec<Entity> = way.iter().take(5).map(|&tile| {
+                    let chases = Chase { acquisition_range: 10, leash_distance: 60, roams: true };
+                    let body = (Position::at_tile(*stand(tile)), Heading::default(), Turn::default(), AirTime::default(), Status::default(), ActorAttributes::default());
+                    app.world_mut().spawn((stand(tile), Side::WILD, chases, AttackRange(2), Target::default(), EngagementMember(place), body)).id()
+                }).collect();
+                let level = |app: &App, animal: Entity| {
+                    let at = app.world().get::<Loc>(animal).unwrap();
+                    app.world().get::<AirTime>(animal).unwrap().state.grounded().then(|| map.stood(**at).unwrap())
+                };
+                let mut stood: Vec<Qrz> = animals.iter().map(|&animal| level(&app, animal).unwrap()).collect();
+                for &tile in way {
+                    app.world_mut().entity_mut(place).insert(stand(tile));
+                    for _ in 0..10 {
+                        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(125));
+                        app.world_mut().run_system_once(chase).unwrap();
+                        app.world_mut().run_system_once(combat::actor::update).unwrap();
+                        for (&animal, stood) in animals.iter().zip(&mut stood) {
+                            let Some(at) = level(&app, animal) else { continue };
+                            assert!(stood.z - at.z <= Climb::JUMP.levels, "from {stood:?} down to {at:?}");
+                            *stood = at;
+                        }
+                    }
+                }
+            });
+        });
+    }
 }

@@ -209,7 +209,7 @@ type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<comm
 /// Merge a chunk's tiles into the server Map for physics, collision and AI,
 /// leaving ground already there alone, and build the tiles as sent: each
 /// as generated with what players changed laid over it.
-fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Packed {
+pub(crate) fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Packed {
     for &(qrz, typ, water, fine) in &chunk.tiles {
         if map.get(qrz).is_none() {
             map.insert(qrz, changes.laid_over(qrz, typ));
