@@ -20,6 +20,10 @@ pub enum Kind {
     Blockade,
 }
 
+/// How high a blockade's points stand over its tile, in world units, as
+/// it is drawn: what a wild creature clears to come over one.
+pub const BLOCKADE_HEIGHT: f32 = 1.8;
+
 impl Kind {
     pub const ALL: [Kind; 2] = [Kind::Hearth, Kind::Blockade];
 

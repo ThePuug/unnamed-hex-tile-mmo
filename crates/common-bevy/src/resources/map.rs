@@ -444,6 +444,12 @@ impl Map {
         result
     }
 
+    /// The tiles `climb` steps onto from the floor tile `qrz`
+    /// ([`Climb::takes`](crate::systems::movement::Climb::takes)).
+    pub fn steps(&self, qrz: Qrz, climb: crate::systems::movement::Climb) -> impl Iterator<Item = Qrz> + '_ {
+        qrz::DIRECTIONS.iter().flat_map(move |d| self.column(qrz.q + d.q, qrz.r + d.r)).filter(move |&onto| climb.takes(self, qrz, onto))
+    }
+
     pub fn greedy_path(&self, from: Qrz, toward: Qrz, max_steps: usize) -> Vec<Qrz> {
         let mut path = Vec::new();
         let mut current = from;

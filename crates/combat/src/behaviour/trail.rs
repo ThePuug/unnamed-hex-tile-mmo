@@ -1,0 +1,177 @@
+//! The way an NPC takes where its next step is not simply nearer: found
+//! once, over all it can climb ([`Climb`]), and followed until it is walked
+//! or what it leads to has moved.
+//!
+//! Most ground asks for none: where every step toward a goal is there on
+//! foot ([`path::open`]) an NPC picks its steps by what it wants of them,
+//! and no search is run. A wall, a ledge or a ring of blockades is what a
+//! way is for.
+
+use std::time::Duration;
+
+use bevy::prelude::*;
+use common_bevy::{moment::Moment, path, resources::map::Map, systems::movement::Climb};
+use qrz::Qrz;
+
+/// The most tiles a search for a way opens: a way round what a camp raises,
+/// or up the ledges of a hillside, is found well inside it, and a target
+/// walled off costs no more.
+const SEARCH: usize = 1500;
+
+/// How long a goal no way led to is taken to have none still: a search that
+/// fails opens every tile it may.
+pub const SHUT: Duration = Duration::from_secs(3);
+
+/// What leads an NPC to a goal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead {
+    /// Every step nearer is there on foot
+    Open,
+    /// By a way: the tile it steps onto next, and how many steps are left,
+    /// that one among them
+    Along(Qrz, usize),
+    /// Nothing does
+    Shut,
+}
+
+/// An NPC's way to where it is going, where it needs one.
+#[derive(Clone, Component, Debug, Default)]
+pub struct Trail {
+    /// Where the way leads, and from where that was last looked at with the
+    /// ground open
+    goal: Option<Qrz>,
+    open_from: Option<Qrz>,
+    /// The tiles still to step onto, the next last
+    way: Vec<Qrz>,
+    /// The goals no way led to of late, and when that was found: its place
+    /// round a target, and the target
+    shut: [Option<(Qrz, Moment)>; 2],
+    /// The tile a step off the ground is bound for, until it is down
+    pub onto: Option<Qrz>,
+}
+
+impl Trail {
+    /// Whether no way was found to `goal` a while ago at most.
+    fn is_shut(&self, goal: Qrz, now: Moment) -> bool {
+        self.shut.iter().flatten().any(|&(shut, since)| shut == goal && now.since(since) < SHUT)
+    }
+
+    /// Notes the step from the floor tile `from` onto `next` as one it goes
+    /// through with, where it leaves the ground: a jump, or a drop past a
+    /// walk.
+    pub fn steps(&mut self, map: &Map, from: Qrz, next: Qrz) {
+        if !Climb::WALK.takes(map, from, next) {
+            self.onto = Some(next);
+        }
+    }
+
+    /// What leads from the floor tile `from`, by what `climb` steps, to
+    /// `goal`: to the first tile `reached` holds of. A way once found is
+    /// kept to while the goal stays: ground that looks open again a step
+    /// along it may lead back into what it goes round.
+    pub fn lead(&mut self, map: &Map, from: Qrz, goal: Qrz, reached: impl Fn(Qrz) -> bool, climb: Climb, now: Moment) -> Lead {
+        if self.is_shut(goal, now) {
+            return Lead::Shut;
+        }
+        let same = self.goal == Some(goal);
+        if same && self.way.last() == Some(&from) {
+            self.way.pop();
+        }
+        if same {
+            if self.open_from == Some(from) {
+                return Lead::Open;
+            }
+            if let Some(&next) = self.way.last().filter(|&&next| climb.takes(map, from, next) && from.flat_distance(&next) == 1) {
+                return Lead::Along(next, self.way.len());
+            }
+        }
+        let on_one = !self.way.is_empty();
+        (self.goal, self.open_from) = (Some(goal), None);
+        self.way.clear();
+        if !on_one && path::open(map, from, goal, &reached) {
+            self.open_from = Some(from);
+            return Lead::Open;
+        }
+        let Some(mut way) = path::search(map, from, goal, &reached, climb, SEARCH) else {
+            self.goal = None;
+            self.shut = [Some((goal, now)), self.shut[0].filter(|&(shut, _)| shut != goal)];
+            return Lead::Shut;
+        };
+        // As short as straight, and on foot: the ground is open again
+        if way.len() as i32 <= from.flat_distance(&goal) && path::open(map, from, goal, &reached) || way.is_empty() {
+            self.open_from = Some(from);
+            return Lead::Open;
+        }
+        way.reverse();
+        self.way = way;
+        Lead::Along(self.way[self.way.len() - 1], self.way.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
+
+    /// Flat ground 14 tiles round the origin, each tile's level as `lies`
+    /// says.
+    fn ground(lies: impl Fn(i32, i32) -> i32) -> Map {
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        for q in -14i32..=14 {
+            for r in (-14).max(-q - 14)..=14.min(-q + 14) {
+                map.insert(Qrz { q, r, z: lies(q, r) }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
+            }
+        }
+        map
+    }
+
+    /// Follows its lead from `from` to `goal`, a step at a time, onto the
+    /// first nearer tile where the ground is open: the tiles stepped onto.
+    fn follow(map: &Map, from: Qrz, goal: Qrz) -> Option<Vec<Qrz>> {
+        let (mut trail, mut at, mut came) = (Trail::default(), from, Vec::new());
+        while at != goal {
+            at = match trail.lead(map, at, goal, |at| at == goal, Climb::BOUND, Moment::ZERO) {
+                Lead::Open => map.steps(at, Climb::WALK).find(|next| next.flat_distance(&goal) < at.flat_distance(&goal))?,
+                Lead::Along(next, _) => next,
+                Lead::Shut => return None,
+            };
+            came.push(at);
+            assert!(came.len() < 60, "it goes on and on: {came:?}");
+        }
+        Some(came)
+    }
+
+    #[test]
+    fn open_ground_asks_for_no_way() {
+        let map = ground(|_, _| 0);
+        let (from, goal) = (Qrz { q: -6, r: 0, z: 0 }, Qrz { q: 6, r: 0, z: 0 });
+        assert_eq!(Trail::default().lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO), Lead::Open);
+        assert_eq!(follow(&map, from, goal).map(|came| came.len()), Some(12));
+    }
+
+    /// A pocket open toward the one inside it: straight at its goal lies a
+    /// wall, and the way leads out and round without turning back in.
+    #[test]
+    fn a_pocket_is_left_and_gone_round() {
+        let wall = |q: i32, r: i32| q == 2 && (-4..=2).contains(&r) || (r == -4 || r == 2) && (-3..=2).contains(&q);
+        let map = ground(move |q, r| if wall(q, r) { 9 } else { 0 });
+        let (from, goal) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 6, r: -2, z: 0 });
+        let came = follow(&map, from, goal).expect("there is a way round");
+        assert!(came.iter().all(|at| at.z == 0) && came.len() > 6, "{came:?}");
+    }
+
+    /// Up a pillar no bound tops nothing leads, and it is not looked for
+    /// again at once.
+    #[test]
+    fn a_perch_out_of_reach_is_shut_for_a_while() {
+        let map = ground(|q, r| if (q, r) == (4, 0) { 4 } else { 0 });
+        let (from, goal) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 4, r: 0, z: 4 });
+        let mut trail = Trail::default();
+        assert_eq!(trail.lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO), Lead::Shut);
+        // A ledge beside it, and it can be come to by that
+        map.insert(Qrz { q: 3, r: 0, z: 2 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
+        map.remove(Qrz { q: 3, r: 0, z: 0 });
+        assert_eq!(trail.lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO + SHUT / 2), Lead::Shut, "not yet looked for again");
+        assert!(matches!(trail.lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO + SHUT), Lead::Along(..)));
+    }
+}

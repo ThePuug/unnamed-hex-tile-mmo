@@ -53,6 +53,60 @@ pub const JUMP_ASCENT: f32 = 0.025;
 /// Jump duration in milliseconds
 pub const JUMP_DURATION_MS: i16 = 125;
 
+/// How long a wild creature's jump rises in a chase, in milliseconds: it
+/// climbs [`common::grid::BOUND`] levels, one more than a player's, never
+/// two more.
+pub const BOUND_DURATION_MS: i16 = 150;
+
+/// How a body gets from a tile to the one beside it: what a way may ask of
+/// it ([`crate::path`]), and what it does to take the step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Climb {
+    /// The most levels apart it steps, up or down: past a walk, a jump up
+    /// and a drop down. It drops no further than it climbs, so whatever it
+    /// steps onto it can step back from.
+    pub levels: i32,
+    /// Whether it goes over a blockade
+    pub blockades: bool,
+}
+
+impl Climb {
+    /// On foot, off the ground nowhere: a settler, a wagon.
+    pub const WALK: Climb = Climb { levels: 1, blockades: false };
+    /// By a player's jump: a herd on its way.
+    pub const JUMP: Climb = Climb { levels: common::grid::JUMP as i32, blockades: false };
+    /// By all a wild creature has: a chase, and the way home from one.
+    pub const BOUND: Climb = Climb { levels: common::grid::BOUND as i32, blockades: true };
+
+    /// Whether it steps from the floor tile `from` onto `onto`, a floor of
+    /// a column beside it. A blockade's top is to be cleared from where it
+    /// stands, so one on a rise may be too high.
+    pub fn takes(self, map: &Map, from: Qrz, onto: Qrz) -> bool {
+        let up = onto.z - from.z;
+        up.abs() <= self.levels && (!is_full(map, onto) || self.blockades && blockaded(map, onto) && up + BLOCKADE_LEVELS <= self.levels)
+    }
+
+    /// How long a jump rises that takes a body from the floor tile `from`
+    /// onto `onto`, or over what stands there; none for a step it walks or
+    /// drops down.
+    pub fn rises(map: &Map, from: Qrz, onto: Qrz) -> Option<i16> {
+        let levels = onto.z - from.z + if blockaded(map, onto) { BLOCKADE_LEVELS } else { 0 };
+        match levels {
+            ..=1 => None,
+            2 => Some(JUMP_DURATION_MS),
+            _ => Some(BOUND_DURATION_MS),
+        }
+    }
+}
+
+/// How many levels a jump must clear over a blockade's own tile.
+const BLOCKADE_LEVELS: i32 = (common::building::BLOCKADE_HEIGHT / RISE) as i32 + 1;
+
+/// Whether a player's blockade stands on the tile at `floor`.
+pub fn blockaded(map: &Map, floor: Qrz) -> bool {
+    common::building::standing(map.cover_on(floor)).is_some_and(|construct| construct.kind == common::building::Kind::Blockade)
+}
+
 /// How fast a glide sinks, in world units per millisecond
 /// (`Setting::GlideSink`).
 fn glide_sink(settings: &Settings) -> f32 {
@@ -347,8 +401,10 @@ pub struct MovementInput {
     /// ([`Status::turn_pace_of`]); it scales the turn clock
     pub turn_pace: f32,
     /// Whether the walker is a player's pill, which goes round the
-    /// footprints of what stands in a tile; anything else walks through
-    /// them, and only a tile's own rules stop it.
+    /// footprints of what stands in a tile and is barred by what is built
+    /// at any height; anything else walks through the footprints, only a
+    /// tile's own rules stop it, and in a jump high enough it comes over a
+    /// blockade ([`Climb`]).
     pub collides: bool,
     /// How deep water must stand to float it, in world units
     /// ([`ActorIdentity::draft`](crate::components::entity_type::actor::ActorIdentity::draft)):
@@ -384,23 +440,27 @@ fn levels(here_floor: Option<Qrz>, next_floor: Option<Qrz>, draft: f32, map: &Ma
 /// has left the ground reaches; a step down is never refused, and is a
 /// fall. What fills a tile asks for more ([`closed_under`]). Water never
 /// refuses a step: it is waded or swum.
-fn entered_from(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, draft: f32, map: &Map) -> f32 {
+fn entered_from(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, draft: f32, wild: bool, map: &Map) -> f32 {
     let next_floor = map.stood(next);
     let cliff = levels(here_floor, next_floor, draft, map)
         .filter(|&(here, there)| !walked(here, there) && there > here)
         .map_or(f32::NEG_INFINITY, |(_, there)| (there + 1 - tile.z) as f32 * map.rise());
-    let filled = next_floor.filter(|&floor| is_full(map, floor)).map_or(f32::NEG_INFINITY, |floor| closed_under(tile, here_floor, floor, map));
+    let filled = next_floor.filter(|&floor| is_full(map, floor)).map_or(f32::NEG_INFINITY, |floor| closed_under(tile, here_floor, floor, wild, map));
     cliff.max(filled)
 }
 
 /// How high over the level of `tile` feet come from `from` must stand to
 /// enter the full tile at `floor`: over everything in it. What is built
-/// closes it at any height. One already in a full tile, come down into it
+/// closes it at any height, but that one that is `wild` goes over a
+/// blockade's points. One already in a full tile, come down into it
 /// from above, is kept from the next only by what it meets there, or it
 /// could never leave.
-fn closed_under(tile: Qrz, from: Option<Qrz>, floor: Qrz, map: &Map) -> f32 {
+fn closed_under(tile: Qrz, from: Option<Qrz>, floor: Qrz, wild: bool, map: &Map) -> f32 {
     let cover = map.cover_on(floor);
     let within = from.is_some_and(|from| is_full(map, from));
+    if wild && blockaded(map, floor) {
+        return if within { f32::NEG_INFINITY } else { (floor.z + 1 - tile.z) as f32 * map.rise() + common::building::BLOCKADE_HEIGHT };
+    }
     (0..common::TILE_SLOTS as usize)
         .filter(|&k| cover.content(k).is_solid() && cover.content(k) != common::Content::Spanned)
         .map(|k| match Footprint::of(tile, floor, k, map) {
@@ -415,7 +475,7 @@ fn closed_under(tile: Qrz, from: Option<Qrz>, floor: Qrz, map: &Map) -> f32 {
 /// feet `y` over the level of `tile`, the tile its walk is measured from:
 /// lower than the step asks ([`entered_from`]).
 pub fn is_tile_blocked(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, y: f32, draft: f32, map: &Map) -> bool {
-    y < entered_from(tile, here_floor, next, draft, map)
+    y < entered_from(tile, here_floor, next, draft, false, map)
 }
 
 /// How far short of a refused face a walk stops, in world units: a hair, so
@@ -917,7 +977,7 @@ impl<'a> Faces<'a> {
 
     /// How high feet must stand to step over face `k` ([`entered_from`]).
     fn asked(&self, k: usize) -> f32 {
-        let read = || entered_from(self.walker.tile, self.floor, self.next(k), self.walker.draft, self.walker.map);
+        let read = || entered_from(self.walker.tile, self.floor, self.next(k), self.walker.draft, !self.walker.collides, self.walker.map);
         let asked = self.asked[k].get().unwrap_or_else(read);
         self.asked[k].set(Some(asked));
         asked

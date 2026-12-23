@@ -310,7 +310,8 @@ drawn from the shared forms (`movement::footprints`,
 `common::cover::TreeForm`), while its feet are under the object's top;
 over it, it passes, and comes down on the top as on ground
 (`Walker::footing`). A full tile keeps out feet by the same tops, and
-one that is built on keeps them out at any height. Anything else walks
+one that is built on keeps them out at any height, but a blockade a
+wild creature's no higher than its points. Anything else walks
 through. A walk is held off a tile that refuses it at the lines round that
 tile's own outline (`Outline::grown`), never at a line of the tile it is
 in: those end with the tile, and where a bent wall runs on into the next
@@ -655,6 +656,21 @@ strolls round its post (`chase::STROLL`), its spot a draw on the clock
 (`chase::spot`) and nothing kept, and takes a target from
 `dens::NOTICE` of where it is, alone: nothing calls another creature to
 its fight, of its group or the next.
+
+**Climbs.** What a body steps onto from a tile is one rule,
+`movement::Climb`: a walk for settlers and wagons, a player's jump for a
+herd on its way, and for a wild creature in a chase or on its way home
+from one a `BOUND`, three levels and over a blockade. A search
+(`path::search`), a chart (`chart::Leaf::climbed`) and the step itself
+(`Body::step_toward`, which jumps where `Climb::rises` says) all read it:
+a way found by one climb and walked by another ends at the foot of a
+ledge. A creature steps by what a step is worth to it (`moves`) wherever
+going straight serves (`path::open`), and by a way where it does not
+(`behaviour::trail::Trail`), found once and kept to while its goal
+stays. One that finds none lets its target go, and takes no target it has
+none to. A foe in the air is come at by the ground under it, or every hop
+would shake a creature off. A step that leaves the ground is gone through
+with (`Trail::onto`), whatever its creature decides meanwhile.
 
 **Places.** A den and a hub are told to a client by one rule wherever
 they are, `Event::Place`, whole and again as they change

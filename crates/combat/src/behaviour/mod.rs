@@ -4,17 +4,18 @@ pub mod mind;
 pub mod moves;
 pub mod perception;
 pub mod skills;
+pub mod trail;
 pub mod utility;
 
 use bevy::ecs::query::QueryData;
 use qrz::Qrz;
 
 use common_bevy::{
-    components::{entity_type::{actor::ActorIdentity, EntityType}, heading::Heading, position::Position, status::Status, AirTime, Loc, Turn},
+    components::{entity_type::{actor::ActorIdentity, EntityType}, heading::Heading, position::Position, status::Status, Air, AirTime, Loc, Turn},
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
-    systems::{physics::{self, Walk}, targeting::is_in_facing_cone},
+    systems::{movement::Climb, physics::{self, Walk}, targeting::is_in_facing_cone},
 };
 
 /// The skills an NPC weighs using: its archetype's
@@ -109,14 +110,17 @@ impl BodyItem<'_, '_> {
     }
 
     /// Carries it `dt` milliseconds toward `next`, a neighbour of the floor
-    /// tile `start` it stands on. A step is walked, never leapt: a way an
-    /// NPC takes climbs no more than the level the ground carries a walker
-    /// up.
+    /// tile `start` it stands on. Onto a ledge past a walk, or over a
+    /// blockade, it jumps, once it faces the way it goes; short of it, it
+    /// comes down at its foot and jumps again.
     #[allow(clippy::too_many_arguments)]
     pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let Some(goal) = Heading::between(start, next) else {
             return;
         };
+        if let Some(rises) = Climb::rises(map, start, next).filter(|_| self.airtime.state.grounded() && self.turn.heading == goal) {
+            self.airtime.state = Air::Rising(rises);
+        }
         self.steer(goal, Walk::Forward, movement_speed, pace, dt, map, settings);
     }
 

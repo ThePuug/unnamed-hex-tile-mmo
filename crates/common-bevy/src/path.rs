@@ -1,7 +1,8 @@
-//! Finding a way over the ground a walker can take: A* over the map's
-//! tiles, a step at a time to a neighbour no more than a level up or
-//! down and not full of what stands on it. A cliff is no step, so a way
-//! goes round it.
+//! Finding a way over the ground a body can take: A* over the map's
+//! tiles, a step at a time to a neighbour, by what the body climbs
+//! ([`Climb`]): a walker no more than a level up or down and onto nothing
+//! full of what stands on it, so a cliff is no step and a way goes round
+//! it; a wild creature a ledge, and a blockade, too.
 //!
 //! A way is tiles, and tiles turn by sixths of a circle, so one walked a
 //! tile at a time staggers across open ground. A walker instead heads for
@@ -16,7 +17,7 @@ use std::{
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use qrz::{Convert, Qrz};
 
-use crate::{resources::map::Map, systems::movement::is_full};
+use crate::{resources::map::Map, systems::movement::{is_full, Climb}};
 
 /// How many tiles of its way a walker looks along for one to walk
 /// straight to: far enough to cross open ground without a turn, near
@@ -89,6 +90,33 @@ pub const SEARCH: usize = 4000;
 /// strays from the line is walked as bends.
 pub fn find(map: &Map, from: Qrz, goal: Qrz, near: i32) -> Option<Vec<Qrz>> {
     let reached = |at: Qrz| at.flat_distance(&goal) <= near && (near == 0 || (at.q, at.r) != (goal.q, goal.r));
+    search(map, from, goal, reached, Climb::WALK, SEARCH)
+}
+
+/// Whether going from the floor tile `from` toward `goal`, a step at a
+/// time on foot onto whichever tile lies nearer, comes to a tile
+/// `reached` holds of: whether nothing in between needs a way found.
+pub fn open(map: &Map, from: Qrz, goal: Qrz, reached: impl Fn(Qrz) -> bool) -> bool {
+    let mut at = from;
+    loop {
+        if reached(at) {
+            return true;
+        }
+        let left = at.flat_distance(&goal);
+        let Some(next) = map.steps(at, Climb::WALK).find(|next| next.flat_distance(&goal) < left) else { return false };
+        at = next;
+    }
+}
+
+/// How many steps a jump, or a drop past a walk, counts for in a search:
+/// what it costs over a step on foot, so a way keeps to the ground where
+/// that is no further.
+const HOP: i32 = 2;
+
+/// The way from the floor tile `from`, by what `climb` steps, to the first
+/// tile found `reached` holds of, as [`find`] gives one, searched for
+/// toward `goal`. None where there is none within `most` tiles opened.
+pub fn search(map: &Map, from: Qrz, goal: Qrz, reached: impl Fn(Qrz) -> bool, climb: Climb, most: usize) -> Option<Vec<Qrz>> {
     let key = |at: Qrz| (at.q, at.r, at.z);
     // How far a tile lies off the line from `from` to `goal`, as the area
     // the three span: whole numbers, so ties fall the same way everywhere
@@ -112,15 +140,16 @@ pub fn find(map: &Map, from: Qrz, goal: Qrz, near: i32) -> Option<Vec<Qrz>> {
             way.reverse();
             return Some(way);
         }
-        if came.len() >= SEARCH {
+        if came.len() >= most {
             continue;
         }
-        for (next, _) in map.neighbors(at) {
-            if is_full(map, next) || came.get(&key(next)).is_some_and(|&(best, _)| best <= steps + 1) {
+        for next in map.steps(at, climb) {
+            let steps = steps + if common::grid::walked(at.z, next.z) && !is_full(map, next) { 1 } else { HOP };
+            if came.get(&key(next)).is_some_and(|&(best, _)| best <= steps) {
                 continue;
             }
-            came.insert(key(next), (steps + 1, at));
-            open.push(Reverse((steps + 1 + next.flat_distance(&goal), off(next), steps + 1, next.q, next.r, next.z)));
+            came.insert(key(next), (steps, at));
+            open.push(Reverse((steps + next.flat_distance(&goal), off(next), steps, next.q, next.r, next.z)));
         }
     }
     None
@@ -257,5 +286,64 @@ mod tests {
         let ring = |q: i32, r: i32| qrz::hex_distance((q, r), (0, 0)) == 3;
         let walled = ground(6, |q, r| (0, if ring(q, r) { full } else { common::Cover::NONE }));
         assert_eq!(find(&walled, floor(&walled, 5, 0), floor(&walled, 0, 0), 1), None);
+    }
+
+    /// One hearth or blockade filling a tile.
+    fn built(kind: common::building::Kind, of: common::Material) -> common::Cover {
+        common::building::Construct { kind, of }.raised(common::Cover::NONE).expect("an empty tile takes one")
+    }
+
+    /// Up a ledge a way goes by what climbs it, and back down by the same;
+    /// a ledge past that is gone round, or is no way at all.
+    #[test]
+    fn a_way_goes_up_what_its_body_climbs_and_no_higher() {
+        let from = Qrz { q: 0, r: 0, z: 0 };
+        // Ground beyond q = 3 stands `ledge` levels up, all across
+        let up = |ledge: i32| ground(8, move |q, _| (if q >= 3 { ledge } else { 0 }, common::Cover::NONE));
+        for (climb, most) in [(Climb::WALK, 1), (Climb::JUMP, 2), (Climb::BOUND, 3)] {
+            for ledge in 1..=4 {
+                let (map, goal) = (up(ledge), Qrz { q: 5, r: 0, z: ledge });
+                let there = search(&map, from, goal, |at| at == goal, climb, SEARCH);
+                let back = search(&map, goal, from, |at| at == from, climb, SEARCH);
+                assert_eq!((there.is_some(), back.is_some()), (ledge <= most, ledge <= most), "{climb:?} and a ledge of {ledge}");
+                assert!(there.is_none_or(|way| way.len() == 5), "straight up it");
+            }
+        }
+    }
+
+    /// Nothing walks through a ring of blockades; a bound goes over it, but
+    /// not over one on a rise, and never over anything else built.
+    #[test]
+    fn only_a_bound_goes_over_a_blockade() {
+        let from = Qrz { q: 0, r: 0, z: 0 };
+        let ringed = |ring: common::Cover, rise: i32| ground(9, move |q, r| {
+            let out = qrz::hex_distance((q, r), (6, 0));
+            (if out == 1 { rise } else { 0 }, if out == 1 { ring } else { common::Cover::NONE })
+        });
+        let goal = Qrz { q: 6, r: 0, z: 0 };
+        let way = |map: &Map, climb| search(map, from, goal, |at| at == goal, climb, SEARCH);
+        let blockade = built(common::building::Kind::Blockade, common::Material::Hardwood);
+        let hearth = built(common::building::Kind::Hearth, common::Material::Limestone);
+        for climb in [Climb::WALK, Climb::JUMP] {
+            assert!(way(&ringed(blockade, 0), climb).is_none(), "{climb:?} goes over no blockade");
+        }
+        assert_eq!(way(&ringed(blockade, 0), Climb::BOUND).map(|way| way.len()), Some(6), "straight over");
+        assert!(way(&ringed(blockade, 1), Climb::BOUND).is_some(), "a level up it is still topped");
+        assert!(way(&ringed(blockade, 2), Climb::BOUND).is_none(), "two up it is not");
+        assert!(way(&ringed(hearth, 0), Climb::BOUND).is_none(), "a hearth is gone over by nothing");
+        let stakes = std::iter::successors(common::building::Fixture::Stakes.begun(common::Cover::NONE), |&raising| common::building::advanced(raising)).last().expect("an empty tile takes them");
+        assert!(way(&ringed(stakes, 0), Climb::BOUND).is_none(), "nor are a hub's stakes");
+    }
+
+    /// Going straight serves where every step on foot leads nearer, and
+    /// not into a wall.
+    #[test]
+    fn ground_is_open_where_straight_steps_reach() {
+        let from = Qrz { q: 0, r: 0, z: 0 };
+        let goal = Qrz { q: 6, r: 0, z: 0 };
+        let at = |goal: Qrz| move |at: Qrz| (at.q, at.r) == (goal.q, goal.r);
+        assert!(open(&ground(8, |_, _| (0, common::Cover::NONE)), from, goal, at(goal)));
+        assert!(!open(&ground(8, |q, _| (if q == 3 { 2 } else { 0 }, common::Cover::NONE)), from, goal, at(goal)));
+        assert!(open(&ground(8, |q, _| (q.max(0), common::Cover::NONE)), from, Qrz { z: 6, ..goal }, at(goal)), "up a slope");
     }
 }

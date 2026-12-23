@@ -234,4 +234,55 @@ mod tests {
         assert!(backed.xz().dot(east.to_world_dir()) < 0.0, "gave ground: {backed:?}");
         assert!(backed.xz().length() < walked.xz().length(), "slower than walking");
     }
+
+    /// A wild creature pressed on at what bars its way, jumping each time
+    /// it stands on the ground: the tile it comes to within three seconds,
+    /// a server's tick at a time.
+    fn hops(map: &Map, rises: i16) -> Qrz {
+        let east = Heading::from_degrees(90.0);
+        let (mut position, mut airtime) = (standing(), Air::Grounded);
+        for _ in 0..24 {
+            if airtime.grounded() {
+                airtime = Air::Rising(rises);
+            }
+            (position.offset, airtime) = apply(position, east, true, airtime, MOVEMENT_SPEED, 125, map);
+            position.rebase(position.reached(map), map);
+        }
+        position.tile
+    }
+
+    /// Ground the way east of the origin, each tile's level and cover as
+    /// `lies` says.
+    fn eastward(lies: impl Fn(i32) -> (i32, common::Cover)) -> Map {
+        let map = Map::new(qrz::Map::new(1.0, common::grid::RISE));
+        for q in -3..=30 {
+            for r in -18..=6 {
+                let (z, cover) = lies(q);
+                map.insert(Qrz { q, r, z }, EntityType::Decorator(Decorator { cover, is_solid: true }));
+            }
+        }
+        map
+    }
+
+    #[test]
+    fn a_bound_tops_three_levels_and_a_players_jump_two() {
+        for (ledge, jumped, bounded) in [(2, true, true), (3, false, true), (4, false, false)] {
+            let map = eastward(|x| (if x >= 2 { ledge } else { 0 }, common::Cover::NONE));
+            for (rises, tops) in [(JUMP_DURATION_MS, jumped), (movement::BOUND_DURATION_MS, bounded)] {
+                assert_eq!(hops(&map, rises).z > ledge, tops, "a rise of {rises} ms and a ledge of {ledge}");
+            }
+        }
+    }
+
+    /// Over a blockade a wild creature comes down past it or in it, and
+    /// goes on either way.
+    #[test]
+    fn a_bound_goes_over_a_blockade_and_on() {
+        let blockade = common::building::Construct { kind: common::building::Kind::Blockade, of: common::Material::Hardwood }.raised(common::Cover::NONE).unwrap();
+        let map = eastward(|x| (0, if x == 2 { blockade } else { common::Cover::NONE }));
+        let at = hops(&map, movement::BOUND_DURATION_MS);
+        assert!(at.q > 3, "it came only to {at:?}");
+        let (on_foot, _) = apply(standing(), Heading::from_degrees(90.0), true, Air::Grounded, MOVEMENT_SPEED, 3000, &map);
+        assert!(on_foot.x < 3.0, "on foot it is barred short of the tile, at {on_foot}");
+    }
 }

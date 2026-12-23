@@ -75,6 +75,11 @@ impl Ground {
 /// clears.
 pub const JUMP: u32 = 2;
 
+/// How many levels apart two neighbouring tiles may stand where a wild
+/// creature in a chase jumps the edge between them: one more than a
+/// [`JUMP`], so no ledge a player hops up is out of its way.
+pub const BOUND: u32 = JUMP + 1;
+
 /// The fewest levels that stand open over a tile with another above it
 /// in its column, before the rock that tile is the top of begins. More
 /// than a jump and a body together, so what stands on a tile meets
