@@ -133,7 +133,7 @@ pub fn write_do(
                 info!("INIT: Spawned local player entity {:?} with Actor and PlayerControlled markers", ent);
                 l2r.insert(ent, ent0);
                 buffers.extend_one((ent, InputQueue {
-                    queue: [Queued { input: Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }, under: Some(default()) }].into(), ..default() }));
+                    queue: [Queued { under: Some(default()), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
                 do_writer.write(Do { event: Event::Init { ent, dt, calendar, haven, seed }});
             }
 

@@ -117,10 +117,10 @@ use std::sync::OnceLock;
 
 use common::corner::{parted, Bend};
 use common::den::Habitat;
+use common::exact::Exact;
 use common::grid::{walked, HEADROOM, JUMP};
 use common::{Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
 
-use crate::exact::Exact;
 use crate::noise::{hash_channel_f64, simplex_2d};
 use crate::{hex_to_world, smoothstep, CellId};
 

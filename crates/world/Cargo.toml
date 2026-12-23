@@ -6,5 +6,4 @@ edition = "2021"
 [dependencies]
 common = { path = "../common" }
 dashmap = "6"
-libm = "0.2"
 serde = { version = "1", features = ["derive"] }

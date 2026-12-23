@@ -2,9 +2,12 @@
 //! keys and a duration in; a position, heading, turn clock and airborne
 //! state out.
 //!
-//! The result does not depend on how a duration is split across calls, so
-//! a client replaying its inputs and a server applying them as they arrive
-//! reach the same place. A call is whole milliseconds, and so is every
+//! The result does not depend on how a duration is split across calls but
+//! by what the sums round to, so whatever steps an entity, a tick at a time
+//! or a second, takes it to the same place. A player's server and its client
+//! come to the same place to the bit: both run its input in the same pieces,
+//! through [`advance`], with maths that is the same on every machine
+//! ([`common::exact`]). A call is whole milliseconds, and so is every
 //! sub-step inside one: whatever changes how a body moves, a turn's step, a
 //! jump's top, the ground left, met or a top cleared, does so on the first
 //! whole millisecond past it, and a height that changes with time is read
@@ -13,6 +16,7 @@
 //! no per-call smoothing, no per-step constants that are not scaled by `dt`.
 
 use bevy::prelude::*;
+use common::exact::Exact;
 use common::grid::{walked, RISE};
 use qrz::{Convert, Qrz};
 
@@ -1072,6 +1076,11 @@ fn segment_distance(a: Vec2, b: Vec2, p: Vec2) -> f32 {
     (a + ab * s).distance(p)
 }
 
+/// The unit `(x, y)` `turn` radians round from east.
+fn turned(turn: f32) -> Vec2 {
+    Vec2::new(turn.cosine(), turn.sine())
+}
+
 /// How far along the unit `dir` a walker at `pos` meets the circle of
 /// `radius` about `centre`: none where it moves off or along it, none where
 /// the line misses it, and at once where it already stands on it, as near as
@@ -1105,7 +1114,7 @@ fn way_out(pos: Vec2, dir: Vec2, centre: Vec2, radius: f32) -> f32 {
 /// approximate: a walk pressed almost head-on into a circle multiplies the
 /// error in its bearing as it comes round.
 fn angle(a: Vec2, b: Vec2) -> f32 {
-    a.perp_dot(b).atan2(a.dot(b))
+    a.perp_dot(b).angle(a.dot(b))
 }
 
 /// Where a walker at `pos` on the circle of `radius` about `centre`, pressed
@@ -1132,16 +1141,16 @@ fn comes_clear(pos: Vec2, centre: Vec2, radius: f32, heading: Vec2) -> Option<Ve
 /// as it does into one, so the result is the same however the time is
 /// sliced.
 fn round(pos: Vec2, centre: Vec2, radius: f32, heading: Vec2, speed: f32, ms: f32) -> Vec2 {
-    let half = (angle(pos - centre, heading) / 2.0).tan();
-    let beta = 2.0 * (half * (-speed * ms / radius).exp()).atan();
-    centre + Vec2::from_angle(-beta).rotate(heading) * radius
+    let half = (angle(pos - centre, heading) / 2.0).tangent();
+    let beta = 2.0 * (half * (-speed * ms / radius).exponential()).arctangent();
+    centre + turned(-beta).rotate(heading) * radius
 }
 
 /// The milliseconds [`round`] takes from `pos` to `at` on the same circle,
 /// by the same solution.
 fn rounding(pos: Vec2, at: Vec2, centre: Vec2, radius: f32, heading: Vec2, speed: f32) -> f32 {
-    let half = |p: Vec2| (angle(p - centre, heading) / 2.0).tan().abs();
-    ((half(pos) / half(at)).ln() * radius / speed).max(0.0)
+    let half = |p: Vec2| (angle(p - centre, heading) / 2.0).tangent().abs();
+    ((half(pos) / half(at)).logarithm() * radius / speed).max(0.0)
 }
 
 /// The arc of the circle of `radius` about `centre` that lies in the circle
@@ -1153,14 +1162,14 @@ fn arc_within(centre: Vec2, radius: f32, other: Vec2, other_radius: f32) -> Opti
     if d >= radius + other_radius || d <= (radius - other_radius).abs() {
         return None;
     }
-    Some((apart, ((d * d + radius * radius - other_radius * other_radius) / (2.0 * d * radius)).clamp(-1.0, 1.0).acos()))
+    Some((apart, ((d * d + radius * radius - other_radius * other_radius) / (2.0 * d * radius)).clamp(-1.0, 1.0).arccosine()))
 }
 
 /// Half the angle of the arc of a circle of `radius` that lies past a line
 /// `line` from its centre, the way the line faces. None where it stays short
 /// of it.
 fn arc_past(line: f32, radius: f32) -> Option<f32> {
-    (line < radius).then(|| (line / radius).max(-1.0).acos())
+    (line < radius).then(|| (line / radius).max(-1.0).arccosine())
 }
 
 /// Where a round from `pos` to `to` about `centre` first comes into the arc
@@ -1173,7 +1182,21 @@ fn into_arc(pos: Vec2, to: Vec2, centre: Vec2, toward: Vec2, half: f32) -> Optio
     // How far round the walker stands past the arc's middle, the way it goes.
     let past = angle(toward, m) * sweep.signum();
     let swept = if past >= 0.0 { std::f32::consts::TAU - half - past } else { (-half - past).max(0.0) };
-    (swept < sweep.abs()).then(|| (swept, if swept > 0.0 { centre + Vec2::from_angle(swept * sweep.signum()).rotate(m) } else { pos }))
+    (swept < sweep.abs()).then(|| (swept, if swept > 0.0 { centre + turned(swept * sweep.signum()).rotate(m) } else { pos }))
+}
+
+/// Runs one piece of a player's input, `dt` milliseconds of it, and moves
+/// its position onto the tile it comes to. The server runs a piece to each
+/// message, and the client the same pieces again as it replays: the same
+/// sums in the same order, from the same tile, so the two come to the same
+/// place to the bit. A player moved otherwise, or its time run in other
+/// pieces, comes to a place that rounds apart, and over an edge a
+/// millisecond apart where the two fall either side of one.
+pub fn advance(input: MovementInput, dt: u16, map: &Map) -> MovementOutput {
+    let mut out = calculate_movement(input, dt as i16, map);
+    let tile = out.position.reached(map);
+    out.position.rebase(tile, map);
+    out
 }
 
 /// Advance `input` by `dt0` milliseconds in sub-steps of at most
@@ -2669,6 +2692,16 @@ mod tests {
         start
     }
 
+    /// Whether two are in the air alike: as long into the same fall, but for
+    /// a millisecond. Where an edge or the ground lies on a whole one, which
+    /// of the two either side it is come to on is rounding's to say.
+    fn alike(a: Air, b: Air) -> bool {
+        match (a, b) {
+            (Air::Rising(a), Air::Rising(b)) | (Air::Falling(a), Air::Falling(b)) => a.abs_diff(b) <= 1,
+            _ => a == b,
+        }
+    }
+
     /// Walks, jumps, falls and glides from places near the middle of `map`
     /// come to one place, whole or in slices.
     fn comes_to_the_same_place(map: &Map, salt: i32) {
@@ -2680,7 +2713,7 @@ mod tests {
                 let sliced = run(start, 1000, slice, map);
                 all += 1;
                 let apart = sliced.position.offset.distance(whole.position.offset);
-                if apart > 5e-3 || sliced.airtime != whole.airtime {
+                if apart > 5e-3 || !alike(sliced.airtime, whole.airtime) {
                     parted.push((n, slice, apart, sliced.airtime, whole.airtime));
                 }
             }

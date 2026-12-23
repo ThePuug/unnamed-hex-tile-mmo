@@ -7,10 +7,10 @@ use dashmap::DashMap;
 
 use common::corner::{parted, Bend, Bends, CORNER_NEIGHBOURS};
 use common::den::Habitat;
+use common::exact::Exact;
 use common::grid::{Floor, Ground, Water};
 use common::{Cover, HexLattice, Rock};
 
-use crate::exact::Exact;
 use crate::island::{self, Cloud, Island, Spot, ISLAND_CELL};
 use crate::CellId;
 

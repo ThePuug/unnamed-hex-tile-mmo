@@ -2,7 +2,6 @@
 //! cloud of points drawn from the world's seed ([`island`]), and read as
 //! tiles ([`World`]).
 
-pub(crate) mod exact;
 pub(crate) mod noise;
 pub mod island;
 mod world;

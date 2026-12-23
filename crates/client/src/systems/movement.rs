@@ -23,7 +23,7 @@ use common_bevy::{
     moment::Moment,
     resources::{map::Map, InputQueues, Queued},
     settings::Settings,
-    systems::movement::{calculate_movement, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
+    systems::movement::{advance, calculate_movement, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -77,10 +77,9 @@ pub fn predict_local_player(
 /// The local player's state after every input of `queue`, oldest first,
 /// run from its confirmed `position`, `turn` and `air`, each input on what
 /// the one before it left, and on the status it opened under where that had
-/// changed ([`Queued::under`]). The position stays in the frame of the
-/// confirmed tile.
+/// changed ([`Queued::under`]).
 #[allow(clippy::too_many_arguments)]
-fn replayed(
+pub(crate) fn replayed(
     queue: &std::collections::VecDeque<Queued>,
     position: Position,
     turn: Turn,
@@ -92,10 +91,10 @@ fn replayed(
 ) -> MovementOutput {
     let mut status = Status::default();
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
-    queue.iter().rev().fold(start, |at, Queued { input, under }| {
-        status = under.unwrap_or(status);
+    queue.iter().rev().fold(start, |at, queued| {
+        status = queued.under.unwrap_or(status);
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
-        replay(input, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
+        replay(queued, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
     })
 }
 
@@ -112,8 +111,7 @@ pub struct Predicted<'w, 's> {
 }
 
 impl Predicted<'_, '_> {
-    /// The position, in the frame of the confirmed tile, or None where
-    /// there is no local player.
+    /// The position, or None where there is no local player.
     pub fn position(&self) -> Option<Position> {
         let (ent, position, turn, airtime, attrs, typ) = self.player.single().ok()?;
         let Some(buffer) = self.buffers.get(&ent) else { return Some(*position) };
@@ -122,12 +120,13 @@ impl Predicted<'_, '_> {
     }
 }
 
-/// The local player's state after `input`, run from `position` with `turn`,
-/// `air` and `status` as the server runs it, for the actor `typ` names.
-/// `status` is left as the input leaves it.
+/// The local player's state after the input `queued`, run from `position`
+/// with `turn`, `air` and `status` as the server runs it, in the pieces it
+/// was sent in and what is still to be sent as the next, for the actor `typ`
+/// names. `status` is left as the input leaves it.
 #[allow(clippy::too_many_arguments)]
 pub fn replay(
-    input: &Event,
+    queued: &Queued,
     position: Position,
     turn: Turn,
     mut air: Air,
@@ -137,25 +136,26 @@ pub fn replay(
     map: &Map,
     settings: &Settings,
 ) -> MovementOutput {
-    let Event::Input { key_bits, dt, .. } = input else { unreachable!() };
+    let Event::Input { key_bits, dt: unsent, .. } = &queued.input else { unreachable!() };
     // A held player's keys do nothing, as on the server
     let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
     if key_bits.is_pressed(KB_JUMP) { air = press(air, status, settings); }
-    calculate_movement(MovementInput {
-        position,
-        heading: turn.heading,
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
+    queued.sent.iter().chain([unsent]).fold(start, |at, &dt| advance(MovementInput {
+        position: at.position,
+        heading: at.heading,
         moving: key_bits.moving(),
         back: key_bits.back(),
         turn: key_bits.turn(),
-        since_step_ms: turn.since_step_ms,
-        airtime: air,
+        since_step_ms: at.since_step_ms,
+        airtime: at.airtime,
         movement_speed,
         pace: status.pace(settings),
         turn_pace: status.turn_pace(settings),
         collides: true,
         draft: ActorIdentity::draft_of(typ, Some(&*status)),
         settings: *settings,
-    }, *dt as i16, map)
+    }, dt, map))
 }
 
 /// Advances every remote entity by the fixed tick with the physics the
@@ -382,10 +382,10 @@ mod tests {
         }
         let start = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
         let run = |queue: Vec<Queued>| replayed(&queue.into(), start, Turn::default(), Air::Grounded, MOVEMENT_SPEED, None, &map, &Settings::default()).position;
-        let walked = Queued { input: input(0, KB_FORWARD, 900), under: Some(Status::default()) };
+        let walked = Queued { under: Some(Status::default()), ..Queued::next(input(0, KB_FORWARD, 900)) };
         let mut stunned = Status::default();
         stunned.hold(1.0);
-        let held = Queued { input: input(1, KB_FORWARD, 300), under: Some(stunned) };
+        let held = Queued { under: Some(stunned), ..Queued::next(input(1, KB_FORWARD, 300)) };
         let at = run(vec![walked.clone()]);
         assert_ne!(at, start);
         assert_eq!(run(vec![held, walked]), at);

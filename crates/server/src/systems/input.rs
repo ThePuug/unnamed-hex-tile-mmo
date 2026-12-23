@@ -15,7 +15,7 @@ use common_bevy::{
     },
     message::{Event, *},
     resources::{map::Map, InputQueues},
-    systems::movement::{calculate_movement, press, MovementInput, MOVEMENT_SPEED},
+    systems::movement::{advance, press, MovementInput, MOVEMENT_SPEED},
 };
 use common::network::Identity;
 use crate::{network::ServerNet, *};
@@ -278,7 +278,7 @@ pub fn apply(
                 commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
             }
         }
-        let out = calculate_movement(MovementInput {
+        let out = advance(MovementInput {
             position: *position,
             heading: turn.heading,
             moving: key_bits.moving(),
@@ -292,12 +292,14 @@ pub fn apply(
             collides: true,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             settings: *settings,
-        }, dt as i16, &map);
-        let walked = key_bits.moving() && out.position.offset.xz() != position.offset.xz();
+        }, dt, &map);
+        // Where it is over the ground: a tile higher or lower is no step.
+        let over = |at: &Position| (at.tile.q, at.tile.r, at.offset.xz());
+        let walked = key_bits.moving() && over(&out.position) != over(&position);
         if walked {
             commands.trigger(combat::Stepped { ent });
         }
-        position.offset = out.position.offset;
+        *position = out.position;
         airtime.state = out.airtime;
         turn.since_step_ms = out.since_step_ms;
         if turn.heading != out.heading {

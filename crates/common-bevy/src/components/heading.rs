@@ -2,6 +2,7 @@
 //! after it stops, the direction it faces.
 
 use bevy::prelude::*;
+use common::exact::Exact;
 use qrz::Qrz;
 use serde::{Deserialize, Serialize};
 
@@ -74,8 +75,8 @@ impl Heading {
 
     /// Unit direction in the ground plane as (x, z): north is -z, east is +x.
     pub fn to_world_dir(self) -> Vec2 {
-        let (sin, cos) = self.degrees().to_radians().sin_cos();
-        Vec2::new(sin, -cos)
+        let turn = self.degrees().to_radians();
+        Vec2::new(turn.sine(), -turn.cosine())
     }
 
     /// The heading nearest a ground-plane direction given as (x, z), or None

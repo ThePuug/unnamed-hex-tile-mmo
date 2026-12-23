@@ -9656,7 +9656,6 @@ version = "0.1.0"
 dependencies = [
  "common",
  "dashmap",
- "libm",
  "serde",
 ]
 

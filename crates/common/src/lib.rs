@@ -4,6 +4,7 @@ pub mod camera;
 pub mod corner;
 pub mod cover;
 pub mod den;
+pub mod exact;
 pub mod gathering;
 pub mod glyphs;
 pub mod grid;

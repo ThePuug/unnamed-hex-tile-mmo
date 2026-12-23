@@ -52,8 +52,12 @@ impl InputQueues {
 /// An input held in a queue, and what it runs under.
 #[derive(Clone, Debug)]
 pub struct Queued {
-    /// The `Event::Input`
+    /// The `Event::Input`: the server's with all the time it has run, the
+    /// client's with what has not gone on the wire yet.
     pub input: Event,
+    /// The time of it that has, a piece to each message, in order: the
+    /// client's, which replays the pieces the server runs.
+    pub sent: Vec<u16>,
     /// The status it opened under where that changed as it opened, and none
     /// where it runs on what the one before it left: the client's, which
     /// replays each on what its player moved under then.
@@ -63,7 +67,7 @@ pub struct Queued {
 impl Queued {
     /// `input`, run on what the one before it leaves.
     pub fn next(input: Event) -> Self {
-        Queued { input, under: None }
+        Queued { input, sent: Vec::new(), under: None }
     }
 }
 
@@ -74,8 +78,6 @@ pub struct InputQueue {
     /// Microseconds of fixed time not yet attributed to an input, so a
     /// 15.625 ms tick alternates 15 and 16 ms instead of losing the fraction.
     pub residual_us: u32,
-    /// Milliseconds of the open input not yet on the wire.
-    pub unsent_ms: u16,
 }
 
 #[cfg(test)]

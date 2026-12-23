@@ -185,16 +185,25 @@ impl Carried {
 /// input has not sent yet, so the server sees the old input whole before
 /// the new one.
 fn open_input(buffer: &mut InputQueue, ent: Entity, key_bits: KeyBits, under: Option<Status>, writer: &mut MessageWriter<Try>) {
-    let Some(Queued { input: Event::Input { key_bits: kb0, seq: seq0, .. }, .. }) = buffer.queue.front().cloned() else {
+    let Some(front) = buffer.queue.front_mut() else {
         panic!("Queue invariant violation: entity {ent} has empty queue");
     };
-    if buffer.unsent_ms > 0 {
-        writer.write(Try { event: Event::Input { ent, key_bits: kb0, dt: buffer.unsent_ms, seq: seq0 }});
-        buffer.unsent_ms = 0;
+    send(front, writer);
+    let Event::Input { seq, .. } = front.input else { panic!("not input") };
+    let input = Event::Input { ent, key_bits, dt: 0, seq: seq.wrapping_add(1) };
+    buffer.queue.push_front(Queued { under, ..Queued::next(input.clone()) });
+    writer.write(Try { event: input });
+}
+
+/// Puts what `queued` holds unsent on the wire, a piece of it the server
+/// runs whole and the replay runs as it did.
+fn send(queued: &mut Queued, writer: &mut MessageWriter<Try>) {
+    let event = queued.input.clone();
+    let Event::Input { dt, .. } = &mut queued.input else { panic!("not input") };
+    if *dt > 0 {
+        writer.write(Try { event });
+        queued.sent.push(std::mem::take(dt));
     }
-    let seq = seq0.wrapping_add(1);
-    buffer.queue.push_front(Queued { input: Event::Input { ent, key_bits, dt: 0, seq }, under });
-    writer.write(Try { event: Event::Input { ent, key_bits, dt: 0, seq }});
 }
 
 /// Attributes the fixed tick to the open input and sends it once
@@ -214,16 +223,13 @@ pub fn tick(
         buffer.residual_us %= 1000;
         if dt == 0 { continue; }
 
-        let Some(Queued { input: Event::Input { key_bits, dt: dt0, seq, .. }, .. }) = buffer.queue.front_mut() else {
+        let Some(front) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
-        *dt0 = dt0.saturating_add(dt);
-        let (key_bits, seq) = (*key_bits, *seq);
-
-        buffer.unsent_ms += dt;
-        if buffer.unsent_ms >= INPUT_SEND_MS {
-            writer.write(Try { event: Event::Input { ent, key_bits, dt: buffer.unsent_ms, seq }});
-            buffer.unsent_ms = 0;
+        let Event::Input { dt: unsent, .. } = &mut front.input else { panic!("not input") };
+        *unsent += dt;
+        if *unsent >= INPUT_SEND_MS {
+            send(front, &mut writer);
         }
     }
 }
@@ -250,11 +256,11 @@ pub fn do_confirm(
             panic!("Queue invariant violation: attempted to remove last input (seq {seq}). Queue must always have at least 1 input.");
         }
 
-        let Queued { input: removed, under } = buffer.queue.pop_back().expect("queue should have at least 2 inputs");
-        let Event::Input { seq: seq0, .. } = removed else { panic!("not input") };
+        let removed = buffer.queue.pop_back().expect("queue should have at least 2 inputs");
+        let Event::Input { seq: seq0, .. } = removed.input else { panic!("not input") };
         assert!(seq == seq0, "Seq mismatch: expected {seq0}, got {seq}");
 
-        let mut status = under.unwrap_or_default();
+        let mut status = removed.under.unwrap_or_default();
         if let Ok((mut pos, mut air, mut turn0, attrs, typ)) = query.get_mut(ent) {
             let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
             let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, &map, &settings).position;
@@ -270,5 +276,91 @@ pub fn do_confirm(
         if buffer.queue.len() > 5 {
             warn!("Input queue length: {} (confirmations lagging)", buffer.queue.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use common_bevy::{
+        components::{entity_type::{decorator::Decorator, EntityType}, position::Position, Air},
+        settings::Settings,
+        systems::movement::{advance, press, MovementInput, MovementOutput},
+    };
+    use qrz::Qrz;
+
+    /// Ledges, cliffs and trees, none of them as the next.
+    fn rough() -> Map {
+        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        for (q, r) in (-40..=40).flat_map(|q: i32| (-40..=40).map(move |r: i32| (q, r))) {
+            let drawn = (q * q * 31 + r * r * 17 + q * r * 7 + q * 3 + r * 5).rem_euclid(97);
+            let cover = if drawn % 11 == 0 { common::Cover::NONE.with(1, common::Content::Pine) } else { common::Cover::NONE };
+            map.insert(Qrz { q, r, z: [0, 0, 1, 1, 2, 5][drawn as usize % 6] }, EntityType::Decorator(Decorator { cover, is_solid: false }));
+        }
+        map
+    }
+
+    /// The server runs a player's messages as they come and its client runs
+    /// what it sent over again: walking, turning, jumping and gliding over
+    /// rough ground, the two have the player at one place, to the bit, at
+    /// every tick.
+    #[test]
+    fn a_player_is_replayed_to_where_the_server_has_it() {
+        let (map, settings) = (rough(), Settings::default());
+        let run = |at: MovementOutput, keys: KeyBits, dt: u16| advance(MovementInput {
+            position: at.position,
+            heading: at.heading,
+            moving: keys.moving(),
+            back: keys.back(),
+            turn: keys.turn(),
+            since_step_ms: at.since_step_ms,
+            airtime: at.airtime,
+            movement_speed: MOVEMENT_SPEED,
+            pace: 1.0,
+            turn_pace: 1.0,
+            collides: true,
+            draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(None, None),
+            settings,
+        }, dt, &map);
+        let mut glided = 0;
+        for walk in 0..24u32 {
+            let mut world = World::new();
+            world.init_resource::<Messages<Try>>();
+            world.init_resource::<Time>();
+            world.init_resource::<InputQueues>();
+            let ent = world.spawn_empty().id();
+            world.resource_mut::<InputQueues>().extend_one((ent, InputQueue {
+                queue: [Queued { under: Some(default()), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
+            let turn = Turn { heading: common_bevy::components::heading::Heading::from_slot(walk as u8), ..default() };
+            let start = Position::at_tile(map.get_by_qr(walk as i32 % 5 - 2, walk as i32 % 7 - 3).unwrap().0 + Qrz::Z);
+            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded };
+            let mut open = 1;
+            for tick in 0..250u32 {
+                // New keys every so often, a jump and a press in the air among them
+                if tick % 23 == walk % 23 {
+                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK][((tick / 23 + walk) % 5) as usize];
+                    world.run_system_once(move |mut buffers: ResMut<InputQueues>, mut writer: MessageWriter<Try>| {
+                        open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { key_bits: keys, accumulator: 0 }, None, &mut writer);
+                    }).unwrap();
+                }
+                world.resource_mut::<Time>().advance_by(std::time::Duration::from_micros(15_625));
+                world.run_system_once(super::tick).unwrap();
+                for Try { event } in world.resource_mut::<Messages<Try>>().drain() {
+                    let Event::Input { key_bits, dt, seq, .. } = event else { continue };
+                    if seq != open && key_bits.is_pressed(KB_JUMP) {
+                        server.airtime = press(server.airtime, &mut Status::default(), &settings);
+                    }
+                    open = seq;
+                    server = run(server, key_bits, dt);
+                }
+                let queue = &world.resource::<InputQueues>().get(&ent).unwrap().queue;
+                let client = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, None, &map, &settings);
+                let Event::Input { key_bits, dt: unsent, .. } = queue.front().unwrap().input else { unreachable!() };
+                assert_eq!(client, run(server, key_bits, unsent), "walk {walk}, tick {tick}");
+                glided += (client.airtime == Air::Gliding) as u32;
+            }
+        }
+        assert!(glided > 100, "it glided {glided} ticks");
     }
 }

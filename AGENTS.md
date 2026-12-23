@@ -259,7 +259,7 @@ tiles.
 and the server each solve the world, and a tile must be the same tile on
 both. Arithmetic, square roots and rounding are exact everywhere; what a
 machine's own library works out is not, so the solver takes a sine, a
-cosine, an angle or a length only through `world::exact` and never
+cosine, an angle or a length only through `common::exact` and never
 `powf`, `powi`, `ln`, `exp` or `hypot`. Nothing in a solve follows the
 order a `HashMap` or `HashSet` gives. `world::tests::the_world_has_one_fingerprint`
 holds the world's fingerprint: a change to how the world is solved sets
@@ -283,7 +283,8 @@ at whole pace, slower as `Status::turn_pace` falls and never at none, inside
 the same loop, with `Turn` carrying the clock, so the wire carries
 keys and never a heading. The result must not depend on how dt is
 partitioned — no per-call smoothing, no per-step constant unscaled by dt —
-because the client replays in different slices what the server applied.
+because an NPC, a remote player and a player's own replay each run it in
+slices of their own.
 Inside a tile it may enter, a player's pill goes round the footprint of
 each solid object above its waist, each as wide and as tall as it is
 drawn from the shared forms (`movement::footprints`,
@@ -329,7 +330,13 @@ the wire, the server's `input::apply` runs exactly that dt and answers
 `Event::Confirm` with its `Position` and `Turn` when the seq closes, and
 `input::do_confirm` pops the back by `seq` and adopts them.
 `movement::predict_local_player` replays the queue from `Position` and `Turn`
-into `VisualPosition` and `Heading`. Remote entities run the same physics in
+into `VisualPosition` and `Heading`. The two come to the same place to the
+bit, by doing the same sums: the client keeps each piece it sent
+(`Queued::sent`) and replays those and never their total, both run a piece
+through `common_bevy::systems::movement::advance`, which moves the position
+onto its tile as it ends, and the physics takes a sine or a power only
+through `common::exact`. A replay of other pieces rounds apart, and off an
+edge a millisecond apart. Remote entities run the same physics in
 `movement::simulate_remote` from their last `MovementIntent`, and from
 the moment they are met, standing, until the first: the physics is what
 puts an actor on the ground.
