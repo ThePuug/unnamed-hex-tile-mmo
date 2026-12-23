@@ -27,8 +27,8 @@ const FIGHT: &str = "\u{F0787}"; // md-sword_cross
 
 const WIDTH: f32 = 400.0;
 const HEIGHT: f32 = 270.0;
-const MARGIN: f32 = 10.0;
-const PADDING: f32 = 8.0;
+pub const MARGIN: f32 = 10.0;
+pub const PADDING: f32 = 8.0;
 const ROW: f32 = 24.0;
 const FONT_SIZE: f32 = 12.0;
 /// How far one notch of the wheel scrolls.
@@ -39,7 +39,7 @@ const KEPT: usize = 100;
 /// font's letters as the row has room for.
 const SHOWN: usize = 52;
 
-const FILL: Color = Color::srgba(0.1, 0.1, 0.1, 0.85);
+pub const FILL: Color = Color::srgba(0.1, 0.1, 0.1, 0.85);
 const LINE_FILL: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
 const PLAIN: Color = Color::srgb(0.9, 0.9, 0.9);
 const FAINT: Color = Color::srgb(0.45, 0.45, 0.45);

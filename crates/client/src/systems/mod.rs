@@ -40,6 +40,7 @@ pub mod nameplate;
 pub mod places;
 pub mod planning;
 pub mod settlers;
+pub mod shortcuts;
 pub mod rope;
 pub mod status_marks;
 pub mod struck;

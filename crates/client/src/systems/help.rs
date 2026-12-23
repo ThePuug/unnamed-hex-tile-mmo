@@ -15,6 +15,9 @@ use crate::systems::{gathering::KEYCODE_CLOSE, keycap::Names};
 /// The key held to ask what the others do.
 pub const KEYCODE_HELP: KeyCode = KeyCode::AltRight;
 
+/// What help says of itself, until a key is asked about.
+const ASKING: &str = "Press a key to see what it does";
+
 /// Room between a tooltip and the cap it stands over, and the screen's edge.
 const GAP_PX: f32 = 6.0;
 /// The shared spot's height over the screen's bottom, for keys no cap names:
@@ -179,8 +182,9 @@ pub fn setup(mut commands: Commands) {
 
 /// Shows what the key last asked about does while help is held, over the
 /// first cap on screen that names it, else at the shared spot; with none
-/// asked, what the node the pointer rests on describes, over it. Frees a
-/// spent key once it is let go.
+/// asked yet, what help itself is for, over its own; with help let go, what
+/// the node the pointer rests on describes, over it. Frees a spent key once
+/// it is let go.
 pub fn show(
     mut help: ResMut<Help>,
     input: Res<ButtonInput<KeyCode>>,
@@ -199,11 +203,14 @@ pub fn show(
     let rested = || hover.get(&PointerId::Mouse).and_then(|hits| hits.keys().find_map(|&hit| {
         described.get(hit).ok().filter(|(_, node, _, shown)| shown.get() && node.size().x > 0.0)
     }));
+    let cap_of = |key: KeyCode| caps
+        .iter()
+        .find(|(names, cap, _, shown)| shown.get() && cap.size().x > 0.0 && names.0.contains(&key))
+        .map(|(_, cap, transform, _)| (cap, transform));
     let (now, over) = match &help.asked {
-        Some((key, _, said)) => (said.join("\n"), caps
-            .iter()
-            .find(|(names, cap, _, shown)| shown.get() && cap.size().x > 0.0 && names.0.contains(key))
-            .map(|(_, cap, transform, _)| (cap, transform))),
+        Some((key, _, said)) => (said.join("\n"), cap_of(*key)),
+        // Where text is typed the key may be half of a letter
+        None if input.pressed(KEYCODE_HELP) && !help.typing => (ASKING.to_owned(), cap_of(KEYCODE_HELP)),
         None => match rested() {
             Some((describes, node, transform, _)) => (describes.0.clone(), Some((node, transform))),
             None => {

@@ -319,6 +319,12 @@ pub fn texels(atlas: &Atlas, ways: &[Vec<Tile>], frame: Frame, side: u32) -> Vec
     texels
 }
 
+/// The number of the map `worn` has in its main hand, which is the one
+/// there is to read.
+pub fn in_hand(worn: &Equipment) -> Option<u32> {
+    worn.worn(Slot::MainHand).and_then(Item::map)
+}
+
 /// Opens the map in hand on M and puts it away on M again, on the close
 /// key, or when the hand holds none; and moves the window on it.
 pub fn request(
@@ -330,7 +336,7 @@ pub fn request(
     mut writer: MessageWriter<Try>,
 ) {
     let player = player.single().ok();
-    let held = player.and_then(|(_, worn, _)| worn.worn(Slot::MainHand)).and_then(Item::map);
+    let held = player.and_then(|(_, worn, _)| in_hand(worn));
     let stood = player.map(|(.., position)| (position.tile.q, position.tile.r));
     if reading.map != held {
         reading.take(held);

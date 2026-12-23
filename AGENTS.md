@@ -374,7 +374,8 @@ on Enter; how many of a stack is asked by `drop_panel::Choosing` and
 drawn by `drop_panel::spawn_entry`, wherever it is asked. The panel that
 has the numpad is left by `Keys::back`, 0 or Escape, a step at a time, and
 Escape opens the menu only where none is open; a panel that reads its own
-close key leaves Escape to nothing. A panel says
+close key leaves Escape to nothing. A key nothing else on screen names has
+its sign and cap in the row of `systems::shortcuts`. A panel says
 what it can in signs from the glyph font and pictures, not words. Only the dev console reads raw `ButtonInput`, and
 has no help. Text is read as letters, by `typing::Typed`, and while it is
 typed the keys that make it do nothing else (`Keys::set_typing`).

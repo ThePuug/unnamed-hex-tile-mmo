@@ -1,0 +1,178 @@
+//! The row of signs in the bottom right corner: the keys that open a panel
+//! or do a thing nothing else on screen names, a sign over the cap of each,
+//! so a player finds them without being told. A sign is lit while what its
+//! key opens is open and dim while its key would do nothing here, never
+//! gone, so what a map or a hub allows is known before there is one. The
+//! caps are where help says what each key does (`help::show`).
+
+use bevy::prelude::*;
+
+use common_bevy::components::{behaviour::PlayerControlled, equipment::Equipment, status::Status, Actor};
+
+use crate::{
+    plugins::shell::{menu::GameMenu, Stage},
+    systems::{
+        building::{BuildPanel, Sheltered, KEYCODE_BUILD},
+        character_panel::{CharacterPanelState, KEYCODE_CHARACTER_PANEL},
+        chart::{in_hand, Reading, KEYCODE_MAP},
+        help::{Keys, KEYCODE_HELP},
+        keycap::{keycap, Cap},
+        mount::KEYCODE_MOUNT,
+        planning::{Planning, KEYCODE_PLAN},
+        text_box::{FILL, MARGIN, PADDING},
+    },
+};
+
+/// What a key of the row opens or does.
+#[derive(Clone, Copy, Component, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    Character,
+    Build,
+    Map,
+    Plan,
+    Horse,
+    Help,
+    Menu,
+}
+
+/// The row, left to right: each with the cap of its key and its sign in
+/// the glyph font.
+const ROW: [(Shortcut, Cap, &str); 7] = [
+    (Shortcut::Character, Cap::of(KEYCODE_CHARACTER_PANEL), "\u{f007}"),
+    (Shortcut::Build, Cap::of(KEYCODE_BUILD), "\u{f08ea}"),
+    (Shortcut::Map, Cap::of(KEYCODE_MAP), "\u{f279}"),
+    (Shortcut::Plan, Cap::of(KEYCODE_PLAN), "\u{f0821}"),
+    (Shortcut::Horse, Cap::of(KEYCODE_MOUNT), "\u{f15bf}"),
+    (Shortcut::Help, Cap::of(KEYCODE_HELP), "\u{f128}"),
+    (Shortcut::Menu, Cap::of(KeyCode::Escape), "\u{f0c9}"),
+];
+
+const SIGN_PX: f32 = 22.0;
+const LIT: Color = Color::srgb(1.0, 0.9, 0.6);
+const PLAIN: Color = Color::srgb(0.85, 0.85, 0.85);
+const DIM: Color = Color::srgb(0.38, 0.38, 0.38);
+
+/// How a sign is drawn: its key would do nothing here, would act, or has
+/// what it opens open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shade {
+    Dim,
+    Plain,
+    Lit,
+}
+
+impl Shade {
+    /// Lit where what the key opens `is_open`, which its key then shuts
+    /// wherever the player stands; else as the key `acts` or not.
+    fn of(is_open: bool, acts: bool) -> Shade {
+        match (is_open, acts) {
+            (true, _) => Shade::Lit,
+            (false, true) => Shade::Plain,
+            (false, false) => Shade::Dim,
+        }
+    }
+
+    fn colour(self) -> Color {
+        match self {
+            Shade::Dim => DIM,
+            Shade::Plain => PLAIN,
+            Shade::Lit => LIT,
+        }
+    }
+}
+
+/// The row's root.
+#[derive(Component)]
+pub struct Row;
+
+pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>, assets: Res<AssetServer>) {
+    let font: Handle<Font> = assets.load("fonts/IosevkaNerdFont-Regular.ttf");
+    commands
+        .spawn((
+            UiTargetCamera(*camera),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(MARGIN),
+                bottom: Val::Px(MARGIN),
+                padding: UiRect::all(Val::Px(PADDING)),
+                column_gap: Val::Px(10.0),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                ..default()
+            },
+            BackgroundColor(FILL),
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            Row,
+        ))
+        .with_children(|row| {
+            for (shortcut, cap, sign) in ROW {
+                row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
+                    entry.spawn((shortcut, Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(SIGN_PX), ..default() }, TextColor(PLAIN)));
+                    keycap(entry, cap);
+                });
+            }
+        });
+}
+
+/// Shows the row while a player has its character in the world and no menu
+/// over it, and shades each sign.
+#[allow(clippy::too_many_arguments)]
+pub fn update(
+    keys: Keys,
+    stage: Res<State<Stage>>,
+    menu: Res<GameMenu>,
+    character: Res<CharacterPanelState>,
+    build: Res<BuildPanel>,
+    reading: Res<Reading>,
+    planning: Res<Planning>,
+    sheltered: Res<Sheltered>,
+    player: Query<(Option<&Equipment>, Option<&Status>), (With<Actor>, With<PlayerControlled>)>,
+    mut row: Single<&mut Visibility, With<Row>>,
+    mut signs: Query<(&Shortcut, &mut TextColor)>,
+) {
+    // A view has no character, and its keys act on nothing
+    let player = player.single().ok().filter(|_| *stage.get() == Stage::Playing && !menu.open);
+    row.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
+    let Some((worn, status)) = player else { return };
+    for (shortcut, mut colour) in &mut signs {
+        let shade = match shortcut {
+            Shortcut::Character => Shade::of(character.visible, true),
+            Shortcut::Build => Shade::of(build.open, true),
+            Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),
+            Shortcut::Plan => Shade::of(planning.open(), sheltered.0),
+            Shortcut::Horse => Shade::of(status.is_some_and(|status| status.mounted), true),
+            Shortcut::Help => Shade::of(keys.are_asked_about(), true),
+            Shortcut::Menu => Shade::Plain,
+        };
+        colour.set_if_neq(TextColor(shade.colour()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What it takes, it may take together: two claims on one resource stop
+    /// the client on its first frame.
+    #[test]
+    fn the_row_can_be_shaded() {
+        IntoSystem::into_system(update).initialize(&mut World::new());
+    }
+
+    /// Each entry is its own, under a key and a sign of its own.
+    #[test]
+    fn no_two_entries_share_a_key_or_a_sign() {
+        for (at, (shortcut, cap, sign)) in ROW.into_iter().enumerate() {
+            for (other, other_cap, other_sign) in &ROW[at + 1..] {
+                assert!(shortcut != *other && cap.key() != other_cap.key() && sign != *other_sign, "{shortcut:?} and {other:?}");
+            }
+        }
+    }
+
+    /// What is open is lit wherever the player has gone since, as its key
+    /// still shuts it.
+    #[test]
+    fn a_sign_is_lit_while_open_and_dim_where_its_key_does_nothing() {
+        assert_eq!([Shade::of(true, false), Shade::of(true, true), Shade::of(false, true), Shade::of(false, false)], [Shade::Lit, Shade::Lit, Shade::Plain, Shade::Dim]);
+    }
+}

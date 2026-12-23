@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crate::plugins::shell::Stays;
-use crate::systems::{action_bar, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, status_marks, target_frame, target_indicator, text_box, ui};
+use crate::systems::{action_bar, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
 
 /// The game's UI: the panels, the HUD, the target rings and the combat
 /// feedback drawn over the world.
@@ -29,12 +29,14 @@ impl Plugin for UiPlugin {
                 target_frame::setup.after(crate::systems::camera::setup),
                 combat_ui::setup_health_bars.after(crate::systems::camera::setup),
                 text_box::setup.after(crate::systems::camera::setup),
+                shortcuts::setup.after(crate::systems::camera::setup),
             ),
         );
 
         app.add_systems(Update, ui::update);
         app.add_systems(Update, (compass::sync_dens, compass::sync_wagons, compass::update));
         app.add_systems(Update, ui::scale_to_window);
+        app.add_systems(Update, shortcuts::update);
         app.add_systems(Update, resource_bars::update);
         app.add_systems(Update, (action_bar::do_queued, action_bar::sync_loadout, action_bar::update).chain());
         app.add_systems(Update, target_frame::update);
