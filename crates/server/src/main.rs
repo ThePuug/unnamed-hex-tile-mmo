@@ -2,6 +2,7 @@ pub mod network;
 mod plugins;
 mod resources;
 mod systems;
+mod transport;
 
 use std::time::*;
 use bevy::{ log::LogPlugin, prelude::*, time::common_conditions::* };
@@ -71,7 +72,7 @@ fn main() {
             level: bevy::log::Level::TRACE,
             // world=warn keeps the terrain pipeline's per-tile tracing spans
             // disabled — at debug they cost real time on the hot path.
-            filter:  "wgpu=error,bevy=warn,renetcode=warn,renet=warn,sqlx=warn,polling=warn,async_io=warn,".to_owned()
+            filter:  "wgpu=error,bevy=warn,renetcode=warn,renet=warn,sqlx=warn,polling=warn,async_io=warn,ureq=warn,ureq_proto=warn,rustls=warn,login=debug,".to_owned()
                     +"server=trace,world=warn,"
                     ,
             custom_layer: |_| None,

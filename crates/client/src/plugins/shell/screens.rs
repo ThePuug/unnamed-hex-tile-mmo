@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use super::{Loading, Stage, LINES};
 use crate::{
-    network::{ClientNet, Link},
+    network::{ClientNet, Link, Route},
     systems::equipment_panel::CloseupView,
 };
 
@@ -136,7 +136,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 #[allow(clippy::type_complexity)]
 pub fn draw(
     stage: Res<State<Stage>>,
-    link: Res<Link>,
+    (link, route): (Res<Link>, Res<Route>),
     loading: Res<Loading>,
     time: Res<Time<Real>>,
     mut backdrop: Query<&mut Visibility, With<Backdrop>>,
@@ -158,6 +158,7 @@ pub fn draw(
     }
 
     let (said, detailed) = match stage {
+        Stage::Connecting if !route.is_chosen() => ("Not connected".to_string(), String::new()),
         Stage::Connecting => match &*link {
             Link::Connecting { failures: 0 } => ("Connecting to server".to_string(), String::new()),
             Link::Connecting { failures } => ("Connecting to server".to_string(), format!("attempt {}", failures + 1)),

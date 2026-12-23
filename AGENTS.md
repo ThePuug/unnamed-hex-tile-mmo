@@ -73,6 +73,27 @@ A client is the player its key names: `identity` in its data folder, or
 `identity-<name>` with `IDENTITY=<name>`, so a second client on one machine
 is a second player.
 
+A client finds the server through the login service. One built with `admin`
+waits to be told how to connect: *Connect locally* goes to the server last
+opened on this machine, or the one on `PORT`, and asks no one. The service is
+`crates/login/firebase`, in the Firebase project `yasno-games`:
+
+```bash
+cd crates/login/firebase/functions && npm install && npm test
+cd crates/login/firebase && npx firebase-tools@latest deploy   # the function and the database's rules
+```
+
+Both the build and the function run as the project's default compute service
+account, which the organisation grants nothing: it holds
+`roles/cloudbuild.builds.builder` and `roles/firebasedatabase.admin` by hand.
+
+Players are sent to the server that is the world: the one whose secret, 64 hex
+digits in `world-<port>` in the server's data folder, stands as
+`known/<secret>: true` in the database. A server without one is joined
+locally alone. The whole way in is tested against the live service with no
+server up, on the machine that is the world:
+`cargo test -p server -- --ignored login_service --nocapture`.
+
 A music-player release is built by request: run the *music-player release*
 workflow in GitHub Actions on a commit. It publishes `music-player-v<version>`
 for Linux, Windows and macOS, the version read from
@@ -139,6 +160,7 @@ flat-top hex grid. All crates under `crates/`:
 | `music` | Music composed from a seed and rendered through a SoundFont — the pieces and their vocabulary; the client composes from it as it plays, `assets/crates/musicgen` checks and proofs it, and its `AGENTS.md` binds the pieces |
 | `music-player` | A window playing fresh variations of the chosen pieces as they are composed, a rest between |
 | `audio` | Seeded draws, BS.1770 loudness and true peak, WAV and OGG writers — what `music` and the assets repo's sound generators stand on |
+| `login` | How a client finds the server and is let in: where a socket is seen from outside its router (STUN), what each side says to the login service, and the service itself (`firebase/`) |
 | `user-data` | Where the studio's programs keep a user's data: one folder rule and nothing else, so the music player builds without `common`'s asset-baking build script |
 
 ## Comments and docs
@@ -357,6 +379,18 @@ either key acts on (`client::systems::aim`), cover or settler, drawn
 outlined (`cover::outline`). The key that is not
 the thing's does nothing. A key that finds a target of its own acts on
 something the player was not shown.
+
+**Joining.** The server takes no client without a connect token sealed
+with its key (`server::transport`). It makes one for each player the login
+service passes on (`ServerNet::let_in`), and only an `admin` client makes its
+own, with the key the server leaves on its machine as it opens
+(`login::kept`). The game socket is the one socket for all of it, on either
+side: a router gives each socket a place of its own, so where it is seen from
+is asked from it, and the server sends from it to a client about to come. A
+second socket for any of that opens the router to the wrong one. The function
+passes messages and decides nothing; what is decided is the server's.
+Anything may come to the socket now, from anyone: nothing read from it may
+stop the server.
 
 **Two consoles.** The dev console is the menu a client draws over the
 game in admin builds (`client::plugins::console`, `DevConsole`): it acts

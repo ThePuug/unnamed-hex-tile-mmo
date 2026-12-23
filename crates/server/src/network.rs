@@ -1,14 +1,14 @@
 use std::collections::HashMap;
-use std::net::UdpSocket;
-use std::time::SystemTime;
 
 use bevy::prelude::*;
 use ::renet::{ClientId, ConnectionConfig, RenetServer, ServerEvent};
-use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
+use login::{kept, service};
 
 use common::network::*;
 use common_bevy::message::Do;
 use common_bevy::settings::{Setting, Settings};
+
+use crate::transport::Transport;
 
 // ── Connection events ──
 
@@ -41,7 +41,9 @@ pub(crate) struct ClientState {
 #[derive(Resource)]
 pub struct ServerNet {
     server: RenetServer,
-    transport: Option<NetcodeServerTransport>,
+    transport: Option<Transport>,
+    /// Where players ask to join, where this server is the world.
+    login: Option<service::Host>,
     /// How many clients it takes at once.
     slots: usize,
     clients: HashMap<ClientId, ClientState>,
@@ -63,6 +65,7 @@ impl ServerNet {
         Self {
             server,
             transport: None,
+            login: None,
             slots,
             clients: HashMap::new(),
             send_timer: 0.0,
@@ -70,20 +73,40 @@ impl ServerNet {
         }
     }
 
-    /// Binds the socket, and from then on answers clients. Opened once.
+    /// Binds the socket, and from then on answers clients that hold a token
+    /// of its own: a player the login service passes on, where this server
+    /// is the world, and an admin's client on this machine, which makes one
+    /// with the key kept here. Opened once.
     pub fn open(&mut self) {
-        let public_addr = format!("0.0.0.0:{}", common::network::port()).parse().unwrap();
-        let socket = UdpSocket::bind(public_addr).unwrap();
-        let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
-        let server_config = ServerConfig {
-            current_time,
-            max_clients: self.slots,
-            protocol_id: PROTOCOL_ID,
-            public_addresses: vec![public_addr],
-            authentication: ServerAuthentication::Unsecure,
-        };
-        self.transport = Some(NetcodeServerTransport::new(server_config, socket).unwrap());
-        info!("answering clients on {public_addr}");
+        let port = common::network::port();
+        let key = rand::random();
+        let transport = Transport::open(port, self.slots, key).unwrap_or_else(|e| panic!("the server's port {port} is not to be had: {e}"));
+        if let Err(e) = kept::write_key(port, &key) {
+            warn!("no client on this machine can join but by the login service: its key could not be kept: {e}");
+        }
+        match kept::world(port).map(|world| (world, transport.ask_where_seen())) {
+            Some((world, Ok(()))) => self.login = Some(service::Host::open(world, PROTOCOL_ID)),
+            Some((_, Err(e))) => error!("no player can join: where the server is seen from cannot be asked: {e}"),
+            None => info!("this server is not the world the login service knows: only an admin's client on this machine can join"),
+        }
+        self.transport = Some(transport);
+        info!("answering clients on port {port}");
+    }
+
+    /// Lets in whoever has asked the login service to join: each is sent
+    /// to, so the router lets it in, and answered with a token.
+    fn let_in(&mut self) {
+        let (Some(login), Some(transport)) = (&mut self.login, &mut self.transport) else { return };
+        for (id, join) in login.asked() {
+            let (Some(at), Some(identity)) = (transport.seen_at(), Identity::named(&join.provider, &join.name)) else { continue };
+            match transport.token(at, identity) {
+                Ok(token) => {
+                    transport.punch(join.address);
+                    login.answer(id, token);
+                }
+                Err(e) => error!("a player who asked to join could be made no token: {e}"),
+            }
+        }
     }
 
     // ── Send ──
@@ -247,8 +270,13 @@ impl Plugin for NetworkPlugin {
 
 /// Process incoming packets and trigger connection events.
 fn net_receive(mut net: ResMut<ServerNet>, mut commands: Commands, time: Res<Time>) {
-    let ServerNet { ref mut server, transport: Some(ref mut transport), ref mut clients, .. } = *net else { return };
-    transport.update(time.delta(), server).unwrap();
+    let ServerNet { ref mut server, transport: Some(ref mut transport), ref login, ref mut clients, .. } = *net else { return };
+    let seen_at = transport.seen_at();
+    transport.update(time.delta(), server);
+    if let (Some(login), Some(at)) = (login, transport.seen_at().filter(|_| transport.seen_at() != seen_at)) {
+        info!("the server is seen from outside on port {}: players may join", at.port());
+        login.up();
+    }
     server.update(time.delta());
 
     while let Some(event) = server.get_event() {
@@ -263,6 +291,7 @@ fn net_receive(mut net: ResMut<ServerNet>, mut commands: Commands, time: Res<Tim
             }
         }
     }
+    net.let_in();
 }
 
 /// Rate-limited send: drain outbound queues up to budget, health check, flush packets.
@@ -297,4 +326,80 @@ fn net_send(mut net: ResMut<ServerNet>, time: Res<Time>) {
 /// `message` as it crosses the wire.
 fn encode(message: &Do) -> Vec<u8> {
     bincode::serde::encode_to_vec(message, bincode::config::legacy()).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::{Ipv4Addr, UdpSocket}, thread, time::{Duration, Instant, SystemTime}};
+
+    use renetcode::{ClientAuthentication, ConnectToken, NetcodeClient};
+
+    use super::*;
+
+    /// Comes in as a player's client does, stays `STAY`, and says how long
+    /// each part took and how much came that netcode has no use for.
+    fn come(who: Identity) -> Result<(String, usize), String> {
+        const STAY: Duration = Duration::from_secs(6);
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
+        let began = Instant::now();
+        // The server says it is up a moment after it opens
+        let token = loop {
+            match service::join(&socket, who.provider(), who.name(), PROTOCOL_ID) {
+                Err(service::Refusal::Down) if began.elapsed() < Duration::from_secs(25) => thread::sleep(Duration::from_millis(500)),
+                answer => break answer.map_err(|refused| refused.to_string())?,
+            }
+        };
+        let let_in = began.elapsed();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        let token = ConnectToken::read(&mut token.as_slice()).map_err(|e| e.to_string())?;
+        let mut client = NetcodeClient::new(now, ClientAuthentication::Secure { connect_token: token }).map_err(|e| e.to_string())?;
+        const TICK: Duration = Duration::from_millis(20);
+        socket.set_read_timeout(Some(TICK)).unwrap();
+        let mut packet = [0; 2048];
+        let (mut connected, mut stray) = (None, 0);
+        while connected.is_none_or(|at| began.elapsed() < at + STAY) {
+            if client.is_connected() {
+                connected.get_or_insert_with(|| began.elapsed());
+            }
+            if client.is_disconnected() || (connected.is_none() && began.elapsed() > Duration::from_secs(40)) {
+                return Err(format!("let in after {let_in:.1?}, but not connected: {:?}", client.disconnect_reason()));
+            }
+            if let Some((packet, to)) = client.update(TICK) {
+                socket.send_to(packet, to).map_err(|e| e.to_string())?;
+            }
+            if let Ok((length, from)) = socket.recv_from(&mut packet) {
+                if from == client.server_addr() {
+                    stray += (length < 18) as usize;
+                    client.process_packet(&mut packet[..length]);
+                }
+            }
+        }
+        Ok((format!("let in after {let_in:.1?}, connected after {:.1?}", connected.unwrap()), stray))
+    }
+
+    /// The whole way in: out to the login service, and to the server by the
+    /// address its router is seen at.
+    #[test]
+    #[ignore = "needs the login service, this machine to be its world, and no server up on it"]
+    fn a_player_comes_in_through_the_login_service() {
+        let world = kept::world(5000).expect("this machine is the world");
+        let mut net = ServerNet::new(4);
+        let transport = Transport::open(0, 4, rand::random()).unwrap();
+        transport.ask_where_seen().unwrap();
+        net.transport = Some(transport);
+        net.login = Some(service::Host::open(world, PROTOCOL_ID));
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).insert_resource(net).add_systems(PreUpdate, net_receive);
+        let who = Identity::Key(rand::random());
+        let coming = thread::spawn(move || come(who));
+        while !coming.is_finished() {
+            app.update();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (took, stray) = coming.join().unwrap().unwrap();
+        println!("{took}, {stray} stray packets");
+        assert!(stray <= 1, "one may cross the client's first on the way: {stray} did");
+        let net = app.world().resource::<ServerNet>();
+        assert_eq!(net.clients_id().into_iter().filter_map(|id| net.identity(id)).collect::<Vec<_>>(), [who]);
+    }
 }

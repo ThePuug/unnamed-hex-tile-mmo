@@ -13,7 +13,7 @@ use common_bevy::message::Try;
 
 use super::{creator::Creator, credits::CreditsPanel, Stage};
 use crate::{
-    network::Link,
+    network::Route,
     plugins::{
         console::DevConsole,
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
@@ -24,7 +24,8 @@ use crate::{
 /// A choice a screen lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Choice {
-    RetryNow,
+    /// At once, whatever is under way.
+    Connect(Route),
     Play,
     Appearance,
     Resume,
@@ -37,7 +38,10 @@ enum Choice {
 impl Choice {
     fn label(self) -> &'static str {
         match self {
-            Choice::RetryNow => "Retry now",
+            #[cfg(feature = "admin")]
+            Choice::Connect(Route::Local) => "Connect locally",
+            Choice::Connect(_) if cfg!(feature = "admin") => "Connect through login",
+            Choice::Connect(_) => "Retry now",
             Choice::Play => "Play",
             Choice::Appearance => "Appearance",
             Choice::Resume => "Resume",
@@ -51,7 +55,10 @@ impl Choice {
     /// What a stage offers, in order.
     fn offered(stage: Stage) -> &'static [Choice] {
         match stage {
-            Stage::Connecting => &[Choice::RetryNow, Choice::Settings, Choice::Quit],
+            #[cfg(not(feature = "admin"))]
+            Stage::Connecting => &[Choice::Connect(Route::Login), Choice::Settings, Choice::Quit],
+            #[cfg(feature = "admin")]
+            Stage::Connecting => &[Choice::Connect(Route::Local), Choice::Connect(Route::Login), Choice::Settings, Choice::Quit],
             Stage::CharacterSelect => &[Choice::Play, Choice::Appearance, Choice::Settings, Choice::Credits, Choice::Quit],
             Stage::Loading => &[],
             Stage::Playing => &[Choice::Resume, Choice::Settings, Choice::CharacterSelect],
@@ -84,7 +91,7 @@ pub fn route_keys(
     console: Res<DevConsole>,
     stage: Res<State<Stage>>,
     mut next: ResMut<NextState<Stage>>,
-    mut link: ResMut<Link>,
+    mut route: ResMut<Route>,
     mut menu: ResMut<GameMenu>,
     mut panel: ResMut<SettingsPanel>,
     mut credits: ResMut<CreditsPanel>,
@@ -163,7 +170,7 @@ pub fn route_keys(
         menu.row = (menu.row + 1) % rows;
     } else if entered_choice(&mut keys, "Do what the row says") {
         match offered[menu.row.min(rows - 1)] {
-            Choice::RetryNow => link.retry_now(),
+            Choice::Connect(by) => *route = by,
             // A character enters the world with a look its player chose
             Choice::Play => match said.0 {
                 Some((_, None)) => creator.open(None),

@@ -1,0 +1,12 @@
+{
+  "rules": {
+    // A world's part is under its secret, open to whoever knows it and
+    // written under `known`: no one can list either, so knowing is all
+    "worlds": {
+      "$secret": {
+        ".read": "root.child('known/' + $secret).val() === true",
+        ".write": "root.child('known/' + $secret).val() === true"
+      }
+    }
+  }
+}

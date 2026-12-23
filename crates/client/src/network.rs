@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, UdpSocket};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::*;
 use ::renet::{ConnectionConfig, RenetClient};
-use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
+use renet_netcode::{ClientAuthentication, ConnectToken, NetcodeClientTransport};
 
 use common::network::*;
 use common_bevy::message::{Do, Event};
@@ -128,20 +129,80 @@ fn identity() -> Identity {
     }))
 }
 
-impl ClientNet {
-    fn new() -> Result<Self, String> {
-        let server_addr = format!("127.0.0.1:{}", common::network::port()).parse().unwrap();
-        let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
-        let client_id = current_time.as_millis() as u64;
-        let authentication = ClientAuthentication::Unsecure {
-            client_id,
-            protocol_id: PROTOCOL_ID,
-            server_addr,
-            user_data: Some(identity().user_data()),
-        };
+/// What a client connects with: the token that lets it in and says where
+/// the server is, and the socket the server's router was opened to.
+struct Way {
+    token: ConnectToken,
+    socket: UdpSocket,
+}
 
-        let transport = NetcodeClientTransport::new(current_time, authentication, socket).map_err(|e| e.to_string())?;
+/// How the client finds the server. Only a client built with `admin` can
+/// be told, and it waits to be: every other goes through the login
+/// service.
+#[derive(Resource, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Route {
+    #[cfg(feature = "admin")]
+    Unchosen,
+    /// To the server on this machine, asking no one.
+    #[cfg(feature = "admin")]
+    Local,
+    Login,
+}
+
+impl Default for Route {
+    fn default() -> Self {
+        #[cfg(feature = "admin")]
+        return Route::Unchosen;
+        #[cfg(not(feature = "admin"))]
+        return Route::Login;
+    }
+}
+
+impl Route {
+    /// Whether the client has been told how to connect.
+    pub fn is_chosen(self) -> bool {
+        self != Route::default() || !cfg!(feature = "admin")
+    }
+}
+
+/// Finds the way in by `route`, which blocks for as long as the login
+/// service takes.
+fn find_way(route: Route) -> Result<Way, String> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
+    match route {
+        #[cfg(feature = "admin")]
+        Route::Unchosen => Err("Not told how to connect".to_owned()),
+        #[cfg(feature = "admin")]
+        Route::Local => Ok(Way { token: own_token()?, socket }),
+        Route::Login => ask_way(socket),
+    }
+}
+
+/// The way in by the login service, which has the server's router opened
+/// to `socket`.
+fn ask_way(socket: UdpSocket) -> Result<Way, String> {
+    let identity = identity();
+    let token = login::service::join(&socket, identity.provider(), identity.name(), PROTOCOL_ID).map_err(|refused| refused.to_string())?;
+    Ok(Way { token: ConnectToken::read(&mut token.as_slice()).map_err(|e| e.to_string())?, socket })
+}
+
+/// A token for the server last opened on this machine, or the one on
+/// `PORT` where that is set, sealed with the key it keeps here.
+#[cfg(feature = "admin")]
+fn own_token() -> Result<ConnectToken, String> {
+    const SECONDS: u64 = 60;
+    const TIMEOUT_SECONDS: i32 = 15;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is past 1970");
+    let port = std::env::var_os("PORT").map(|_| common::network::port());
+    let (port, key) = login::kept::last_opened(port).ok_or("No server has been opened on this machine")?;
+    let server = (Ipv4Addr::LOCALHOST, port).into();
+    ConnectToken::generate(now, PROTOCOL_ID, SECONDS, rand::random(), TIMEOUT_SECONDS, vec![server], Some(&identity().user_data()), &key).map_err(|e| e.to_string())
+}
+
+impl ClientNet {
+    fn new(Way { token, socket }: Way) -> Result<Self, String> {
+        let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("the clock is past 1970");
+        let transport = NetcodeClientTransport::new(current_time, ClientAuthentication::Secure { connect_token: token }, socket).map_err(|e| e.to_string())?;
 
         let mut config = ConnectionConfig::default();
         config.server_channels_config[Channel::Ordered as usize].max_memory_usage_bytes = ORDERED_MAX_MEMORY;
@@ -267,13 +328,6 @@ impl Link {
         matches!(self, Link::Connected)
     }
 
-    /// Makes a waiting link's next attempt due now.
-    pub fn retry_now(&mut self) {
-        if let Link::Waiting { retry_at, .. } = self {
-            *retry_at = Duration::ZERO;
-        }
-    }
-
     /// The link after an attempt or a connection failed for `reason` at
     /// `now`: a dropped connection counts as the first failure, so the
     /// client tries again after the shortest wait.
@@ -299,24 +353,49 @@ pub struct NetworkPlugin;
 impl Plugin for NetworkPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Link>();
+        app.init_resource::<Route>();
         app.init_resource::<AddedLatency>();
-        app.add_systems(PreUpdate, (connect, net_receive).chain());
+        app.init_resource::<Finding>();
+        app.add_systems(PreUpdate, (find, connect, net_receive).chain());
         app.add_systems(PostUpdate, net_send);
     }
 }
 
-/// Opens a connection when the back-off is out.
-fn connect(mut commands: Commands, mut link: ResMut<Link>, time: Res<Time<Real>>) {
+/// The way in as it is looked for, on a thread of its own: asking the
+/// login service takes seconds.
+#[derive(Resource, Default)]
+struct Finding(Option<JoinHandle<Result<Way, String>>>);
+
+/// Looks for the way in when the back-off is out, and at once where a
+/// route is chosen, whatever was under way by another.
+fn find(mut commands: Commands, route: Res<Route>, mut finding: ResMut<Finding>, mut link: ResMut<Link>, time: Res<Time<Real>>) {
+    if !route.is_chosen() {
+        return;
+    }
+    if route.is_changed() {
+        finding.0 = None;
+        commands.remove_resource::<ClientNet>();
+        *link = Link::default();
+    }
     let Link::Waiting { failures, retry_at, .. } = *link else { return };
     if time.elapsed() < retry_at {
         return;
     }
-    match ClientNet::new() {
-        Ok(net) => {
-            commands.insert_resource(net);
-            *link = Link::Connecting { failures };
+    let route = *route;
+    finding.0 = Some(std::thread::spawn(move || find_way(route)));
+    *link = Link::Connecting { failures };
+}
+
+/// Opens a connection by the way in once it is found.
+fn connect(mut commands: Commands, mut finding: ResMut<Finding>, mut link: ResMut<Link>, time: Res<Time<Real>>) {
+    let Some(found) = finding.0.take_if(|finding| finding.is_finished()) else { return };
+    let net = found.join().unwrap_or_else(|_| Err("Looking for the server failed".to_owned())).and_then(ClientNet::new);
+    match net {
+        Ok(net) => commands.insert_resource(net),
+        Err(reason) => {
+            info!("No way in to the server: {reason}");
+            *link = link.failed(reason, time.elapsed());
         }
-        Err(reason) => *link = link.failed(reason, time.elapsed()),
     }
 }
 

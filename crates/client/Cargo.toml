@@ -29,6 +29,7 @@ bevy_light = "0.20"
 bevy_mesh = "0.20"
 bytemuck = { version = "1", features = ["derive"] }
 renet_netcode = "2"
+login = { path = "../login" }
 bimap = "0"
 rand = "0.9"
 backtrace = "0.3"

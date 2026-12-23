@@ -79,6 +79,8 @@ impl Plugin for RecorderPlugin {
         app.add_systems(Startup, move |mut diagnostics: ResMut<DiagnosticsState>| diagnostics.weather = weather);
         app.insert_resource(Recorder { script, shots, year, index: 0, phase: Phase::Enter, keys: Keys::default(), sink: None, held: None });
         app.init_resource::<Captured>();
+        // No one is there to choose it
+        app.insert_resource(crate::network::Route::Local);
         app.add_systems(PreUpdate, (hold_clock, press_keys.after(bevy::input::InputSystems).before(input::update_keybits)));
         // The path is laid over what the gameplay camera placed, so a shot
         // that hands over to it blends from the path into this frame's pose.

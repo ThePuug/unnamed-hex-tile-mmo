@@ -12,6 +12,7 @@ members = [
     "crates/metrics-cli",
     "crates/audio",
     "crates/user-data",
+    "crates/login",
     "crates/music",
     "crates/music-player",
     "crates/world",

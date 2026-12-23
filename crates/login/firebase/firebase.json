@@ -1,0 +1,4 @@
+{
+  "database": { "rules": "database.rules.json" },
+  "functions": [{ "source": "functions", "codebase": "login", "runtime": "nodejs22", "ignore": ["node_modules", "*.test.js"] }]
+}
