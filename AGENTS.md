@@ -75,6 +75,9 @@ window (`music-player/src/banks.rs`). It must hold every file
 `music::voices` names; the assets repo's `banks/README.md` says how one is
 packed.
 
+`rust-toolchain.toml` names one nightly by its date, so a release builds
+with the compiler the game is developed on.
+
 Run binaries with `--bin`, not `-p`. Selecting one package resolves shared
 dependencies (`syn`, `image`, `winit`, …) with a feature set no workspace-wide
 `cargo build` or `cargo test` produces, and a binary's fingerprint records the
