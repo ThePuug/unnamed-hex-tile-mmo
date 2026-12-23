@@ -948,6 +948,9 @@ pub struct Island {
     /// The legs of its ways over the ground and of those under it, by
     /// the buckets they reach.
     lanes: HashMap<(i32, i32), Vec<[Site; 2]>>,
+    /// The legs over the ground that come over each point's flat, and are
+    /// a bank across it somewhere ([`banked`]).
+    banks: Vec<Vec<[Site; 2]>>,
     burrows: HashMap<(i32, i32), Vec<[Site; 2]>>,
     /// The water over its tiles, by the tile.
     water: HashMap<Place, Over>,
@@ -1294,7 +1297,12 @@ impl Island {
                 None => walked.push(i),
             }
         }
-        (flights.len() == flown.len()).then(|| Island { centre, cell, seed, cloud, ways, flights, rock, ground, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() })
+        let banks = cloud.points.iter().map(|p| {
+            let near = |leg: &&[Site; 2]| off_leg((p.x, p.y), (leg[0].x, leg[0].y), (leg[1].x, leg[1].y)).0 <= p.wide * EDGE[1];
+            let high = |leg: &&[Site; 2]| leg.iter().any(|end| end.z - p.z >= JUMP as f64);
+            over.iter().filter(near).filter(high).copied().collect()
+        }).collect();
+        (flights.len() == flown.len()).then(|| Island { centre, cell, seed, cloud, ways, flights, rock, ground, banks, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() })
     }
 
     /// The points flown to that water stands high enough round to be swum
@@ -1337,17 +1345,19 @@ impl Island {
     /// The height a point's flat holds a place at, where one does: the
     /// nearest point's, as far as it is wide. The flat lies level at the
     /// point's height whatever plateau a way's stride would stand there,
-    /// and stops where another point is nearer: past one it would be a
-    /// hole in the ground about it.
+    /// and stops where another point is nearer, and at a way over it no
+    /// one there could step up to: past either it would be a hole in the
+    /// ground about it.
     fn flat(&self, (x, y): (f64, f64)) -> Option<f64> {
-        let (far, p) = self.cloud.points.iter().map(|p| ((p.x - x).span(p.y - y), p)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let (far, k, p) = self.cloud.points.iter().enumerate().map(|(k, p)| ((p.x - x).span(p.y - y), k, p)).min_by(|a, b| a.0.total_cmp(&b.0))?;
         // Its edge wanders in and out of its width by which way from the
         // point it lies, and never by how far: a piece of a flat apart
         // from it is a hole in the ground it lies in.
         let out = p.wide / far.max(1e-9);
         let wander = simplex_2d((p.x + (x - p.x) * out) / 9.0, (p.y + (y - p.y) * out) / 9.0, self.seed ^ noise::EDGE);
         let edge = (EDGE[0] + EDGE[1]) / 2.0 + (EDGE[1] - EDGE[0]) / 2.0 * wander;
-        (far <= p.wide * edge).then_some(p.z)
+        let cut = || self.banks[k].iter().any(|&[a, b]| crossing((p.x, p.y), (x, y), (a.x, a.y), (b.x, b.y)).is_some_and(|(_, t)| banked(p, a.z + (b.z - a.z) * t)));
+        (far <= p.wide * edge && !cut()).then_some(p.z)
     }
 
     /// How far the ground rolls off its resolved height at a place.
@@ -1836,6 +1846,12 @@ impl Island {
             Habitat::Open
         }
     }
+}
+
+/// Whether a way at `height` over the flat of `p` is a bank across it: too
+/// high to jump up to, and too low to be a span with the flat open beneath.
+fn banked(p: &Point, height: f64) -> bool {
+    (JUMP as f64..SPAN).contains(&(height - p.z))
 }
 
 /// Legs by the buckets they reach, each as far to either side as a way
@@ -2345,6 +2361,41 @@ mod tests {
             }
         }
         assert!(flown > 0, "nothing is flown to");
+    }
+
+    /// Whoever stands on a flat gets back to its point, near it and at no
+    /// more than a jump a step, however ways run over it: a piece one cut
+    /// off under it would be a hole.
+    #[test]
+    fn no_way_cuts_a_hole_in_a_flat() {
+        for island in islands() {
+            for p in &island.cloud.points {
+                let start = island.cloud.tile_at(p.x, p.y);
+                let near = |q: i32, r: i32, most: f64| {
+                    let (x, y) = island.local(q, r);
+                    (x - p.x).span(y - p.y) <= most
+                };
+                let wide = p.wide * EDGE[1];
+                // From the point back, to whatever steps to what is come to.
+                let mut back = HashSet::from([(start.0, start.1, island.dry(start.0, start.1).top.level)]);
+                let mut queue = VecDeque::from_iter(back.iter().copied());
+                while let Some((q, r, to)) = queue.pop_front() {
+                    for (q, r) in DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr)).into_iter().filter(|&(q, r)| near(q, r, 2.0 * wide)) {
+                        for level in island.dry(q, r).tiles().map(|floor| floor.spot.level) {
+                            if to - level <= JUMP as i32 && back.insert((q, r, level)) {
+                                queue.push_back((q, r, level));
+                            }
+                        }
+                    }
+                }
+                let reach = wide as i32 + 1;
+                for (q, r) in (-reach..=reach).flat_map(|dq| (-reach..=reach).map(move |dr| (start.0 + dq, start.1 + dr))).filter(|&(q, r)| near(q, r, wide)) {
+                    let top = island.dry(q, r).top;
+                    let flat = !top.road && island.flat(island.local(q, r)) == Some(p.z);
+                    assert!(!flat || back.contains(&(q, r, top.level)), "no way back from ({q}, {r}) at {} to the {:?} at {start:?}", top.level, p.kind);
+                }
+            }
+        }
     }
 
     /// Ways run under the land: the islands hold tiles with a floor
