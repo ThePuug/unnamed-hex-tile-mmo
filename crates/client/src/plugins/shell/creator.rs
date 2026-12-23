@@ -18,7 +18,7 @@ use bevy::{asset::LoadState, prelude::*};
 use common::look::Part;
 use common_bevy::{
     components::{
-        equipment::{Item, Piece},
+        equipment::Piece,
         look::{Look, People, STEPS},
     },
     message::{Event, Try},
@@ -267,7 +267,7 @@ impl Row {
         let numeral = (place + 1).to_string();
         let unmorphed = |kind: &str, id: u8| format!("{kind}-{id}");
         let piece = |piece: Option<Piece>| match piece {
-            Some(piece) => Shown::Picture(format!("icons/{}-{}.png", piece.name(), Item::of(piece, 0).shipped()), numeral.clone()),
+            Some(piece) => Shown::Picture(format!("icons/{}-0.png", piece.name()), numeral.clone()),
             None => Shown::Sign(NONE),
         };
         match self {

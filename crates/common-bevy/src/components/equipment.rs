@@ -114,22 +114,25 @@ impl Piece {
     }
 }
 
-/// One make of a piece: the piece, and the seed of its set it is made
-/// in. A seed is the set's colours and which of the piece's shapes it is
-/// cut in, the same across the set, so the pieces of one seed match.
+/// One make of a piece: the piece, and the seed it is made in, two
+/// halves of a byte: the cut in the high four bits ([`Item::shape`]) and
+/// the set's colouring in the low four ([`Item::colouring`]), so every
+/// cut comes in every colouring. Each half reads the same across a set,
+/// so the pieces of one seed match. A half past what there is wraps, and
+/// is drawn as a further one once the assets have it.
 /// Two items of one make are the same thing, but for a piece each of
 /// which is one of a kind: a map is `instance`, its own number, and
 /// what it has charted is kept by that.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Item {
     pub piece: Piece,
-    pub seed: u16,
+    pub seed: u8,
     pub instance: Option<u32>,
 }
 
 impl Item {
     /// The make of `piece` in `seed`, one like any other of it.
-    pub fn of(piece: Piece, seed: u16) -> Item {
+    pub fn of(piece: Piece, seed: u8) -> Item {
         Item { piece, seed, instance: None }
     }
 
@@ -138,16 +141,14 @@ impl Item {
         self.instance.filter(|_| self.piece.set().kind == Kind::Map)
     }
 
-    /// Which of the piece's shapes this seed is cut in, its glTF scenes
-    /// in order: each in turn.
+    /// Which of the piece's shapes it is cut in: a scene of its glTF.
     pub fn shape(self) -> usize {
-        self.seed as usize % self.piece.declared().shapes as usize
+        (self.seed >> 4) as usize % self.piece.declared().shapes as usize
     }
 
-    /// The seed as the assets ship it: one past those shipped is drawn as
-    /// one of them.
-    pub fn shipped(self) -> u16 {
-        self.seed % self.piece.set().seeds.len() as u16
+    /// Which of its set's colourings it is made in.
+    pub fn colouring(self) -> usize {
+        (self.seed & 0xF) as usize % self.piece.set().colourings.len()
     }
 }
 
@@ -358,7 +359,7 @@ impl Inventory {
 mod tests {
     use super::*;
 
-    fn item(name: &str, seed: u16) -> Item {
+    fn item(name: &str, seed: u8) -> Item {
         Item::of(Piece::named(name), seed)
     }
 
@@ -541,7 +542,7 @@ mod tests {
         let settings = Settings::default();
         let worn = Equipment::default();
         let mut bag = Inventory::default();
-        let pieces: Vec<Item> = Piece::all().flat_map(|piece| (0..piece.set().seeds.len() as u16).map(move |seed| Item::of(piece, seed))).collect();
+        let pieces: Vec<Item> = Piece::all().flat_map(|piece| (0..piece.set().colourings.len() as u8).map(move |seed| Item::of(piece, seed))).collect();
         bag.items = pieces.into_iter().cycle().take(BAG_STACKS - 1).collect();
         bag.add(of(common::Material::Softwood, 1));
         assert_eq!(bag.stacks(&worn), BAG_STACKS);
@@ -549,16 +550,15 @@ mod tests {
         assert_eq!(bag.room_for(&worn, common::Stackable::Material(common::Material::Hardwood), &settings), 0);
     }
 
-    /// A seed past a piece's shapes is cut in one of them, and one past
-    /// the seeds its set ships is drawn as one of those.
+    /// Any seed is a cut its piece has in a colouring its set has, and
+    /// between them the seeds are every cut in every colouring.
     #[test]
-    fn any_seed_is_a_shape_and_a_shipped_seed() {
+    fn the_seeds_are_every_cut_in_every_colouring() {
         for piece in Piece::all() {
-            for seed in [0, 1, 7, 8, 31, 1000, u16::MAX] {
-                let item = Item::of(piece, seed);
-                assert!(item.shape() < kit::PIECES[piece.0 as usize].shapes as usize);
-                assert!((item.shipped() as usize) < piece.set().seeds.len());
-            }
+            let (cuts, colourings) = (piece.declared().shapes as usize, piece.set().colourings.len());
+            let makes: std::collections::HashSet<_> = (0..=u8::MAX).map(|seed| Item::of(piece, seed)).map(|item| (item.shape(), item.colouring())).collect();
+            assert!(makes.iter().all(|&(cut, colouring)| cut < cuts && colouring < colourings), "{}", piece.name());
+            assert_eq!(makes.len(), cuts * colourings, "{}", piece.name());
         }
     }
 

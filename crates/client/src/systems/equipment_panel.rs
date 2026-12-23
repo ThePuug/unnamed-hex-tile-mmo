@@ -34,10 +34,10 @@ pub struct SlotIcon {
     shown: Option<Item>,
 }
 
-/// The icon asset an item is shown by: the piece alone, in the item's
-/// style and colour.
+/// The icon an item is shown by: the piece alone in the item's cut,
+/// painted in its colouring (`plugins::icon`).
 pub(crate) fn icon(asset_server: &AssetServer, item: Item) -> Handle<Image> {
-    asset_server.load(format!("icons/{}-{}.png", item.piece.name(), item.shipped()))
+    asset_server.load(crate::plugins::icon::path(item))
 }
 
 /// The bag's rows of cells.

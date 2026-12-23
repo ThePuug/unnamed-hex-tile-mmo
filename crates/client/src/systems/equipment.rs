@@ -183,9 +183,9 @@ pub fn dress(
     }
 }
 
-/// Gives each mesh of a worn piece, as its scene spawns, the colour the
-/// seed its item is made in says of the material its glTF names; one the
-/// seed does not name keeps its own.
+/// Gives each mesh of a worn piece, as its scene spawns, the colour its
+/// item's colouring says of the material its glTF names; one that is not
+/// the kit's keeps its own.
 pub fn dye(
     mut commands: Commands,
     meshes: Query<(Entity, &GltfMaterialName), Added<GltfMaterialName>>,
@@ -194,7 +194,7 @@ pub fn dye(
 ) {
     for (mesh, material) in &meshes {
         let Some(item) = parents.iter_ancestors(mesh).find_map(|a| worn.get(a).ok()).map(|worn| worn.item) else { continue };
-        if let Some(rgb) = item.piece.set().colour(item.seed, material) {
+        if let Some(rgb) = item.piece.set().colour(item.colouring(), material) {
             commands.entity(mesh).insert(Dye(rgb));
         }
     }

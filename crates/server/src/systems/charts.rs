@@ -353,7 +353,8 @@ pub fn try_draw(
         if let Some(of) = of.filter(|_| copy) {
             charts.copy(of, number);
         }
-        let map = Item { piece, seed: (number % piece.set().seeds.len() as u32) as u16, instance: Some(number) };
+        // Both halves of the seed go up by one a map
+        let map = Item { piece, seed: number.wrapping_mul(0x11) as u8, instance: Some(number) };
         if short > 0 {
             let given = common::Stack { kind: cost.kind, count: short };
             bag.add(given);

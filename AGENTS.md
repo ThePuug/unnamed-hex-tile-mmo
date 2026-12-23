@@ -491,11 +491,16 @@ its `back` gait forward where it has one, else its gait ahead reversed.
 **Worn pieces.** Which pieces and sets exist is the assets' to say:
 `common::kit::PIECES` and `SETS`, baked from `models/kit.json`, and
 `Piece` is a place in that table, never an enum the code keeps. An item
-is a piece and a seed of its set. The piece loads from
-`models/<piece>-<actor>.glb`, scene = the seed's shape (`Item::shape`),
-as a child of the actor, and is painted in the seed's colours: each
-mesh's material, by the name its glTF gives it, takes what the set says
-that seed makes of the name (`plugins::cel::Dye`). `client::systems::equipment` points its
+is a piece and a seed, a byte in two halves: the cut in the high four
+bits, the colouring in the low four, each wrapping at what the piece and
+its set have, so every cut comes in every colouring. The halves are read
+through `Item::shape` and `Item::colouring` and nowhere else. The piece
+loads from `models/<piece>-<actor>.glb`, scene = its cut,
+as a child of the actor, and is painted in its colouring: each
+mesh's material, by the name its glTF gives it, takes what the set's
+colouring makes of the name (`plugins::cel::Dye`). Its icon ships as a
+blank to a cut, light and material and no colour, and `plugins::icon`
+paints it in each colouring as it loads. `client::systems::equipment` points its
 skin's joints at the actor's by name, or hangs a socket piece from the rig's
 `socket.<name>` node, and drops the GLB's copy of the rig.
 `client::systems::hiding` reads the node extras: `covers`, triangles of the

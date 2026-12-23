@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use common::building::{self, Construct, Fixture, Kind};
 use common_bevy::{
     components::{
-        equipment::{Equipment, Inventory, Item, Slot},
+        equipment::{Equipment, Inventory, Item, Piece, Slot},
         heading::Heading,
         position::Position,
         Actor,
@@ -66,7 +66,7 @@ impl Choice {
                 Kind::Blockade => "icons/blockade.png".to_owned(),
             },
             Choice::Raise(fixture) => format!("icons/{}.png", fixture.stem()),
-            Choice::Draw { .. } => "icons/map-0.png".to_owned(),
+            Choice::Draw { .. } => crate::plugins::icon::path(Item::of(Piece::named("map"), 0)),
         }
     }
 

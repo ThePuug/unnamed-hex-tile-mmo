@@ -1,10 +1,10 @@
 //! Everything worn or wielded, as the asset build declares it
-//! (`models/kit.json`): the sets, the pieces of each, and what each seed
-//! of a set makes it. A set is pieces designed together, or one weapon,
-//! known by its shape; a seed is one make of it — its colours, and which
-//! of each piece's shapes it is cut in. A piece's file holds its shapes,
-//! its faces take materials named for what they are, and a seed says what
-//! each of those is, so any piece of a set is drawn in any of its seeds.
+//! (`models/kit.json`): the sets, the pieces of each, and the colourings
+//! of a set. A set is pieces designed together, or one weapon, known by
+//! its shape. A piece's file holds the shapes it is cut in, its faces take
+//! materials named for what they are ([`MATERIALS`]), and a colouring says
+//! what each of those is, so any cut is drawn in any of its set's
+//! colourings.
 
 use serde::{Deserialize, Serialize};
 
@@ -73,24 +73,23 @@ impl Kind {
     }
 }
 
-/// A material's colour by the name its glTF gives the material, linear RGB.
-pub type Colours = &'static [(&'static str, [f32; 3])];
+/// A colour, linear RGB, to each of [`MATERIALS`].
+pub type Colouring = [[f32; 3]; MATERIALS.len()];
 
-/// One set of the kit, and every seed of it the build ships.
+/// One set of the kit, and every colouring of it the build ships.
 #[derive(Debug)]
 pub struct Set {
     pub name: &'static str,
     pub kind: Kind,
-    pub seeds: &'static [Colours],
+    pub colourings: &'static [Colouring],
 }
 
 impl Set {
-    /// What `seed` of this set turns the material named `material`, if it
-    /// names it; a material it does not name keeps the colour its file
-    /// gives it. A seed past those shipped is drawn as one of them.
-    pub fn colour(&self, seed: u16, material: &str) -> Option<[f32; 3]> {
-        let colours = self.seeds[seed as usize % self.seeds.len()];
-        colours.iter().find(|(name, _)| *name == material).map(|&(_, rgb)| rgb)
+    /// What `colouring` of this set, a place in its own, turns the
+    /// material a glTF names `material`; none for one that is not of the
+    /// kit, which keeps the colour its file gives it.
+    pub fn colour(&self, colouring: usize, material: &str) -> Option<[f32; 3]> {
+        MATERIALS.iter().position(|name| *name == material).map(|at| self.colourings[colouring][at])
     }
 }
 
@@ -98,7 +97,7 @@ impl Set {
 /// piece's own through any rename and never another's; `name`, the stem
 /// of `models/<name>-<actor>.glb`; `set`, its set's place in [`SETS`];
 /// `fills`, every slot it takes, its own first; `shapes`, how many glTF
-/// scenes its file holds, which its set's seeds are cut in in turn;
+/// scenes its file holds, each a cut of it;
 /// `wearers`, the bodies it is cut for, each a file of its own; `shuts`,
 /// whether it closes over the face, so that nothing of it is seen.
 #[derive(Debug)]
@@ -118,17 +117,17 @@ include!(concat!(env!("OUT_DIR"), "/kit.rs"));
 mod tests {
     use super::*;
 
-    /// Every seed of every set paints the same materials, or a piece would
-    /// keep one seed's leather under another's steel.
+    /// A seed has four bits for the cut and four for the colouring, and
+    /// wraps at how many there are: none, or more than those say, and an
+    /// item is drawn wrong or not at all.
     #[test]
-    fn every_seed_names_the_same_materials() {
+    fn a_seed_can_say_every_cut_and_every_colouring() {
         assert!(!SETS.is_empty());
-        let names = |c: Colours| c.iter().map(|(name, _)| *name).collect::<Vec<_>>();
         for set in SETS {
-            assert!(!set.seeds.is_empty(), "{}", set.name);
-            for &seed in set.seeds {
-                assert_eq!(names(seed), names(SETS[0].seeds[0]), "{}", set.name);
-            }
+            assert!((1..=16).contains(&set.colourings.len()), "{}", set.name);
+        }
+        for piece in PIECES {
+            assert!((1..=16).contains(&piece.shapes), "{}", piece.name);
         }
     }
 

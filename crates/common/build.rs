@@ -3,7 +3,7 @@
 //! clips declare (`gathering::CHOP_REACH` and the rest), and every den
 //! model's pieces, from their nodes (`den::MODELS`), so a model
 //! re-exported moves them on the next build; and the kit, every set and
-//! piece worn or wielded and what each seed makes of it, from the table
+//! piece worn or wielded and what each colouring makes of it, from the table
 //! beside the models (`kit::SETS`, `kit::PIECES`); and every people a
 //! character may be of and the looks each may have, from the table beside
 //! the bodies (`look::PEOPLES`); and the waterline each
@@ -140,7 +140,8 @@ fn variant(name: &str) -> String {
     name.split('-').map(|word| word[..1].to_uppercase() + &word[1..]).collect()
 }
 
-/// The kit as Rust: every set with each seed's colours, and every piece
+/// The kit as Rust: its materials, every set with each of its
+/// colourings, a colour to each material in that order, and every piece
 /// with its set, its slots and its shapes.
 fn kit() -> String {
     let path = format!("{MODELS}/kit.json");
@@ -148,24 +149,30 @@ fn kit() -> String {
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}; the assets submodule must be checked out"));
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}"));
     let sets = json["sets"].as_array().expect("sets");
-    let mut out = String::from("pub static SETS: &[Set] = &[\n");
+    let materials: Vec<&str> = json["materials"].as_array().expect("materials").iter().map(|name| name.as_str().expect("a material's name")).collect();
+    let mut out = format!(
+        "/// Every material a piece's faces take, by the name its glTF gives it,\n\
+         /// in the order an icon numbers them.\n\
+         pub const MATERIALS: [&str; {}] = {materials:?};\npub static SETS: &[Set] = &[\n",
+        materials.len(),
+    );
     for set in sets {
-        let seeds: Vec<String> = set["seeds"].as_array().expect("a set's seeds").iter()
-            .map(|seed| {
-                let materials: Vec<String> = seed.as_object().expect("a seed's materials").iter()
-                    .map(|(name, rgb)| {
-                        let v = |k: usize| rgb[k].as_f64().unwrap_or_else(|| panic!("{path}: {name} is no colour")) as f32;
-                        format!("({name:?}, [{:?}, {:?}, {:?}])", v(0), v(1), v(2))
+        let colourings: Vec<String> = set["colourings"].as_array().expect("a set's colourings").iter()
+            .map(|colouring| {
+                let colours: Vec<String> = colouring.as_array().expect("a colouring's colours").iter()
+                    .map(|rgb| {
+                        let v = |k: usize| rgb[k].as_f64().unwrap_or_else(|| panic!("{path}: {rgb} is no colour")) as f32;
+                        format!("[{:?}, {:?}, {:?}]", v(0), v(1), v(2))
                     })
                     .collect();
-                format!("&[{}]", materials.join(", "))
+                format!("[{}]", colours.join(", "))
             })
             .collect();
         out.push_str(&format!(
-            "    Set {{ name: {:?}, kind: Kind::{}, seeds: &[{}] }},\n",
+            "    Set {{ name: {:?}, kind: Kind::{}, colourings: &[{}] }},\n",
             set["name"].as_str().expect("a set's name"),
             variant(set["kind"].as_str().expect("a set's kind")),
-            seeds.join(", "),
+            colourings.join(", "),
         ));
     }
     out.push_str("];\npub static PIECES: &[Piece] = &[\n");

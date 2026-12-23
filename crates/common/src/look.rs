@@ -5,7 +5,8 @@
 //! body's clips and wears the pieces cut for it. Everything a people may
 //! have carries the number a store keeps it by, its own for good.
 
-use crate::kit::Colours;
+/// A material's colour by the name its glTF gives the material, linear RGB.
+pub type Colours = &'static [(&'static str, [f32; 3])];
 
 /// A colouring of some of a body's materials, by the names its glTF gives
 /// them.
