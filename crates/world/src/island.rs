@@ -264,6 +264,10 @@ const JUT: f64 = 6.0;
 const THICK: i32 = 3;
 const BROWS: f64 = 60.0;
 
+/// How finely the slabs under a brow are looked for, in tiles: a bench
+/// may be a good deal narrower than a tile where three plateaus meet.
+const NARROW: f64 = 0.25;
+
 /// How far over the land a slab or a way stands for the land to lie
 /// open beneath it: a way's room and the rock of the slab.
 const SPAN: f64 = APART + THICK as f64;
@@ -1401,10 +1405,10 @@ impl Island {
         if slab <= land {
             return Ok((land, None));
         }
-        // Slab by slab, the lowest first: a bench is wider than a tile,
-        // so a tile further out at a time passes none by.
-        for out in 1..=jut.ceil() as i32 {
-            let next = stood(jut.min(out.into()));
+        // Slab by slab, the lowest first, in steps no bench is narrower
+        // than: one passed by leaves a slot behind it no one gets out of.
+        for step in 1..=(jut / NARROW).ceil() as i32 {
+            let next = stood(jut.min(step as f64 * NARROW));
             if next.round() - land.round() >= SPAN {
                 return Ok((land, Some(slab)));
             }
