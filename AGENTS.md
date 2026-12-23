@@ -539,7 +539,7 @@ prepass knows nothing of it. A solid body drawn see-through for a while, a
 lurker (`systems::ghost`), is no gel and gets no edge.
 
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
-`run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
+`jog`, `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
@@ -566,8 +566,8 @@ when the fall at `GRAVITY` has `land − freeze` left, and plays it out from
 feet where they came down, so one that travels on is in its gait at once.
 Any clip may declare a `freeze`, the moment it is held at: the jump adds
 `leave` and `land` to its own, and the pickup plays to its freeze and
-holds there while the loot window is open. A gait, the walk or the run,
-declares its `stride` and `seconds` there too;
+holds there while the loot window is open. A gait, the walk, the jog or
+the run, declares its `stride` and `seconds` there too;
 `Clips::gait` plays the one whose rate keeps the feet planted at the drawn
 speed nearest its authored pace. A lofted gait also declares its
 `flights`, each moment no foot is down; faster than its pace it keeps its

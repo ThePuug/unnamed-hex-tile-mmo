@@ -1,5 +1,5 @@
-//! Which of an actor's clips plays: the walk or the run while it moves,
-//! whichever its pace keeps the feet on the ground at, the idle while it
+//! Which of an actor's clips plays: the walk, the jog or the run while it
+//! moves, whichever its pace keeps the feet on the ground at, the idle while it
 //! stands, the swim and the tread for each afloat, a one-shot over either as the server says it began a skill
 //! or swung, held until the one-shot ends, and the jump in three parts
 //! while the physics carries the actor through the air. A one-shot that
@@ -21,7 +21,7 @@ use common_bevy::{
 };
 
 /// An actor's clips, each found in its GLB by name: the rest pose, the
-/// idle, the walk and the run, the swim and the tread afloat, then the
+/// idle, the walk, the jog and the run, the swim and the tread afloat, then the
 /// one-shots. An actor's asset holds
 /// whichever it has; `Clips` says which.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -29,6 +29,8 @@ pub enum Clip {
     Tee,
     Idle,
     Walk,
+    /// Between the two: a settler's pace. Only the peoples' bodies have it.
+    Jog,
     Run,
     Back,
     /// Afloat and moving: a cycle that declares the water it covers.
@@ -56,8 +58,8 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 21] = [
-        Clip::Tee, Clip::Idle, Clip::Walk, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread, Clip::Jump, Clip::Attack, Clip::Counter,
+    pub const ALL: [Clip; 22] = [
+        Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread, Clip::Jump, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
     ];
@@ -66,11 +68,11 @@ impl Clip {
     const ONE_SHOTS: [Clip; 5] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
 
     /// The cycles that cover ground ahead, slowest first.
-    const GAITS: [Clip; 2] = [Clip::Walk, Clip::Run];
+    const GAITS: [Clip; 3] = [Clip::Walk, Clip::Jog, Clip::Run];
 
     /// Every cycle that declares the ground it covers: the gaits ahead, the
     /// one moving back against the facing, and the swim.
-    const STRIDED: [Clip; 4] = [Clip::Walk, Clip::Run, Clip::Back, Clip::Swim];
+    const STRIDED: [Clip; 5] = [Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim];
 
     /// The animation's name in the asset.
     pub fn name(self) -> &'static str {
@@ -78,6 +80,7 @@ impl Clip {
             Clip::Tee => "_tee",
             Clip::Idle => "idle",
             Clip::Walk => "walk",
+            Clip::Jog => "jog",
             Clip::Run => "run",
             Clip::Back => "back",
             Clip::Swim => "swim",
