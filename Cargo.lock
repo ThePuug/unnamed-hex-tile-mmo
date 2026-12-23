@@ -2941,6 +2941,7 @@ dependencies = [
  "common",
  "eframe",
  "futures-lite",
+ "login",
  "sqlx",
  "tracing",
  "tracing-subscriber",

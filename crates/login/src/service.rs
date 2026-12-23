@@ -60,6 +60,8 @@ pub enum Refusal {
     NoWayOut,
     /// No server is up, or the one that was does not answer.
     Down,
+    /// The service's door is shut (`crate::door`).
+    Shut,
     /// The server speaks another protocol.
     OutOfDate,
     /// The service could not be asked, or did not answer as it should.
@@ -71,6 +73,7 @@ impl fmt::Display for Refusal {
         match self {
             Refusal::NoWayOut => write!(f, "There is no way out to the internet from here"),
             Refusal::Down => write!(f, "The world is down"),
+            Refusal::Shut => write!(f, "The world is not open to players"),
             Refusal::OutOfDate => write!(f, "This version of the game is out of date"),
             Refusal::Unreachable(why) => write!(f, "The login service cannot be reached: {why}"),
         }
@@ -107,6 +110,10 @@ pub fn join(socket: &UdpSocket, provider: &str, name: String, protocol: u64) -> 
     let unreachable = |e: ureq::Error| Refusal::Unreachable(e.to_string());
     let mut response = agent(JOIN_TIMEOUT).post(JOIN).send_json(join).map_err(unreachable)?;
     let status = response.status();
+    // Google's own answer: the function gives no such status
+    if status == 403 {
+        return Err(Refusal::Shut);
+    }
     let answer = response.body_mut().read_json().map_err(|e| Refusal::Unreachable(format!("{status}: {e}")))?;
     let token = let_in(answer)?;
     empty(socket).map_err(|e| Refusal::Unreachable(e.to_string()))?;

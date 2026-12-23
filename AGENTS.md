@@ -403,7 +403,10 @@ is asked from it, and the server sends from it to a client about to come. A
 second socket for any of that opens the router to the wrong one. The function
 passes messages and decides nothing; what is decided is the server's.
 Anything may come to the socket now, from anyone: nothing read from it may
-stop the server.
+stop the server. Every ask is paid for, whoever makes it, so the function has
+a door (`login::door`): shut, Google refuses an ask before the function runs
+and charges nothing. JOINING on the admin console's Control page works it,
+apart from the server, which starts and stops with the door as it stands.
 
 **Two consoles.** The dev console is the menu a client draws over the
 game in admin builds (`client::plugins::console`, `DevConsole`): it acts
@@ -411,8 +414,8 @@ on that client and on the world through `Try`, which the server takes
 only from an admin's account (`renet::may_ask`), whatever the client was
 built with. The admin console is the
 program `crates/console` (`cargo run --bin console`): metrics, the
-server's settings, and the server itself. Neither is called the other's
-name.
+server's settings, the server itself, and whether players may join it.
+Neither is called the other's name.
 
 **Metrics.** A metric is made one way: declared in its process's module
 of `common::metrics` (`client`, `server`) as a `Metric`, or a `Family`

@@ -5,13 +5,18 @@
 //! each change from the store: a hot setting holds at once, a cold one
 //! from its next start.
 //!
+//! Under the server is the login service's door (`login::door`), a switch
+//! of its own: players may be shut out of a server that runs, and a server
+//! may be stopped with the door left open, which the page warns of.
+//!
 //! The settings are laid by what they are about (`Subject`), a panel to
 //! each, and a panel folds its advanced ones away until it is opened. Under
 //! them are the players, each with the switch that makes it an admin, which
 //! a running server hears as it does a setting.
 //!
-//! The store is asked on a thread of its own, one question at a time, so
-//! a store that is slow or gone never holds the window up.
+//! The store and the door are each asked on a thread of their own, one
+//! question at a time, so one that is slow or gone never holds the window
+//! up.
 
 use std::{
     sync::mpsc,
@@ -20,6 +25,7 @@ use std::{
 
 use common::settings::{store_url, Setting, Subject, Unit};
 use eframe::egui;
+use login::door;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 use crate::{
@@ -37,6 +43,14 @@ const LISTED: usize = 200;
 
 /// How long what takes a second click stays armed for it.
 const ARMED_FOR: Duration = Duration::from_secs(5);
+
+/// How long CHECK takes no other click after one.
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// How long the door's state flashes as it is confirmed, and each of the
+/// flash's halves, lit and not.
+const FLASH: Duration = Duration::from_millis(1000);
+const FLASH_HALF: Duration = Duration::from_millis(200);
 
 /// What the page asks of the store. Each is answered with every setting
 /// kept and the players, as they then stand.
@@ -81,6 +95,77 @@ enum Order {
 /// What the store holds, or why it did not answer.
 type Answer = Result<Kept, String>;
 
+/// The login service's door as the page knows it. It is asked as the page
+/// opens and by CHECK, and not again by itself: each asking runs a program
+/// for seconds, and little but this page changes it.
+struct Door {
+    /// Asks what is given it: to open or to shut, or only to look.
+    asks: mpsc::Sender<Option<bool>>,
+    answers: mpsc::Receiver<Result<bool, String>>,
+    /// What is asked and unanswered.
+    asked: Option<Option<bool>>,
+    /// Whether it stands open, or why that is not known.
+    stands: Option<Result<bool, String>>,
+    /// When it was last looked at, and when last found open or shut.
+    looked: Option<Instant>,
+    found: Option<Instant>,
+}
+
+impl Door {
+    /// The door worked by `answer`, which blocks.
+    fn new(answer: impl Fn(Option<bool>) -> Result<bool, String> + Send + 'static) -> Self {
+        let (asks, asked) = mpsc::channel();
+        let (tell, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            for ask in asked {
+                if tell.send(answer(ask)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { asks, answers, asked: None, stands: None, looked: None, found: None }
+    }
+
+    fn ask(&mut self, ask: Option<bool>) {
+        self.asked = self.asks.send(ask).is_ok().then_some(ask);
+        if ask.is_none() {
+            self.looked = Some(Instant::now());
+        }
+    }
+
+    /// Whether CHECK may be clicked: nothing is asked, and it was not just
+    /// clicked.
+    fn may_look(&self) -> bool {
+        self.asked.is_none() && self.looked.is_none_or(|looked| looked.elapsed() >= CHECK_EVERY)
+    }
+
+    /// Whether the state is in the lit half of its flash, or none where it
+    /// flashes no more.
+    fn flash(&self) -> Option<bool> {
+        let since = self.found?.elapsed();
+        (since < FLASH).then(|| since.as_millis() / FLASH_HALF.as_millis() % 2 == 0)
+    }
+
+    fn keep_up(&mut self) {
+        while let Ok(answer) = self.answers.try_recv() {
+            self.asked = None;
+            self.found = answer.is_ok().then(Instant::now);
+            self.stands = Some(answer);
+        }
+        if self.stands.is_none() && self.asked.is_none() {
+            self.ask(None);
+        }
+    }
+}
+
+/// Works the live door: does what is asked, and says how it then stands.
+fn work_door(ask: Option<bool>) -> Result<bool, String> {
+    if let Some(open) = ask {
+        door::set_open(open)?;
+    }
+    door::is_open()
+}
+
 /// Where the store is, as the strip shows it: its host, port and
 /// database, without the role and password its address carries.
 pub fn store_address() -> String {
@@ -111,6 +196,7 @@ pub struct Page {
     armed: Option<(Order, Instant)>,
     /// The account a click would make an admin's, once it is clicked again.
     marking: Option<(i64, Instant)>,
+    door: Door,
 }
 
 impl Page {
@@ -118,7 +204,7 @@ impl Page {
         let (asks, asked) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || work(asked, answer));
-        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, open: [false; Subject::ALL.len()], armed: None, marking: None }
+        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, open: [false; Subject::ALL.len()], armed: None, marking: None, door: Door::new(work_door) }
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -163,6 +249,7 @@ impl Page {
     /// subjects down each half of the page.
     pub fn draw(&mut self, ui: &mut egui::Ui, server: &mut Server, clients: &mut Clients) {
         self.keep_up();
+        self.door.keep_up();
         // A value's field, drawn as the buttons are: bright on the dark
         let widgets = &mut ui.visuals_mut().widgets;
         for (state, edge) in [(&mut widgets.inactive, COLOR_DIM), (&mut widgets.hovered, COLOR_NORMAL), (&mut widgets.active, COLOR_NORMAL)] {
@@ -366,7 +453,47 @@ impl Page {
                 }
                 ui.label(colored_mono(&format!("   {text}"), color));
             });
+            self.draw_door(ui, matches!(state, State::Stopped(_)));
             ui.label(colored_mono("It stops with the console. STOP and RESTART drop every player.", COLOR_BORDER));
+        });
+    }
+
+    /// The door's row: its switch, CHECK, which asks how it stands now, and
+    /// what that comes to with the server `stopped` or not, flashing as it
+    /// is confirmed. The switch shows how the door last stood, and takes no
+    /// click until that is known.
+    fn draw_door(&mut self, ui: &mut egui::Ui, stopped: bool) {
+        let stands = self.door.stands.clone();
+        let open = matches!(stands, Some(Ok(true)));
+        let (text, color) = match (self.door.asked, &stands) {
+            (Some(Some(true)), _) => ("OPENING...".to_owned(), COLOR_WARN),
+            (Some(Some(false)), _) => ("SHUTTING...".to_owned(), COLOR_WARN),
+            (Some(None), _) | (None, None) => ("ASKING...".to_owned(), COLOR_DIM),
+            (None, Some(Err(why))) => (why.clone(), COLOR_CRITICAL),
+            (None, Some(Ok(true))) if stopped => ("OPEN, and no server runs here: every ask to join is paid for".to_owned(), COLOR_WARN),
+            (None, Some(Ok(true))) => ("OPEN    players can join".to_owned(), COLOR_NORMAL),
+            (None, Some(Ok(false))) => ("SHUT    no one new can join; those in the world stay".to_owned(), COLOR_DIM),
+        };
+        ui.horizontal(|ui| {
+            let known = self.door.asked.is_none() && matches!(stands, Some(Ok(_)));
+            ui.label(colored_mono("JOINING", COLOR_NORMAL));
+            if ui.add_enabled_ui(known, |ui| flip_switch(ui, open)).inner {
+                self.door.ask(Some(!open));
+            }
+            if button(ui, "CHECK", COLOR_WARN, self.door.may_look()) {
+                self.door.ask(None);
+            }
+            let flash = self.door.flash();
+            let lit = flash == Some(true);
+            let mut said = colored_mono(&format!(" {text} "), if lit { COLOR_FIELD } else { color });
+            if lit {
+                said.sections[0].format.background = color;
+            }
+            ui.add(egui::Label::new(said).truncate());
+            // The flash's next half, and CHECK's return, are drawn with nothing clicked
+            if flash.is_some() || !self.door.may_look() {
+                ui.ctx().request_repaint_after(FLASH_HALF / 2);
+            }
         });
     }
 
@@ -530,11 +657,13 @@ mod tests {
         let ctx = egui::Context::default();
         load_fonts(&ctx);
         let mut page = Page::new();
+        page.door = Door::new(|_| Ok(true));
         // As answered by a store that keeps no setting and many players, and
         // asking it nothing
         let players = (0..LISTED as i64).map(|account| Player { account, admin: account < 3, name: (account % 5 > 0).then(|| "Щ".repeat(16)), since: Some(account * 9_000_000) }).collect();
         (page.kept, page.pending, page.open) = (Some(Ok(Kept { settings: Vec::new(), players, more: true })), true, [true; Subject::ALL.len()]);
         page.marking = Some((7, Instant::now()));
+        page.door.stands = Some(Err("ERROR: (gcloud.run.services.describe) a reason as long as gcloud's are, ".repeat(4)));
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into());
         let mut reached = egui::Pos2::ZERO;
         // Fonts load as the first frame ends, and are laid with from the next
@@ -560,6 +689,7 @@ mod tests {
         let ctx = egui::Context::default();
         load_fonts(&ctx);
         let mut page = Page::new();
+        page.door = Door::new(|_| Ok(true));
         let (asks, asked) = mpsc::channel();
         page.asks = asks;
         let listed = |admin| Some(Ok(Kept { settings: Vec::new(), players: vec![Player { account: 5, admin, name: Some("Reed".to_owned()), since: Some(0) }], more: false }));
@@ -587,6 +717,41 @@ mod tests {
         assert_eq!(click(&mut page), [(5, true)]);
         page.kept = listed(true);
         assert_eq!(click(&mut page), [(5, false)]);
+    }
+
+    /// The door is looked at once by itself and again only as it is asked,
+    /// and stands as the last answer says, whoever changed it meanwhile.
+    #[test]
+    fn the_door_stands_as_it_was_last_found() {
+        let live = std::sync::Arc::new(std::sync::Mutex::new((true, 0)));
+        let mut door = Door::new({
+            let live = live.clone();
+            move |ask| {
+                let mut live = live.lock().unwrap();
+                live.1 += 1;
+                live.0 = ask.unwrap_or(live.0);
+                Ok(live.0)
+            }
+        });
+        let settle = |door: &mut Door| {
+            let since = Instant::now();
+            door.keep_up();
+            while door.asked.is_some() {
+                assert!(since.elapsed() < Duration::from_secs(10), "it is answered");
+                std::thread::sleep(Duration::from_millis(1));
+                door.keep_up();
+            }
+            door.stands.clone()
+        };
+        assert_eq!(settle(&mut door), Some(Ok(true)));
+        assert!(door.flash().is_some() && !door.may_look(), "it flashes as it is found, and is not looked at again at once");
+        live.lock().unwrap().0 = false;
+        assert_eq!(settle(&mut door), Some(Ok(true)), "changed elsewhere, and not looked at");
+        door.ask(None);
+        assert_eq!(settle(&mut door), Some(Ok(false)));
+        door.ask(Some(true));
+        assert_eq!(settle(&mut door), Some(Ok(true)));
+        assert_eq!(*live.lock().unwrap(), (true, 3));
     }
 
     #[test]

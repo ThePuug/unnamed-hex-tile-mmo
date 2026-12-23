@@ -5,6 +5,7 @@ version = "0.1.0"
 
 [dependencies]
 common = { path = "../common" }
+login = { path = "../login" }
 eframe = "0.31"
 futures-lite = "2"
 tracing = "0.1"

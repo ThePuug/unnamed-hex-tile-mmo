@@ -10,12 +10,14 @@
 //! server. The service passes messages and decides nothing: who a player
 //! is and the key tokens are sealed with never leave the server.
 //!
-//! The service is `firebase/`: one function and a database's rules.
+//! The service is `firebase/`: one function and a database's rules. Whether
+//! anyone may ask it is its [`door`].
 //!
 //! What a server keeps on its own machine is in [`kept`]: the secret that
 //! says it is the world, and the key an admin's client there makes itself
 //! a token with, asking no one.
 
+pub mod door;
 pub mod kept;
 pub mod service;
 pub mod stun;
