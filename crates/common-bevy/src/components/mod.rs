@@ -8,6 +8,7 @@ pub mod keybits;
 pub mod loadout;
 pub mod look;
 pub mod movement_intent_state;
+pub mod name;
 pub mod position;
 pub mod resources;
 pub mod rune;

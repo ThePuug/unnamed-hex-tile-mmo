@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE player_character c SET name = $1, name_alike = $2 FROM account a\n             WHERE c.id = $3 AND c.name IS NULL AND a.id = c.account AND a.id = $4 AND a.epoch = $5 AND a.holder = $6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "adb7f648743a4d3841812eaa5ea71da561510e625b85d8ab7ff43095b71cf436"
+}

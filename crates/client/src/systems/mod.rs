@@ -37,6 +37,7 @@ pub mod movement;
 pub mod renet;
 pub mod resource_bars;
 pub mod rune;
+pub mod nameplate;
 pub mod places;
 pub mod planning;
 pub mod settlers;
@@ -47,6 +48,7 @@ pub mod target_frame;
 pub mod target_indicator;
 pub mod targeting;
 pub mod telegraph;
+pub mod typing;
 pub mod ui;
 pub mod world;
 

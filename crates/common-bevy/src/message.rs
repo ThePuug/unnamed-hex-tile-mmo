@@ -5,7 +5,7 @@ use tinyvec::ArrayVec;
 
 use crate::{
     chunk::ChunkId,
-    components::{ behaviour::*, entity_type::*, equipment::{Equipment, Inventory, Item}, heading::*, keybits::*, activation::Activation, position::Position, resources::*, * },
+    components::{ behaviour::*, entity_type::*, equipment::{Equipment, Inventory, Item}, heading::*, keybits::*, activation::Activation, name::CharacterName, position::Position, resources::*, * },
     moment::Moment,
 };
 
@@ -280,15 +280,19 @@ pub enum Event {
     /// streamed anew after it, and the client lets go of every other.
     View { ent: Entity, qrz: Qrz },
     /// Client → Server: this connection's character, out of the world,
-    /// takes `look`; a player with none makes its first. The server
-    /// answers with `Wearing`. In the world it is ignored.
-    SetLook { look: crate::components::look::Look },
+    /// takes `look`; a player with none makes its first, called `name`,
+    /// which is passed over where the character has a name. The server
+    /// answers with `Wearing`, or with `NameTaken` and nothing done. In
+    /// the world it is ignored.
+    SetLook { look: crate::components::look::Look, name: Option<CharacterName> },
+    /// Server → Client: `name` is another character's, or reads like it.
+    NameTaken { name: CharacterName },
     /// Server → Client: what this connection's character wears while it
     /// is out of the world, nothing where the player has made none, and
-    /// how it looks, none where it has yet to choose. Sent once the
-    /// character is recalled, each time it leaves the world and each time
-    /// its look is set.
-    Wearing { equipment: crate::components::equipment::Equipment, look: Option<crate::components::look::Look> },
+    /// how it looks and is called, none where it has yet to choose. Sent
+    /// once the character is recalled, each time it leaves the world and
+    /// each time its look is set.
+    Wearing { equipment: crate::components::equipment::Equipment, look: Option<crate::components::look::Look>, name: Option<CharacterName> },
 }
 
 impl Event {
@@ -364,6 +368,7 @@ impl Event {
             | Event::Rollback { .. }
             | Event::Calendar { .. }
             | Event::SetLook { .. }
+            | Event::NameTaken { .. }
             | Event::Wearing { .. } => None,
         }
     }
@@ -627,6 +632,7 @@ pub enum Component {
     Heading(Heading),
     Loc(Loc),
     Look(crate::components::look::Look),
+    Name(CharacterName),
     PlayerControlled(PlayerControlled),
     Side(crate::components::behaviour::Side),
     Status(crate::components::status::Status),
@@ -645,6 +651,7 @@ impl Component {
             Component::Heading(v) => { entity.insert(v); }
             Component::Loc(_) => {}
             Component::Look(v) => { entity.insert(v); }
+            Component::Name(v) => { entity.insert(v); }
             Component::PlayerControlled(v) => { entity.insert(v); }
             Component::Side(v) => { entity.insert(v); }
             Component::Status(v) => { entity.insert(v); }

@@ -156,7 +156,7 @@ impl Plugin for ShellPlugin {
         app.add_systems(Update, (view::do_view, view::end_when_gone).chain().run_if(in_state(InWorld)));
         app.add_systems(Update, view::rejoin.run_if(in_state(Stage::CharacterSelect)));
         app.add_systems(Startup, (menu::setup, screens::setup, credits::setup, creator::setup));
-        app.add_systems(Update, (creator::ask, creator::draw, creator::fall_back).chain());
+        app.add_systems(Update, (creator::answer, creator::ask, creator::draw, creator::fall_back).chain());
         app.add_systems(Update, (follow_link, menu::route_keys, menu::draw, credits::draw, screens::draw, screens::draw_lines, screens::show_rtt));
         app.add_systems(Update, track_loading.run_if(in_state(Stage::Loading)));
         app.add_systems(OnEnter(Stage::Loading), start_loading);

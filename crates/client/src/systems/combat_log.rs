@@ -5,7 +5,8 @@ use bevy::picking::hover::HoverMap;
 use chrono::Local;
 
 use crate::components::{CombatLogContent, CombatLogEntry, CombatLogPanel};
-use common_bevy::components::entity_type::EntityType;
+use crate::systems::target_frame::{called, NAME_FONT};
+use common_bevy::components::{entity_type::EntityType, name::CharacterName};
 
 const PANEL_WIDTH: f32 = 400.0;
 const PANEL_HEIGHT: f32 = 250.0;
@@ -60,7 +61,8 @@ pub fn setup(
 pub fn on_resolved(
     mut commands: Commands,
     content_query: Query<Entity, With<CombatLogContent>>,
-    entity_type_query: Query<&EntityType>,
+    actors: Query<(&EntityType, Option<&CharacterName>)>,
+    assets: Res<AssetServer>,
     viewed: Query<Entity, With<crate::components::Viewed>>,
     mut event_reader: MessageReader<common_bevy::message::Do>,
 ) {
@@ -84,13 +86,8 @@ pub fn on_resolved(
                 Outcome::Landed | Outcome::Missed | Outcome::Cancelled => continue,
             };
 
-            let source_name = entity_type_query.get(source)
-                .map(|et| et.display_name())
-                .unwrap_or("Unknown");
-
-            let target_name = entity_type_query.get(ent)
-                .map(|et| et.display_name())
-                .unwrap_or("Unknown");
+            let name = |ent| actors.get(ent).map_or("Unknown", |(typ, name)| called(typ, name));
+            let (source_name, target_name) = (name(source), name(ent));
 
             let timestamp = Local::now().format("%H:%M:%S").to_string();
 
@@ -99,7 +96,7 @@ pub fn on_resolved(
             // Red where the viewed actor is the source, orange on any other line
             let color = if player_entity == Some(source) { Color::srgb(1.0, 0.3, 0.3) } else { Color::srgb(1.0, 0.6, 0.0) };
 
-            spawn_log_entry(&mut commands, content, entry_text, color);
+            spawn_log_entry(&mut commands, content, assets.load(NAME_FONT), entry_text, color);
         }
     }
 }
@@ -170,6 +167,7 @@ pub fn auto_scroll_to_bottom(
 fn spawn_log_entry(
     commands: &mut Commands,
     content: Entity,
+    font: Handle<Font>,
     text: String,
     color: Color,
 ) {
@@ -177,6 +175,7 @@ fn spawn_log_entry(
         parent.spawn((
             Text::new(text),
             TextFont {
+                font: font.into(),
                 font_size: FontSize::Px(FONT_SIZE),
                 ..default()
             },

@@ -13,6 +13,7 @@ use common_bevy::components::{
     heading::Heading,
     loadout::Loadout,
     look::Look,
+    name::CharacterName,
     ActorAttributes,
 };
 use qrz::Qrz;
@@ -88,8 +89,23 @@ pub struct Characters {
     /// Each player known: its character as it left, or none where it has
     /// yet to make one.
     known: HashMap<Identity, Option<Kept>>,
+    /// What the character of each player known is called, where it has a
+    /// name.
+    names: HashMap<Identity, CharacterName>,
+    /// The names players ask for, each as far as it has come.
+    naming: HashMap<Identity, Naming>,
     wanted: Vec<Identity>,
     left: Vec<Identity>,
+}
+
+/// How far a name asked for has come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Naming {
+    /// Whatever keeps the names has yet to be asked.
+    Wanted(CharacterName),
+    Asked,
+    /// It is another character's.
+    Taken,
 }
 
 impl Characters {
@@ -129,17 +145,73 @@ impl Characters {
         self.left.push(identity);
     }
 
+    /// What `identity`'s character is called, or none where it has no
+    /// name.
+    pub fn name(&self, identity: Identity) -> Option<CharacterName> {
+        self.names.get(&identity).copied()
+    }
+
+    /// Asks that `identity`'s character be called `name`, for good. None
+    /// while whatever keeps the names has yet to say: asked again until
+    /// then, it says whether the character is called that now, or the name
+    /// is another's.
+    pub fn call(&mut self, identity: Identity, name: CharacterName) -> Option<bool> {
+        if self.names.contains_key(&identity) {
+            return Some(true);
+        }
+        match self.naming.get(&identity) {
+            Some(Naming::Taken) => {
+                self.naming.remove(&identity);
+                Some(false)
+            }
+            Some(_) => None,
+            None => {
+                self.naming.insert(identity, Naming::Wanted(name));
+                None
+            }
+        }
+    }
+
+    /// The names asked for since the last call, and by whom.
+    pub fn take_names_wanted(&mut self) -> Vec<(Identity, CharacterName)> {
+        self.naming.iter_mut().filter_map(|(&identity, naming)| {
+            let Naming::Wanted(name) = *naming else { return None };
+            *naming = Naming::Asked;
+            Some((identity, name))
+        }).collect()
+    }
+
+    /// Whether `identity`'s character is called `name` from here on, or
+    /// the name is another's.
+    pub fn called(&mut self, identity: Identity, name: CharacterName, granted: bool) {
+        // Forgotten meanwhile, it is told of its name as it is recalled
+        if !self.known.contains_key(&identity) {
+            return;
+        }
+        if granted {
+            self.naming.remove(&identity);
+            self.names.insert(identity, name);
+        } else {
+            self.naming.insert(identity, Naming::Taken);
+        }
+    }
+
     /// What was kept of `identity` past the server: its character, or none
-    /// where it has made none.
-    pub fn recall(&mut self, identity: Identity, kept: Option<Kept>) {
+    /// where it has made none, and what that is called.
+    pub fn recall(&mut self, identity: Identity, name: Option<CharacterName>, kept: Option<Kept>) {
         self.wanted.retain(|&wanted| wanted != identity);
         self.known.entry(identity).or_insert(kept);
+        if let Some(name) = name {
+            self.names.insert(identity, name);
+        }
     }
 
     /// `identity` is no longer this server's to know: it is asked after
     /// again before its character next enters.
     pub fn forget(&mut self, identity: Identity) {
         self.known.remove(&identity);
+        self.names.remove(&identity);
+        self.naming.remove(&identity);
     }
 
     /// The players asked after since the last call.
@@ -162,7 +234,7 @@ mod tests {
     #[test]
     fn a_character_enters_as_it_left() {
         let mut characters = Characters::default();
-        characters.recall(WHO, None);
+        characters.recall(WHO, None, None);
         assert!(characters.knows(WHO) && characters.as_left(WHO).is_none());
         let mut kept = Kept::fresh(Qrz { q: 3, r: -2, z: 5 });
         kept.inventory.add(common::Stack { kind: common::Stackable::Material(common::Material::Softwood), count: 4 });
@@ -184,7 +256,7 @@ mod tests {
         let at = Qrz { q: 3, r: -2, z: 5 };
         characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at));
         assert!(characters.take_left().is_empty(), "no one's until it is recalled");
-        characters.recall(WHO, None);
+        characters.recall(WHO, None, None);
         characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at));
         assert_eq!(characters.take_left(), vec![WHO], "kept past the server");
         let made = characters.as_left(WHO).expect("it was made").clone();
@@ -194,13 +266,35 @@ mod tests {
         assert_eq!((changed.look, changed.at), (Some(Look::drawn(2)), at));
     }
 
+    /// A name is one character's, for good, once whatever keeps them says
+    /// so, and one that is another's may be followed by a second choice.
+    #[test]
+    fn a_name_is_asked_for_and_then_kept() {
+        let name = |typed| CharacterName::new(typed).unwrap();
+        let mut characters = Characters::default();
+        characters.recall(WHO, None, None);
+        assert_eq!(characters.call(WHO, name("Reed")), None);
+        assert_eq!(characters.take_names_wanted(), vec![(WHO, name("Reed"))]);
+        assert_eq!((characters.call(WHO, name("Reed")), characters.take_names_wanted()), (None, vec![]), "asked once");
+        characters.called(WHO, name("Reed"), false);
+        assert_eq!((characters.call(WHO, name("Reed")), characters.name(WHO)), (Some(false), None));
+        assert_eq!(characters.call(WHO, name("Rush")), None, "another may be asked for");
+        characters.take_names_wanted();
+        characters.called(WHO, name("Rush"), true);
+        assert_eq!((characters.call(WHO, name("Other")), characters.name(WHO)), (Some(true), Some(name("Rush"))), "it has its name");
+        characters.forget(WHO);
+        assert_eq!(characters.name(WHO), None);
+        characters.recall(WHO, Some(name("Rush")), None);
+        assert_eq!(characters.name(WHO), Some(name("Rush")));
+    }
+
     #[test]
     fn a_character_waits_to_be_recalled() {
         let mut characters = Characters::default();
         assert!(!characters.knows(WHO));
         assert!(!characters.knows(WHO));
         assert_eq!(characters.take_wanted(), vec![WHO], "asked after once");
-        characters.recall(WHO, None);
+        characters.recall(WHO, None, None);
         assert!(characters.knows(WHO));
         assert!(characters.as_left(WHO).is_none(), "a new player makes its first");
         characters.forget(WHO);

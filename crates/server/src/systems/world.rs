@@ -23,6 +23,7 @@ pub struct Synced {
     loc: &'static Loc,
     typ: &'static EntityType,
     look: Option<&'static Look>,
+    name: Option<&'static name::CharacterName>,
     attrs: Option<&'static ActorAttributes>,
     player_controlled: Option<&'static PlayerControlled>,
     side: Option<&'static Side>,
@@ -44,6 +45,7 @@ impl SyncedItem<'_, '_> {
             *self.typ,
             **self.loc,
             self.look,
+            self.name,
             self.attrs.copied(),
             self.player_controlled,
             self.side,
@@ -70,6 +72,7 @@ pub fn generate_actor_spawn_events(
     typ: EntityType,
     qrz: Qrz,
     look: Option<&Look>,
+    name: Option<&name::CharacterName>,
     attrs: Option<ActorAttributes>,
     player_controlled: Option<&PlayerControlled>,
     side: Option<&Side>,
@@ -90,6 +93,10 @@ pub fn generate_actor_spawn_events(
     // Before what it wears, which is drawn on the look it has
     if let Some(look) = look {
         events.push(Do { event: Event::Incremental { ent, component: Component::Look(*look) }});
+    }
+
+    if let Some(name) = name {
+        events.push(Do { event: Event::Incremental { ent, component: Component::Name(*name) }});
     }
 
     if let Some(pc) = player_controlled {
@@ -252,7 +259,7 @@ mod tests {
             length: std::time::Duration::from_secs(1),
         };
         let met = |activation| generate_actor_spawn_events(
-            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None,
+            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None, None,
             Some(&status::Status::default()), activation, Some(common::gathering::Activity::Sleep),
         );
 

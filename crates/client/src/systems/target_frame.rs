@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 
-use common_bevy::components::{activation::Activating, ally_target::AllyTarget, entity_type::*, resources::*, target::Target, ActorAttributes};
+use common_bevy::components::{activation::Activating, ally_target::AllyTarget, entity_type::*, name::CharacterName, resources::*, target::Target, ActorAttributes};
 
 /// Which of the viewed actor's targets a frame shows. Every part of a frame
 /// carries its lane, and the two differ only in what `Lane` answers.
@@ -117,10 +117,21 @@ fn share(state: f32, max: f32) -> f32 {
     if max > 0.0 { (state / max * 100.0).clamp(0.0, 100.0) } else { 0.0 }
 }
 
+/// The font a character's name is drawn in: the default one has no
+/// Cyrillic.
+pub const NAME_FONT: &str = "fonts/IosevkaNerdFont-Regular.ttf";
+
+/// What the actor `typ` is called: by its own name where it has one, else
+/// by what it is.
+pub fn called<'a>(typ: &EntityType, name: Option<&'a CharacterName>) -> &'a str {
+    name.map_or(typ.display_name(), CharacterName::as_str)
+}
+
 /// Builds both frames, hidden until their lane has a target.
 pub fn setup(
     mut commands: Commands,
     query: Query<Entity, With<IsDefaultUiCamera>>,
+    assets: Res<AssetServer>,
 ) {
     let camera = query.single().expect("query did not return exactly one result");
 
@@ -180,7 +191,7 @@ pub fn setup(
 
                 parent.spawn((
                     Text::new(""),
-                    TextFont { font_size: FontSize::Px(14.0), ..default() },
+                    TextFont { font: assets.load(NAME_FONT).into(), font_size: FontSize::Px(14.0), ..default() },
                     TextColor(theme.name),
                     (lane, Part::Name),
                 ));
@@ -280,7 +291,7 @@ pub fn setup(
 pub fn update(
     mut parts: Query<(&Lane, &Part, &mut Visibility, Option<&mut Text>, Option<&mut TextColor>, Option<&mut Node>, Option<&mut BackgroundColor>)>,
     viewed: Query<(&Health, &Target, Option<&AllyTarget>, Option<&ActorAttributes>), With<crate::components::Viewed>>,
-    targets: Query<(&EntityType, Option<&Health>, Option<&Endurance>, Option<&ActorAttributes>, Option<&Activating>)>,
+    targets: Query<(&EntityType, Option<&CharacterName>, Option<&Health>, Option<&Endurance>, Option<&ActorAttributes>, Option<&Activating>)>,
 ) {
     let Ok((own_health, target, ally, own_attrs)) = viewed.single() else {
         return;
@@ -292,7 +303,7 @@ pub fn update(
     });
 
     for (lane, part, mut visibility, text, color, node, background) in &mut parts {
-        let Some((typ, health, endurance, attrs, activating)) = shown[*lane as usize] else {
+        let Some((typ, name, health, endurance, attrs, activating)) = shown[*lane as usize] else {
             // A frame hides its parts with it
             if *part == Part::Frame {
                 *visibility = Visibility::Hidden;
@@ -308,7 +319,7 @@ pub fn update(
             Part::Frame => *visibility = Visibility::Visible,
             Part::Name => {
                 if let Some(mut text) = text {
-                    **text = typ.display_name().to_string();
+                    **text = called(typ, name).to_string();
                 }
                 if let (Some(mut color), Some(actor)) = (color, actor) {
                     color.0 = lane.name(actor.origin.color());

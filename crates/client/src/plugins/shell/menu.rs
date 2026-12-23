@@ -18,7 +18,7 @@ use crate::{
         console::DevConsole,
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
     },
-    systems::{character_panel::{self, CharacterPanel, CharacterPanelState}, closeup::Said},
+    systems::{character_panel::{self, CharacterPanel, CharacterPanelState}, closeup::Said, typing::Typed},
 };
 
 /// A choice a screen lists.
@@ -102,8 +102,10 @@ pub fn route_keys(
     mut writer: MessageWriter<Try>,
     mut exit: MessageWriter<AppExit>,
     mut entered: ResMut<super::Entered>,
-    (mut creator, mut said): (ResMut<Creator>, ResMut<Said>),
+    (mut creator, mut said, mut typed): (ResMut<Creator>, ResMut<Said>, Typed),
 ) {
+    let strokes = typed.strokes(&keys);
+    keys.set_typing(creator.is_typing());
     if stage.is_changed() {
         menu.close();
     }
@@ -123,7 +125,7 @@ pub fn route_keys(
     }
     if creator.is_open() {
         // A look taken, the next thing is to play
-        if Creator::work(&mut creator, &mut keys, &mut said, &mut writer) {
+        if Creator::work(&mut creator, &mut keys, &strokes, &mut said, &mut writer) {
             menu.row = 0;
         }
         return;
@@ -171,14 +173,15 @@ pub fn route_keys(
     } else if entered_choice(&mut keys, "Do what the row says") {
         match offered[menu.row.min(rows - 1)] {
             Choice::Connect(by) => *route = by,
-            // A character enters the world with a look its player chose
+            // A character enters the world with a look and a name its
+            // player chose
             Choice::Play => match said.0 {
-                Some((_, None)) => creator.open(None),
+                Some((_, look, name)) if look.is_none() || name.is_none() => creator.open(look, name),
                 _ => super::play(&mut writer, &mut next, &mut entered),
             },
             Choice::Appearance => {
-                if let Some((_, look)) = said.0 {
-                    creator.open(look);
+                if let Some((_, look, name)) = said.0 {
+                    creator.open(look, name);
                 }
             }
             Choice::Resume => menu.close(),
@@ -303,4 +306,16 @@ pub fn draw(
             ));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What it takes, it may take together: two claims on one resource stop
+    /// the client on its first frame.
+    #[test]
+    fn the_keys_can_be_routed() {
+        IntoSystem::into_system(route_keys).initialize(&mut World::new());
+    }
 }

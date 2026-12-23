@@ -372,7 +372,8 @@ name for a cap does not build. A panel chooses on a row's key and does
 on Enter; how many of a stack is asked by `drop_panel::Choosing` and
 drawn by `drop_panel::spawn_entry`, wherever it is asked. A panel says
 what it can in signs from the glyph font and pictures, not words. Only the dev console reads raw `ButtonInput`, and
-has no help.
+has no help. Text is read as letters, by `typing::Typed`, and while it is
+typed the keys that make it do nothing else (`Keys::set_typing`).
 
 **Aim.** G and T act on one thing: the nearest in reach of everything
 either key acts on (`client::systems::aim`), cover or settler, drawn
@@ -601,6 +602,13 @@ until `Look::fitted`, which the server applies as it reads one; it is set
 only on a character out of the world (`Characters::set_look`), through
 `Event::SetLook`, and answered with `Event::Wearing`. The creator
 (`shell::creator`) lists what the people has and names nothing of it.
+
+**Names.** A character's name is a `CharacterName`, and nothing else is one:
+what is none does not read off the wire. It is given once, with the first
+look, and only the store can say whether it is free (`Store::call`, by
+`CharacterName::alike`), so the server asks and answers a frame or more later
+(`Characters::call`). An actor is written of by `target_frame::called`, in
+`NAME_FONT`, since the default font has no Cyrillic.
 
 **Kept by number.** The store keeps a piece, a material, a skill, an
 archetype and a ledger entry's cause by its `id()`, never by a name or a

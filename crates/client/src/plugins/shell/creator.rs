@@ -3,7 +3,9 @@
 //! before the world, and any other may come back. The figure beside it is
 //! the look being chosen, from every side, and every key changes it at
 //! once; nothing is the character's until Enter is pressed and pressed
-//! again.
+//! again. One that has no name is given one here too, for good: letters
+//! typed are the name's, wherever the cursor is, and the server says
+//! whether it is another's.
 //!
 //! It is worked on the numpad as it lies: 8 and 2 choose the row above and
 //! below, 4 and 6 the thing before and after in it or move its slider, +
@@ -20,8 +22,9 @@ use common_bevy::{
     components::{
         equipment::Piece,
         look::{Look, People, STEPS},
+        name::{self, Alphabet, CharacterName, LETTERS},
     },
-    message::{Event, Try},
+    message::{Do, Event, Try},
 };
 
 use crate::systems::{
@@ -30,6 +33,7 @@ use crate::systems::{
     gathering::KEYCODE_CLOSE,
     help::Keys,
     keycap::{keycap, Cap},
+    typing::Stroke,
 };
 
 const FONT: &str = "fonts/IosevkaNerdFont-Regular.ttf";
@@ -51,6 +55,8 @@ const MORE: &str = "\u{F0415}"; // md-plus
 const DICE: &str = "\u{F076E}"; // md-dice_multiple
 const YES: &str = "\u{F0E1E}"; // md-check_bold
 const NO: &str = "\u{F1398}"; // md-close_thick
+const NAME: &str = "\u{F0004}"; // md-account
+const WAIT: &str = "\u{F051F}"; // md-timer_sand
 
 /// How many things a row shows at once.
 const COLUMNS: usize = 9;
@@ -74,6 +80,7 @@ const PLAIN: Color = Color::srgb(0.75, 0.75, 0.75);
 const FAINT: Color = Color::srgb(0.4, 0.4, 0.4);
 const PICKED: Color = Color::srgb(1.0, 0.9, 0.6);
 const CHOSEN: Color = Color::srgb(0.85, 0.65, 0.13);
+const REFUSED: Color = Color::srgb(0.9, 0.35, 0.3);
 const CELL_FILL: Color = Color::srgba(0.15, 0.15, 0.15, 0.8);
 
 /// What of the look a row chooses.
@@ -297,10 +304,59 @@ struct Draft {
     confirming: bool,
 }
 
+/// What the character being made is called.
+#[derive(Clone, Debug, PartialEq)]
+enum Called {
+    /// It has its name, for good.
+    Is(CharacterName),
+    /// What has been typed of its first.
+    Typed(String),
+}
+
+impl Default for Called {
+    fn default() -> Self {
+        Called::Typed(String::new())
+    }
+}
+
+impl Called {
+    /// `stroke` typed. What no name could have is passed over: a letter
+    /// too many, or of another alphabet than the first.
+    fn typed(&mut self, stroke: Stroke) {
+        let Called::Typed(typed) = self else { return };
+        match stroke {
+            Stroke::Erase => {
+                typed.pop();
+            }
+            Stroke::Letter(letter) => {
+                let alphabet = Alphabet::of(letter);
+                let fits = typed.chars().next().is_none_or(|first| Alphabet::of(first) == alphabet);
+                if alphabet.is_some() && fits && typed.chars().count() < *LETTERS.end() {
+                    typed.push(letter);
+                }
+            }
+        }
+        *typed = name::cased(typed);
+    }
+
+    /// The name, where it is one yet.
+    fn name(&self) -> Option<CharacterName> {
+        match self {
+            Called::Is(name) => Some(*name),
+            Called::Typed(typed) => CharacterName::new(typed).ok(),
+        }
+    }
+}
+
 /// The creator, open while there is a look being chosen.
 #[derive(Default, Resource)]
 pub struct Creator {
     draft: Option<Draft>,
+    called: Called,
+    /// The name the server said is another's.
+    taken: Option<CharacterName>,
+    /// Whether the server was asked for the name, and has yet to answer.
+    asked: bool,
     /// The look left behind for each people turned from while it is open,
     /// which it has again when turned back to.
     left: Vec<Look>,
@@ -309,16 +365,29 @@ pub struct Creator {
 }
 
 impl Creator {
-    /// Opens on the look the character has, or on one drawn for a
-    /// character with none.
-    pub fn open(&mut self, look: Option<Look>) {
+    /// Opens on the look and the name the character has, or on a look
+    /// drawn for a character with none and a name yet to be typed.
+    pub fn open(&mut self, look: Option<Look>, name: Option<CharacterName>) {
         let look = look.unwrap_or_else(|| Look::drawn(self.draws()));
         self.left.clear();
+        self.called = name.map_or_else(Called::default, Called::Is);
+        (self.taken, self.asked) = (None, false);
         self.draft = Some(Draft { look, page: Page::default(), row: 0, confirming: false });
     }
 
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
+    }
+
+    /// Whether letters typed are a name's.
+    pub fn is_typing(&self) -> bool {
+        self.is_open() && matches!(self.called, Called::Typed(_))
+    }
+
+    /// The name the character may be given: one, and none the server said
+    /// is another's.
+    fn name(&self) -> Option<CharacterName> {
+        self.called.name().filter(|&name| self.taken != Some(name))
     }
 
     /// The look being chosen.
@@ -353,10 +422,24 @@ impl Creator {
     /// Works it for a frame, written only as a key changes it: it is drawn
     /// anew each time it is written. Confirmed, the look is asked of the
     /// server, and is `said` to be the character's until the server
-    /// answers, which fits a look by the rule this one was made by.
-    /// Whether one was confirmed.
-    pub fn work(creator: &mut ResMut<Creator>, keys: &mut Keys, said: &mut ResMut<Said>, writer: &mut MessageWriter<Try>) -> bool {
+    /// answers, which fits a look by the rule this one was made by. A
+    /// name asked for with it may be another's, so it stays open until
+    /// the server answers ([`answer`]). Whether one was confirmed.
+    pub fn work(creator: &mut ResMut<Creator>, keys: &mut Keys, strokes: &[Stroke], said: &mut ResMut<Said>, writer: &mut MessageWriter<Try>) -> bool {
         let Some(mut draft) = creator.draft else { return false };
+        if creator.asked {
+            if keys.pressed(KEYCODE_CLOSE, "Wait no longer to hear whether the name is another's") {
+                creator.draft = None;
+            }
+            return false;
+        }
+        if !draft.confirming && creator.is_typing() && !strokes.is_empty() {
+            let mut called = creator.called.clone();
+            strokes.iter().for_each(|&stroke| called.typed(stroke));
+            if called != creator.called {
+                creator.called = called;
+            }
+        }
         let enter = |keys: &mut Keys, does: &'static str| keys.pressed(KeyCode::Enter, does) | keys.pressed(KeyCode::NumpadEnter, does);
         if draft.confirming {
             if keys.pressed(KEYCODE_CLOSE, "Go on choosing") {
@@ -367,8 +450,13 @@ impl Creator {
                 return false;
             }
             let look = draft.look.fitted();
-            writer.write(Try { event: Event::SetLook { look } });
-            if let Some((_, looks)) = &mut said.0 {
+            if let Called::Typed(_) = creator.called {
+                writer.write(Try { event: Event::SetLook { look, name: creator.name() } });
+                creator.asked = true;
+                return false;
+            }
+            writer.write(Try { event: Event::SetLook { look, name: None } });
+            if let Some((_, looks, _)) = &mut said.0 {
                 *looks = Some(look);
             }
             creator.draft = None;
@@ -379,8 +467,8 @@ impl Creator {
             return false;
         }
         let was = draft;
-        if enter(keys, "Take this look, once it is asked again") {
-            draft.confirming = true;
+        if enter(keys, "Take this look and name, once it is asked again") {
+            draft.confirming = creator.name().is_some();
         }
         if keys.pressed(KeyCode::NumpadAdd, "Show the next page") {
             (draft.page, draft.row) = (draft.page.turned(1), 0);
@@ -435,7 +523,7 @@ fn leading(at: usize, cursor: usize, rows: usize) -> Option<Cap> {
 }
 
 /// Opens the creator, on the character screen, for a player the server
-/// says has yet to choose a look, once each time it says so.
+/// says has yet to choose a look or a name, once each time it says so.
 pub fn ask(said: Res<Said>, stage: Res<State<super::Stage>>, mut creator: ResMut<Creator>) {
     if *stage.get() != super::Stage::CharacterSelect {
         if creator.is_open() {
@@ -443,8 +531,28 @@ pub fn ask(said: Res<Said>, stage: Res<State<super::Stage>>, mut creator: ResMut
         }
         return;
     }
-    if said.is_changed() && !creator.is_open() && matches!(said.0, Some((_, None))) {
-        creator.open(None);
+    let Some((_, look, name)) = said.0.filter(|_| said.is_changed() && !creator.is_open()) else { return };
+    if look.is_none() || name.is_none() {
+        creator.open(look, name);
+    }
+}
+
+/// Takes the server's answer to a name asked for: the character has it,
+/// and the creator closes, or it is another's, and another is to be typed.
+pub fn answer(mut reader: MessageReader<Do>, mut creator: ResMut<Creator>) {
+    for Do { event } in reader.read() {
+        match event {
+            Event::Wearing { name: Some(_), .. } if creator.asked => {
+                (creator.asked, creator.draft) = (false, None);
+            }
+            Event::NameTaken { name } if creator.asked => {
+                (creator.asked, creator.taken) = (false, Some(*name));
+                if let Some(draft) = &mut creator.draft {
+                    draft.confirming = false;
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -520,6 +628,30 @@ pub fn draw(
     let rows = draft.page.rows(draft.look.people);
     let line = || Node { align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() };
     commands.entity(choices).with_children(|panel| {
+        // The name, and whether it may be the character's
+        let typing = matches!(creator.called, Called::Typed(_)) && !draft.confirming;
+        let (mark, colour) = match (creator.asked, creator.name(), creator.taken) {
+            (true, ..) => (WAIT, PLAIN),
+            (_, Some(_), _) => (YES, CHOSEN),
+            (_, None, Some(taken)) if creator.called.name() == Some(taken) => (NO, REFUSED),
+            _ => ("", FAINT),
+        };
+        panel
+            .spawn((
+                Node { height: Val::Px(ROW), padding: UiRect::horizontal(Val::Px(10.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(4.0)), ..line() },
+                BorderColor::all(if typing { CHOSEN } else { Color::NONE }),
+                BackgroundColor(if typing { CELL_FILL } else { Color::NONE }),
+            ))
+            .with_children(|called| {
+                called.spawn(sign(NAME, 20.0, PLAIN));
+                let text = match &creator.called {
+                    Called::Is(name) => name.to_string(),
+                    Called::Typed(typed) if typing => format!("{typed}_"),
+                    Called::Typed(typed) => typed.clone(),
+                };
+                called.spawn((Node { flex_grow: 1.0, ..default() }, sign(&text, 24.0, PICKED)));
+                called.spawn(sign(mark, 22.0, colour));
+            });
         // The pages, between the keys that turn them
         panel.spawn(Node { justify_content: JustifyContent::Center, height: Val::Px(34.0), ..line() }).with_children(|pages| {
             keycap(pages, crate::cap!(KeyCode::NumpadSubtract));
@@ -666,6 +798,25 @@ pub fn fall_back(asset_server: Res<AssetServer>, pictures: Query<(&Pictured, &Ch
 mod tests {
     use super::*;
 
+    /// What is typed is a name as soon as it can be one, and never what no
+    /// name could be.
+    #[test]
+    fn what_is_typed_becomes_a_name() {
+        let typed = |text: &str| {
+            let mut called = Called::default();
+            text.chars().for_each(|letter| called.typed(if letter == '<' { Stroke::Erase } else { Stroke::Letter(letter) }));
+            called
+        };
+        assert_eq!(typed("r").name(), None);
+        assert_eq!(typed("rEEd"), Called::Typed("Reed".into()));
+        assert_eq!(typed("re3 e-dж"), Called::Typed("Reed".into()), "what is no letter of its alphabet is not typed");
+        assert_eq!(typed("re<<ж"), Called::Typed("Ж".into()), "emptied, it may be of another");
+        assert_eq!(typed("<<"), Called::default());
+        for text in ["reed", "abcdefghijklmnopqrstuvwxyz", "щщ"] {
+            assert!(typed(text).name().is_some(), "{text}");
+        }
+    }
+
     /// Everything on offer can be chosen, is then what the look has, and
     /// makes a look the people may have.
     #[test]
@@ -739,7 +890,7 @@ mod tests {
         let mut creator = Creator::default();
         for (seed, own) in People::all().enumerate() {
             let left = Look::drawn_as(own, seed as u64);
-            creator.open(Some(left));
+            creator.open(Some(left), None);
             let mut look = left;
             for other in People::all().filter(|&other| other != own) {
                 creator.turned(look, look.as_one_of(other));

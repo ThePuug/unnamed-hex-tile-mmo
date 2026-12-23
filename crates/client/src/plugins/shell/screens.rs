@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use super::{Loading, Stage, LINES};
 use crate::{
     network::{ClientNet, Link, Route},
-    systems::equipment_panel::CloseupView,
+    systems::{closeup::Said, equipment_panel::CloseupView, target_frame::NAME_FONT},
 };
 
 #[derive(Component)]
@@ -79,7 +79,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             parent.spawn((
                 Status,
                 Text::new(""),
-                TextFont { font_size: FontSize::Px(24.0), ..default() },
+                TextFont { font: assets.load(NAME_FONT).into(), font_size: FontSize::Px(24.0), ..default() },
                 TextColor(STATUS),
             ));
             parent
@@ -136,7 +136,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 #[allow(clippy::type_complexity)]
 pub fn draw(
     stage: Res<State<Stage>>,
-    (link, route): (Res<Link>, Res<Route>),
+    (link, route, character): (Res<Link>, Res<Route>, Res<Said>),
     loading: Res<Loading>,
     time: Res<Time<Real>>,
     mut backdrop: Query<&mut Visibility, With<Backdrop>>,
@@ -169,7 +169,10 @@ pub fn draw(
             }
             Link::Connected => ("Connected".to_string(), String::new()),
         },
-        Stage::CharacterSelect => ("Adventurer".to_string(), "Left/Right turn".to_string()),
+        Stage::CharacterSelect => {
+            let name = character.0.and_then(|(.., name)| name);
+            (name.map_or_else(String::new, |name| name.to_string()), "Left/Right turn".to_string())
+        }
         Stage::Loading => {
             let doing = if loading.streamed().1 == 0 { "waiting for the world" } else { "" };
             ("Entering the world".to_string(), doing.to_string())

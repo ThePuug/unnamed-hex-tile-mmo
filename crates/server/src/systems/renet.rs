@@ -11,6 +11,7 @@ use common_bevy::{
         equipment::{Equipment, Inventory},
         keybits::*,
         look::Look,
+        name::CharacterName,
         resources::*,
     },
     message::{ Event, * },
@@ -68,7 +69,7 @@ pub struct Arriving;
 pub struct Admission {
     ground: Option<std::thread::JoinHandle<Qrz>>,
     waiting: Vec<::renet::ClientId>,
-    looks: std::collections::HashMap<::renet::ClientId, Look>,
+    looks: std::collections::HashMap<::renet::ClientId, (Look, Option<CharacterName>)>,
 }
 
 impl Admission {
@@ -111,9 +112,11 @@ fn first(identity: common::network::Identity, at: Qrz, mut moved: impl FnMut(Mov
 /// Sets each look a client gave on its character once that is recalled,
 /// making the character of a player who has none, and has the client told
 /// ([`show_characters`]). One whose character is in the world by then
-/// keeps the look it entered with.
+/// keeps the look it entered with. A name given with it is the character's
+/// first where it has none; where that is another's, the client is told so
+/// and nothing is set.
 pub fn set_looks(
-    conn: Res<ServerNet>,
+    mut conn: ResMut<ServerNet>,
     lobby: Res<Lobby>,
     spawn_point: Option<Res<SpawnPoint>>,
     playing: Query<&Character>,
@@ -123,13 +126,23 @@ pub fn set_looks(
     mut moved: MessageWriter<Moved>,
 ) {
     let Some(spawn_point) = spawn_point else { return };
-    admission.looks.retain(|&client_id, look| {
+    admission.looks.retain(|&client_id, (look, name)| {
         let Some(identity) = conn.identity(client_id).filter(|_| !lobby.contains_left(&client_id)) else { return false };
         if playing.iter().any(|playing| playing.0 == identity) {
             return false;
         }
         if !known.knows(identity) {
             return true;
+        }
+        if let Some(name) = *name {
+            match known.call(identity, name) {
+                None => return true,
+                Some(true) => {}
+                Some(false) => {
+                    conn.send(client_id, Channel::Ordered, &Do { event: Event::NameTaken { name } });
+                    return false;
+                }
+            }
         }
         known.set_look(identity, *look, || first(identity, spawn_point.0, |entry| { moved.write(entry); }));
         shown.0.remove(&client_id);
@@ -158,7 +171,7 @@ pub fn show_characters(mut conn: ResMut<ServerNet>, lobby: Res<Lobby>, mut known
         }
         let kept = known.as_left(identity);
         let equipment = kept.map(|kept| kept.equipment).unwrap_or_default();
-        conn.send(client_id, Channel::Ordered, &Do { event: Event::Wearing { equipment, look: kept.and_then(|kept| kept.look) }});
+        conn.send(client_id, Channel::Ordered, &Do { event: Event::Wearing { equipment, look: kept.and_then(|kept| kept.look), name: known.name(identity) }});
         shown.0.insert(client_id);
     }
 }
@@ -229,6 +242,7 @@ pub fn do_presence(
                 // One entering with none chosen is given one, the same
                 // each time until its player chooses
                 let look = look.unwrap_or_else(|| Look::drawn(identity.name().bytes().fold(0, |seed: u64, byte| seed.wrapping_mul(31).wrapping_add(byte as u64))));
+                let name = known.name(identity);
                 let typ = EntityType::Actor(ActorImpl::new(
                     Origin::Evolved,
                     Approach::Direct,
@@ -252,6 +266,9 @@ pub fn do_presence(
                     bag.clone(),
                     (Character(identity), look, loadout, heading),
                 ));
+                if let Some(name) = name {
+                    commands.entity(ent).insert(name);
+                }
                 if let Some(home) = home {
                     commands.entity(ent).insert(common_bevy::components::Home(home));
                 }
@@ -277,6 +294,7 @@ pub fn do_presence(
                     typ,
                     qrz,
                     Some(&look),
+                    name.as_ref(),
                     Some(attrs),
                     Some(&PlayerControlled),
                     Some(&common_bevy::components::behaviour::Side::PLAYERS),
@@ -514,8 +532,8 @@ pub fn write_try(
                 Event::Play => commands.trigger(Presence::Enter { client_id }),
                 Event::Arrive => commands.trigger(Presence::Arrive { client_id }),
                 Event::Leave => commands.trigger(Presence::Leave { client_id }),
-                Event::SetLook { look } => {
-                    admission.looks.insert(client_id, look.fitted());
+                Event::SetLook { look, name } => {
+                    admission.looks.insert(client_id, (look.fitted(), name));
                 }
                 Event::View { ent, .. } => commands.trigger(Presence::View { client_id, ent }),
                 // An admin's party stands ahead of whichever actor it names,

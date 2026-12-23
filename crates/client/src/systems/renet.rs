@@ -37,6 +37,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
             Component::Status(_) => "Inc:Status",
             Component::Equipment(_) => "Inc:Equipment",
             Component::Look(_) => "Inc:Look",
+            Component::Name(_) => "Inc:Name",
         },
         Event::ChunkData { .. } => "ChunkData",
         Event::Activate { .. } => "Activate",
@@ -80,6 +81,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Sheltered { .. } => "Sheltered",
         Event::View { .. } => "View",
         Event::Wearing { .. } => "Wearing",
+        Event::NameTaken { .. } => "NameTaken",
         Event::SetLoadout { .. } => "SetLoadout",
         Event::RespecAttributes { .. } => "RespecAttributes",
         Event::Queued { .. } => "Queued",
@@ -107,8 +109,8 @@ pub fn write_do(
         // Track network metrics (received from server)
         let message_type = get_message_type_name(&message);
         network_metrics.record_received(message_type, serialized.len());
-        // The one message about the character out of the world
-        if let Do { event: Event::Wearing { .. } } = message {
+        // What is about the character out of the world
+        if let Do { event: Event::Wearing { .. } | Event::NameTaken { .. } } = message {
             do_writer.write(message);
             continue;
         }

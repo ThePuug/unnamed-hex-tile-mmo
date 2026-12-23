@@ -19,7 +19,7 @@ use bevy::{
 use std::f32::consts::PI;
 
 use common_bevy::{
-    components::{entity_type::EntityType, equipment::Equipment, look::{Look, People}, Actor},
+    components::{entity_type::EntityType, equipment::Equipment, look::{Look, People}, name::CharacterName, Actor},
     message::{Do, Event},
     resources::map::Map,
 };
@@ -75,10 +75,10 @@ impl Frame {
 }
 
 /// The character as the server last said it is: what it wears, and how it
-/// looks, none where its player has yet to choose. None until the server
-/// has said.
+/// looks and is called, none where its player has yet to choose. None until
+/// the server has said.
 #[derive(Default, Resource)]
-pub struct Said(pub Option<(Equipment, Option<Look>)>);
+pub struct Said(pub Option<(Equipment, Option<Look>, Option<CharacterName>)>);
 
 /// The stage's figure: a copy of the player's model.
 #[derive(Component)]
@@ -159,16 +159,16 @@ fn on_screen(panel: &CharacterPanelState, stage: Stage) -> bool {
 /// it.
 pub fn hear(
     mut reader: MessageReader<Do>,
-    player: Query<(&Equipment, &Look), (With<Actor>, Or<(Changed<Equipment>, Changed<Look>)>)>,
+    player: Query<(&Equipment, &Look, Option<&CharacterName>), (With<Actor>, Or<(Changed<Equipment>, Changed<Look>, Changed<CharacterName>)>)>,
     mut said: ResMut<Said>,
 ) {
     for Do { event } in reader.read() {
-        if let Event::Wearing { equipment, look } = event {
-            said.0 = Some((*equipment, *look));
+        if let Event::Wearing { equipment, look, name } = event {
+            said.0 = Some((*equipment, *look, *name));
         }
     }
-    if let Ok((equipment, look)) = player.single() {
-        said.0 = Some((*equipment, Some(*look)));
+    if let Ok((equipment, look, name)) = player.single() {
+        said.0 = Some((*equipment, Some(*look), name.copied()));
     }
 }
 
@@ -185,7 +185,7 @@ pub fn stand(
     turn: Res<Turn>,
     mut bodies: Local<Vec<Handle<Gltf>>>,
 ) {
-    let Some((worn, looks)) = said.0 else { return };
+    let Some((worn, looks, _)) = said.0 else { return };
     let (equipment, look) = match creator.draft() {
         Some(draft) => (Equipment::default(), draft),
         None => (worn, looks.unwrap_or_else(|| Look::plain(People::default()))),

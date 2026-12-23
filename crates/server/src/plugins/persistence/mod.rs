@@ -59,6 +59,7 @@ use common_bevy::{
         heading::Heading,
         loadout::Loadout,
         look::Look,
+        name::CharacterName,
         ActorAttributes, Home, Lives, Loc,
     },
     moment::Moment,
@@ -229,6 +230,10 @@ struct Keeper {
     due: bool,
     recalls: Vec<(Vec<ChunkId>, Task<Result<Recalled, sqlx::Error>>)>,
     entering: Vec<(Identity, Task<Result<Entered, sqlx::Error>>)>,
+    /// Names asked for, and whether each is its character's now; and those
+    /// whose query failed, asked for again at the next flush.
+    naming: Vec<(Identity, CharacterName, Task<Result<bool, sqlx::Error>>)>,
+    unnamed: Vec<(Identity, CharacterName)>,
     /// The write in flight. One at a time, so writes land in the order
     /// they were made.
     write: Option<(Carried, Task<Result<Refused, sqlx::Error>>)>,
@@ -277,6 +282,8 @@ impl Keeper {
             due: false,
             recalls: Vec::new(),
             entering: Vec::new(),
+            naming: Vec::new(),
+            unnamed: Vec::new(),
             write: None,
             failed: default(),
             unreadable: HashSet::new(),
@@ -299,6 +306,15 @@ impl Keeper {
         let store = self.store.clone();
         let when = self.when.0 as i64;
         self.entering.push((identity, IoTaskPool::get().spawn(async move { store.enter(identity.provider(), &identity.name(), when).await })));
+    }
+
+    /// Asks that `identity`'s character, held here, be called `name`: a
+    /// write, as [`Self::enter`] is.
+    fn call(&mut self, identity: Identity, name: CharacterName) {
+        let Some(&Held { account, epoch, character }) = self.accounts.get(&identity).filter(|_| !self.rolled) else { return };
+        let store = self.store.clone();
+        let when = self.when.0 as i64;
+        self.naming.push((identity, name, IoTaskPool::get().spawn(async move { store.call((account, epoch, character), name.as_str(), &name.alike(), when).await })));
     }
 
     /// Whether `identity` is being asked after, or was and cannot be.
@@ -759,6 +775,9 @@ fn ask(mut changes: ResMut<WorldChanges>, mut known: ResMut<Characters>, mut kee
             keeper.enter(identity);
         }
     }
+    for (identity, name) in known.take_names_wanted() {
+        keeper.call(identity, name);
+    }
 }
 
 /// Lays what the store answered: a recalled chunk's tiles and piles, then
@@ -842,7 +861,7 @@ fn receive(
     for (identity, mut task) in std::mem::take(&mut keeper.entering) {
         match block_on(poll_once(&mut task)) {
             None => keeper.entering.push((identity, task)),
-            Some(Ok(Entered { account, epoch, admin, character, state })) => {
+            Some(Ok(Entered { account, epoch, admin, character, name, state })) => {
                 admins.mark(identity, admin);
                 let kept = if state.is_null() {
                     None
@@ -868,11 +887,25 @@ fn receive(
                     let state = character::kept(kept, &keeper.dormant[&identity]);
                     keeper.written.insert(identity, state);
                 }
-                known.recall(identity, kept);
+                let called = name.as_deref().map(CharacterName::new);
+                if let Some(Err(e)) = called {
+                    error!("store: character {character} is called what this build has for no name, {name:?}: {e}");
+                }
+                known.recall(identity, called.and_then(Result::ok), kept);
             }
             Some(Err(e)) => {
                 warn!("store: recalling a player failed, asking again: {e}");
                 keeper.failed.1.push(identity);
+            }
+        }
+    }
+    for (identity, name, mut task) in std::mem::take(&mut keeper.naming) {
+        match block_on(poll_once(&mut task)) {
+            None => keeper.naming.push((identity, name, task)),
+            Some(Ok(granted)) => known.called(identity, name, granted),
+            Some(Err(e)) => {
+                warn!("store: naming a character failed, asking again: {e}");
+                keeper.unnamed.push((identity, name));
             }
         }
     }
@@ -910,6 +943,9 @@ fn flush(
         }
         for identity in players {
             keeper.enter(identity);
+        }
+        for (identity, name) in std::mem::take(&mut keeper.unnamed) {
+            keeper.call(identity, name);
         }
     }
     if keeper.rolled || keeper.write.is_some() || !(interval || keeper.due) {

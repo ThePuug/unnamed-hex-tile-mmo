@@ -18,7 +18,7 @@ use crate::{
 /// camera gives the window's pixels; a node's are the UI's, which `UiScale`
 /// scales, so a node placed by the window's lands short of its mark in a
 /// window smaller than the monitor.
-fn node_at(camera: &Camera, stands: &Transform, scale: &UiScale, at: Vec3) -> Option<Vec2> {
+pub fn node_at(camera: &Camera, stands: &Transform, scale: &UiScale, at: Vec3) -> Option<Vec2> {
     camera.world_to_viewport(&GlobalTransform::from(*stands), at).ok().map(|at| at / scale.0)
 }
 

@@ -34,6 +34,8 @@ pub struct Help {
     asked: Option<(KeyCode, u32, Vec<Cow<'static, str>>)>,
     /// Keys pressed while asking: they act on nothing until released
     spent: HashSet<KeyCode>,
+    /// Whether text is being typed: the keys that make it act on nothing
+    typing: bool,
 }
 
 /// The keyboard as a player works it. Each read names what the key does:
@@ -46,6 +48,19 @@ pub struct Keys<'w> {
 }
 
 impl Keys<'_> {
+    /// Says whether text is being typed from here on (`typing::Typed`),
+    /// when the keys that make it do nothing else.
+    pub fn set_typing(&mut self, typing: bool) {
+        if self.help.typing != typing {
+            self.help.typing = typing;
+        }
+    }
+
+    /// Whether `key` is taken up by text being typed.
+    fn types(&self, key: KeyCode) -> bool {
+        self.help.typing && crate::systems::typing::makes_text(key)
+    }
+
     /// Whether `key` went down this frame, to do what `does` says.
     pub fn pressed(&mut self, key: KeyCode, does: impl Into<Cow<'static, str>>) -> bool {
         self.read(key, does.into(), false)
@@ -61,7 +76,10 @@ impl Keys<'_> {
     /// held since before help was asked keeps acting; one pressed while it
     /// was does nothing until it is pressed again.
     pub fn held(&mut self, key: KeyCode, does: impl Into<Cow<'static, str>>) -> bool {
-        if self.input.just_pressed(key) && self.asking() {
+        if self.types(key) {
+            return false;
+        }
+        if self.input.just_pressed(key) && self.are_asked_about() {
             self.ask(key, does.into());
         }
         !self.help.spent.contains(&key) && self.input.pressed(key)
@@ -75,20 +93,21 @@ impl Keys<'_> {
     }
 
     fn read(&mut self, key: KeyCode, does: Cow<'static, str>, take: bool) -> bool {
-        if !self.input.just_pressed(key) {
+        if !self.input.just_pressed(key) || self.types(key) {
             return false;
         }
         if take {
             self.input.clear_just_pressed(key);
         }
-        if self.asking() {
+        if self.are_asked_about() {
             self.ask(key, does);
             return false;
         }
         true
     }
 
-    fn asking(&self) -> bool {
+    /// Whether help is held, and keys pressed say what they do.
+    pub fn are_asked_about(&self) -> bool {
         self.input.pressed(KEYCODE_HELP)
     }
 
@@ -260,6 +279,18 @@ mod tests {
         assert_eq!(read(&mut app), (false, true));
         press(&mut app, &[KEYCODE_HELP]);
         assert_eq!(read(&mut app), (false, true), "help held after it, it still acts");
+    }
+
+    /// While text is typed a letter is a letter, and nothing else.
+    #[test]
+    fn the_keys_that_make_text_do_nothing_else_while_it_is_typed() {
+        let mut app = app();
+        app.world_mut().run_system_once(|mut keys: Keys| keys.set_typing(true)).unwrap();
+        press(&mut app, &[KeyCode::KeyG, KeyCode::KeyA, KeyCode::Numpad8]);
+        assert_eq!(read(&mut app), (false, false));
+        assert!(app.world_mut().run_system_once(|mut keys: Keys| keys.pressed(KeyCode::Numpad8, "Up")).unwrap(), "the numpad works on");
+        app.world_mut().run_system_once(|mut keys: Keys| keys.set_typing(false)).unwrap();
+        assert_eq!(read(&mut app), (true, true));
     }
 
     #[test]

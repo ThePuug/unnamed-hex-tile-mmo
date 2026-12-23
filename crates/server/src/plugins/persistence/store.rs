@@ -128,13 +128,14 @@ impl Refused {
 }
 
 /// What claiming a player's account found: the account, its new ownership
-/// number, whether it is marked an admin's, and its first character's id
-/// and state, JSON `null` where it has never been written.
+/// number, whether it is marked an admin's, and its first character's id,
+/// name and state, JSON `null` where it has never been written.
 pub struct Entered {
     pub account: i64,
     pub epoch: i64,
     pub admin: bool,
     pub character: i64,
+    pub name: Option<String>,
     pub state: serde_json::Value,
 }
 
@@ -403,25 +404,54 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         let first = sqlx::query!(
-            r#"SELECT id, state AS "state: Json<serde_json::Value>" FROM player_character WHERE account = $1 ORDER BY id LIMIT 1"#,
+            r#"SELECT id, name, state AS "state: Json<serde_json::Value>" FROM player_character WHERE account = $1 ORDER BY id LIMIT 1"#,
             account,
         )
         .fetch_optional(&mut *tx)
         .await?;
-        let (character, state) = match first {
+        let (character, name, state) = match first {
             Some(row) => {
                 sqlx::query!("UPDATE player_character SET seen = $2 WHERE id = $1", row.id, when).execute(&mut *tx).await?;
-                (row.id, row.state.0)
+                (row.id, row.name, row.state.0)
             }
             None => {
                 let id = sqlx::query_scalar!("INSERT INTO player_character (account, state) VALUES ($1, 'null') RETURNING id", account)
                     .fetch_one(&mut *tx)
                     .await?;
-                (id, serde_json::Value::Null)
+                (id, None, serde_json::Value::Null)
             }
         };
         tx.commit().await?;
-        Ok(Entered { account, epoch: claimed.epoch, admin: claimed.admin, character, state })
+        Ok(Entered { account, epoch: claimed.epoch, admin: claimed.admin, character, name, state })
+    }
+
+    /// Calls `character`, which has no name, `name`, for good, where no
+    /// other has one that reads `alike` and this server still holds its
+    /// account at the number it was claimed with. Whether it is called
+    /// that now.
+    pub async fn call(&self, (account, epoch, character): (i64, i64, i64), name: &str, alike: &str, when: i64) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query_scalar!("SELECT set_config('mmo.when', $1, TRUE)", when.to_string()).fetch_one(&mut *tx).await?;
+        let called = sqlx::query!(
+            "UPDATE player_character c SET name = $1, name_alike = $2 FROM account a
+             WHERE c.id = $3 AND c.name IS NULL AND a.id = c.account AND a.id = $4 AND a.epoch = $5 AND a.holder = $6",
+            name,
+            alike,
+            character,
+            account,
+            epoch,
+            self.holder,
+        )
+        .execute(&mut *tx)
+        .await;
+        match called {
+            Ok(done) => {
+                tx.commit().await?;
+                Ok(done.rows_affected() == 1)
+            }
+            Err(e) if e.as_database_error().is_some_and(|e| e.is_unique_violation()) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Writes `batch` whole where this server still holds every chunk and
@@ -744,6 +774,28 @@ mod tests {
             assert_eq!(again.tiles, vec![(on(40, -60), pine())]);
             assert_eq!(again.piles, vec![((on(40, -60), 4), stacks)]);
             assert!(again.epochs[0].1 > claimed.epochs[0].1, "each claim raises the number");
+        });
+    }
+
+    /// Of two characters asking for names that read alike the first has
+    /// its own, and keeps it.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn a_name_is_one_characters_for_good() {
+        scratch(async |store| {
+            let held = |entered: &Entered| (entered.account, entered.epoch, entered.character);
+            let (one, other) = (store.enter("key", "ab", 0).await.unwrap(), store.enter("key", "cd", 0).await.unwrap());
+            assert_eq!(one.name, None);
+            assert!(store.call(held(&one), "Coco", "COCO", 1).await.unwrap());
+            assert!(!store.call(held(&other), "Сосо", "COCO", 2).await.unwrap(), "it reads like another's");
+            assert!(store.call(held(&other), "Reed", "REED", 3).await.unwrap(), "refused one, it may have another");
+            assert!(!store.call(held(&one), "Else", "ELSE", 4).await.unwrap(), "it has a name");
+            let again = store.enter("key", "ab", 5).await.unwrap();
+            assert_eq!(again.name.as_deref(), Some("Coco"));
+            assert!(!store.call(held(&one), "Else", "ELSE", 6).await.unwrap(), "nor by a claim since raised");
+            // Rolled back to before it was named, its name is free again
+            store.roll_back(true, 10, 10, (0, None)).await.unwrap();
+            assert_eq!(store.enter("key", "cd", 7).await.unwrap().name, None);
         });
     }
 
