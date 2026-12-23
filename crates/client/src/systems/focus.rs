@@ -36,7 +36,7 @@ impl NumpadFocus {
 
     /// Notes `panel` open or shut: opened, it goes over the rest; shut, it
     /// leaves the order.
-    fn set(&mut self, panel: Panel, open: bool) {
+    pub(crate) fn set(&mut self, panel: Panel, open: bool) {
         let listed = self.0.contains(&panel);
         if open && !listed {
             self.0.push(panel);

@@ -419,7 +419,7 @@ pub fn request(
         return;
     }
     if let Some((choice, stood)) = panel.placing {
-        if keys.take(KEYCODE_CLOSE, "Let the row chosen go") {
+        if keys.back("Let the row chosen go") {
             panel.placing = None;
             return;
         }
@@ -441,7 +441,7 @@ pub fn request(
             return;
         }
     }
-    if panel.placing.is_none() && keys.take(KEYCODE_CLOSE, "Close the build panel") {
+    if panel.placing.is_none() && keys.back("Close the build panel") {
         panel.open = false;
         return;
     }

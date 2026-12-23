@@ -10,7 +10,7 @@ use std::{borrow::Cow, collections::HashSet};
 
 use bevy::{diagnostic::FrameCount, ecs::system::SystemParam, picking::{hover::HoverMap, pointer::PointerId}, prelude::*, window::PrimaryWindow};
 
-use crate::systems::keycap::Names;
+use crate::systems::{gathering::KEYCODE_CLOSE, keycap::Names};
 
 /// The key held to ask what the others do.
 pub const KEYCODE_HELP: KeyCode = KeyCode::AltRight;
@@ -70,6 +70,21 @@ impl Keys<'_> {
     /// sees it.
     pub fn take(&mut self, key: KeyCode, does: impl Into<Cow<'static, str>>) -> bool {
         self.read(key, does.into(), true)
+    }
+
+    /// Whether a panel is left by a step, doing what `does` says: by
+    /// [`KEYCODE_CLOSE`] or by Escape, whichever went down, and taken. The
+    /// panel that has the numpad reads it, once a frame, for whatever of its own is
+    /// innermost: a choice let go, then the panel shut.
+    pub fn back(&mut self, does: &'static str) -> bool {
+        self.take(KEYCODE_CLOSE, does) | self.escaped(does)
+    }
+
+    /// Whether Escape went down to do what `does` says, and is taken: for
+    /// a panel's box whose digits are typed, which [`Self::back`]'s 0 is one
+    /// of. Never while a line is typed, which Escape leaves first.
+    pub fn escaped(&mut self, does: &'static str) -> bool {
+        !self.help.typing && self.take(KeyCode::Escape, does)
     }
 
     /// Whether `key` is held, doing what `does` says while it is. A key
@@ -279,6 +294,24 @@ mod tests {
         assert_eq!(read(&mut app), (false, true));
         press(&mut app, &[KEYCODE_HELP]);
         assert_eq!(read(&mut app), (false, true), "help held after it, it still acts");
+    }
+
+    /// One press leaves one thing: 0 and Escape both leave a panel by a step
+    /// and are taken, so what is under it stays, and Escape is the line's
+    /// while one is typed.
+    #[test]
+    fn a_panel_is_left_by_one_press_which_nothing_under_it_sees() {
+        let mut app = app();
+        let back = |app: &mut App| app.world_mut().run_system_once(|mut keys: Keys| keys.back("Close")).unwrap();
+        for key in [KEYCODE_CLOSE, KeyCode::Escape] {
+            press(&mut app, &[key]);
+            assert!(back(&mut app), "{key:?} leaves the panel on top");
+            assert!(!back(&mut app), "and not the one under it");
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(key);
+        }
+        app.world_mut().run_system_once(|mut keys: Keys| keys.set_typing(true)).unwrap();
+        press(&mut app, &[KeyCode::Escape]);
+        assert!(!back(&mut app), "the line typed is over the panel");
     }
 
     /// While text is typed a letter is a letter, and nothing else.

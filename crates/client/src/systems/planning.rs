@@ -227,16 +227,16 @@ pub fn request(
     }
     // The one key backs out of whatever is innermost: the occupancy's box, then the option chosen, then the plan
     if planning.counting.is_some() {
-        if keys.take(KEYCODE_CLOSE, "Leave the occupancy as it is") {
+        if keys.back("Leave the occupancy as it is") {
             planning.counting = None;
             return;
         }
     } else if planning.chosen != usize::MAX {
-        if keys.take(KEYCODE_CLOSE, "Let the option chosen go") {
+        if keys.back("Let the option chosen go") {
             (planning.chosen, planning.occupancy, planning.answer) = (usize::MAX, None, None);
             return;
         }
-    } else if keys.take(KEYCODE_CLOSE, "Put the plan away") {
+    } else if keys.back("Put the plan away") {
         planning.open = false;
         return;
     }

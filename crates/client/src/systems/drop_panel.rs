@@ -103,12 +103,13 @@ impl Choosing {
 
     /// Works the box for a frame at `now`, no further than `most`: where
     /// its panel `works` the numpad, digits type the count, + and -
-    /// scroll it, `.` cancels and Enter takes the count, doing what
+    /// scroll it, `.` or Escape cancels and Enter takes the count, doing what
     /// `takes` says. A + or - held goes on moving it either way.
     pub fn work(&mut self, keys: &mut crate::systems::help::Keys, now: Duration, most: u32, works: bool, takes: &'static str) -> Chose {
         self.count = self.count.min(most);
         if works {
-            if keys.take(KEYCODE_CANCEL, "Cancel the count") {
+            const CANCEL: &str = "Cancel the count";
+            if keys.take(KEYCODE_CANCEL, CANCEL) | keys.escaped(CANCEL) {
                 return Chose::Cancelled;
             }
             if keys.take(KEYCODE_DROP, takes) {

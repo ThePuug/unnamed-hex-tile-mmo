@@ -115,7 +115,7 @@ impl TextBox {
     /// right. What is said is the `speaker`'s, and with none the line shuts.
     pub fn work(text_box: &mut ResMut<TextBox>, keys: &mut Keys, strokes: &[Stroke], speaker: Option<Entity>, writer: &mut MessageWriter<Try>) {
         let Some(typed) = &text_box.typed else { return };
-        let Some(ent) = speaker.filter(|_| !keys.pressed(KeyCode::Escape, "Say nothing")) else {
+        let Some(ent) = speaker.filter(|_| !keys.take(KeyCode::Escape, "Say nothing")) else {
             text_box.typed = None;
             return;
         };

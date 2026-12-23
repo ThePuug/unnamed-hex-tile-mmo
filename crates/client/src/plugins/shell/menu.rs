@@ -2,8 +2,8 @@
 //! among them. The connecting and character screens list theirs at all
 //! times; in the world, Esc opens the menu over it. Esc closes whatever is
 //! on top: the settings panel, the credits or the creator over the menu, the
-//! menu over the line being typed, that over the character panel, and the
-//! character panel over the world.
+//! menu over the line being typed, that over the panels, each of which reads
+//! it for itself (`help::Keys::back`), and they over the world.
 //!
 //! Every screen is worked from the keyboard alone: Up and Down pick,
 //! Enter chooses.
@@ -19,7 +19,7 @@ use crate::{
         console::DevConsole,
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
     },
-    systems::{character_panel::{self, CharacterPanel, CharacterPanelState}, closeup::Said, text_box::TextBox, typing::Typed},
+    systems::{closeup::Said, focus::NumpadFocus, text_box::TextBox, typing::Typed},
 };
 
 /// A choice a screen lists.
@@ -98,8 +98,7 @@ pub fn route_keys(
     mut credits: ResMut<CreditsPanel>,
     mut video: ResMut<VideoSettings>,
     mut audio: ResMut<AudioSettings>,
-    mut character: ResMut<CharacterPanelState>,
-    mut character_view: Query<&mut Visibility, With<CharacterPanel>>,
+    focus: Res<NumpadFocus>,
     (mut writer, mut exit): (MessageWriter<Try>, MessageWriter<AppExit>),
     mut entered: ResMut<super::Entered>,
     (mut creator, mut said): (ResMut<Creator>, ResMut<Said>),
@@ -141,21 +140,15 @@ pub fn route_keys(
     if stage == Stage::Playing && !menu.open {
         TextBox::open(&mut text_box, &mut keys, speaker);
         keys.set_typing(text_box.is_typing());
-        let does = if character.visible { "Close the character panel" } else { "Open the menu" };
-        if keys.pressed(KeyCode::Escape, does) {
-            if character.visible {
-                if let Ok(mut visibility) = character_view.single_mut() {
-                    character_panel::close(&mut character, &mut visibility);
-                }
-            } else {
-                menu.open = true;
-            }
+        // With a panel open it is that panel's to read
+        if focus.is_empty() && keys.take(KeyCode::Escape, "Open the menu") {
+            menu.open = true;
         }
         return;
     }
     if menu.confirming {
         const PICK: &str = "Choose between leaving and staying";
-        if keys.pressed(KeyCode::Escape, "Stay in the world") {
+        if keys.take(KeyCode::Escape, "Stay in the world") {
             menu.confirming = false;
         } else if keys.pressed(KeyCode::ArrowUp, PICK) || keys.pressed(KeyCode::ArrowDown, PICK) {
             menu.cancel_picked = !menu.cancel_picked;
@@ -173,7 +166,7 @@ pub fn route_keys(
         return;
     }
     let rows = offered.len();
-    if stage == Stage::Playing && keys.pressed(KeyCode::Escape, "Close the menu") {
+    if stage == Stage::Playing && keys.take(KeyCode::Escape, "Close the menu") {
         menu.close();
     } else if keys.pressed(KeyCode::ArrowUp, "Choose the row above") {
         menu.row = (menu.row + rows - 1) % rows;
@@ -328,21 +321,49 @@ mod tests {
         IntoSystem::into_system(route_keys).initialize(&mut World::new());
     }
 
-    /// What is typed in the world is said by the player's character, though
-    /// the camera is an `Actor` too.
-    #[test]
-    fn a_line_typed_is_said_by_the_player() {
-        use bevy::{input::{keyboard::{Key, KeyboardInput}, ButtonState}, state::app::StatesPlugin};
-        use common_bevy::message::Event;
+    /// An app in the world that routes its keys.
+    fn playing() -> App {
+        use bevy::{input::keyboard::KeyboardInput, state::app::StatesPlugin};
 
         let mut app = App::new();
         app.add_plugins(StatesPlugin).insert_state(Stage::Playing);
         app.init_resource::<ButtonInput<KeyCode>>().init_resource::<crate::systems::help::Help>().init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<DevConsole>().init_resource::<Route>().init_resource::<GameMenu>().init_resource::<SettingsPanel>().init_resource::<CreditsPanel>();
-        app.init_resource::<VideoSettings>().init_resource::<AudioSettings>().init_resource::<CharacterPanelState>().init_resource::<super::super::Entered>();
+        app.init_resource::<VideoSettings>().init_resource::<AudioSettings>().init_resource::<NumpadFocus>().init_resource::<super::super::Entered>();
         app.init_resource::<Creator>().init_resource::<Said>().init_resource::<TextBox>();
         app.add_message::<Try>().add_message::<KeyboardInput>();
         app.add_systems(Update, route_keys);
+        app
+    }
+
+    /// Escape is the panel's on top while one is open, and opens the menu
+    /// only over the bare world.
+    #[test]
+    fn escape_opens_no_menu_over_a_panel() {
+        let mut app = playing();
+        app.update();
+        let escape = |app: &mut App, open: bool| {
+            app.world_mut().resource_mut::<NumpadFocus>().set(crate::systems::focus::Panel::Build, open);
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+            app.update();
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.release(KeyCode::Escape);
+            input.clear();
+            app.world().resource::<GameMenu>().open
+        };
+        assert!(!escape(&mut app, true), "the build panel is open, and has it");
+        assert!(escape(&mut app, false), "nothing is open");
+        assert!(!escape(&mut app, false), "and again, it shuts the menu");
+    }
+
+    /// What is typed in the world is said by the player's character, though
+    /// the camera is an `Actor` too.
+    #[test]
+    fn a_line_typed_is_said_by_the_player() {
+        use bevy::input::{keyboard::{Key, KeyboardInput}, ButtonState};
+        use common_bevy::message::Event;
+
+        let mut app = playing();
         app.world_mut().spawn((Actor, Camera::default()));
         let player = app.world_mut().spawn((Actor, PlayerControlled)).id();
         let press = |app: &mut App, key_code: KeyCode, text: Option<&str>| {

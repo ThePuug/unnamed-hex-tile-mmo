@@ -562,12 +562,17 @@ pub fn setup(
         });
 }
 
-/// Toggle panel visibility when 'C' key is pressed
+/// Opens and shuts the panel on C; the menu holds it as it holds every
+/// gameplay key.
 pub fn toggle_panel(
     mut keys: crate::systems::help::Keys,
+    menu: Res<crate::plugins::shell::menu::GameMenu>,
     mut state: ResMut<CharacterPanelState>,
     mut query: Query<&mut Visibility, With<CharacterPanel>>,
 ) {
+    if menu.open {
+        return;
+    }
     if keys.pressed(KEYCODE_CHARACTER_PANEL, "Open or close the character panel") {
         if let Ok(mut visibility) = query.single_mut() {
             if state.visible {

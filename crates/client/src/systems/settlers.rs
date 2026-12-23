@@ -347,7 +347,7 @@ pub fn request(
     if !focus.has(Panel::Settler) {
         return;
     }
-    if keys.take(KEYCODE_CLOSE, "Let the settler be") {
+    if keys.back("Let the settler be") {
         hailed.said = None;
     } else if keys.take(KEYCODE_TAKE_ALL, "Hand the settler what it lacks of what you carry; or choose on your map where its wagon goes") {
         let Some(settler) = hailed.settler else { return };
@@ -456,7 +456,7 @@ pub fn load(
         if looked.cart.is_some() {
             sided = keys.take(KEYCODE_BESIDE, "Set your bag or the wagon beside the storehouse");
         }
-        close = keys.take(KEYCODE_CLOSE, "Leave the wagon or the storehouse");
+        close = keys.back("Leave the wagon or the storehouse");
     }
     if look || close || walked_off(&map, &looked.stood, &position) || hailed.said.is_some() {
         let why = match (look || close, hailed.said.is_some()) {

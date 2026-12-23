@@ -357,7 +357,7 @@ pub fn request(
     if !reading.open || !focus.has(Panel::Chart) {
         return;
     }
-    if keys.take(KEYCODE_CLOSE, "Put the map away") {
+    if keys.back("Put the map away") {
         reading.close();
         return;
     }

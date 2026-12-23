@@ -70,7 +70,7 @@ pub fn request(
         if keys.take(KEYCODE_TAKE_ALL, "Take everything in the loot window") {
             writer.write(Try { event: Event::Take { ent, slot: None } });
         }
-        if keys.take(KEYCODE_CLOSE, "Close the loot window") {
+        if keys.back("Close the loot window") {
             writer.write(Try { event: Event::CloseLoot { ent } });
         }
     }

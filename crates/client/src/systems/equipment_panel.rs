@@ -226,7 +226,7 @@ pub fn handle_numpad(
     if !focus.has(crate::systems::focus::Panel::Character) || console.visible {
         return;
     }
-    if keys.take(KeyCode::Numpad0, "Close the character panel") {
+    if keys.back("Close the character panel") {
         if let Ok(mut visibility) = panel.single_mut() {
             close(&mut state, &mut visibility);
         }
