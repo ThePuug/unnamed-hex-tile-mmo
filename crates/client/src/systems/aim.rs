@@ -4,7 +4,8 @@
 //! tree, a boulder or reeds, or opens it where it is a pile; T claims it
 //! where it is a hearth or a home, looks into it where it is a wagon or a
 //! storehouse, and hails it where it is a settler. The other key does
-//! nothing: neither reaches past the thing marked for one of its own.
+//! nothing: neither reaches past the thing marked for one of its own. The
+//! cap of the one that acts stands over the thing ([`offer`]).
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use common::building::{self, Fixture};
@@ -13,6 +14,7 @@ use common_bevy::{
         entity_type::{actor::ActorIdentity, EntityType},
         heading::Heading,
         position::Position,
+        status::Status,
         Actor,
     },
     geometry::{flat_top_tile_center, slot_point},
@@ -23,7 +25,7 @@ use qrz::{Convert, Qrz};
 use crate::{
     plugins::cover::{outline::MarkedActor, Mark, Marked},
     resources::RenderOrigin,
-    systems::settlers::Kept,
+    systems::{closeup::CloseupCamera, combat_ui, keycap::{KEY_HEIGHT, KEY_WIDTH}, settlers::Kept},
 };
 
 /// What a key does to the thing aimed at.
@@ -145,19 +147,85 @@ impl Aiming<'_, '_> {
     }
 }
 
+/// What a key does to the thing marked, and how far over its foot the
+/// key's cap stands; none while nothing is aimed at.
+#[derive(Resource, Clone, Copy, Default, PartialEq)]
+pub struct Offered(Option<(Acts, f32)>);
+
+/// How far over the foot of cover its key's cap stands: at the height of a
+/// body, however tall the tree, so it is in sight from near, and close over
+/// what lies on the ground.
+const OVER: f32 = 1.5;
+const OVER_PILE: f32 = 0.7;
+
+/// The cap of a key that acts on what is aimed at.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum OfferCap {
+    Gather,
+    Interact,
+}
+
+impl OfferCap {
+    fn of(acts: Acts) -> OfferCap {
+        match acts {
+            Acts::Gather => OfferCap::Gather,
+            Acts::Claim | Acts::Look(_) | Acts::Hail(_) => OfferCap::Interact,
+        }
+    }
+}
+
+/// Makes the two caps, hidden until one is offered.
+pub fn setup_offer(mut commands: Commands) {
+    use crate::systems::keycap::keycap_at;
+    let place = || Node { position_type: PositionType::Absolute, ..default() };
+    commands.spawn((place(), Pickable::IGNORE)).with_children(|root| {
+        keycap_at(root, crate::cap!(crate::systems::gathering::KEYCODE_GATHER), place()).insert((OfferCap::Gather, Visibility::Hidden));
+        keycap_at(root, crate::cap!(crate::systems::settlers::KEYCODE_HAIL), place()).insert((OfferCap::Interact, Visibility::Hidden));
+    });
+}
+
+/// Stands the cap of the key that acts on the thing marked over it, while
+/// no panel and no menu is over the world.
+pub fn offer(
+    (offered, marked): (Res<Offered>, Res<Marked>),
+    (focus, menu): (Res<crate::systems::focus::NumpadFocus>, Res<crate::plugins::shell::menu::GameMenu>),
+    mut caps: Query<(&OfferCap, &mut Node, &mut Visibility)>,
+    actors: Query<(&Transform, Option<&EntityType>, Option<&Status>)>,
+    camera: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
+    scale: Res<UiScale>,
+) {
+    let at = offered.0.filter(|_| focus.is_empty() && !menu.open).and_then(|(acts, over)| {
+        let stands = match acts {
+            Acts::Hail(who) => actors.get(who).ok().map(|(stands, typ, status)| combat_ui::over(stands, typ, status))?,
+            _ => marked.0?.foot + Vec3::Y * over,
+        };
+        let (camera, from) = camera.single().ok()?;
+        Some((OfferCap::of(acts), combat_ui::node_at(camera, from, &scale, stands)?))
+    });
+    for (cap, mut node, mut visibility) in &mut caps {
+        let at = at.filter(|(offered, _)| offered == cap).map(|(_, at)| at);
+        visibility.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        if let Some(at) = at {
+            node.left = Val::Px(at.x - KEY_WIDTH / 2.0);
+            node.top = Val::Px(at.y - KEY_HEIGHT);
+        }
+    }
+}
+
 /// Marks what the keys act on to be drawn outlined (`cover::outline`):
 /// the tile the open build panel builds on, else the aim, the cover it is
-/// or the settler.
+/// or the settler, and offers the key that acts on it.
 pub fn mark(
     mut marked: ResMut<Marked>,
     mut actor: ResMut<MarkedActor>,
+    mut offered: ResMut<Offered>,
     aiming: Aiming,
     claims: Res<crate::systems::building::Claims>,
     origin: Res<RenderOrigin>,
     ghosts: Res<crate::systems::building::Ghosts>,
 ) {
     let (map, build) = (&*aiming.map, &aiming.build);
-    let mut hailed = None;
+    let mut offers = None;
     let mark = aiming.stood().and_then(|(position, heading)| {
         // A tile's centre, in the frame of the player's tile
         let centred = |(q, r): (i32, i32)| {
@@ -170,8 +238,9 @@ pub fn mark(
             centred(build.ghost().map(|(tile, _)| tile).or_else(|| ghosts.shown(build.choices()).filter(|_| !build.placing())).unwrap_or((faced.q, faced.r)))?
         } else {
             let (_, aim) = aiming.aim(claims.lives)?;
-            if let Acts::Hail(who) = aim.acts {
-                hailed = Some(who);
+            let lies = aim.acts == Acts::Gather && map.cover_on(aim.tile).content(aim.slot).is_pile();
+            offers = Some((aim.acts, if lies { OVER_PILE } else { OVER }));
+            if let Acts::Hail(_) = aim.acts {
                 return None;
             }
             (aim.stands, aim.at)
@@ -180,7 +249,8 @@ pub fn mark(
         Some(Mark { foot: origin.render_tile(map, position.tile) + Vec3::new(at.x, rise, at.y), tile: stands })
     });
     marked.set_if_neq(Marked(mark));
-    actor.set_if_neq(MarkedActor(hailed));
+    actor.set_if_neq(MarkedActor(offers.and_then(|(acts, _)| if let Acts::Hail(who) = acts { Some(who) } else { None })));
+    offered.set_if_neq(Offered(offers));
 }
 
 #[cfg(test)]
@@ -195,6 +265,15 @@ mod tests {
             map.insert(qrz, EntityType::Decorator(Decorator { cover, is_solid: true }));
         }
         map
+    }
+
+    /// What each takes, it may take together: two claims on one thing stop
+    /// the client on its first frame.
+    #[test]
+    fn the_aim_can_be_marked_and_offered() {
+        let mut world = World::new();
+        IntoSystem::into_system(mark).initialize(&mut world);
+        IntoSystem::into_system(offer).initialize(&mut world);
     }
 
     /// The keys reach the tile underfoot and the three of the front half,

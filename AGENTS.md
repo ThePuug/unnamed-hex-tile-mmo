@@ -388,7 +388,8 @@ is `(With<Actor>, With<PlayerControlled>)`: the camera is an `Actor` too.
 
 **Aim.** G and T act on one thing: the nearest in reach of everything
 either key acts on (`client::systems::aim`), cover or settler, drawn
-outlined (`cover::outline`). The key that is not
+outlined (`cover::outline`), the cap of the key that acts over it
+(`aim::offer`). The key that is not
 the thing's does nothing. A key that finds a target of its own acts on
 something the player was not shown.
 

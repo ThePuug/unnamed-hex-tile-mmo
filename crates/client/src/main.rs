@@ -267,6 +267,7 @@ fn main() {
     app.of_the_character(crate::systems::building::Claims::default);
     app.of_the_character(crate::systems::building::Ghosts::default);
     app.of_the_character(crate::systems::building::Sheltered::default);
+    app.of_the_character(crate::systems::aim::Offered::default);
     app.of_the_character(crate::systems::settlers::Hailed::default);
     app.of_the_character(crate::systems::settlers::Carted::default);
     app.of_the_character(crate::systems::settlers::Stopped::default);

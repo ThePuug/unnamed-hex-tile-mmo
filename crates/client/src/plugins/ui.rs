@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crate::plugins::shell::Stays;
-use crate::systems::{action_bar, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
+use crate::systems::{action_bar, aim, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
 
 /// The game's UI: the panels, the HUD, the target rings and the combat
 /// feedback drawn over the world.
@@ -30,6 +30,7 @@ impl Plugin for UiPlugin {
                 combat_ui::setup_health_bars.after(crate::systems::camera::setup),
                 text_box::setup.after(crate::systems::camera::setup),
                 shortcuts::setup.after(crate::systems::camera::setup),
+                aim::setup_offer,
             ),
         );
 
@@ -46,7 +47,7 @@ impl Plugin for UiPlugin {
 
         // Over where the actors are drawn this frame, seen from where the
         // camera stands in it
-        app.add_systems(PostUpdate, (combat_ui::update_floating_text, combat_ui::update_world_bars, combat_ui::update_activation_bars, nameplate::update).before(bevy::ui::UiSystems::Prepare));
+        app.add_systems(PostUpdate, (combat_ui::update_floating_text, combat_ui::update_world_bars, combat_ui::update_activation_bars, nameplate::update, aim::offer).before(bevy::ui::UiSystems::Prepare));
 
         // Character panel systems
         app.add_systems(
