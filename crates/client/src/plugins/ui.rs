@@ -62,7 +62,6 @@ impl Plugin for UiPlugin {
                 equipment_panel::update_slots,
                 closeup::show,
                 (closeup::hear, closeup::stand).chain(),
-                closeup::stage_layers,
                 closeup::activate,
                 (closeup::turn, closeup::frame),
                 character_panel::update_attributes,

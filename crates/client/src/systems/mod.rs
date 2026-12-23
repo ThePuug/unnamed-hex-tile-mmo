@@ -26,6 +26,7 @@ pub mod gathering;
 pub mod ghost;
 pub mod help;
 pub mod hiding;
+pub mod scene;
 pub mod input;
 pub mod keycap;
 pub mod slider;

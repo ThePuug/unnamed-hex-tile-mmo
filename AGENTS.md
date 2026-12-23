@@ -995,6 +995,11 @@ that break loudly:
   the ears: in Update it reads this frame's place or the last's, as the
   executor has it, and trails or shakes. The bars and numbers over actors
   are placed there too, before the UI is laid out.
+- `systems::scene`, in `SpawnScene` after Bevy's spawner — what finishes
+  the meshes scenes bring, their colours, the cel light, a flash, a ghost,
+  a worn piece hung from its rig. Scenes are taken away in `Update` or
+  before: in `Update` a painter also meets a mesh another system has just
+  despawned, and its `insert` panics.
 - `cover::cull::cull.before(early_prepass)`, in `Core3d` — it empties the
   draws of hidden trees: between the prepass and the opaque pass, a tree
   would be in the depth and never coloured, a hole in its shape.

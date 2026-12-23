@@ -24,8 +24,7 @@ impl Plugin for CelPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<CelMaterial>::default())
             .init_resource::<CelMaterials>()
-            .init_resource::<Dyed>()
-            .add_systems(Update, (swap_materials, dye).chain());
+            .init_resource::<Dyed>();
     }
 }
 
@@ -91,13 +90,13 @@ impl MaterialExtension for Cel {
 /// Each glTF material's cel counterpart, so every actor wearing a material
 /// shares one.
 #[derive(Resource, Default)]
-struct CelMaterials(HashMap<AssetId<StandardMaterial>, Handle<CelMaterial>>);
+pub(crate) struct CelMaterials(HashMap<AssetId<StandardMaterial>, Handle<CelMaterial>>);
 
 /// A glTF's materials are the ones with a path (`actors/x.glb#Material0`).
 /// Every standard material is looked at each frame, not only when added, so
 /// one whose asset had not loaded when its mesh spawned is swapped once it
 /// has.
-fn swap_materials(
+pub(crate) fn swap_materials(
     mut commands: Commands,
     meshes: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
     asset_server: Res<AssetServer>,
@@ -140,16 +139,16 @@ pub struct Dye(pub [f32; 3]);
 
 /// The material a dyed mesh came in, which each dye is laid over.
 #[derive(Component)]
-struct Undyed(Handle<CelMaterial>);
+pub(crate) struct Undyed(Handle<CelMaterial>);
 
 /// Each cel material in each colour it has been dyed, by the colour's
 /// bits, so every mesh of a material in one colour shares one.
 #[derive(Resource, Default)]
-struct Dyed(HashMap<(AssetId<CelMaterial>, [u32; 3]), Handle<CelMaterial>>);
+pub(crate) struct Dyed(HashMap<(AssetId<CelMaterial>, [u32; 3]), Handle<CelMaterial>>);
 
 /// Turns each mesh given a dye to its colour, once it has its cel
 /// material.
-fn dye(
+pub(crate) fn dye(
     mut commands: Commands,
     meshes: Query<(Entity, &Dye, &MeshMaterial3d<CelMaterial>, Option<&Undyed>), Or<(Changed<Dye>, Without<Undyed>)>>,
     mut cel: ResMut<Assets<CelMaterial>>,

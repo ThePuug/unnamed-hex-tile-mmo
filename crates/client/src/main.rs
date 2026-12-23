@@ -33,7 +33,7 @@ use crate::{
         water::WaterPlugin,
     },
     resources::*,
-    systems::{actor, actor_dead_visibility, animator, camera, combat, equipment, gathering, ghost, hiding, input, mount, movement, renet, struck, targeting, world}
+    systems::{actor, actor_dead_visibility, animator, camera, combat, equipment, gathering, hiding, input, mount, movement, renet, struck, targeting, world}
 };
 #[cfg(feature = "admin")]
 use crate::plugins::recorder;
@@ -107,7 +107,7 @@ fn main() {
     ));
     app.add_plugins(MaterialPlugin::<world::GiantMaterial>::default());
     app.add_plugins((crate::plugins::horizon::HorizonPlugin, crate::plugins::icon::IconPlugin));
-    app.add_plugins((SettingsPlugin, ShellPlugin, InkPlugin, crate::plugins::cel::CelPlugin, crate::plugins::music::MusicPlugin, crate::plugins::sfx::SfxPlugin, crate::plugins::weather::WeatherPlugin));
+    app.add_plugins((SettingsPlugin, ShellPlugin, InkPlugin, crate::plugins::cel::CelPlugin, crate::systems::scene::plugin, crate::plugins::music::MusicPlugin, crate::plugins::sfx::SfxPlugin, crate::plugins::weather::WeatherPlugin));
     #[cfg(target_os = "windows")]
     app.add_plugins(crate::plugins::window_menu::WindowMenuPlugin);
 
@@ -188,8 +188,7 @@ fn main() {
 
     app.add_systems(Update, (
         combat::track,
-        (struck::on_resolved, struck::flash).chain(),
-        ghost::ghost,
+        struck::on_resolved,
         actor::do_incremental,
         // A Loc that arrives with a slide must see the Displacing marker the
         // slide inserted, so the slide handler runs (and its commands apply) first.
@@ -203,14 +202,7 @@ fn main() {
         // Told once, as the character enters or meets an actor, while the
         // world still loads
         (crate::systems::building::do_home, crate::systems::building::do_sheltered, crate::systems::building::do_sited, crate::systems::settlers::do_stopped, gathering::do_activity),
-        (
-            equipment::do_inventory,
-            equipment::dress,
-            (equipment::dye, crate::systems::look::paint, crate::systems::look::shape),
-            hiding::parse_extras,
-            equipment::bind_worn,
-            hiding::hide_under,
-        ).chain(),
+        (equipment::do_inventory, equipment::dress).chain(),
         renet::handle_pong,
         renet::periodic_ping,
         renet::track_latency,
