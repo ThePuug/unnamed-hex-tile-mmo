@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn an_icon_loads_painted() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin { file_path: crate::ASSETS.to_string(), ..default() }, ImagePlugin::default(), IconPlugin));
+        app.add_plugins((MinimalPlugins, AssetPlugin { file_path: crate::ASSETS.to_string_lossy().into_owned(), ..default() }, ImagePlugin::default(), IconPlugin));
         app.finish();
         app.cleanup();
         let handles: Vec<Handle<Image>> = [0x00, 0x13, 0x27].map(|seed| app.world().resource::<AssetServer>().load(path(Item::of(Piece::named("acolyte-robe"), seed)))).into();
@@ -171,7 +171,7 @@ mod tests {
             let cuts: std::collections::BTreeSet<String> = (0..16).map(|cut| path(Item::of(piece, cut << 4))).collect();
             for path in cuts {
                 let file = path.split('#').next().unwrap();
-                let bytes = std::fs::read(format!("{}/{file}", crate::ASSETS)).unwrap_or_else(|error| panic!("{file}: {error}"));
+                let bytes = std::fs::read(crate::ASSETS.join(file)).unwrap_or_else(|error| panic!("{file}: {error}"));
                 let (_, texels) = blank(&bytes).unwrap_or_else(|error| panic!("{file}: {error}"));
                 assert!(texels.chunks_exact(4).any(|texel| texel[3] > 0), "{file} is empty");
                 assert!(texels.chunks_exact(4).all(|texel| texel[3] == 0 || (texel[1] as usize) < STEP * MATERIALS.len()), "{file} names a material the kit has not");
