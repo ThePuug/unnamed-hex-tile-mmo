@@ -258,7 +258,7 @@ settings! {
     /// change moves every herd no player is near.
     HerdStretch = Row {
         id: 43, subject: Subject::Dens, advanced: true, hot: true, name: "Herd Stretch", unit: MINUTES, default: 30, range: (5, 160),
-        says: "How long a herd has to walk to a landing and graze there; the shorter, the nearer home it keeps",
+        says: "How long a herd has a landing for: less keeps it nearer home",
     },
     /// How long after it last lost an animal a herd is whole again, on the
     /// calendar.
