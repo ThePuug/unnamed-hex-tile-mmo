@@ -7,6 +7,8 @@ mod plugins;
 mod resources;
 mod systems;
 
+use std::{path::PathBuf, sync::LazyLock};
+
 use bevy::{
     log::LogPlugin,
     pbr::ExtendedMaterial,
@@ -36,9 +38,15 @@ use crate::{
 #[cfg(feature = "admin")]
 use crate::plugins::recorder;
 
-/// The game's assets, the assets repo's checkout: what the asset server
-/// reads, and the music's bank.
-pub const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+/// The game's assets, what the asset server reads, the sounds and the
+/// music's bank: the `assets` folder beside the executable, as a release
+/// ships it, else the assets repo's checkout.
+pub static ASSETS: LazyLock<PathBuf> = LazyLock::new(|| {
+    std::env::current_exe().ok()
+        .map(|client| client.with_file_name("assets"))
+        .filter(|shipped| shipped.is_dir())
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into())
+});
 
 fn setup(
     mut config_store: ResMut<GizmoConfigStore>,
@@ -68,7 +76,7 @@ fn main() {
     app.add_plugins((DefaultPlugins
         .set(hiding::gltf_plugin())
         .set(AssetPlugin {
-            file_path: ASSETS.to_string(),
+            file_path: ASSETS.to_string_lossy().into_owned(),
             ..default()
         })
         .set(LogPlugin {

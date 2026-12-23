@@ -17,7 +17,6 @@
 //! skill's activation starting, and how each one resolved.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use bevy::{
     audio::{SpatialScale, Volume},
@@ -202,7 +201,7 @@ fn tags(bytes: &[u8]) -> HashMap<String, String> {
 /// Reads every sound under `sfx/` into the pool it declares. A file that
 /// declares no pool or no gain is left out, and said.
 fn load(mut pools: ResMut<Pools>, mut sources: ResMut<Assets<AudioSource>>) {
-    let folder = Path::new(crate::ASSETS).join("sfx");
+    let folder = crate::ASSETS.join("sfx");
     let Ok(entries) = std::fs::read_dir(&folder) else {
         warn!("sfx: no sounds at {}; effects are silent", folder.display());
         return;
@@ -386,7 +385,7 @@ mod tests {
     /// Every pool the client asks for is one the assets declare.
     #[test]
     fn every_pool_asked_for_is_in_the_assets() {
-        let folder = Path::new(crate::ASSETS).join("sfx");
+        let folder = crate::ASSETS.join("sfx");
         let declared: HashSet<String> = std::fs::read_dir(&folder)
             .expect("the assets' sfx folder")
             .flatten()

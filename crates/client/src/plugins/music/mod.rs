@@ -24,7 +24,7 @@ mod take;
 
 use std::{
     ops::RangeInclusive,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         mpsc::{self, Receiver, Sender, TryRecvError},
         Mutex,
@@ -154,7 +154,7 @@ impl Composer {
         std::thread::Builder::new()
             .name("music".into())
             .spawn(move || {
-                let mut bank = match banks::open(Some(Path::new(crate::ASSETS).join(DEFAULT_BANK))) {
+                let mut bank = match banks::open(Some(crate::ASSETS.join(DEFAULT_BANK))) {
                     Ok(bank) => bank,
                     Err(error) => {
                         let _ = tell.send(Err(error));
