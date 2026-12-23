@@ -30,12 +30,14 @@ pub enum Subject {
     Gathering,
     Dens,
     Hubs,
+    /// Where every player's camera stands
+    Camera,
     /// The server itself: what it takes on and how it keeps up
     Server,
 }
 
 impl Subject {
-    pub const ALL: [Subject; 6] = [Subject::Travel, Subject::Characters, Subject::Gathering, Subject::Dens, Subject::Hubs, Subject::Server];
+    pub const ALL: [Subject; 7] = [Subject::Travel, Subject::Characters, Subject::Gathering, Subject::Dens, Subject::Hubs, Subject::Camera, Subject::Server];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -44,6 +46,7 @@ impl Subject {
             Subject::Gathering => "Gathering",
             Subject::Dens => "Dens",
             Subject::Hubs => "Hubs",
+            Subject::Camera => "Camera",
             Subject::Server => "Server",
         }
     }
@@ -293,6 +296,49 @@ settings! {
     InfluenceReach = Row {
         id: 33, subject: Subject::Hubs, advanced: true, hot: true, name: "Influence Reach", unit: Unit::Percent, default: 150, range: (0, 1000),
         says: "How far a hub's influence carries, against its wall's length",
+    },
+    /// The boom of the near pose, where the camera stands unless the land
+    /// asks for more, in hundredths of the height of the body it frames: a
+    /// rider and its horse fill the frame as one on foot does.
+    CameraNear = Row {
+        id: 36, subject: Subject::Camera, advanced: false, hot: true, name: "Near Distance", unit: Unit::Percent, default: 600, range: (200, 1500),
+        says: "How far off the camera stands, against the body's height",
+    },
+    /// The elevation of the near pose's boom, high enough to see over a
+    /// ledge to the ground beyond.
+    CameraNearAngle = Row {
+        id: 37, subject: Subject::Camera, advanced: false, hot: true, name: "Near Angle", unit: Unit::Of("degrees"), default: 22, range: (5, 55),
+        says: "How steeply the camera looks down from near",
+    },
+    /// The boom of the far shot, in world units: the most is the whole of
+    /// it (`common::camera::CAMERA_DISTANCE`), which the far ground and
+    /// the shadows are drawn for.
+    CameraFar = Row {
+        id: 38, subject: Subject::Camera, advanced: false, hot: true, name: "Far Distance", unit: Unit::Of("units"), default: 40, range: (10, crate::camera::CAMERA_DISTANCE as i32),
+        says: "How far off the camera backs at a cliff's edge or in a glide",
+    },
+    /// The elevation of the far shot's boom.
+    CameraFarAngle = Row {
+        id: 39, subject: Subject::Camera, advanced: true, hot: true, name: "Far Angle", unit: Unit::Of("degrees"), default: 18, range: (5, 55),
+        says: "How steeply the camera looks down from far off",
+    },
+    /// How far below level the view flies free, over half the bearings
+    /// about a player, where the camera has backed off whole: at ten, a
+    /// brink over a drop of some ten units.
+    CameraFall = Row {
+        id: 40, subject: Subject::Camera, advanced: false, hot: true, name: "Cliff for Far", unit: Unit::Of("degrees"), default: 10, range: (3, 30),
+        says: "How steeply the land must fall away for the far shot: less is sooner",
+    },
+    /// How far ahead the ground a glider looks down to lies, in world
+    /// units, so the camera looks lower the higher it is.
+    CameraGlide = Row {
+        id: 41, subject: Subject::Camera, advanced: false, hot: true, name: "Glide Look Ahead", unit: Unit::Of("units"), default: 120, range: (20, 1000),
+        says: "How far ahead a glide looks at the ground: less looks down sooner",
+    },
+    /// How long the boom's length trails what the land asks of it.
+    CameraLag = Row {
+        id: 42, subject: Subject::Camera, advanced: false, hot: true, name: "Distance Lag", unit: MILLIS, default: 1300, range: (50, 10_000),
+        says: "How slowly the camera backs off and comes in",
     },
     /// How many clients the server takes at once. The transport takes no
     /// more than the most of its range.

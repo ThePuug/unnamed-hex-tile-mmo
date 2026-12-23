@@ -968,9 +968,9 @@ pub fn update(
             *cascade_config = CascadeShadowConfigBuilder {
                 num_cascades: maps,
                 maximum_distance: max_dist,
-                // Bounds are distances from the camera, and the boom keeps
-                // it this far from the player: a nearer bound spends the
-                // finest map on the air between them.
+                // Bounds are distances from the camera, and the far shot
+                // stands this far from the player: a nearer bound spends
+                // the finest map there on the air between them.
                 first_cascade_far_bound: first,
                 ..default()
             }.into();
@@ -981,7 +981,7 @@ pub fn update(
 /// How many shadow maps the sun has with all of them drawn.
 pub const SUN_MAPS: usize = 4;
 
-/// How far the finest shadow map reaches, in the resting camera's distances
+/// How far the finest shadow map reaches, in the far shot's distances
 /// to the player: past the player, so its far seam never lies at their feet
 /// and the ground they act on is all in it.
 const FINE_SHADOWS_PAST_PLAYER: f32 = 1.3;

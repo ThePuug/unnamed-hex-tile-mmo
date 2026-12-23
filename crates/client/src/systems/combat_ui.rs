@@ -66,14 +66,19 @@ const CLEAR: f32 = 0.3;
 /// How far over the origin of what has no body, a rune, its bars stand
 const BODILESS: f32 = 1.5;
 
+/// How tall the actor `typ` names stands, on its horse as it rides; none
+/// for what has no body.
+pub fn height(typ: Option<&EntityType>, status: Option<&Status>) -> Option<f32> {
+    match typ {
+        Some(EntityType::Actor(actor)) => actor.identity.height(status.is_some_and(|status| status.mounted)),
+        _ => None,
+    }
+}
+
 /// The point the bars over an actor hang from, standing at `stands`: just
 /// over its body, whichever that is, and over it on its horse as it rides.
 pub fn over(stands: &Transform, typ: Option<&EntityType>, status: Option<&Status>) -> Vec3 {
-    let height = match typ {
-        Some(EntityType::Actor(actor)) => actor.identity.height(status.is_some_and(|status| status.mounted)),
-        _ => None,
-    };
-    stands.translation + Vec3::Y * height.map_or(BODILESS, |height| height * stands.scale.y + CLEAR)
+    stands.translation + Vec3::Y * height(typ, status).map_or(BODILESS, |height| height * stands.scale.y + CLEAR)
 }
 
 /// The decay constant a bar's fill eases toward what it measures by

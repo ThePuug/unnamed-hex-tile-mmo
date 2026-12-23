@@ -55,6 +55,12 @@ fn glide_sink(settings: &Settings) -> f32 {
     settings.share(Setting::GlideSink) * RISE / 1000.0
 }
 
+/// How far below level a glide's way falls, in radians: its sink against
+/// the pace it carries its bearer ahead at.
+pub fn glide_fall(settings: &Settings) -> f32 {
+    (glide_sink(settings) / (MOVEMENT_SPEED * settings.share(Setting::GlidePace))).atan()
+}
+
 /// What a press of the jump key makes of `air`, once, as the input that
 /// carries it opens: a jump from the ground, and in the air a glider
 /// opened, a jump's ascent ending there, or let go for a fall. The fall
