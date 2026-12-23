@@ -854,7 +854,16 @@ impl Walker<'_> {
                 pace = self.pace(floor);
                 about = self.about(here);
                 walked.aloft = walked.aloft.min(self.aloft(whole - left, floor, pos, speed, left * speed, &about));
-                (dir, rate, slid) = (heading, 1.0, None);
+                // Slid here along a face that refuses it from the last tile
+                // alone, on a heading straight back into that, it goes the
+                // way the two leave it: along the line between them, to the
+                // face's end.
+                let back = faces.sides[(face.0 + 3) % 6];
+                let kept = heading.dot(back.along);
+                (dir, rate, slid) = match slid.is_some() && heading.dot(back.out) > 0.0 {
+                    true => (back.along * kept.signum(), kept.abs(), Some(back)),
+                    false => (heading, 1.0, None),
+                };
                 continue;
             };
             walked.clears = walked.clears.min(self.clears(asked));
@@ -2719,6 +2728,25 @@ mod tests {
             }
         }
         assert!(parted.is_empty(), "{} of {all} parted on the ground of {salt}: {:?}", parted.len(), &parted[..parted.len().min(12)]);
+    }
+
+    /// A ledge may refuse a body from one tile and let it on from the next,
+    /// as from water beside it. Slid along it into that tile on a heading
+    /// back into the first, a body goes on between the two, to the ledge's
+    /// end and past it, and never hangs where they meet.
+    #[test]
+    fn a_body_two_tiles_send_into_each_other_goes_on() {
+        let map = rough(12, 3);
+        for n in [2015, 2471] {
+            let start = start_of(n, &map);
+            let whole = run(start, 1000, 1000, &map);
+            let late = run(start, 900, 900, &map);
+            assert!(whole.position.offset.xz().distance(late.position.offset.xz()) > 0.3, "{n} hangs at {:?}", whole.position);
+            for slice in [1, 8, 50] {
+                let sliced = run(start, 1000, slice, &map);
+                assert!(sliced.position.offset.distance(whole.position.offset) < 5e-3, "{n} in {slice} ms slices comes to {:?} and not {:?}", sliced.position, whole.position);
+            }
+        }
     }
 
     /// On foot over rough country whose cliffs are bent, turning as it
