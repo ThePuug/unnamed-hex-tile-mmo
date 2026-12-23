@@ -77,6 +77,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Stored { .. } => "Stored",
         Event::Send { .. } => "Send",
         Event::Rollback { .. } => "Rollback",
+        Event::SpawnOutfit { .. } => "SpawnOutfit",
         Event::Wants { .. } => "Wants",
         Event::Sheltered { .. } => "Sheltered",
         Event::View { .. } => "View",
@@ -382,6 +383,7 @@ pub fn send_try(
             | Event::Mount { .. }
             | Event::Teleport { .. }
             | Event::SpawnParty { .. }
+            | Event::SpawnOutfit { .. }
             | Event::RespecAttributes { .. }
             | Event::SetLoadout { .. }
             | Event::Say { .. }

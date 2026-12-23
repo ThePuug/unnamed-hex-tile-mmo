@@ -71,6 +71,12 @@ impl Kind {
     pub fn is_item(self) -> bool {
         !matches!(self, Kind::Base | Kind::Hair | Kind::Beard)
     }
+
+    /// Whether such a set is armour, of whatever weight: a dress for the
+    /// whole body.
+    pub fn is_armour(self) -> bool {
+        matches!(self, Kind::Light | Kind::Medium | Kind::Heavy)
+    }
 }
 
 /// A colour, linear RGB, to each of [`MATERIALS`].
@@ -156,7 +162,7 @@ mod tests {
     /// every slot a garment goes in, each once.
     #[test]
     fn an_armour_set_fills_the_body() {
-        for (at, set) in SETS.iter().enumerate().filter(|(_, s)| matches!(s.kind, Kind::Light | Kind::Medium | Kind::Heavy)) {
+        for (at, set) in SETS.iter().enumerate().filter(|(_, s)| s.kind.is_armour()) {
             let mut filled: Vec<Slot> = PIECES.iter().filter(|p| p.set == at).flat_map(|p| p.fills.iter().copied()).collect();
             filled.sort_by_key(|s| s.index());
             assert_eq!(filled, Slot::BODY, "{}", set.name);

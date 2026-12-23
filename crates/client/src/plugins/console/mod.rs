@@ -26,7 +26,8 @@ pub use state::{DevConsole, MenuPath};
 /// the left and right arrows, its day, week or season stepped by the up
 /// and down ones, held or run by Space — and the rollback. Travel (2):
 /// goto by world units or q,r, and the view. Stage (3): a den, a party
-/// or an opposition ahead of the actor seen as. Client (4): what
+/// or an opposition ahead of the actor seen as, or an outfit on the
+/// ground about it, a random set of armour that matches. Client (4): what
 /// this client alone draws and sends: the camera close-up, the weather
 /// held in each pattern in turn or the forecast, what the cover is kept
 /// from drawing, so each step of it is measured in one scene, and added
@@ -54,7 +55,7 @@ impl Plugin for DevConsolePlugin {
             );
             app.add_systems(
                 Update,
-                (actions::send_view, actions::send_goto, actions::send_spawn_party, actions::send_calendar, actions::send_rollback).after(actions::execute_console_actions),
+                (actions::send_view, actions::send_goto, actions::send_spawn_party, actions::send_spawn_outfit, actions::send_calendar, actions::send_rollback).after(actions::execute_console_actions),
             );
         }
     }

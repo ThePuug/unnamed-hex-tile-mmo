@@ -479,6 +479,7 @@ fn may_ask(event: &Event, identity: Option<common::network::Identity>, admins: &
         Event::ChangeCalendar { .. }
             | Event::Rollback { .. }
             | Event::SpawnParty { .. }
+            | Event::SpawnOutfit { .. }
             | Event::Teleport { .. }
             | Event::View { .. }
     );
@@ -536,9 +537,9 @@ pub fn write_try(
                     admission.looks.insert(client_id, (look.fitted(), name));
                 }
                 Event::View { ent, .. } => commands.trigger(Presence::View { client_id, ent }),
-                // An admin's party stands ahead of whichever actor it names,
-                // and an admin's calendar is the world's
-                Event::SpawnParty { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {
+                // An admin's party and outfit are placed about whichever actor
+                // they name, and an admin's calendar is the world's
+                Event::SpawnParty { .. } | Event::SpawnOutfit { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {
                     writer.write(Try { event });
                 }
                 // An auto-attack is the server's to time, never a client's to ask for
@@ -735,6 +736,7 @@ mod tests {
             Event::Rollback { game: false, ms: 0 },
             Event::ChangeCalendar { change: common_bevy::systems::CalendarChange::Reset },
             Event::Teleport { ent, qrz: Qrz::default() },
+            Event::SpawnOutfit { ent },
             Event::View { ent, qrz: Qrz::default() },
         ];
         for event in &asked {

@@ -296,6 +296,9 @@ pub enum Event {
     /// once the character is recalled, each time it leaves the world and
     /// each time its look is set.
     Wearing { equipment: crate::components::equipment::Equipment, look: Option<crate::components::look::Look>, name: Option<CharacterName> },
+    /// Client → Server: lay an outfit on the ground about the actor `ent`,
+    /// a set of armour the server draws, in one seed. An admin request.
+    SpawnOutfit { ent: Entity },
 }
 
 impl Event {
@@ -322,6 +325,7 @@ impl Event {
             | Event::Displace { ent, .. }
             | Event::Teleport { ent, .. }
             | Event::SpawnParty { ent, .. }
+            | Event::SpawnOutfit { ent }
             | Event::EvictChunks { ent, .. }
             | Event::Cloud { ent, .. }
             | Event::Wear { ent, .. }

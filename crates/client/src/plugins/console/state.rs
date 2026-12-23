@@ -127,7 +127,7 @@ pub enum MenuPath {
     World,
     /// Where the client stands and whom it sees as
     Travel,
-    /// What is staged ahead of the actor the client sees as
+    /// What is put in the world about the actor the client sees as
     Stages,
     /// What this client alone draws and sends: its overlays and its
     /// added latency

@@ -35,6 +35,9 @@ pub enum DevConsoleAction {
     /// Stage a party of this archetype ahead of the actor the client sees
     /// as: a den, a party out of its reach, or one engaging it.
     SpawnParty { kind: common_bevy::components::entity_type::actor::ActorIdentity, staging: super::state::Staging },
+    /// Lay an outfit, a random set of armour that matches, on the ground
+    /// about the actor the client sees as.
+    SpawnOutfit,
 }
 
 /// System that executes console actions
@@ -63,7 +66,7 @@ pub fn execute_console_actions(
             DevConsoleAction::GotoWorldUnits(_, _) => {}
             DevConsoleAction::GotoQR(_, _) => {}
             DevConsoleAction::ViewTarget | DevConsoleAction::StopViewing => {}
-            DevConsoleAction::SpawnParty { .. } => {}
+            DevConsoleAction::SpawnParty { .. } | DevConsoleAction::SpawnOutfit => {}
             DevConsoleAction::Rollback { .. } => {}
             DevConsoleAction::SetClockHour(_)
             | DevConsoleAction::ShiftClock(_)
@@ -194,6 +197,20 @@ pub fn send_spawn_party(
         let engage = staging == Staging::Opposition;
         writer.write(common_bevy::message::Try { event: common_bevy::message::Event::SpawnParty { ent, kind, level, size, engage } });
         info!("Stage: {size}x{kind:?}@{level}{}", if engage { ", engaging" } else { "" });
+    }
+}
+
+/// Asks the server for an outfit about the actor the client sees as.
+pub fn send_spawn_outfit(
+    mut reader: MessageReader<DevConsoleAction>,
+    mut writer: MessageWriter<common_bevy::message::Try>,
+    seer: Query<Entity, With<crate::components::Viewed>>,
+) {
+    for action in reader.read() {
+        let DevConsoleAction::SpawnOutfit = action else { continue };
+        let Ok(ent) = seer.single() else { continue };
+        writer.write(common_bevy::message::Try { event: common_bevy::message::Event::SpawnOutfit { ent } });
+        info!("Stage: an outfit");
     }
 }
 

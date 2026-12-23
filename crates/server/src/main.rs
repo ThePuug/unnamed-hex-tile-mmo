@@ -126,7 +126,7 @@ fn main() {
         (actor::try_teleport, (world::follow_wall, world::try_change_calendar).chain()),
         engagement_spawner::try_spawn_party,
         (input::try_respec_attributes, input::try_set_loadout),
-        (crate::systems::equipment::try_wear, crate::systems::mount::try_mount, crate::systems::mount::dismount),
+        (crate::systems::equipment::try_wear, crate::systems::equipment::try_spawn_outfit, crate::systems::mount::try_mount, crate::systems::mount::dismount),
         crate::systems::gathering::try_gather,
         crate::systems::gathering::try_take,
         crate::systems::gathering::finish_work,

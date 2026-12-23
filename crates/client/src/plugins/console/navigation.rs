@@ -88,7 +88,8 @@ fn handle(
 
     // Handle menu-specific inputs
     match console.current_menu {
-        MenuPath::Root | MenuPath::World | MenuPath::Travel | MenuPath::Stages => handle_group_menu(keyboard, console),
+        MenuPath::Root | MenuPath::World | MenuPath::Travel => handle_group_menu(keyboard, console),
+        MenuPath::Stages => handle_stages_menu(keyboard, console, action_writer),
         MenuPath::Client => handle_client_menu(keyboard, console, action_writer),
         MenuPath::WorldClock => handle_world_clock(keyboard, console, action_writer, dt),
         MenuPath::Rollback => handle_rollback_menu(keyboard, console, action_writer),
@@ -137,6 +138,22 @@ fn handle_group_menu(keyboard: &mut ButtonInput<KeyCode>, console: &mut DevConso
             return;
         }
     }
+}
+
+/// The stages, and past them the row that lays an outfit, which stays in
+/// the menu so another can follow.
+fn handle_stages_menu(
+    keyboard: &mut ButtonInput<KeyCode>,
+    console: &mut DevConsole,
+    action_writer: &mut MessageWriter<DevConsoleAction>,
+) {
+    let outfit = ROW_KEYS[rows(&MenuPath::Stages).len()];
+    if keyboard.just_pressed(outfit) {
+        keyboard.clear_just_pressed(outfit);
+        action_writer.write(DevConsoleAction::SpawnOutfit);
+        return;
+    }
+    handle_group_menu(keyboard, console);
 }
 
 fn handle_client_menu(

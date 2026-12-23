@@ -139,6 +139,9 @@ pub fn update_console_menu(
                         let color = if *menu == MenuPath::WorldClock { state_color(held.is_some()) } else { Color::WHITE };
                         line(parent, text, 16.0, color);
                     }
+                    if console.current_menu == MenuPath::Stages {
+                        line(parent, format!("{}. Spawn Outfit", super::navigation::rows(&MenuPath::Stages).len() + 1), 16.0, Color::WHITE);
+                    }
                     gap(parent);
                     line(parent, if console.current_menu == MenuPath::Root { "0. Close Console" } else { "0. Back" }, 16.0, BACK);
                 }
