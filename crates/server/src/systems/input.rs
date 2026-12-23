@@ -313,14 +313,15 @@ pub fn apply(
 /// sent when its heading, motion or airborne state changes and at every tile
 /// crossing while it moves, which puts right how far the two have drifted.
 /// Motion is what physics produced this tick, so an input that moved nothing
-/// reports a stopped entity.
+/// reports a stopped entity, but for a creature about to jump
+/// (`Trail::takes_off`), which goes ahead from where it stood.
 pub fn broadcast_movement_intent(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
-    mut query: Query<(Entity, &Loc, &Position, &Heading, &AirTime, Option<&common_bevy::components::status::Status>, Option<&mut MovementIntentState>)>,
+    mut query: Query<(Entity, &Loc, &Position, &Heading, &AirTime, Option<&common_bevy::components::status::Status>, Option<&combat::behaviour::trail::Trail>, Option<&mut MovementIntentState>)>,
     map: Res<Map>,
 ) {
-    for (ent, loc, position, heading, airtime, status, state) in &mut query {
+    for (ent, loc, position, heading, airtime, status, trail, state) in &mut query {
         let burdened = status.is_some_and(|status| status.burden);
         let Some(mut state) = state else {
             commands.entity(ent).insert(MovementIntentState {
@@ -334,7 +335,7 @@ pub fn broadcast_movement_intent(
 
         let crossed: Vec3 = map.convert(position.tile - state.last_tick.tile);
         let step = (crossed + position.offset - state.last_tick.offset).xz();
-        let moving = step.length_squared() > 1e-8;
+        let moving = step.length_squared() > 1e-8 || trail.is_some_and(|trail| trail.takes_off(airtime.state));
         // A walk keeps a non-negative component along its direction, a slide
         // included, so the sign against the heading says which way it went.
         let back = moving && step.dot(heading.to_world_dir()) < 0.0;

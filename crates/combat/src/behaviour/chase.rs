@@ -13,12 +13,13 @@ use common_bevy::{
     moment::Moment,
     plugins::nntree::*,
     resources::map::Map,
+    settings::Settings,
     systems::{movement::Climb, physics::Walk, targeting::unseen},
 };
 use common_bevy::message::AbilityType;
 use qrz::{Convert, Qrz};
 
-use super::{mind::Minds, moves::{self, Candidate, Move}, perception::Sight, skills, trail::{Lead, Trail}, Bar, Body};
+use super::{mind::Minds, moves::{self, Candidate, Move}, perception::Sight, skills, trail::{Lead, Trail}, Bar, Body, BodyItem};
 use crate::engagement::{AssignedHex, EngagementMember};
 use crate::leap::LEAP_MS;
 use common_bevy::tuning::Tuning;
@@ -105,16 +106,30 @@ fn stroll(map: &Map, nntree: &NNTree, from: Qrz, spot: Qrz) -> Option<Qrz> {
         .find(|neighbor| neighbor.flat_distance(&spot) < left && map.water_over(*neighbor).is_none() && uncrowded(nntree, *neighbor))
 }
 
-/// Holds `npc` to a walk, or lets it run, where `status` has it otherwise.
-fn amble(commands: &mut Commands, npc: Entity, status: Option<&Status>, walks: bool) {
-    if status.is_some_and(|status| status.burden) == walks {
-        return;
-    }
+/// Holds `npc` to a walk, or lets it run, from its next tick on: the last
+/// said in a tick is what holds.
+fn amble(commands: &mut Commands, npc: Entity, walks: bool) {
     commands.queue(move |world: &mut World| {
-        if let Some(mut status) = world.get_mut::<Status>(npc) {
-            status.burden = walks;
+        if world.get::<Status>(npc).is_some_and(|status| status.burden != walks) {
+            world.get_mut::<Status>(npc).unwrap().burden = walks;
         }
     });
+}
+
+/// Has `npc`, a tick's walk toward the floor tile `step` behind it, jump
+/// where that, or once it is there the step after it on its way, is up a
+/// ledge or over a blockade and a jump from where it now is comes down on
+/// it ([`BodyItem::jump`]): at a run, or where that would carry it past, at
+/// a walk. It is held to that pace until it is down.
+#[allow(clippy::too_many_arguments)]
+fn take_off(commands: &mut Commands, npc: Entity, status: Option<&Status>, body: &mut BodyItem, trail: &mut Trail, step: Qrz, speed: f32, dt: i16, map: &Map, settings: &Settings) {
+    let Some(at) = map.stood(body.position.reached(map)) else { return };
+    let Some(next) = (if at == step { trail.after(step) } else { Some(step) }) else { return };
+    let pace = |walks: bool| status.map_or(1.0, |status| Status { burden: walks, ..*status }.pace(settings));
+    if let Some(walks) = [false, true].into_iter().find(|&walks| body.jump(at, next, speed, pace(walks), dt, map, settings)) {
+        trail.onto = Some(next);
+        amble(commands, npc, walks);
+    }
 }
 
 /// Has `npc` walk home, or be there, and tells its clients: they
@@ -195,17 +210,17 @@ pub fn chase(
         let (own, pace) = (attrs.map_or(0.005, |a| a.movement_speed()), Status::pace_of(status, &settings));
         let floor = map.stood(**loc);
 
-        // A step that left the ground it goes through with, and over where
-        // that takes it, or held, comes down
+        // A step that left the ground it goes through with, on the way it
+        // faces while that brings it down where the step takes it, and else,
+        // or held, straight down
         let airborne = body.airtime.state.airborne();
         if airborne && (stands || trail.onto.is_some()) {
-            let ahead = trail.onto.filter(|_| !stands).zip(floor).filter(|(onto, floor)| (floor.q, floor.r) != (onto.q, onto.r));
-            match ahead {
-                Some((onto, floor)) => body.step_toward(floor, onto, own, pace, dt_ms, &map, &settings),
-                None => {
-                    let facing = *body.heading;
-                    body.steer(facing, Walk::Still, 0.0, pace, dt_ms, &map, &settings);
-                }
+            let on = trail.onto.filter(|_| !stands).is_some_and(|onto| body.comes_down_on(onto, body.airtime.state, own, pace, dt_ms, &map, &settings));
+            let facing = *body.heading;
+            body.steer(facing, if on { Walk::Forward } else { Walk::Still }, own, pace, dt_ms, &map, &settings);
+            // Down with nothing to fight, it strolls on
+            if body.airtime.state.grounded() && target.entity.is_none() && !status.is_some_and(|status| status.returning) {
+                amble(&mut commands, npc, true);
             }
             continue;
         }
@@ -223,7 +238,7 @@ pub fn chase(
         let from_home = loc.flat_distance(&home);
 
         if status.is_some_and(|status| status.returning) {
-            amble(&mut commands, npc, status, false);
+            amble(&mut commands, npc, false);
             if from_home <= HOME {
                 returns(&mut commands, npc, false);
             } else if let Some(floor) = floor {
@@ -236,6 +251,7 @@ pub fn chase(
                 if let Some(next) = next {
                     trail.steps(&map, floor, next);
                     body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
+                    take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
             }
             continue;
@@ -283,7 +299,7 @@ pub fn chase(
         }
         // One whose place has gone on ahead runs after it
         let behind = chase.roams && from_home > 3 * STROLL as i32;
-        amble(&mut commands, npc, status, held.is_none() && !behind);
+        amble(&mut commands, npc, held.is_none() && !behind);
         let Some(held) = held else {
             let to = spot(&dice, npc, *home, now);
             let next = floor.and_then(|floor| match chase.roams {
@@ -301,6 +317,7 @@ pub fn chase(
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
                     body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
+                    take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
                 // Standing, it still comes down from a step it was on
                 None if body.airtime.state.airborne() => {
@@ -430,6 +447,7 @@ pub fn chase(
             body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &settings);
         } else {
             body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
+            take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
         }
     }
 }
@@ -438,7 +456,7 @@ pub fn chase(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use common_bevy::components::{entity_type::EntityType, heading::Heading, position::Position, Turn};
+    use common_bevy::components::{entity_type::EntityType, heading::Heading, position::Position, Air, Turn};
 
     const REACH: i32 = 2;
     const LEASH: i32 = 20;
@@ -636,6 +654,65 @@ mod tests {
             stand(&mut app, prey, Qrz { q: 9, r: 0, z: ledge });
             assert_eq!(live(&mut app, 120, |app| strikes(app, hunter, prey)), comes, "up a ledge of {ledge}");
             assert_eq!(target_of(&app, hunter).is_some(), comes, "and what it has no way to it does not take");
+        }
+    }
+
+    /// From wherever in its tile and whichever way it faces, strolling, in a
+    /// chase or slowed in one, over level ground or ground that dips at the
+    /// ledge's foot, one goes up a ledge or a lone pillar in one jump, and is
+    /// seen to leave the ground before it has risen.
+    #[test]
+    fn a_ledge_is_gone_up_in_one_jump() {
+        const EDGE: i32 = 5;
+        let line: fn(i32, i32) -> bool = |q, _| q >= EDGE;
+        let pillar: fn(i32, i32) -> bool = |q, r| (q, r) == (EDGE, 0);
+        let (level, dips): (fn(i32) -> i32, fn(i32) -> i32) = (|_| 0, |r| -(r % 2).abs());
+        for (slowed, ledge, up, foot) in [
+            (None, 2, line, level),
+            (Some(1.0), 2, pillar, level),
+            (Some(1.0), 3, line, dips),
+            (Some(0.5), 2, line, dips),
+            (Some(0.5), 3, pillar, level),
+            (Some(0.3), 3, line, level),
+        ] {
+            for n in 0..24 {
+                let (mut app, home) = ground();
+                lay(&mut app, |q, r| (if up(q, r) { ledge } else { foot(r) }, common::Cover::NONE));
+                let climber = npc(&mut app, home, 1);
+                match slowed {
+                    // Strolling after its place, which is up there
+                    None => {
+                        stand(&mut app, home, Qrz { q: EDGE + STROLL as i32, r: 0, z: ledge });
+                        app.world_mut().get_mut::<Chase>(climber).unwrap().roams = true;
+                    }
+                    Some(pace) => {
+                        let prey = actor(&mut app, Side::PLAYERS, EDGE);
+                        stand(&mut app, prey, Qrz { q: EDGE, r: 0, z: ledge });
+                        app.world_mut().get_mut::<AttackRange>(climber).unwrap().0 = 0;
+                        app.world_mut().get_mut::<Status>(climber).unwrap().slow(pace, 1000.0, 0.0);
+                    }
+                }
+                let tile = Qrz { q: EDGE - 2, r: 0, z: 1 };
+                let at = Vec2::from_angle(n as f32 * 2.4) * 0.8 * (n as f32 / 24.0).sqrt();
+                app.world_mut().entity_mut(climber).insert((
+                    Loc::new(tile),
+                    Position::new(tile, Vec3::new(at.x, 0.0, at.y)),
+                    Turn { heading: Heading::from_slot(n * 7), ..Turn::default() },
+                ));
+                let air = |app: &App| app.world().get::<AirTime>(climber).unwrap().state;
+                let (mut jumps, mut was) = (0, air(&app));
+                let came = (0..1200).any(|_| {
+                    live(&mut app, 1, |_| false);
+                    let is = air(&app);
+                    if was.grounded() && is.airborne() {
+                        jumps += 1;
+                        assert!(matches!(is, Air::Rising(_)), "clients hear of its jump as {is:?}");
+                    }
+                    was = is;
+                    is.grounded() && app.world().get::<Loc>(climber).unwrap().z == ledge + 1
+                });
+                assert!(came && jumps == 1, "at {slowed:?} up {ledge} from {at}, slot {}: came {came}, {jumps} jumps", n * 7 % 24);
+            }
         }
     }
 

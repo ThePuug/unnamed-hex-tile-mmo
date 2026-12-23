@@ -678,16 +678,23 @@ its fight, of its group or the next.
 `movement::Climb`: a walk for settlers and wagons, a player's jump for a
 herd on its way, and for a wild creature in a chase or on its way home
 from one a `BOUND`, three levels and over a blockade. A search
-(`path::search`), a chart (`chart::Leaf::climbed`) and the step itself
-(`Body::step_toward`, which jumps where `Climb::rises` says) all read it:
-a way found by one climb and walked by another ends at the foot of a
-ledge. A creature steps by what a step is worth to it (`moves`) wherever
-going straight serves (`path::open`), and by a way where it does not
+(`path::search`), a chart (`chart::Leaf::climbed`) and the jump itself
+(`Body::jump`, where `Climb::rises` says) all read it: a way found by
+one climb and walked by another ends at the foot of a ledge. A creature
+jumps only from where the jump comes down on the tile it is for, which
+is asked by flying it (`Body::comes_down_on`), never by a reach of its
+own: a slow, a thicket or a bent ledge shortens the one and not the
+other, and it hops at the foot. It takes off as its tick ends
+(`chase::take_off`), at a run where that does not carry it past, so its
+clients hear of the rise and not of its top, and draw it. A creature
+steps by what a step is worth to it (`moves`) wherever going straight
+serves (`path::open`), and by a way where it does not
 (`behaviour::trail::Trail`), found once and kept to while its goal
-stays. One that finds none lets its target go, and takes no target it has
-none to. A foe in the air is come at by the ground under it, or every hop
-would shake a creature off. A step that leaves the ground is gone through
-with (`Trail::onto`), whatever its creature decides meanwhile.
+stays. One that finds none lets its target go, and takes no target it
+has none to. A foe in the air is come at by the ground under it, or
+every hop would shake a creature off. A step that leaves the ground is
+gone through with (`Trail::onto`), whatever its creature decides
+meanwhile.
 
 **Herds.** Animals wander an island's landings (`server::systems::herds`).
 An animal is a kind (`animal::Animal`) that fights as an archetype does

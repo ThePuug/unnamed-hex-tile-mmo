@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use common_bevy::{moment::Moment, path, resources::map::Map, systems::movement::Climb};
+use common_bevy::{components::Air, moment::Moment, path, resources::map::Map, systems::movement::Climb};
 use qrz::Qrz;
 
 /// The most tiles a search for a way opens: a way round what a camp raises,
@@ -62,6 +62,21 @@ impl Trail {
     pub fn steps(&mut self, map: &Map, from: Qrz, next: Qrz) {
         if !Climb::WALK.takes(map, from, next) {
             self.onto = Some(next);
+        }
+    }
+
+    /// Whether it has left the ground, in `air`, for the tile it jumps to:
+    /// it goes on ahead there, though it may have stood until now.
+    pub fn takes_off(&self, air: Air) -> bool {
+        self.onto.is_some() && matches!(air, Air::Rising(_))
+    }
+
+    /// The step its way takes after `next`, where that is the one it takes
+    /// now.
+    pub fn after(&self, next: Qrz) -> Option<Qrz> {
+        match self.way.as_slice() {
+            [.., after, now] if *now == next => Some(*after),
+            _ => None,
         }
     }
 

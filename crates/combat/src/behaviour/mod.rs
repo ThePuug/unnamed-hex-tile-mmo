@@ -8,14 +8,14 @@ pub mod trail;
 pub mod utility;
 
 use bevy::ecs::query::QueryData;
-use qrz::Qrz;
+use qrz::{Convert, Qrz};
 
 use common_bevy::{
     components::{entity_type::{actor::ActorIdentity, EntityType}, heading::Heading, position::Position, status::Status, Air, AirTime, Loc, Turn},
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
-    systems::{movement::Climb, physics::{self, Walk}, targeting::is_in_facing_cone},
+    systems::{movement::{Climb, JUMP_ASCENT}, physics::{self, Walk}, targeting::is_in_facing_cone},
 };
 
 /// The skills an NPC weighs using: its archetype's
@@ -110,18 +110,57 @@ impl BodyItem<'_, '_> {
     }
 
     /// Carries it `dt` milliseconds toward `next`, a neighbour of the floor
-    /// tile `start` it stands on. Onto a ledge past a walk, or over a
-    /// blockade, it jumps, once it faces the way it goes; short of it, it
-    /// comes down at its foot and jumps again.
+    /// tile `start` it stands on. What it has to jump onto it turns to the
+    /// middle of before it goes, since a turn taken walking is wider than a
+    /// tile and may lead round one for good, and stops at the foot of until
+    /// it jumps ([`Self::jump`]).
     #[allow(clippy::too_many_arguments)]
     pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
-        let Some(goal) = Heading::between(start, next) else {
+        let Some(along) = Heading::between(start, next) else {
             return;
         };
-        if let Some(rises) = Climb::rises(map, start, next).filter(|_| self.airtime.state.grounded() && self.turn.heading == goal) {
-            self.airtime.state = Air::Rising(rises);
+        let (goal, arc) = match Climb::rises(map, start, next) {
+            Some(_) => (Heading::toward(self.position.offset, map.convert(next - self.position.tile)).unwrap_or(along), 1),
+            None => (along, physics::WALK_ARC),
+        };
+        let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
+        self.steer(goal, walk, movement_speed, pace, dt, map, settings);
+    }
+
+    /// Has it leave the ground of `at`, the floor tile it has come to, for
+    /// `next` beside it, a ledge past a walk or a blockade, where the jump
+    /// comes down on it, and returns whether it did. The jump is the next
+    /// tick's, so this is a tick's last act: clients are told of a body
+    /// about to rise and draw it rising, where one that had would be at the
+    /// top of its jump when they heard.
+    #[allow(clippy::too_many_arguments)]
+    pub fn jump(&mut self, at: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
+        // A jump's rise is reckoned from the tile's level: from ground that
+        // dips under it, one lasts longer by the dip
+        let dip = ((at.z + 1 - self.position.tile.z) as f32 * map.rise() - self.position.offset.y).max(0.0);
+        let longer = (dip / JUMP_ASCENT).ceil() as i16;
+        let jump = Climb::rises(map, at, next).filter(|_| self.airtime.state.grounded()).map(|rises| Air::Rising(rises + longer));
+        let jump = jump.filter(|&jump| self.comes_down_on(next, jump, movement_speed, pace, dt, map, settings));
+        self.airtime.state = jump.unwrap_or(self.airtime.state);
+        jump.is_some()
+    }
+
+    /// Whether one in `air`, going on the way it faces, comes down on
+    /// `onto` from the tile it is over, by no other: the flight itself, run
+    /// in the ticks of `dt` milliseconds it would take, so whatever slows
+    /// it or bends the ledge counts as it will.
+    #[allow(clippy::too_many_arguments)]
+    pub fn comes_down_on(&self, onto: Qrz, mut air: Air, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
+        let draft = ActorIdentity::draft_of(self.typ, self.status);
+        let (mut position, mut turn) = (*self.position, *self.turn);
+        let from = position.reached(map);
+        let mut over = from;
+        while dt > 0 && air.airborne() && [from, onto].iter().any(|tile| tile.flat_distance(&over) == 0) && map.stood(over).is_some() {
+            let facing = turn.heading;
+            (position.offset, air) = physics::steer(position, &mut turn, facing, Walk::Forward, air, movement_speed, pace, draft, dt, map, settings);
+            over = position.reached(map);
         }
-        self.steer(goal, Walk::Forward, movement_speed, pace, dt, map, settings);
+        air.grounded() && over.flat_distance(&onto) == 0
     }
 
     /// Carries it `dt` milliseconds backward toward `next`, a neighbour of
