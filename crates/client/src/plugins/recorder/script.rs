@@ -292,6 +292,7 @@ pub fn key_code(name: &str) -> Option<KeyCode> {
         "Numpad5" => KeyCode::Numpad5,
         "Numpad6" => KeyCode::Numpad6,
         "NumpadEnter" => KeyCode::NumpadEnter,
+        "NumpadDivide" => KeyCode::NumpadDivide,
         "NumpadDecimal" => KeyCode::NumpadDecimal,
         "ShiftLeft" => KeyCode::ShiftLeft,
         _ => return None,
