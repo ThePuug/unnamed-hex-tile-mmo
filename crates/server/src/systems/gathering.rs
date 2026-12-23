@@ -91,6 +91,13 @@ impl WorldChanges {
         self.tiles.get(&(q, r))?.iter().find(|laid| laid.open).map(|laid| laid.cover)
     }
 
+    /// The cover players left on the open ground of every column they
+    /// changed within `reach` tiles of `centre`.
+    pub fn about(&self, centre: (i32, i32), reach: i32) -> HashMap<(i32, i32), common::Cover> {
+        let within = self.tiles.iter().filter(|(&column, _)| qrz::hex_distance(column, centre) <= reach);
+        within.filter_map(|(&column, laid)| Some((column, laid.iter().find(|laid| laid.open)?.cover))).collect()
+    }
+
     /// Whether the changed tile at `tile` is its column's ground open to
     /// the sky.
     pub fn open(&self, tile: Qrz) -> bool {

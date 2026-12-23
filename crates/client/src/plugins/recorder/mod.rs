@@ -36,7 +36,7 @@ use bevy::{
 };
 use common_bevy::{
     components::{
-        entity_type::{actor::ActorIdentity, EntityType},
+        entity_type::EntityType,
         heading::{Heading, HEADING_SLOTS},
         position::{Position, VisualPosition},
         Loc,
@@ -368,8 +368,8 @@ fn advance(
                 warn!("recorder: shot {}: no view of {fighter} after {STAGE_LIMIT:?}; rolling", shot.name);
             }
             if let Some(stage) = shot.stage {
-                let (archetype, level, size) = stage.opposition();
-                writer.write(Try { event: Event::SpawnParty { ent: fighter, archetype, level, size, engage: true } });
+                let (kind, level, size) = stage.opposition();
+                writer.write(Try { event: Event::SpawnParty { ent: fighter, kind, level, size, engage: true } });
             }
             let at = player.get(fighter).map(|(_, _, position, _)| position.clone()).unwrap_or_default();
             recorder.phase = Phase::Roll(roll(&recorder.script, &shot, &at, Some(fighter)));
@@ -446,8 +446,8 @@ fn advance(
                 }
                 info!("recorder: shot {} settled in {:.1}s", shot.name, (now - *since).as_secs_f32());
                 if let Some(stage) = shot.stage {
-                    let (archetype, level, size) = stage.party();
-                    writer.write(Try { event: Event::SpawnParty { ent, archetype, level, size, engage: false } });
+                    let (kind, level, size) = stage.party();
+                    writer.write(Try { event: Event::SpawnParty { ent, kind, level, size, engage: false } });
                     let before = npcs.iter().filter(|(_, kind, _)| is_npc(kind)).map(|(e, _, _)| e).collect();
                     recorder.phase = Phase::Stage { since: now, before };
                 } else {
@@ -462,7 +462,7 @@ fn advance(
             let party = shot.stage.map(|stage| stage.party().0);
             let fighter = npcs.iter()
                 .filter(|(e, kind, _)| is_npc(kind) && !before.contains(e))
-                .filter(|(_, kind, _)| party.is_none_or(|npc| matches!(kind, EntityType::Actor(actor) if actor.identity == ActorIdentity::Npc(npc))))
+                .filter(|(_, kind, _)| party.is_none_or(|npc| matches!(kind, EntityType::Actor(actor) if actor.identity == npc)))
                 .min_by_key(|(_, _, at)| at.distance(loc))
                 .map(|(e, _, _)| e);
             match (fighter, shot.stage) {
@@ -471,8 +471,8 @@ fn advance(
                     recorder.phase = Phase::Oppose { since: now, fighter };
                 }
                 (Some(fighter), Some(stage)) => {
-                    let (archetype, level, size) = stage.opposition();
-                    writer.write(Try { event: Event::SpawnParty { ent: fighter, archetype, level, size, engage: true } });
+                    let (kind, level, size) = stage.opposition();
+                    writer.write(Try { event: Event::SpawnParty { ent: fighter, kind, level, size, engage: true } });
                     recorder.phase = Phase::Roll(roll(&recorder.script, &shot, position, Some(fighter)));
                 }
                 _ if now - *since > STAGE_LIMIT => {
@@ -501,7 +501,7 @@ fn roll(script: &Script, shot: &Shot, position: &Position, fighter: Option<Entit
 }
 
 fn is_npc(kind: &EntityType) -> bool {
-    matches!(kind, EntityType::Actor(actor) if matches!(actor.identity, ActorIdentity::Npc(_)))
+    matches!(kind, EntityType::Actor(actor) if actor.identity.fights_as().is_some())
 }
 
 /// Holds the client's calendar at this frame's moment, before anything

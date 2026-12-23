@@ -97,8 +97,8 @@ pub enum Event {
     /// height. Server → Client (Do): the entity now stands at `qrz`,
     /// wherever it was, and is drawn there at once.
     Teleport { ent: Entity, qrz: Qrz },
-    /// Client → Server: place a party of `size` `archetype`s at `level`
-    /// ahead of the actor `ent`: on the wild side, beyond the range its
+    /// Client → Server: place a party of `size` wild creatures of `kind`,
+    /// one that fights (`ActorIdentity::fights_as`), at `level` ahead of the actor `ent`: on the wild side, beyond the range its
     /// pack acquires a target from, a den; or with `engage`, on a side of
     /// its own where it acquires them, as the balance arena sets its teams
     /// apart. Staging a fight is a party, a view of it, then its
@@ -106,7 +106,7 @@ pub enum Event {
     /// ungated on the wire as `Teleport`.
     SpawnParty {
         ent: Entity,
-        archetype: crate::archetype::EnemyArchetype,
+        kind: crate::components::entity_type::actor::ActorIdentity,
         level: u8,
         size: u8,
         engage: bool,

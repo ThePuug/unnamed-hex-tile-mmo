@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{archetype::EnemyArchetype, components::look::People};
+use crate::{animal::Animal, archetype::EnemyArchetype, components::look::People};
 
 /// Who an actor is, which names it and picks the body it is drawn with: a
 /// player of some people, an NPC of an archetype, the nest an archetype's
@@ -14,6 +14,7 @@ pub enum ActorIdentity {
     Npc(EnemyArchetype),
     Nest(EnemyArchetype),
     Settler(People),
+    Animal(Animal),
 }
 
 /// The share of a run a settler walks at, on foot or riding in.
@@ -23,6 +24,27 @@ pub const SETTLER_PACE: f32 = 0.5;
 pub const HORSE: &str = "horse";
 
 impl ActorIdentity {
+    /// The archetype a wild creature fights as: its bar, its build and its
+    /// mind. None for a player, a settler, or a nest, which has no way of
+    /// fighting.
+    pub fn fights_as(&self) -> Option<EnemyArchetype> {
+        match self {
+            ActorIdentity::Npc(archetype) => Some(*archetype),
+            ActorIdentity::Animal(animal) => Some(animal.fights_as()),
+            ActorIdentity::Player(_) | ActorIdentity::Nest(_) | ActorIdentity::Settler(_) => None,
+        }
+    }
+
+    /// The number a store keeps a wild creature's kind by; none for what is
+    /// none.
+    pub fn kept(&self) -> Option<u32> {
+        match self {
+            ActorIdentity::Npc(archetype) => Some(archetype.id()),
+            ActorIdentity::Animal(animal) => Some(animal.id()),
+            ActorIdentity::Player(_) | ActorIdentity::Nest(_) | ActorIdentity::Settler(_) => None,
+        }
+    }
+
     /// The pace this actor moves at where its status leaves it `status`:
     /// a settler walks at [`SETTLER_PACE`] whatever its status, its horse
     /// included. The server steers by this and a client simulates by it;
@@ -47,6 +69,7 @@ impl ActorIdentity {
             ActorIdentity::Npc(EnemyArchetype::Juggernaut) => "juggernaut",
             ActorIdentity::Npc(EnemyArchetype::Skirmisher) => "grasshopper",
             ActorIdentity::Npc(EnemyArchetype::Ambusher) => "crocodile",
+            ActorIdentity::Animal(animal) => animal.body(),
             ActorIdentity::Nest(_) => return None,
         })
     }
@@ -84,6 +107,7 @@ impl ActorIdentity {
             ActorIdentity::Npc(archetype) => archetype.profile().name,
             ActorIdentity::Nest(_) => "Nest",
             ActorIdentity::Settler(_) => "Settler",
+            ActorIdentity::Animal(animal) => animal.name(),
         }
     }
 }

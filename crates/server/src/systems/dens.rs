@@ -601,10 +601,10 @@ pub fn tend_dens(
                             let post = post(map, site.tile, at, group, den.groups, quiet);
                             match held(out.groups[group]) {
                                 Some(held) => {
-                                    combat::engagement::spawn_member(&tuning, held, post, living(Some(held)), den.archetype, Side::WILD, below, NOTICE, elevation(post), &mut commands, &time);
+                                    combat::engagement::spawn_member(&tuning, held, post, living(Some(held)), ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, elevation(post), &mut commands, &time);
                                 }
                                 None => {
-                                    out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, den.archetype, Side::WILD, below, NOTICE, 1, elevation(post), &mut commands, &time));
+                                    out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, 1, elevation(post), &mut commands, &time));
                                 }
                             }
                             None
@@ -627,7 +627,7 @@ pub fn tend_dens(
                 for group in 0..den.groups as usize {
                     if held(out.groups[group]).is_none() {
                         let post = post(map, site.tile, at, group, den.groups, quiet);
-                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, den.archetype, Side::WILD, below, NOTICE, GROUP, elevation(post), &mut commands, &time));
+                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, GROUP, elevation(post), &mut commands, &time));
                     }
                 }
                 out.nest = Some(spawn_nest(&tuning, out.groups[0].expect("a den has a first group"), at, den.archetype, level, &mut commands, &time));

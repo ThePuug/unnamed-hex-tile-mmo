@@ -48,16 +48,18 @@ pub enum Clip {
     Work,
     /// Asleep on the ground.
     Sleep,
+    /// Head down at the grass, an animal at its ease.
+    Grazing,
     Mounted,
     /// Hanging under a glider.
     Glide,
 }
 
 impl Clip {
-    pub const ALL: [Clip; 20] = [
+    pub const ALL: [Clip; 21] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread, Clip::Jump, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage,
-        Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Mounted, Clip::Glide,
+        Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
@@ -91,6 +93,7 @@ impl Clip {
             Clip::Pickup => "pickup",
             Clip::Work => "work",
             Clip::Sleep => "sleep",
+            Clip::Grazing => "graze",
             Clip::Mounted => "mounted",
             Clip::Glide => "glide",
         }
@@ -629,12 +632,25 @@ fn time_to_land(at: Vec3, fallen_ms: f32, draft: f32, map: &Map, origin: &crate:
     Some(fall_time(at.y - support_y_from(origin.tile(), at.xz(), floor, draft, map), fallen_ms) / 1000.0)
 }
 
+/// How long an animal at its ease keeps its head down, or up, before the
+/// other.
+const SPELL: Duration = Duration::from_secs(9);
+
+/// Whether `ent`, standing at its ease, has its head down at `now`: one
+/// spell of [`SPELL`] in two, each animal's turning over at a moment of its
+/// own.
+fn grazes(ent: Entity, now: Duration) -> bool {
+    let offset = ent.index_u32() as u128 * 2_654_435_761 % (2 * SPELL.as_millis());
+    (now.as_millis() + offset) / SPELL.as_millis() % 2 == 0
+}
+
 pub fn update(
     mut commands: Commands,
     mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>)>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
+    time: Res<Time>,
 ) {
     for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status) in &mut query {
         // Entity is moving if VisualPosition is actively interpolating
@@ -762,7 +778,10 @@ pub fn update(
             }
         } else {
             // Afloat and still it treads the water, where its asset can.
-            let rest = clips.node(Clip::Tread).filter(|_| afloat).unwrap_or(idle);
+            // At its ease, held to a walk with nothing to fight, one whose
+            // asset grazes does, by spells.
+            let grazing = clips.node(Clip::Grazing).filter(|_| status.is_some_and(|status| status.burden) && grazes(entity, time.elapsed()));
+            let rest = clips.node(Clip::Tread).filter(|_| afloat).or(grazing).unwrap_or(idle);
             if main != Some(rest) {
                 transitions.play(&mut player, rest, SETTLE).set_speed(1.).repeat();
             }

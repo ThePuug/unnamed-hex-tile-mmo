@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use common_bevy::{
     components::{
-        entity_type::{actor::ActorIdentity, EntityType},
+        entity_type::EntityType,
         heading::{Heading, HEADING_SLOTS},
         AirTime, Loc, resources::Health,
         behaviour::Side, status::Status, ActorAttributes, AttackRange, target::Target,
@@ -54,12 +54,17 @@ const HOME: i32 = 2;
 /// With nothing to fight it strolls: every [`LINGER`] it has a new spot
 /// within [`STROLL`] tiles of its engagement's place ([`spot`]), walks
 /// there over dry ground at a walk (`Status::burden`) and stands. It
-/// takes a target from wherever it then is, alone: none calls another.
+/// takes a target from wherever it then is, alone: none calls another. One
+/// that `roams` has a place that goes along a route: it follows by what a
+/// route asks ([`Climb::JUMP`]), through water too, and runs where it has
+/// fallen behind.
 #[derive(Clone, Component, Copy, Debug)]
 #[require(Trail)]
 pub struct Chase {
     pub acquisition_range: u32,
     pub leash_distance: i32,
+    /// Whether its engagement's place goes along a route
+    pub roams: bool,
 }
 
 /// How far from its engagement's place an NPC with nothing to fight
@@ -276,9 +281,22 @@ pub fn chase(
             target.entity = held;
             target.last_target = held.or(target.last_target);
         }
-        amble(&mut commands, npc, status, held.is_none());
+        // One whose place has gone on ahead runs after it
+        let behind = chase.roams && from_home > 3 * STROLL as i32;
+        amble(&mut commands, npc, status, held.is_none() && !behind);
         let Some(held) = held else {
-            let next = floor.and_then(|floor| stroll(&map, &nntree, floor, spot(&dice, npc, *home, now)));
+            let to = spot(&dice, npc, *home, now);
+            let next = floor.and_then(|floor| match chase.roams {
+                false => stroll(&map, &nntree, floor, to),
+                true => {
+                    let to = map.stood(Qrz { z: home.z, ..to })?;
+                    match trail.lead(&map, floor, to, |at| at == to, Climb::JUMP, now) {
+                        Lead::Along(next, _) => Some(next),
+                        Lead::Open => map.steps(floor, Climb::WALK).find(|next| next.flat_distance(&to) < floor.flat_distance(&to) && uncrowded(&nntree, *next)),
+                        Lead::Shut => None,
+                    }
+                }
+            });
             match floor.zip(next) {
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
@@ -306,10 +324,7 @@ pub fn chase(
 
         // Its movement channel chooses its step; the step is walked here
         let archetype = match kind {
-            Some(EntityType::Actor(actor)) => match actor.identity {
-                ActorIdentity::Npc(archetype) => Some(archetype),
-                _ => None,
-            },
+            Some(EntityType::Actor(actor)) => actor.identity.fights_as(),
             _ => None,
         };
         let mind = minds.mind(archetype);
@@ -460,7 +475,7 @@ mod tests {
     fn npc(app: &mut App, home: Entity, q: i32) -> Entity {
         let ent = actor(app, Side::WILD, q);
         app.world_mut().entity_mut(ent).insert((
-            Chase { acquisition_range: 10, leash_distance: LEASH },
+            Chase { acquisition_range: 10, leash_distance: LEASH, roams: false },
             AttackRange(REACH),
             Target::default(),
             EngagementMember(home),

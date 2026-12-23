@@ -34,7 +34,7 @@ pub enum DevConsoleAction {
     AddLatency(i64),
     /// Stage a party of this archetype ahead of the actor the client sees
     /// as: a den, a party out of its reach, or one engaging it.
-    SpawnParty { archetype: common_bevy::archetype::EnemyArchetype, staging: super::state::Staging },
+    SpawnParty { kind: common_bevy::components::entity_type::actor::ActorIdentity, staging: super::state::Staging },
 }
 
 /// System that executes console actions
@@ -185,15 +185,15 @@ pub fn send_spawn_party(
 ) {
     use super::state::Staging;
     for action in reader.read() {
-        let DevConsoleAction::SpawnParty { archetype, staging } = *action else { continue };
+        let DevConsoleAction::SpawnParty { kind, staging } = *action else { continue };
         let Ok((ent, attrs)) = seer.single() else { continue };
         let (level, size) = match staging {
             Staging::Den => den_for(attrs.total_level().min(u8::MAX as u32) as u8, rand::Rng::random_bool(&mut rand::rng(), 0.5)),
             Staging::Party | Staging::Opposition => PARTY,
         };
         let engage = staging == Staging::Opposition;
-        writer.write(common_bevy::message::Try { event: common_bevy::message::Event::SpawnParty { ent, archetype, level, size, engage } });
-        info!("Stage: {size}x{archetype:?}@{level}{}", if engage { ", engaging" } else { "" });
+        writer.write(common_bevy::message::Try { event: common_bevy::message::Event::SpawnParty { ent, kind, level, size, engage } });
+        info!("Stage: {size}x{kind:?}@{level}{}", if engage { ", engaging" } else { "" });
     }
 }
 

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM herd h USING UNNEST($1::INT[], $2::INT[]) AS t(q, r) WHERE h.q = t.q AND h.r = t.r",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc653685de2cd4de15c271d3661933cfab4a73f6eb5b0c40268460f516d4909f"
+}

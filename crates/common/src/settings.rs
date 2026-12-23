@@ -253,6 +253,19 @@ settings! {
         id: 29, subject: Subject::Dens, advanced: true, hot: true, name: "Colony Return", unit: HOURS, default: 72, range: (1, 60 * 24),
         says: "How long a cleared colony lies dead beside a living one",
     },
+    /// How long a herd has a landing for: the walk there and the grazing,
+    /// in the day. It wanders among landings it can walk between in that. A
+    /// change moves every herd no player is near.
+    HerdStretch = Row {
+        id: 43, subject: Subject::Dens, advanced: true, hot: true, name: "Herd Stretch", unit: MINUTES, default: 30, range: (5, 160),
+        says: "How long a herd has to walk to a landing and graze there; the shorter, the nearer home it keeps",
+    },
+    /// How long after it last lost an animal a herd is whole again, on the
+    /// calendar.
+    HerdReturn = Row {
+        id: 44, subject: Subject::Dens, advanced: false, hot: true, name: "Herd Return", unit: HOURS, default: 12, range: (1, 60 * 24),
+        says: "How long a herd takes to make up what it lost",
+    },
     /// How long an engagement stands with no client watching it.
     PackUnwatched = Row {
         id: 30, subject: Subject::Dens, advanced: true, hot: true, name: "Unwatched Pack", unit: SECONDS, default: 30, range: (5, 3600),

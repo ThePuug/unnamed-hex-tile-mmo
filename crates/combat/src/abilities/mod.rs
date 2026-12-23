@@ -868,7 +868,7 @@ mod tests {
     fn npc(app: &mut App, q: i32) -> Entity {
         let ent = actor(app, Side::WILD, q);
         app.world_mut().entity_mut(ent).insert((
-            Chase { acquisition_range: 10, leash_distance: 30 },
+            Chase { acquisition_range: 10, leash_distance: 30, roams: false },
             EntityType::default(),
             crate::behaviour::Bar::of(common_bevy::archetype::EnemyArchetype::Berserker),
         ));

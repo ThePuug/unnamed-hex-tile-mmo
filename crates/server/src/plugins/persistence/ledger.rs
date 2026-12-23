@@ -32,7 +32,7 @@ pub fn entry(moved: &Moved, character: impl Fn(Identity) -> Option<i64>) -> Opti
         dest: holder(moved.to, &character)?,
         cause: moved.cause.id() as i32,
         npc: match moved.cause {
-            Cause::Loot(archetype) => Some(archetype.id() as i32),
+            Cause::Loot(kind) => kind.kept().map(|id| id as i32),
             _ => None,
         },
     })
@@ -42,7 +42,7 @@ pub fn entry(moved: &Moved, character: impl Fn(Identity) -> Option<i64>) -> Opti
 mod tests {
     use super::*;
     use common::{Material, Stack, Stackable};
-    use common_bevy::archetype::EnemyArchetype;
+    use common_bevy::{archetype::EnemyArchetype, components::entity_type::actor::ActorIdentity};
 
     const WHO: Identity = Identity::Key([7; 16]);
 
@@ -53,11 +53,11 @@ mod tests {
     fn an_entry_names_everything_by_what_the_store_knows_it_as() {
         let hide = Stack { kind: Stackable::Material(Material::Hide), count: 1 };
         let lies = Holder::Pile(qrz::Qrz { q: 4, r: -9, z: 7 }, 2);
-        let loot = Moved::stack(hide, Holder::World, lies, Cause::Loot(EnemyArchetype::Berserker));
+        let loot = Moved::stack(hide, Holder::World, lies, Cause::Loot(ActorIdentity::Npc(EnemyArchetype::Berserker)));
         let kept = entry(&loot, |_| None).expect("no character is named");
         assert_eq!((kept.item, kept.count), (json!({"material": Material::Hide.id()}), 1));
         assert_eq!((kept.source, kept.dest), (json!("world"), json!({"pile": [4, -9, 7, 2]})));
-        assert_eq!((kept.cause, kept.npc), (Cause::Loot(EnemyArchetype::Berserker).id() as i32, Some(EnemyArchetype::Berserker.id() as i32)));
+        assert_eq!((kept.cause, kept.npc), (Cause::Loot(ActorIdentity::Npc(EnemyArchetype::Berserker)).id() as i32, Some(EnemyArchetype::Berserker.id() as i32)));
 
         let take = Moved::stack(hide, lies, Holder::Character(WHO), Cause::Take);
         let kept = entry(&take, |_| Some(31)).expect("its character is held");

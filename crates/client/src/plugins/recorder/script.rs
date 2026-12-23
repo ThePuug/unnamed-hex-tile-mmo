@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use common_bevy::components::entity_type::actor::ActorIdentity;
 use serde::Deserialize;
 
 use crate::plugins::diagnostics::WeatherHold;
@@ -72,8 +73,8 @@ pub struct Shot {
 /// first's unless given, as the balance arena sets them out.
 #[derive(Deserialize, Debug, Clone, Copy)]
 pub struct Stage {
-    pub west: common_bevy::archetype::EnemyArchetype,
-    pub east: common_bevy::archetype::EnemyArchetype,
+    pub west: Creature,
+    pub east: Creature,
     #[serde(default = "default_level")]
     pub level: u8,
     #[serde(default)]
@@ -90,6 +91,24 @@ pub struct Stage {
     pub view: Option<Team>,
 }
 
+/// A creature a script names: an archetype or an animal, by its name in
+/// code.
+#[derive(Deserialize, Debug, Clone, Copy)]
+#[serde(untagged)]
+pub enum Creature {
+    Archetype(common_bevy::archetype::EnemyArchetype),
+    Animal(common_bevy::animal::Animal),
+}
+
+impl From<Creature> for ActorIdentity {
+    fn from(creature: Creature) -> Self {
+        match creature {
+            Creature::Archetype(archetype) => ActorIdentity::Npc(archetype),
+            Creature::Animal(animal) => ActorIdentity::Animal(animal),
+        }
+    }
+}
+
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Team {
@@ -99,23 +118,23 @@ pub enum Team {
 
 impl Stage {
     /// The team the shot stages first, and views when it views one: the
-    /// viewed, or the west. Its archetype, level and size.
-    pub fn party(&self) -> (common_bevy::archetype::EnemyArchetype, u8, u8) {
+    /// viewed, or the west. Its kind, level and size.
+    pub fn party(&self) -> (ActorIdentity, u8, u8) {
         self.team(self.view.unwrap_or(Team::West))
     }
 
     /// The other team, staged to engage the party's fighter.
-    pub fn opposition(&self) -> (common_bevy::archetype::EnemyArchetype, u8, u8) {
+    pub fn opposition(&self) -> (ActorIdentity, u8, u8) {
         self.team(match self.view.unwrap_or(Team::West) {
             Team::West => Team::East,
             Team::East => Team::West,
         })
     }
 
-    fn team(&self, team: Team) -> (common_bevy::archetype::EnemyArchetype, u8, u8) {
+    fn team(&self, team: Team) -> (ActorIdentity, u8, u8) {
         match team {
-            Team::West => (self.west, self.level, self.size),
-            Team::East => (self.east, self.b_level.unwrap_or(self.level), self.b_size.unwrap_or(self.size)),
+            Team::West => (self.west.into(), self.level, self.size),
+            Team::East => (self.east.into(), self.b_level.unwrap_or(self.level), self.b_size.unwrap_or(self.size)),
         }
     }
 }
@@ -385,7 +404,7 @@ mod tests {
                 { "name": "chop", "at": [1, 2], "face": 0, "seconds": 10,
                   "clock": [[0, 14]], "input": [[1.0, "tap", "KeyG"]] },
                 { "name": "fight", "at": [0, 0], "face": 0, "seconds": 45,
-                  "clock": [[0, 12]], "stage": { "west": "Juggernaut", "east": "Flanker", "b_level": 6, "b_size": 2, "view": "east" } }
+                  "clock": [[0, 12]], "stage": { "west": "Juggernaut", "east": "Goat", "b_level": 6, "b_size": 2, "view": "east" } }
             ] }"#;
         let script: Script = serde_json::from_str(text).expect("parses");
         assert_eq!(script.shots.len(), 3);
@@ -396,8 +415,8 @@ mod tests {
         let stage = script.shots[2].stage.expect("a staged fight");
         assert_eq!((stage.level, stage.size), (10, 1), "a level-10 one by default");
         assert_eq!((stage.b_level, stage.b_size), (Some(6), Some(2)));
-        assert_eq!(stage.party(), (common_bevy::archetype::EnemyArchetype::Flanker, 6, 2), "the viewed team comes first");
-        assert_eq!(stage.opposition(), (common_bevy::archetype::EnemyArchetype::Juggernaut, 10, 1));
+        assert_eq!(stage.party(), (ActorIdentity::Animal(common_bevy::animal::Animal::Goat), 6, 2), "the viewed team comes first");
+        assert_eq!(stage.opposition(), (ActorIdentity::Npc(common_bevy::archetype::EnemyArchetype::Juggernaut), 10, 1));
         assert!(script.shots[0].stage.is_none());
     }
 }

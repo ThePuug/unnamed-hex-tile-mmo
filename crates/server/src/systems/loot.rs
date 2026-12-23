@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 use common::{Material, Stack, Stackable};
 use common_bevy::{
+    animal::Animal,
     archetype::EnemyArchetype,
     components::{
         entity_type::{actor::ActorIdentity, EntityType},
@@ -18,17 +19,20 @@ use crate::systems::{
     gathering::Looters,
 };
 
-/// What one of `archetype` may leave as it dies, and the chance it does.
-fn left_by(archetype: EnemyArchetype) -> Option<(Stack, f32)> {
-    match archetype {
-        EnemyArchetype::Berserker => Some((Stack { kind: Stackable::Material(Material::Hide), count: 1 }, 0.5)),
+/// What one of `kind` may leave as it dies, and the chance it does.
+fn left_by(kind: ActorIdentity) -> Option<(Stack, f32)> {
+    let hide = |count| Stack { kind: Stackable::Material(Material::Hide), count };
+    match kind {
+        ActorIdentity::Npc(EnemyArchetype::Berserker) => Some((hide(1), 0.5)),
+        ActorIdentity::Animal(Animal::Pig | Animal::Goat) => Some((hide(1), 0.75)),
+        ActorIdentity::Animal(Animal::Puma) => Some((hide(2), 1.0)),
         _ => None,
     }
 }
 
-/// What a death of `archetype` leaves on `roll`, a share in `0..1`.
-fn rolled(archetype: EnemyArchetype, roll: f32) -> Option<Stack> {
-    left_by(archetype).filter(|&(_, chance)| roll < chance).map(|(stack, _)| stack)
+/// What a death of `kind` leaves on `roll`, a share in `0..1`.
+fn rolled(kind: ActorIdentity, roll: f32) -> Option<Stack> {
+    left_by(kind).filter(|&(_, chance)| roll < chance).map(|(stack, _)| stack)
 }
 
 /// Lays what each NPC that died leaves, where it stood, as a drop is laid
@@ -47,14 +51,14 @@ pub fn leave_loot(mut heard: ParamSet<(MessageReader<Do>, Looters)>, dice: Res<c
     let mut looters = heard.p1();
     for ent in died {
         let Ok((EntityType::Actor(actor), loc, position)) = actors.get(ent) else { continue };
-        let ActorIdentity::Npc(archetype) = actor.identity else { continue };
-        let Some(stack) = rolled(archetype, dice.roll(("loot", ent)).share()) else { continue };
+        let kind = actor.identity;
+        let Some(stack) = rolled(kind, dice.roll(("loot", ent)).share()) else { continue };
         let Some((tile, slot)) = looters.lay(stack, **loc, (position.tile.q, position.tile.r), position.offset.xz(), None) else {
-            info!("loot: a {} died at ({}, {}), where nothing it leaves can lie", archetype.profile().name, loc.q, loc.r);
+            info!("loot: a {} died at ({}, {}), where nothing it leaves can lie", kind.display_name(), loc.q, loc.r);
             continue;
         };
-        looters.moved(stack, Holder::World, Holder::Pile(tile, slot), Cause::Loot(archetype));
-        info!("loot: a {} left {} {:?} in slot {slot} of {tile:?}", archetype.profile().name, stack.count, stack.kind);
+        looters.moved(stack, Holder::World, Holder::Pile(tile, slot), Cause::Loot(kind));
+        info!("loot: a {} left {} {:?} in slot {slot} of {tile:?}", kind.display_name(), stack.count, stack.kind);
     }
 }
 
@@ -67,9 +71,9 @@ mod tests {
     #[test]
     fn a_dog_leaves_a_hide_by_chance() {
         let hide = Stackable::Material(Material::Hide);
-        assert_eq!(rolled(EnemyArchetype::Berserker, 0.0).map(|stack| stack.kind), Some(hide));
-        assert_eq!(rolled(EnemyArchetype::Berserker, 0.999_999), None);
-        let leaves = |roll: f32| rolled(EnemyArchetype::Berserker, roll).is_some();
+        assert_eq!(rolled(ActorIdentity::Npc(EnemyArchetype::Berserker), 0.0).map(|stack| stack.kind), Some(hide));
+        assert_eq!(rolled(ActorIdentity::Npc(EnemyArchetype::Berserker), 0.999_999), None);
+        let leaves = |roll: f32| rolled(ActorIdentity::Npc(EnemyArchetype::Berserker), roll).is_some();
         let rolls: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
         assert!(rolls.windows(2).all(|pair| leaves(pair[0]) >= leaves(pair[1])), "a lower roll never leaves less");
     }

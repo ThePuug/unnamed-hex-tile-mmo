@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 use common::network::Identity;
-use common_bevy::{archetype::EnemyArchetype, components::equipment::{Item, Lot}};
+use common_bevy::components::{entity_type::actor::ActorIdentity, equipment::{Item, Lot}};
 
 /// What holds an item: a player's character, a pile in one slot of a
 /// tile, the camp round the hearth on a tile, whose settler builds with
@@ -45,8 +45,8 @@ pub enum Cause {
     Build,
     /// A construct came down and left what it was built of.
     TakeDown,
-    /// An NPC of this archetype died and left it.
-    Loot(EnemyArchetype),
+    /// A wild creature of this kind died and left it.
+    Loot(ActorIdentity),
     /// A player's first character entered wearing it.
     Outfit,
     /// A player handed it to a settler to build with.
@@ -126,7 +126,7 @@ mod tests {
                 Cause::Drop => Cause::LetGo,
                 Cause::LetGo => Cause::Build,
                 Cause::Build => Cause::TakeDown,
-                Cause::TakeDown => Cause::Loot(EnemyArchetype::Berserker),
+                Cause::TakeDown => Cause::Loot(ActorIdentity::Npc(common_bevy::archetype::EnemyArchetype::Berserker)),
                 Cause::Loot(_) => Cause::Outfit,
                 Cause::Outfit => Cause::Give,
                 Cause::Give => Cause::Draw,

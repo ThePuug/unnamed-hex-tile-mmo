@@ -52,8 +52,12 @@ pub fn try_spawn_party(
     mut parties: ResMut<Parties>,
 ) {
     for message in reader.read() {
-        let Try { event: Event::SpawnParty { ent, archetype, level, size, engage } } = message else { continue };
+        let Try { event: Event::SpawnParty { ent, kind, level, size, engage } } = message else { continue };
         let Ok((loc, heading)) = query.get(*ent) else { continue };
+        if kind.fights_as().is_none() {
+            warn!("party: a {} fights nothing, and none is placed", kind.display_name());
+            continue;
+        }
         let at = if *engage {
             engaging_at(**loc, heading.hex_dir(), |q, r| registry.elevation_at(q, r))
         } else {
@@ -61,8 +65,8 @@ pub fn try_spawn_party(
             Qrz { z: registry.elevation_at(ahead.q, ahead.r) + 1, ..ahead }
         };
         let side = if *engage { parties.next() } else { Side::WILD };
-        info!("party: {size}x{archetype:?}@{level} on {side:?} at {at:?}, {} {ent} at {:?}", if *engage { "engaging" } else { "ahead of" }, **loc);
-        spawn_engagement(&tuning, at, *archetype, side, *level, ACQUISITION_RANGE, *size, |q, r| registry.elevation_at(q, r), &mut commands, &time);
+        info!("party: {size}x{kind:?}@{level} on {side:?} at {at:?}, {} {ent} at {:?}", if *engage { "engaging" } else { "ahead of" }, **loc);
+        spawn_engagement(&tuning, at, *kind, side, *level, ACQUISITION_RANGE, *size, |q, r| registry.elevation_at(q, r), &mut commands, &time);
     }
 }
 

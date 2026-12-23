@@ -251,7 +251,7 @@ mod tests {
         let npcs = [5, -5].map(|q| {
             world.spawn((
                 Loc::new(Qrz { q, r: 0, z: 1 }),
-                Chase { acquisition_range: 20, leash_distance: 0 },
+                Chase { acquisition_range: 20, leash_distance: 0, roams: false },
                 AttackRange::default(),
                 Target { entity: Some(target), last_target: None },
                 EngagementMember(engagement),
@@ -306,7 +306,7 @@ mod tests {
         let engagement = world.spawn(HexAssignment::default()).id();
         let mut melee = |tile: Qrz| world.spawn((
             Loc::new(tile + Qrz::Z),
-            Chase { acquisition_range: 20, leash_distance: 0 },
+            Chase { acquisition_range: 20, leash_distance: 0, roams: false },
             AttackRange(1),
             Target { entity: Some(target), last_target: None },
             EngagementMember(engagement),

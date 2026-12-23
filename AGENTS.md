@@ -526,7 +526,8 @@ lurker (`systems::ghost`), is no gel and gets no edge.
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `run`, `back`, `swim`, `tread`, `jump`, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
-`mounted`, the rider sitting its horse, `glide`, hung from its glider's
+`graze`, an animal standing at its ease, `mounted`, the rider sitting
+its horse, `glide`, hung from its glider's
 bar, and
 the three a skill plays of its own, `frenzy`, `parry` and `disengage`
 for a Leap, whichever way it goes, and for a Graze as it springs clear — and
@@ -615,7 +616,8 @@ look, and only the store can say whether it is free (`Store::call`, by
 `NAME_FONT`, since the default font has no Cyrillic.
 
 **Kept by number.** The store keeps a piece, a material, a skill, an
-archetype and a ledger entry's cause by its `id()`, never by a name or a
+archetype, an animal, which is numbered with them, and a ledger entry's
+cause by its `id()`, never by a name or a
 place in a table: a piece's from the assets (`kit.IDS` in modelgen,
 shipped in `kit.json`), `Material::id`, `AbilityType::id`,
 `EnemyArchetype::id`, `economy::Cause::id` and `settings::Setting::id` in code. A number is given once. A rename or a rework
@@ -671,6 +673,27 @@ stays. One that finds none lets its target go, and takes no target it has
 none to. A foe in the air is come at by the ground under it, or every hop
 would shake a creature off. A step that leaves the ground is gone through
 with (`Trail::onto`), whatever its creature decides meanwhile.
+
+**Herds.** Animals wander an island's landings (`server::systems::herds`).
+An animal is a kind (`animal::Animal`) that fights as an archetype does
+(`ActorIdentity::fights_as`), so it brings no skill, build or mind of its
+own; whatever asks how a creature fights asks that, never for
+`ActorIdentity::Npc`. What a herd is and where it is bound are drawn from
+its island's seed, never from `Dice`, whose rolls change with every run
+while a herd's dead are kept by which one it is. The calendar's daytime
+says the landing it has, one no other herd of its island has then
+(`Country::bound`), so an unwatched herd's place is worked out and nothing
+of it is in the world. One in sight is an engagement whose place walks
+(`Chase::roams`), toward the landing the calendar has now, from where it
+stands. A herd's landings are only those it can walk between in a stretch
+(`Setting::HerdStretch`), so it is at one as the next is drawn and never
+skips on; one a fight or a wall held up goes on from the tile it was left
+on (`Left`) for that stretch alone, since herds each on a time of their own
+would come to be bound for one landing. Its country, a chart by
+`Climb::JUMP` with the sea and quiet ground shut, is read off the main
+thread from the world's generator with what players changed laid over it,
+since an island is wider than what a server holds about a player on its
+shore.
 
 **Places.** A den and a hub are told to a client by one rule wherever
 they are, `Event::Place`, whole and again as they change

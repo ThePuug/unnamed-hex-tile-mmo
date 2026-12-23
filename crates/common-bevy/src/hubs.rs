@@ -295,7 +295,7 @@ struct Resident {
 
 /// Every hub, and where every player known to have played of late is at
 /// home.
-#[derive(Resource, Debug)]
+#[derive(Clone, Resource, Debug)]
 pub struct Hubs {
     haven: Tile,
     hubs: HashMap<HubId, Held>,

@@ -1,0 +1,118 @@
+//! The animals that wander an island in herds: what each is drawn as, whose
+//! way of fighting it has, and how many go together.
+//!
+//! An animal has no skill of its own. It fights as one of the archetypes
+//! does, by its bar, its build and its mind, so a kind added here needs
+//! nothing tuned.
+
+use common::den::Habitat;
+use serde::{Deserialize, Serialize};
+
+use crate::archetype::EnemyArchetype;
+
+/// A kind of animal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Animal {
+    Pig,
+    Goat,
+    Puma,
+}
+
+impl Animal {
+    pub const ALL: [Self; 3] = [Self::Pig, Self::Goat, Self::Puma];
+
+    /// The number a store keeps the animal by, of one series with the
+    /// archetypes' ([`EnemyArchetype::id`]): given once, and never again.
+    pub fn id(self) -> u32 {
+        match self {
+            Self::Pig => 7,
+            Self::Goat => 8,
+            Self::Puma => 9,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pig => "Wild Pig",
+            Self::Goat => "Goat",
+            Self::Puma => "Puma",
+        }
+    }
+
+    /// The body it is drawn with, by the stem of its rig under `actors/`.
+    pub const fn body(self) -> &'static str {
+        match self {
+            Self::Pig => "pig",
+            Self::Goat => "goat",
+            Self::Puma => "puma",
+        }
+    }
+
+    /// The archetype it fights as: a pig rips and keeps the wound running, a
+    /// goat springs clear and comes back in for one heavy blow, a puma
+    /// strikes from hiding.
+    pub const fn fights_as(self) -> EnemyArchetype {
+        match self {
+            Self::Pig => EnemyArchetype::Berserker,
+            Self::Goat => EnemyArchetype::Skirmisher,
+            Self::Puma => EnemyArchetype::Ambusher,
+        }
+    }
+
+    /// The animal that grazes on ground of `habitat`: goats in the heights,
+    /// pigs in the rest. A puma lives on any.
+    pub fn grazing_on(habitat: Habitat) -> Self {
+        match habitat {
+            Habitat::Rock | Habitat::Range => Self::Goat,
+            Habitat::River | Habitat::Open | Habitat::Woods | Habitat::Scrub => Self::Pig,
+        }
+    }
+
+    /// The fewest and the most that go together.
+    pub const fn together(self) -> (u8, u8) {
+        match self {
+            Self::Pig | Self::Goat => (3, 5),
+            Self::Puma => (1, 2),
+        }
+    }
+
+    /// How many levels below the country's it is: the more go together, the
+    /// further, since a herd that strolls close is met close.
+    pub const fn below(self) -> u8 {
+        match self {
+            Self::Pig | Self::Goat => 6,
+            Self::Puma => 2,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One number names one kind of creature, or what one leaves is kept as
+    /// another's.
+    #[test]
+    fn no_animal_shares_a_number_a_name_or_a_body() {
+        let mut ids: Vec<u32> = EnemyArchetype::ALL.map(EnemyArchetype::id).into_iter().chain(Animal::ALL.map(Animal::id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), EnemyArchetype::ALL.len() + Animal::ALL.len());
+        for (i, a) in Animal::ALL.into_iter().enumerate() {
+            assert!(a.together().0 >= 1 && a.together().0 <= a.together().1);
+            for b in &Animal::ALL[i + 1..] {
+                assert!(a.name() != b.name() && a.body() != b.body());
+            }
+        }
+    }
+
+    /// Each has its rig among the assets, and floats, since a herd's way
+    /// goes through water.
+    #[test]
+    fn every_animal_has_a_body_that_swims() {
+        for animal in Animal::ALL {
+            assert!(common::body::height(animal.body()).is_some(), "{animal:?} has a rig");
+            assert!(common::body::waterline(animal.body()).is_some(), "{animal:?} floats");
+        }
+    }
+}

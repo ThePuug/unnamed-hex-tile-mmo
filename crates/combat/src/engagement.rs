@@ -130,7 +130,7 @@ pub fn engaging_at(from: Qrz, dir: Qrz, elevation: impl Fn(i32, i32) -> i32) -> 
         .unwrap_or(from + dir)
 }
 
-/// Spawn an engagement of `npc_count` NPCs of `archetype` at `level`, on
+/// Spawn an engagement of `npc_count` NPCs of `kind` at `level`, on
 /// `side`, round `location`, each taking a target from `notice` tiles; each
 /// stands a tile above the ground `elevation` gives at its column. Returns
 /// the engagement.
@@ -138,7 +138,7 @@ pub fn engaging_at(from: Qrz, dir: Qrz, elevation: impl Fn(i32, i32) -> i32) -> 
 pub fn spawn_engagement(
     tuning: &Tuning,
     location: Qrz,
-    archetype: EnemyArchetype,
+    kind: ActorIdentity,
     side: Side,
     level: u8,
     notice: u32,
@@ -157,13 +157,14 @@ pub fn spawn_engagement(
         .id();
 
     for i in 0..npc_count {
-        spawn_member(tuning, engagement_entity, location, i as usize, archetype, side, level, notice, &elevation, commands, time);
+        spawn_member(tuning, engagement_entity, location, i as usize, kind, side, level, notice, &elevation, commands, time);
     }
 
     engagement_entity
 }
 
-/// Spawns one NPC of `archetype` at `level` into `engagement`, on `side`,
+/// Spawns one NPC of `kind`, a wild creature, which fights as its archetype
+/// does (`ActorIdentity::fights_as`), at `level` into `engagement`, on `side`,
 /// in the `index`th place round `location`, a tile above the ground
 /// `elevation` gives there, taking a target from `notice` tiles. The
 /// engagement must exist, or be spawned by the same commands before this.
@@ -173,7 +174,7 @@ pub fn spawn_member(
     engagement: Entity,
     location: Qrz,
     index: usize,
-    archetype: EnemyArchetype,
+    kind: ActorIdentity,
     side: Side,
     level: u8,
     notice: u32,
@@ -181,6 +182,7 @@ pub fn spawn_member(
     commands: &mut Commands,
     time: &Time,
 ) -> Entity {
+    let archetype = kind.fights_as().expect("a wild creature fights as some archetype");
     let base = location + member_offset(index);
     let npc_location = Qrz { z: elevation(base.q, base.r) + 1, ..base };
 
@@ -188,7 +190,7 @@ pub fn spawn_member(
         origin: Origin::Evolved,
         approach: archetype.profile().approach,
         resilience: archetype.profile().resilience,
-        identity: ActorIdentity::Npc(archetype),
+        identity: kind,
     };
 
     let npc_loc = Loc::new(npc_location);
@@ -206,7 +208,7 @@ pub fn spawn_member(
         commands.entity(npc_entity).insert(Look::drawn_as(people, npc_entity.to_bits()));
     }
     // An NPC wears what the server gives it, with no bag and no asking.
-    let worn = kit(archetype);
+    let worn = kit(kind);
     if worn.items().next().is_some() {
         commands.entity(npc_entity).insert(worn);
     }
@@ -214,6 +216,7 @@ pub fn spawn_member(
     let chase = crate::behaviour::chase::Chase {
         acquisition_range: notice,
         leash_distance: crate::behaviour::LEASH_DISTANCE,
+        roams: matches!(kind, ActorIdentity::Animal(_)),
     };
     commands.entity(npc_entity).insert((
         NearestNeighbor::new(npc_entity, npc_loc),
@@ -246,11 +249,11 @@ pub fn member_offset(index: usize) -> Qrz {
     directions[index % directions.len()]
 }
 
-/// What an NPC of `archetype` wears: the Defender its plate cuirass and
+/// What an NPC of `kind` wears: the Defender its plate cuirass and
 /// sword-breaker; the rest go bare.
-fn kit(archetype: EnemyArchetype) -> Equipment {
+fn kit(kind: ActorIdentity) -> Equipment {
     let mut worn = Equipment::default();
-    if archetype == EnemyArchetype::Defender {
+    if kind == ActorIdentity::Npc(EnemyArchetype::Defender) {
         worn.wear(Item::of(Piece::named("sentinel-cuirass"), 0));
         worn.wear(Item::of(Piece::named("sword-breaker"), 0));
     }

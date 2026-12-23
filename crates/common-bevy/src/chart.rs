@@ -4,7 +4,8 @@
 //! [`Chart`] is the leaves a map holds,
 //! and [`Chart::way`] the way over them from one tile to another, by the
 //! steps a walker takes ([`crate::path`]): to a neighbour no more than a
-//! level up or down and not full.
+//! level up or down and not full. A chart laid for a body that climbs more
+//! ([`Leaf::climbed`]), a herd's, joins its tiles by that body's steps.
 //!
 //! A way is searched a chunk at a time and never a tile at a time. Within
 //! a leaf the tiles that reach each other are one part; a way crosses
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chunk::{chunk_tiles, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_TILES},
     resources::map::Map,
-    systems::movement::is_full,
+    systems::movement::{is_full, Climb},
 };
 
 type Tile = (i32, i32);
@@ -68,13 +69,22 @@ pub struct Leaf {
     rough: u8,
     /// The place of each tile a hub's hearth stands on, rising.
     hearths: Vec<u16>,
+    /// The most levels apart two tiles side by side are a step
+    levels: u32,
 }
 
 impl Leaf {
     /// The chunk as `tiles` say it lies, each a level and whether it is
     /// full, in [`chunk_tiles`] order, a hearth standing at each of the
     /// places `hearths` names. None where they are not a chunk's.
-    pub fn of(chunk: ChunkId, tiles: Vec<(i32, bool)>, mut hearths: Vec<u16>) -> Option<Leaf> {
+    pub fn of(chunk: ChunkId, tiles: Vec<(i32, bool)>, hearths: Vec<u16>) -> Option<Leaf> {
+        Leaf::climbed(chunk, tiles, hearths, Climb::WALK)
+    }
+
+    /// [`Leaf::of`], its tiles joined by what `climb` steps: a blockade is
+    /// full to it as anything built is.
+    pub fn climbed(chunk: ChunkId, tiles: Vec<(i32, bool)>, mut hearths: Vec<u16>, climb: Climb) -> Option<Leaf> {
+        let levels = climb.levels as u32;
         if tiles.len() != CHUNK_TILES || hearths.iter().any(|&at| at as usize >= CHUNK_TILES) {
             return None;
         }
@@ -93,7 +103,7 @@ impl Leaf {
                 for d in qrz::DIRECTIONS.iter() {
                     let beside = (tile.0 + d.q, tile.1 + d.r);
                     let Some(to) = place(centre, beside) else { continue };
-                    if tiles[to].1 || parts[to].is_some() || !common::grid::walked(tiles[to].0, tiles[at].0) {
+                    if tiles[to].1 || parts[to].is_some() || tiles[to].0.abs_diff(tiles[at].0) > levels {
                         continue;
                     }
                     parts[to] = Some(next);
@@ -116,7 +126,7 @@ impl Leaf {
             }
         }
         let rough = ((uneven * u8::MAX as u32 + pairs / 2) / pairs.max(1)) as u8;
-        Some(Leaf { chunk, tiles, parts, main, rough, hearths })
+        Some(Leaf { chunk, tiles, parts, main, rough, hearths, levels })
     }
 
     /// How rough the chunk's ground is, from none of it to all: the
@@ -206,6 +216,12 @@ impl Leaf {
         &self.tiles
     }
 
+    /// Whether tiles side by side at the levels `a` and `b` are a step
+    /// apart to what the leaf is laid for.
+    fn steps_between(&self, a: i32, b: i32) -> bool {
+        a.abs_diff(b) <= self.levels
+    }
+
     /// The level of `tile` and the part it is of, where it is of this
     /// chunk and not full.
     fn stood(&self, tile: Tile) -> Option<(i32, u16)> {
@@ -225,7 +241,7 @@ impl Leaf {
             for d in qrz::DIRECTIONS.iter() {
                 let beside = (tile.0 + d.q, tile.1 + d.r);
                 let Some(to) = place(centre, beside) else { continue };
-                if self.tiles[to].1 || steps[to].is_some() || !common::grid::walked(self.tiles[to].0, self.tiles[at].0) {
+                if self.tiles[to].1 || steps[to].is_some() || !self.steps_between(self.tiles[to].0, self.tiles[at].0) {
                     continue;
                 }
                 steps[to] = Some(taken + 1);
@@ -247,7 +263,7 @@ impl Leaf {
             let here = walk[walk.len() - 1];
             let (next, onto) = qrz::DIRECTIONS.iter().map(|d| (here.0 + d.q, here.1 + d.r)).find_map(|beside| {
                 let (left, onto) = left(beside)?;
-                (left + 1 == left_here && common::grid::walked(onto, level)).then_some((beside, onto))
+                (left + 1 == left_here && self.steps_between(onto, level)).then_some((beside, onto))
             })?;
             walk.push(next);
             (left_here, level) = (left_here - 1, onto);
@@ -401,7 +417,7 @@ impl Chart {
         }
         leg.by == leg.to
             || (qrz::hex_distance(leg.by, leg.to) == 1
-                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| common::grid::walked(onto, level)))
+                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| leaf.steps_between(onto, level)))
     }
 
     /// The tiles `leg` crosses, from its `from` to its `to`: a shortest
@@ -438,7 +454,7 @@ impl Chart {
                 }
                 let Some(next) = self.leaf_of(onto) else { continue };
                 let Some(crossed) = side(leaf.chunk, next.chunk) else { continue };
-                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| common::grid::walked(z, level)) else { continue };
+                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| leaf.steps_between(z, level)) else { continue };
                 // Twice the tile less the two centres: how far it is from
                 // the middle of their side, with no half to round
                 let other = next.chunk.center();
@@ -552,6 +568,34 @@ mod tests {
                 assert_eq!(place(chunk.center(), tile), Some(at));
             }
             assert_eq!(place(chunk.center(), centre(chunk.0 + 1, chunk.1)), None);
+        }
+    }
+
+    /// Ground cut across by a ledge two levels high all along is joined for
+    /// a body that jumps and for no walker, whichever chunk the ledge
+    /// crosses.
+    #[test]
+    fn a_chart_joins_what_its_body_climbs() {
+        for at in [4, 9, 10, 14] {
+            for ledge in [1, 2, 3] {
+                let laid = |climb: Climb| {
+                    let mut chart = Chart::default();
+                    for chunk in calculate_visible_chunks(ChunkId(0, 0), 2) {
+                        let tiles = chunk_tiles(chunk).map(|(q, _)| (if q >= at { ledge } else { 0 }, false)).collect();
+                        chart.lay(Arc::new(Leaf::climbed(chunk, tiles, Vec::new(), climb).unwrap()));
+                    }
+                    chart
+                };
+                for climb in [Climb::WALK, Climb::JUMP] {
+                    let chart = laid(climb);
+                    let way = chart.way((-6, 0), (22, -8));
+                    assert_eq!(way.is_some(), ledge <= climb.levels, "{climb:?}, a ledge of {ledge} at {at}");
+                    for leg in way.into_iter().flatten() {
+                        assert!(chart.open(leg));
+                        assert_eq!(chart.walk(leg).len() as u32, leg.steps + 1, "every step of it is walked");
+                    }
+                }
+            }
         }
     }
 

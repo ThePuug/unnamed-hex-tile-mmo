@@ -9,7 +9,7 @@
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::{activation::{Activation, Effort}, entity_type::{actor::ActorIdentity, EntityType}, Loc},
+    components::{activation::{Activation, Effort}, entity_type::EntityType, Loc},
     message::{AbilityType, SkillKind},
     moment::Moment,
     systems::{combat::damage, targeting},
@@ -31,10 +31,7 @@ impl Abilities<'_, '_> {
     pub(super) fn skills(&mut self) {
         let npcs: Vec<(Entity, EnemyArchetype, Vec<AbilityType>)> = self.npcs.iter()
             .filter_map(|(ent, entity_type, bar)| match entity_type {
-                EntityType::Actor(actor) => match actor.identity {
-                    ActorIdentity::Npc(archetype) => Some((ent, archetype, bar.0.clone())),
-                    _ => None,
-                },
+                EntityType::Actor(actor) => Some((ent, actor.identity.fights_as()?, bar.0.clone())),
                 _ => None,
             })
             .collect();

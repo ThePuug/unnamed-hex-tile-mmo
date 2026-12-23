@@ -80,6 +80,9 @@ pub struct Batch {
     /// Each colony written, by its number: its JSON, or none where
     /// every nest of it stands again.
     pub colonies: Vec<((i32, i32), Option<String>)>,
+    /// What the herds of each island written have lost, by its number: its
+    /// JSON, or none where every one is whole again.
+    pub herds: Vec<((i32, i32), Option<String>)>,
     /// Each camp written, by its hearth's `(q, r)`: its JSON, or none
     /// where the hearth has none any more.
     pub camps: Vec<(ChunkId, (i32, i32), Option<String>)>,
@@ -326,6 +329,16 @@ impl Store {
     /// Every colony kept, by its number, as its JSON.
     pub async fn colonies(&self) -> Result<Vec<((i32, i32), serde_json::Value)>, sqlx::Error> {
         Ok(sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM colony"#)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| ((row.q, row.r), row.state.0))
+            .collect())
+    }
+
+    /// What the herds of each island have lost, by its number, as its JSON.
+    pub async fn herds(&self) -> Result<Vec<((i32, i32), serde_json::Value)>, sqlx::Error> {
+        Ok(sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM herd"#)
             .fetch_all(&self.pool)
             .await?
             .into_iter()
@@ -633,6 +646,26 @@ impl Store {
             &colony_qs,
             &colony_rs,
             &colony_states as &[Option<String>],
+        )
+        .execute(&mut *tx)
+        .await?;
+        let herd_qs: Vec<i32> = batch.herds.iter().map(|h| h.0 .0).collect();
+        let herd_rs: Vec<i32> = batch.herds.iter().map(|h| h.0 .1).collect();
+        let herd_states: Vec<Option<String>> = batch.herds.iter().map(|h| h.1.clone()).collect();
+        sqlx::query!(
+            "DELETE FROM herd h USING UNNEST($1::INT[], $2::INT[]) AS t(q, r) WHERE h.q = t.q AND h.r = t.r",
+            &herd_qs,
+            &herd_rs,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO herd (q, r, state)
+             SELECT q, r, state::JSONB FROM UNNEST($1::INT[], $2::INT[], $3::TEXT[]) AS t(q, r, state)
+             WHERE state IS NOT NULL",
+            &herd_qs,
+            &herd_rs,
+            &herd_states as &[Option<String>],
         )
         .execute(&mut *tx)
         .await?;
@@ -961,6 +994,18 @@ mod tests {
             let changed = Batch { colonies: vec![((3, -4), None), ((5, 5), Some(r#"{"of":4}"#.into()))], ..Default::default() };
             assert!(store.write(changed).await.unwrap().is_empty());
             assert_eq!(store.colonies().await.unwrap(), vec![((5, 5), serde_json::json!({"of": 4}))]);
+        });
+    }
+
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn what_a_herd_lost_is_kept_until_it_is_whole_again() {
+        scratch(async |store| {
+            let lost = Batch { herds: vec![((3, -4), Some(r#"{"1":[2,90]}"#.into())), ((5, 5), Some(r#"{"0":[1,10]}"#.into()))], ..Default::default() };
+            assert!(store.write(lost).await.unwrap().is_empty());
+            let changed = Batch { herds: vec![((3, -4), None), ((5, 5), Some(r#"{"0":[2,20]}"#.into()))], ..Default::default() };
+            assert!(store.write(changed).await.unwrap().is_empty());
+            assert_eq!(store.herds().await.unwrap(), vec![((5, 5), serde_json::json!({"0": [2, 20]}))]);
         });
     }
 

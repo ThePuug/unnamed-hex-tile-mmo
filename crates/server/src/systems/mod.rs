@@ -11,6 +11,7 @@ pub mod engagement_spawner;
 pub mod equipment;
 pub mod gathering;
 pub mod haul;
+pub mod herds;
 pub mod input;
 pub mod loot;
 pub mod mount;

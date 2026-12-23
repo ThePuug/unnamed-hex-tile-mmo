@@ -164,9 +164,13 @@ pub enum Staging {
 
 /// The dens the console places, in menu order from numpad 1.
 #[cfg(feature = "admin")]
-pub const DENS: [(&str, common_bevy::archetype::EnemyArchetype); 6] = {
-    use common_bevy::archetype::EnemyArchetype::*;
-    [("Dog Pack", Berserker), ("Forest Sprites", Flanker), ("Juggernauts", Juggernaut), ("Defenders", Defender), ("Skirmishers", Skirmisher), ("Ambushers", Ambusher)]
+pub const DENS: [(&str, common_bevy::components::entity_type::actor::ActorIdentity); 9] = {
+    use common_bevy::{animal::Animal::*, archetype::EnemyArchetype::*, components::entity_type::actor::ActorIdentity::{Animal, Npc}};
+    [
+        ("Dog Pack", Npc(Berserker)), ("Forest Sprites", Npc(Flanker)), ("Juggernauts", Npc(Juggernaut)),
+        ("Defenders", Npc(Defender)), ("Skirmishers", Npc(Skirmisher)), ("Ambushers", Npc(Ambusher)),
+        ("Wild Pigs", Animal(Pig)), ("Goats", Animal(Goat)), ("Pumas", Animal(Puma)),
+    ]
 };
 
 impl MenuPath {

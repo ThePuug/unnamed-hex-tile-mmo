@@ -101,9 +101,9 @@ pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>
     match typ {
         EntityType::Actor(actor) => match actor.identity {
             ActorIdentity::Player(_) => held.copied().unwrap_or_default().0,
-            ActorIdentity::Npc(npc) => {
+            ActorIdentity::Npc(_) | ActorIdentity::Animal(_) => {
                 let mut bar = [None; 8];
-                for (slot, ability) in bar.iter_mut().zip(npc.bar()) {
+                for (slot, ability) in bar.iter_mut().zip(actor.identity.fights_as().into_iter().flat_map(|archetype| archetype.bar())) {
                     *slot = Some(ability);
                 }
                 bar
