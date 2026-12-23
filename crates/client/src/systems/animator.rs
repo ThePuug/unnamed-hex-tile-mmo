@@ -399,7 +399,7 @@ impl Clips {
 /// Where an actor's jump clip is, on the actor in the air: rising to the
 /// freeze; held there while the physics carries it; reaching for the
 /// ground as the arc ends; caught at the landing pose until the ground
-/// arrives; landed, playing out to the end.
+/// arrives; landed, playing out to the end where the actor stands.
 #[derive(Component)]
 pub struct Jumping(Phase);
 
@@ -435,14 +435,16 @@ impl Jumping {
 
     /// Moves the clip on for this frame: `airborne` whether the physics
     /// still has the actor up, `to_land` how long its fall has left, if
-    /// falling. Returns whether the jump is over.
-    fn advance(&mut self, anim: &mut ActiveAnimation, moments: Moments, airborne: bool, to_land: Option<f32>) -> bool {
+    /// falling, `travels` whether it covers ground. Returns whether the
+    /// jump is over: one that lands and travels on is in its gait at once,
+    /// since the clip's landing keeps its feet where they came down.
+    fn advance(&mut self, anim: &mut ActiveAnimation, moments: Moments, airborne: bool, to_land: Option<f32>, travels: bool) -> bool {
         if !airborne && self.0 != Phase::Landed {
             // The ground came: whatever was left before the landing pose
             // is skipped, and the clip plays out from there.
             anim.set_seek_time(anim.seek_time().max(moments.land)).set_speed(1.0);
             self.0 = Phase::Landed;
-            return false;
+            return travels;
         }
         match self.0 {
             Phase::Rising if anim.seek_time() >= moments.freeze => {
@@ -457,7 +459,7 @@ impl Jumping {
                 Self::hold(anim, moments.land);
                 self.0 = Phase::Caught;
             }
-            Phase::Landed => return anim.is_finished(),
+            Phase::Landed => return travels || anim.is_finished(),
             _ => {}
         }
         false
@@ -656,6 +658,7 @@ pub fn update(
         // Entity is moving if VisualPosition is actively interpolating
         let travel = vis_pos.to - vis_pos.from;
         let is_moving = !vis_pos.is_complete() && travel.length_squared() > 0.001;
+        let travels = is_moving && travel.xz().length_squared() > 0.001;
         // Every re-target starts from where the visual is, so in steady
         // motion it crosses each segment at the actor's own speed.
         let ground_speed = if vis_pos.duration > 0.0 { travel.xz().length() / vis_pos.duration } else { 0.0 };
@@ -703,7 +706,7 @@ pub fn update(
                     _ => None,
                 };
                 let Some(anim) = player.animation_mut(node) else { continue };
-                if jumping.advance(anim, moments, airborne, to_land) {
+                if jumping.advance(anim, moments, airborne, to_land, travels) {
                     commands.entity(entity).remove::<Jumping>();
                 } else {
                     continue;
@@ -823,6 +826,26 @@ mod tests {
             }
             left -= 0.001;
         }
+    }
+
+    /// One that comes down running is in its gait at once, and so is one
+    /// that sets off while it still picks itself up; one that stands plays
+    /// its landing out.
+    #[test]
+    fn a_landing_is_played_out_only_where_the_actor_stands() {
+        let moments = Moments { leave: 0.3, freeze: 0.4, land: 0.6 };
+        let landed = |travels: bool| {
+            let mut anim = ActiveAnimation::default();
+            let mut jumping = Jumping::start(&mut anim, moments, true);
+            assert!(!jumping.advance(&mut anim, moments, true, Some(0.1), travels), "in the air it is a jump, whatever it covers");
+            let over = jumping.advance(&mut anim, moments, false, None, travels);
+            assert_eq!((anim.seek_time(), anim.speed()), (moments.land, 1.0), "from its landing pose");
+            (over, jumping, anim)
+        };
+        assert!(landed(true).0);
+        let (over, mut jumping, mut anim) = landed(false);
+        assert!(!over && !jumping.advance(&mut anim, moments, false, None, false));
+        assert!(jumping.advance(&mut anim, moments, false, None, true));
     }
 
     #[test]
