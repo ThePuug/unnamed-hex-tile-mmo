@@ -113,13 +113,15 @@ impl Look {
         }
     }
 
-    /// This look on a body of `people`: what the two share by number
-    /// stays, the rest is the people's first.
+    /// This look on a body of `people`: a face, a build and a colour go
+    /// over by their number, which is one of the people's own, and a slider
+    /// both have, by the target it moves. A number names another thing to
+    /// each people's sliders, so one's mouth is not the other's ears.
     pub fn as_one_of(self, people: People) -> Look {
         let (from, to) = (self.people.declared(), people.declared());
         let mut slides = [0; SLIDERS];
         for (at, slider) in to.sliders.iter().enumerate() {
-            slides[at] = from.sliders.iter().position(|was| was.id == slider.id).map_or(0, |was| self.slides[was]);
+            slides[at] = from.sliders.iter().position(|was| was.morph == slider.morph).map_or(0, |was| self.slides[was]);
         }
         Look { people, slides, ..self }.fitted()
     }
@@ -247,9 +249,14 @@ mod tests {
     fn a_look_turns_from_one_people_to_another() {
         for from in People::all() {
             for to in People::all() {
-                let look = Look::drawn_as(from, 7).as_one_of(to);
+                let was = Look::drawn_as(from, 7);
+                let look = was.as_one_of(to);
                 assert_eq!(look.people, to);
                 assert_eq!(look, look.fitted());
+                for (at, slider) in to.declared().sliders.iter().enumerate() {
+                    let shared = from.declared().sliders.iter().any(|had| had.morph == slider.morph);
+                    assert_eq!(look.slides[at] as f32, if shared { was.weight(slider.morph) * STEPS as f32 } else { 0.0 }, "{}", slider.morph);
+                }
             }
         }
     }
