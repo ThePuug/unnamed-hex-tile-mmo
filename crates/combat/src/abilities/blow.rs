@@ -305,6 +305,40 @@ mod tests {
         }
     }
 
+    /// Over a player at the bottom of a hole a tile wide a salamander snaps only
+    /// once it hangs there, and every snap lands.
+    #[test]
+    fn a_long_body_bites_down_a_hole_once_it_hangs_there() {
+        use common_bevy::{animal::Animal, components::{behind::Behind, entity_type::actor::{ActorImpl, Approach, Origin, Resilience}, AttackRange}, systems::movement::left_to_hang};
+        for deep in [2, 3, 4] {
+            let (mut app, one, at) = staged((-8, 0), move |q, r| if (q, r) == (0, 0) { 0 } else { deep });
+            let beast = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
+            let (loc, heading) = (*app.world().get::<Loc>(beast).unwrap(), Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }));
+            let body = ActorIdentity::Animal(Animal::Salamander);
+            let lies = Behind::laid(loc, heading, body.length().unwrap(), app.world().resource::<Map>());
+            let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, body));
+            app.world_mut().entity_mut(beast).insert((typ, crate::behaviour::Bar(vec![AbilityType::Snap, AbilityType::Swipe]), AttackRange(1), heading, lies));
+            let mut snaps: Vec<Outcome> = Vec::new();
+            for _ in 0..(24.0 / STEP.as_secs_f32()) as usize {
+                app.update();
+                app.world_mut().get_mut::<Health>(one).unwrap().state = 1000.0;
+                let said: Vec<Event> = app.world_mut().resource_mut::<Messages<Do>>().drain().map(|message| message.event).collect();
+                for event in said {
+                    match event {
+                        Event::Activate { ent, .. } if ent == beast => {
+                            let position = *app.world().get::<Position>(beast).unwrap();
+                            assert_eq!(app.world().get::<Loc>(beast).unwrap().flat_distance(&at), 0, "{deep} deep it strikes from the rim");
+                            assert_eq!(left_to_hang(position, app.world().resource::<Map>()), None, "{deep} deep it strikes on its way down");
+                        }
+                        Event::Resolved { ent, ability: AbilityType::Snap, outcome, dot: false, .. } if ent == beast => snaps.push(outcome),
+                        _ => {}
+                    }
+                }
+            }
+            assert!(snaps.len() > 2 && snaps.iter().all(|&outcome| outcome == Outcome::Landed), "{deep} deep: {snaps:?}");
+        }
+    }
+
     /// From the top of a cliff no creature drops, over a player at its foot, it
     /// comes down by the way round.
     #[test]

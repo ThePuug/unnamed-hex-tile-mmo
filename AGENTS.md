@@ -438,8 +438,9 @@ tile's all the way. On a face it covers no ground, so what reads its motion
 for its way is told that instead (`MovementIntentState::course`). It cannot
 double back up and down any more than it can to a side: come down a face it
 goes along the ground for twice its own height before it goes up one
-(`path::Room`). So down a hole a tile wide it goes only for a foe there, over
-whose head its front stops (`movement::HANGS`), and it backs out. What it can
+(`path::Room`). So down a hole a tile wide it goes only for a foe there, its
+front down the wall until its jaws are at the foe's head (`movement::HANGS`),
+strikes nothing before it is (`movement::left_to_hang`), and backs out. What it can
 slink through it does, and where it cannot, too deep or too narrow, it is
 stretched across (`Air::Striding`) if less of it would hang over than lie on
 the ground: level from edge to edge, its `Loc` and the tile behind it

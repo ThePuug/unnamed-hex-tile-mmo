@@ -804,20 +804,27 @@ pub fn is_tile_blocked(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, y: f32, dr
     y < entered_from(tile, here_floor, next, draft, false, (&Shut::NONE, CLEAR_OF), map)
 }
 
-/// How high over the level a foe stands on one that clings comes down over it,
-/// in world units: as high as a person, whose head its jaws are at then.
-const HANGS: f32 = 2.0;
+/// How high over the level a foe stands on one that clings must come to be
+/// over it, in world units: as high as a person.
+const OVER_HEAD: f32 = 2.0;
 
-/// How high over the level of `tile` one that clings hangs over the head of a
-/// foe on `floor`.
-fn over_head(tile: Qrz, floor: Qrz, map: &Map) -> f32 {
+/// How low over that it then hangs, by where it holds the face: its body
+/// stands off that and its neck reaches down, and its jaws are at a person's
+/// head from there.
+pub const HANGS: f32 = 1.0;
+
+/// The height over the level of `tile` one that clings hangs at over a foe on
+/// `floor`.
+fn hung_y(tile: Qrz, floor: Qrz, map: &Map) -> f32 {
     (floor.z + 1 - tile.z) as f32 * map.rise() + HANGS
 }
 
-/// Whether one that clings, at `position` on a face with a foe at its foot,
-/// has further to come down to be over the foe's head.
-pub fn comes_lower(position: Position, map: &Map) -> bool {
-    map.stood(position.reached(map)).is_some_and(|floor| position.offset.y > over_head(position.tile, floor, map) + FOOTING)
+/// How far one that clings, at `position` on a face with a foe at its foot,
+/// has to come down yet to hang over it ([`HANGS`]): until then it bites the
+/// air over the foe's head.
+pub fn left_to_hang(position: Position, map: &Map) -> Option<f32> {
+    let floor = map.stood(position.reached(map))?;
+    Some(position.offset.y - hung_y(position.tile, floor, map)).filter(|&left| left > FOOTING)
 }
 
 /// How far short of a refused face a walk stops, in world units: a hair, so
@@ -923,10 +930,10 @@ impl Walker<'_> {
     }
 
     /// How low one that clings comes down a face at `at` in `here` over `floor`:
-    /// to what holds it up there, or over the head of a foe that stands there.
+    /// to what holds it up there, or to hang over a foe that stands there.
     fn lowest(&self, at: Vec2, here: Qrz, floor: Qrz) -> f32 {
         let ground = self.support(at, floor);
-        if self.shut.holds(here) { ground.max(over_head(self.tile, floor, self.map)) } else { ground }
+        if self.shut.holds(here) { ground.max(hung_y(self.tile, floor, self.map)) } else { ground }
     }
 
     /// The face one that clings is at, its feet at the height `feet`, at `at`
@@ -1231,7 +1238,7 @@ impl Walker<'_> {
 
     /// How high over the level of a foe's tile its feet pass over the foe.
     fn clears_foes(&self) -> f32 {
-        if self.clings.is_some() { HANGS } else { CLEAR_OF }
+        if self.clings.is_some() { OVER_HEAD } else { CLEAR_OF }
     }
 
     /// Whether the ground at `at` over `floor` lies under its perch.

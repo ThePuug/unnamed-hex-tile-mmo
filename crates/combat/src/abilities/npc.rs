@@ -14,7 +14,7 @@ use common_bevy::{
     components::{activation::{Activation, Effort}, entity_type::EntityType, Loc},
     message::{AbilityType, SkillKind},
     moment::Moment,
-    systems::{combat::damage, targeting},
+    systems::{combat::damage, movement::left_to_hang, targeting},
 };
 
 use super::{strike, Abilities};
@@ -119,7 +119,8 @@ impl Abilities<'_, '_> {
     /// burst, and any blow of a body longer than a tile, comes in its turn with
     /// that one beside any part of it, whether or not it will land there: such
     /// a body cannot turn on the spot, and would never strike one behind it.
-    /// None for one with no blows of its own.
+    /// On a face over that one it strikes none until it is down over it. None
+    /// for one with no blows of its own.
     fn blow_due(&self, ent: Entity, foe: Option<Foe>, target: Option<Entity>) -> Option<Option<AbilityType>> {
         let pattern = self.pattern(ent);
         let now = self.game_now();
@@ -128,8 +129,12 @@ impl Abilities<'_, '_> {
         let (&at, _, heading, ..) = self.actors.get(ent).ok()?;
         let body: Vec<Loc> = self.lain.get(ent).map_or(vec![at], |body| body.tiles().collect());
         let ground = targeting::Ground::of(blow, body.iter().copied(), heading, &self.tuning)?;
-        let beside = |foe: Loc| (blow.bursts() || body.len() > 1) && body.iter().any(|tile| tile.distance(&foe) <= 1);
+        let long = self.lain.get(ent).is_ok_and(|body| body.is_long());
+        let beside = |foe: Loc| (blow.bursts() || long) && body.iter().any(|tile| tile.distance(&foe) <= 1);
+        let comes_down = long && foe.is_some_and(|foe| at.flat_distance(&foe.at) == 0)
+            && self.positions.get(ent).is_ok_and(|&position| left_to_hang(position, &self.map).is_some());
         let due = now >= cycle.rested(&pattern, &self.tuning)
+            && !comes_down
             && self.activation_of(ent).is_none()
             && foe.is_some_and(|foe| ground.covers(foe.at) || beside(foe.at))
             && !self.capacity_taken(ent, target);

@@ -40,6 +40,12 @@ impl LainItem<'_, '_> {
         lain(*self.at, self.behind)
     }
 
+    /// Whether it is longer than a tile, on however many it lies: a drop may
+    /// take the whole of its length.
+    pub fn is_long(&self) -> bool {
+        self.behind.is_some()
+    }
+
     /// The nearest of them to `from`, the furthest forward of two as near
     pub fn nearest(&self, from: Loc) -> Loc {
         nearest(self.tiles(), from)

@@ -379,20 +379,16 @@ impl Curve {
         stretches.extend(behind);
 
         // A hollow a tile wide is too narrow for it to come round in, down and
-        // up. One its front is in is only as deep to it as that is, so it
-        // rises out of it with that; across any other it lies, and what is
-        // between one stretch and the next is that hollow or a face
+        // up: it only reaches down into one, and lies across any its front is
+        // not in. What is between one stretch and the next is that or a face
         let narrow = |stretches: &[Vec<Vec2>], k: usize| {
             let (first, last) = (stretches[k][0], *stretches[k].last().unwrap());
             let (before, after) = (stretches[k - 1].last().unwrap().y, stretches[k + 1][0].y);
-            (last.x - first.x < BENDS + lift && first.y < before && last.y < after).then_some(before.min(after))
+            last.x - first.x < BENDS + lift && first.y < before && last.y < after
         };
         let within = |stretch: &[Vec2]| stretch[0].x <= 0.0 && 0.0 <= stretch[stretch.len() - 1].x;
-        if let Some((k, top)) = (1..stretches.len().saturating_sub(1)).filter(|&k| within(&stretches[k])).find_map(|k| Some((k, narrow(&stretches, k)?))) {
-            stretches[k].iter_mut().for_each(|point| point.y = point.y.max(actor.y.min(top)));
-        }
         let mut between: Vec<Vec<Vec2>> = stretches.windows(2).map(|pair| vec![*pair[0].last().unwrap(), pair[1][0]]).collect();
-        while let Some(k) = (1..stretches.len().saturating_sub(1)).find(|&k| !within(&stretches[k]) && narrow(&stretches, k).is_some()) {
+        while let Some(k) = (1..stretches.len().saturating_sub(1)).find(|&k| !within(&stretches[k]) && narrow(&stretches, k)) {
             let hollow = stretches.remove(k);
             let far = between.remove(k);
             between[k - 1].extend(hollow.into_iter().skip(1).chain(far.into_iter().skip(1)));
@@ -706,23 +702,22 @@ mod tests {
         assert!(spine.back[..5].iter().chain(&spine.tail).all(|bone| (bone.lies.y - rise).abs() < 0.02), "{:?}", spine.back.iter().map(|bone| bone.lies.y).collect::<Vec<_>>());
     }
 
-    /// Over a ledge as high as it goes, up it and down it, over a blockade,
-    /// across a hollow a tile wide and down into one of two, every joint of
-    /// its back and its tail stands off the rock, bent no sharper than the
-    /// rig bends it, none is flung as its front goes from the level onto the
-    /// face and off it again, and at any pace it is where it is at none.
+    /// Over a ledge as high as it goes, up it and down it, over a blockade and
+    /// down into a hollow of two tiles, every joint of its back and its tail
+    /// stands off the rock, bent no sharper than the rig bends it, none is
+    /// flung as its front goes from the level onto the face and off it again,
+    /// and at any pace it is where it is at none.
     #[test]
     fn it_lies_over_a_face_off_the_rock() {
         let ledge = 3.0 * common::grid::RISE;
         let blockade = common::building::BLOCKADE_HEIGHT;
         // How high the ground is past each place along the way, east
-        let grounds: [(&str, &[(f32, f32)]); 7] = [
+        let grounds: [(&str, &[(f32, f32)]); 6] = [
             ("up a ledge", &[(0.0, ledge)]),
             ("down one", &[(0.0, -ledge)]),
             ("up two levels", &[(0.0, 2.0 * common::grid::RISE)]),
             ("over a blockade", &[(0.0, blockade), (APART, 0.0)]),
-            ("across a hollow", &[(0.0, -ledge), (APART, 0.0)]),
-            ("into one of two tiles", &[(0.0, -ledge), (2.0 * APART, 0.0)]),
+            ("into a hollow", &[(0.0, -ledge), (2.0 * APART, 0.0)]),
             ("down a stair", &[(0.0, -ledge), (APART, -2.0 * ledge)]),
         ];
         for (name, steps) in grounds {
@@ -775,6 +770,38 @@ mod tests {
                     let (k, most) = now.iter().zip(last).map(|(now, last)| now.distance(*last)).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
                     assert!(most < 0.2, "{name}: {far} on, joint {k} went {most} as its front went 0.05");
                 }
+                last = Some(now);
+            }
+        }
+    }
+
+    /// Down a hole a tile wide to a foe at the bottom its jaws come to the
+    /// height of a person's head, over the foe and out of the rock, from
+    /// however deep it reaches; and nothing of it is flung as it goes in.
+    #[test]
+    fn its_jaws_come_down_to_a_persons_head() {
+        for levels in [2.0, 3.0, 4.0] {
+            let deep = levels * common::grid::RISE;
+            let hole = |x: f32| (0.0..APART).contains(&x);
+            let floor = |at: Vec2, _: f32| Some((Qrz { q: hole(at.x) as i32 + 2 * (at.x >= APART) as i32, r: 0, z: 0 }, if hole(at.x) { -deep } else { 0.0 }));
+            let mut last: Option<Vec<Vec3>> = None;
+            let down = deep - common_bevy::systems::movement::HANGS;
+            for n in 0..=((2.0 + down) / 0.05).ceil() as usize {
+                let gone = (n as f32 * 0.05 - 2.0).min(down);
+                let actor = if gone < 0.0 { Vec3::new(gone, 0.0, 0.0) } else { Vec3::new(0.005, -gone, 0.0) };
+                let line = [Vec2::new(actor.x, 0.0), Vec2::new(actor.x - 50.0, 0.0)];
+                let facing = -std::f32::consts::FRAC_PI_2;
+                let mut spine = spine();
+                let curve = Curve::over(&line, actor, facing, spine.behind(spine.end), spine.lift(), floor, |_, _| Some(true));
+                spine.pose(&curve, actor, facing, 0.0);
+                let now: Vec<Vec3> = joints(&spine).into_iter().map(|at| actor + Quat::from_rotation_y(facing) * at).collect();
+                if let Some(last) = &last {
+                    let most = now.iter().zip(last).map(|(now, last)| now.distance(*last)).fold(0.0, f32::max);
+                    assert!(most < 0.4, "{levels} levels, {gone} in, a joint went {most}");
+                }
+                let head = spine.back.last().unwrap();
+                let nose = now[spine.back.len() - 1] + laid(head.lies, 0.0) * (Vec3::Z * (spine.front.z - NOSE - head.rest.z));
+                assert!(!(gone >= down) || (0.9..2.1).contains(&(nose.y + deep)) && hole(nose.x), "{levels} levels down its nose is {} over the floor, {} in", nose.y + deep, nose.x);
                 last = Some(now);
             }
         }

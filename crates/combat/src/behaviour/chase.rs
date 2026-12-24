@@ -376,10 +376,12 @@ pub fn chase(
         }
 
         // On a face with its foe at the foot of it, its `Loc` is on the foe's
-        // tile already: it comes on down, to over the foe's head
-        if !came.is_empty() && loc.flat_distance(&target_loc) == 0 && movement::comes_lower(*body.position, &map) {
+        // tile already: it comes on down until it hangs over the foe
+        let hangs = !came.is_empty() && loc.flat_distance(&target_loc) == 0;
+        if let Some(left) = hangs.then(|| movement::left_to_hang(*body.position, &map)).flatten() {
             let facing = *body.heading;
-            body.steer(facing, Walk::Forward, own, pace, dt_ms, &map, &settings);
+            let ms = (left / (own * pace).max(1e-6)).ceil().min(dt_ms as f32) as i16;
+            body.steer(facing, Walk::Forward, own, pace, ms, &map, &settings);
             continue;
         }
 
@@ -1017,7 +1019,9 @@ mod tests {
             assert!(live(&mut app, 200, |app| front(app).distance(&Loc::new(foe)) <= 1 && front(app).flat_distance(&foe) == 0), "{deep} deep it came only to {:?}", front(&app));
             live(&mut app, 24, |_| false);
             assert!(front(&app).z > foe.z && front(&app).distance(&Loc::new(foe)) <= 1, "it hangs at {:?}", front(&app));
-            assert!(!movement::comes_lower(*app.world().get::<Position>(hunter).unwrap(), app.world().resource::<Map>()), "over its foe's head");
+            let position = *app.world().get::<Position>(hunter).unwrap();
+            let over = (position.tile.z - foe.z) as f32 * common::grid::RISE + position.offset.y;
+            assert!((over - movement::HANGS).abs() < 0.05, "it hangs {over} over its foe");
             let snap = common_bevy::systems::targeting::Ground::of(common_bevy::message::AbilityType::Snap, lies(&app, hunter).into_iter(), app.world().get::<Heading>(hunter), &Tuning::default()).unwrap();
             assert!(snap.covers(Loc::new(foe)), "and snaps at it from there");
             assert!(lies(&app, hunter)[1..].iter().all(|tile| tile.z == deep + 1), "the rest of it is on the rim: {:?}", lies(&app, hunter));
