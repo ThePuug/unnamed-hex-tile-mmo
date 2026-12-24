@@ -395,6 +395,10 @@ fn even(out: &mut [f32], frames: &[Frame]) {
     let loud = frames.iter().fold(0.0f32, |most, f| most.max(f.sung));
     let whole = out.chunks(STEP).zip(frames).filter(|(_, f)| f.sung > 0.6 * loud);
     let (sum, count) = whole.fold((0.0f32, 0), |(sum, count), (s, _)| (sum + s.iter().map(|v| v * v).sum::<f32>(), count + s.len()));
+    if loud == 0.0 {
+        // A hiss alone is laid over nothing
+        return;
+    }
     let gain = 1.0 / (sum / count.max(1) as f32).sqrt().max(1e-9);
     for v in out {
         *v *= gain;

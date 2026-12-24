@@ -35,8 +35,8 @@ pub struct Delivery {
 
 /// Silence before the first sound and after the last, seconds: the last
 /// one's room to die away.
-const LEAD: f32 = 0.03;
-const TAIL: f32 = 0.12;
+pub(crate) const LEAD: f32 = 0.03;
+pub(crate) const TAIL: f32 = 0.12;
 
 /// How a phrase's end shapes it, pitches in semitones for a lilt of 1.
 struct Tune {

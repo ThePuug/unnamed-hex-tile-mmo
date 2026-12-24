@@ -114,6 +114,9 @@ pub const KH: Sound = noisy("kh", Manner::Hiss, false, 0.090, AT_BACK, 0.80, BAC
 pub const TS: Sound = noisy("ts", Manner::Burst, false, 0.120, AT_TEETH, 0.45, SS, 0.28);
 pub const CH: Sound = noisy("ch", Manner::Burst, false, 0.120, AT_RIDGE, 0.35, SHH, 0.30);
 
+/// A cat's spit.
+pub const SPIT: Sound = noisy("khh", Manner::Hiss, false, 0.240, AT_BACK, 0.30, &[(3400.0, 3200.0, 1.0), (7200.0, 4000.0, 0.8)], 0.45);
+
 pub const H: Sound = noisy("h", Manner::Breath, false, 0.065, [520.0, 1400.0, 2500.0], 1.0, &[], 0.0);
 /// A w blown and not sung.
 pub const WH: Sound = noisy("hw", Manner::Breath, false, 0.090, W.mouth, 0.25, &[], 0.0);

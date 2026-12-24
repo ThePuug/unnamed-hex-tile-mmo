@@ -5,10 +5,12 @@
 //! phrases by its punctuation. `tongue` makes each word a word of the
 //! people's, the same one every time. `delivery` says when each sound
 //! comes, how loud and at what pitch. `synth` is the throat and mouth
-//! that sound it, by the measures of one `voice`.
+//! that sound it, by the measures of one `voice`. What one lets out in a
+//! fight is no line: a `cry` goes to the synthesizer as its people make it.
 //!
 //! Nothing here reads or writes a file: that is the binary's.
 
+pub mod cry;
 pub mod delivery;
 pub mod sounds;
 pub mod synth;
@@ -19,11 +21,12 @@ pub mod voice;
 use audio::encode;
 use audio::rng::Rng;
 
+pub use cry::Cry;
 pub use tongue::Tongue;
 pub use voice::{Mood, Traits, Voice};
 
-/// The loudest moment of a line said plainly, LUFS. A mood goes over it
-/// or under.
+/// The loudest moment of a line said plainly, LUFS. A mood or a cry goes
+/// over it or under.
 const LEVEL: f32 = -18.0;
 
 /// The most a line's true peak comes to, dBTP.
@@ -39,10 +42,27 @@ pub fn say(line: &str, tongue: &Tongue, voice: &Voice, mood: Mood, take: u64) ->
     if phrases.is_empty() {
         return Vec::new();
     }
-    let voice = voice.in_mood(mood);
+    let turn = mood.turn();
+    let voice = voice.turned(&turn);
     let delivery = delivery::deliver(&phrases, tongue.beat, &voice, &mut rng.fork(1));
-    let mut audio: Vec<[f32; 2]> = synth::sound(&delivery, &voice, &rng.fork(2)).into_iter().map(|s| [s, s]).collect();
-    encode::set_loudest_moment(&mut audio, LEVEL + mood.loudness());
+    sounded(&delivery, &voice, turn.loud, &rng)
+}
+
+/// `cry` as `voice`, one of those who speak `tongue`, lets it out, both
+/// channels alike. `take` is which of the people's ways of it, and never
+/// quite the same for the next.
+pub fn cry(cry: Cry, tongue: &Tongue, voice: &Voice, take: u64) -> Vec<[f32; 2]> {
+    let rng = Rng::new(take);
+    let turn = cry.turn();
+    let voice = voice.turned(&turn);
+    sounded(&cry::let_out(cry, tongue, &voice, &mut rng.fork(1)), &voice, turn.loud, &rng)
+}
+
+/// `delivery` sounded, its loudest moment `loud` decibels over a plain
+/// line's.
+fn sounded(delivery: &delivery::Delivery, voice: &Voice, loud: f32, rng: &Rng) -> Vec<[f32; 2]> {
+    let mut audio: Vec<[f32; 2]> = synth::sound(delivery, voice, &rng.fork(2)).into_iter().map(|s| [s, s]).collect();
+    encode::set_loudest_moment(&mut audio, LEVEL + loud);
     if audio::measure::true_peak(&audio) > PEAK {
         encode::set_peak(&mut audio, PEAK);
     }
@@ -87,6 +107,19 @@ mod tests {
                         let peak = audio.iter().fold(0.0f32, |p, s| p.max(s[0].abs()));
                         assert!(audio.iter().all(|s| s[0].is_finite()) && peak > 0.01 && peak <= 1.0, "{} {seed} {mood:?} {line:?}: {peak}", tongue.people);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cry_is_whole_in_every_voice() {
+        for tongue in tongue::TONGUES {
+            for cry in Cry::ALL {
+                for take in 0..24 {
+                    let audio = super::cry(cry, tongue, &Voice::drawn(tongue, take), take);
+                    let peak = audio.iter().fold(0.0f32, |p, s| p.max(s[0].abs()));
+                    assert!(audio.iter().all(|s| s[0].is_finite()) && peak > 0.01 && peak <= 1.0, "{} {cry:?} {take}: {peak}", tongue.people);
                 }
             }
         }

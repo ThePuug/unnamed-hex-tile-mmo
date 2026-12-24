@@ -52,32 +52,27 @@ pub enum Mood {
     Alarmed,
 }
 
-/// What a mood does to a voice: semitones, how many times the lilt and the
+/// What a mood or a cry does to a voice: semitones, how many times the lilt and the
 /// pace, what it adds of breath and edge, and decibels.
-struct Turn {
-    pitch: f32,
-    lilt: f32,
-    pace: f32,
-    breath: f32,
-    edge: f32,
-    loud: f32,
+pub(crate) struct Turn {
+    pub pitch: f32,
+    pub lilt: f32,
+    pub pace: f32,
+    pub breath: f32,
+    pub edge: f32,
+    pub loud: f32,
 }
 
 impl Mood {
     pub const ALL: [Mood; 4] = [Mood::Plain, Mood::Pleased, Mood::Weary, Mood::Alarmed];
 
-    fn turn(self) -> Turn {
+    pub(crate) fn turn(self) -> Turn {
         match self {
             Mood::Plain => Turn { pitch: 0.0, lilt: 1.0, pace: 1.0, breath: 0.0, edge: 0.0, loud: 0.0 },
             Mood::Pleased => Turn { pitch: 2.5, lilt: 1.4, pace: 1.06, breath: 0.05, edge: 0.0, loud: 1.0 },
             Mood::Weary => Turn { pitch: -2.0, lilt: 0.75, pace: 0.82, breath: 0.25, edge: -0.15, loud: -3.0 },
             Mood::Alarmed => Turn { pitch: 4.0, lilt: 1.15, pace: 1.22, breath: 0.0, edge: 0.3, loud: 4.0 },
         }
-    }
-
-    /// Decibels over a line said plainly.
-    pub fn loudness(self) -> f32 {
-        self.turn().loud
     }
 }
 
@@ -108,8 +103,7 @@ impl Voice {
         Voice::of(tongue, Traits { pitch: one(), breath: one(), pace: one(), lilt: one() })
     }
 
-    pub(crate) fn in_mood(&self, mood: Mood) -> Voice {
-        let turn = mood.turn();
+    pub(crate) fn turned(&self, turn: &Turn) -> Voice {
         Voice {
             pitch: self.pitch * 2f32.powf(turn.pitch / 12.0),
             head: self.head,

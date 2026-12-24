@@ -221,6 +221,7 @@ fn main() {
         gathering::request,
         crate::systems::aim::mark,
         gathering::do_loot,
+        crate::systems::cries::cry,
         (crate::systems::building::request, crate::systems::building::update).chain(),
         crate::systems::building::update_claim,
         crate::systems::building::draw_ghost,

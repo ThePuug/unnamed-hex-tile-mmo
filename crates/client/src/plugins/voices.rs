@@ -1,10 +1,11 @@
-//! What is said aloud: a line of English in the tongue of whoever says it
-//! and the voice its look has (`voice`), made off the main thread as it is
+//! What is said aloud and cried out: a line of English in the tongue of
+//! whoever says it, or a cry of its people's, in the voice its look has
+//! (`voice`), made off the main thread as it is
 //! asked for and heard from the speaker as it goes.
 //!
-//! Whatever has someone speak writes a [`Voiced`]. An actor says one line
-//! at a time, a new one cutting the last short, and is cut short with the
-//! actor. The line is heard and never shown: the English is what it is made
+//! Whatever has someone speak writes a [`Voiced`]. An actor says or cries
+//! one thing at a time, a new one cutting the last short, and is cut short
+//! with the actor. The line is heard and never shown: the English is what it is made
 //! from, not what it says to a player.
 
 use bevy::{
@@ -13,7 +14,7 @@ use bevy::{
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
 use common_bevy::components::look::{Look, STEPS};
-use voice::{Mood, Tongue, Traits, Voice};
+use voice::{Cry, Mood, Tongue, Traits, Voice};
 
 use crate::plugins::{music::take::Take, settings::AudioSettings, sfx};
 
@@ -26,13 +27,14 @@ impl Plugin for VoicesPlugin {
     }
 }
 
-/// One of `look` says `line`, or falls silent: heard from the actor `at`,
+/// One of `look` says `line`, or lets out `cry`, or falls silent: heard from the actor `at`,
 /// or with none as the interface is, where there is one such voice and it
 /// is whole whatever the player's volume for voices: a voice is being
 /// chosen by it.
 #[derive(Message, Clone, Debug, PartialEq)]
 pub enum Voiced {
     Say { at: Option<Entity>, look: Look, line: String, mood: Mood },
+    Cry { at: Option<Entity>, look: Look, cry: Cry },
     Hush { at: Option<Entity> },
 }
 
@@ -40,7 +42,8 @@ pub enum Voiced {
 /// clicks.
 const FADE: f32 = 0.08;
 
-/// A line, the child of the actor it is said by: being made, and then heard.
+/// A line or a cry, the child of the actor it is of: being made, and then
+/// heard.
 #[derive(Component)]
 struct Line {
     at: Option<Entity>,
@@ -69,14 +72,20 @@ fn speaker(look: &Look) -> Option<(&'static Tongue, Voice)> {
 
 fn speak(mut commands: Commands, mut asked: MessageReader<Voiced>, lines: Query<(Entity, &Line), Without<Fading>>) {
     for ask in asked.read() {
-        let (Voiced::Say { at, .. } | Voiced::Hush { at }) = *ask;
+        let (Voiced::Say { at, .. } | Voiced::Cry { at, .. } | Voiced::Hush { at }) = *ask;
         for (ent, _) in lines.iter().filter(|(_, line)| line.at == at) {
             commands.entity(ent).try_insert(Fading(FADE));
         }
-        let Voiced::Say { look, line, mood, .. } = ask else { continue };
+        let (Voiced::Say { look, .. } | Voiced::Cry { look, .. }) = ask else { continue };
         let Some((tongue, voice)) = speaker(look) else { continue };
-        let (text, mood, take) = (line.clone(), *mood, rand::random());
-        let making = AsyncComputeTaskPool::get().spawn(async move { voice::say(&text, tongue, &voice, mood, take) });
+        let (ask, take) = (ask.clone(), rand::random());
+        let making = AsyncComputeTaskPool::get().spawn(async move {
+            match ask {
+                Voiced::Say { line, mood, .. } => voice::say(&line, tongue, &voice, mood, take),
+                Voiced::Cry { cry, .. } => voice::cry(cry, tongue, &voice, take),
+                Voiced::Hush { .. } => Vec::new(),
+            }
+        });
         let mut line = commands.spawn((Line { at, making: Some(making) }, Transform::default()));
         if let Some(actor) = at {
             line.insert(ChildOf(actor));

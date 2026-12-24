@@ -5,6 +5,7 @@
 
 use audio::rng::Rng;
 
+use crate::cry::Cry;
 use crate::sounds::*;
 
 /// Sounds that go together in one place of a syllable, and how often, by
@@ -57,6 +58,9 @@ pub struct Tongue {
     pub beat: (f32, f32),
     /// The English words it has nothing for and leaves out.
     lacks: &'static [&'static str],
+    /// What its people let out in a fight, the ways of each cry in the order
+    /// of [`Cry::ALL`].
+    cries: [&'static [&'static [Sound]]; Cry::ALL.len()],
     pub build: Build,
 }
 
@@ -79,6 +83,12 @@ pub static TONGUES: &[Tongue] = &[
         stress: Stress::Drawn,
         beat: (1.5, 0.78),
         lacks: &[],
+        cries: [
+            &[&[H, A], &[H, UH], &[H, E]],
+            &[&[H, Y, AA], &[H, AA], &[R, AA, H]],
+            &[&[UH, KH], &[A, KH], &[H, UH, H], &[O, H]],
+            &[&[A, AA, UH, H], &[UH, AA, H], &[O, AA, UH]],
+        ],
         build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.0, 0.45), edge: (0.35, 0.9), round: (0.0, 0.0), grain: 1.0, pace: (0.78, 1.28), lilt: (1.2, 2.7) },
     },
     // Vowels that slide into each other, purrs, nothing hard but p, t and k
@@ -96,6 +106,12 @@ pub static TONGUES: &[Tongue] = &[
         stress: Stress::Last,
         beat: (1.22, 0.86),
         lacks: &[],
+        cries: [
+            &[&[M, R, A], &[R, AE], &[NY, A]],
+            &[&[M, Y, AA, W], &[RR, Y, A, AA, W], &[NY, AA, W]],
+            &[&[SPIT], &[M, I, AE], &[Y, AE, H], &[KH, AE]],
+            &[&[M, Y, AA, O, W], &[M, I, AA, W], &[NY, AA, O, W]],
+        ],
         build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.0, 0.4), edge: (0.4, 0.9), round: (0.0, 0.0), grain: 0.0, pace: (0.85, 1.38), lilt: (0.8, 2.0) },
     },
     // Long round vowels hooted out of a hollow chest, said over again, no hiss and no b
@@ -113,6 +129,12 @@ pub static TONGUES: &[Tongue] = &[
         stress: Stress::First,
         beat: (1.22, 0.86),
         lacks: &["the", "a", "an"],
+        cries: [
+            &[&[H, U], &[WH, U], &[H, O]],
+            &[&[H, OO], &[WH, U, WH, OO], &[K, SLOW_W, OO]],
+            &[&[WH, UH], &[H, O, K], &[WH, O]],
+            &[&[H, OO, O], &[WH, OO, H, U], &[H, OH, U]],
+        ],
         build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.15, 0.65), edge: (0.05, 0.35), round: (0.55, 0.9), grain: 0.0, pace: (0.68, 1.1), lilt: (0.4, 1.4) },
     },
 ];
@@ -189,6 +211,11 @@ impl Tongue {
     /// The tongue of `people`, by the name the assets give it.
     pub fn of(people: &str) -> Option<&'static Tongue> {
         TONGUES.iter().find(|t| t.people == people)
+    }
+
+    /// The ways its people let `cry` out.
+    pub(crate) fn cries(&self, cry: Cry) -> &'static [&'static [Sound]] {
+        self.cries[Cry::ALL.iter().position(|&one| one == cry).expect("a cry is one of them")]
     }
 
     /// What the tongue says for the words of a phrase, at least one: a phrase

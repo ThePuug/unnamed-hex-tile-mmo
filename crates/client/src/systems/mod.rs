@@ -17,6 +17,7 @@ pub mod combat;
 pub mod curve;
 pub mod combat_ui;
 pub mod compass;
+pub mod cries;
 pub mod drop_panel;
 pub mod equipment;
 pub mod equipment_panel;
