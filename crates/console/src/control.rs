@@ -96,8 +96,8 @@ enum Order {
 type Answer = Result<Kept, String>;
 
 /// The login service's door as the page knows it. It is asked as the page
-/// opens and by CHECK, and not again by itself: each asking runs a program
-/// for seconds, and little but this page changes it.
+/// opens and by CHECK, and not again by itself: an open door is paid for as
+/// it is asked, and little but this page changes it.
 struct Door {
     /// Asks what is given it: to open or to shut, or only to look.
     asks: mpsc::Sender<Option<bool>>,
@@ -663,7 +663,7 @@ mod tests {
         let players = (0..LISTED as i64).map(|account| Player { account, admin: account < 3, name: (account % 5 > 0).then(|| "Щ".repeat(16)), since: Some(account * 9_000_000) }).collect();
         (page.kept, page.pending, page.open) = (Some(Ok(Kept { settings: Vec::new(), players, more: true })), true, [true; Subject::ALL.len()]);
         page.marking = Some((7, Instant::now()));
-        page.door.stands = Some(Err("ERROR: (gcloud.run.services.describe) a reason as long as gcloud's are, ".repeat(4)));
+        page.door.stands = Some(Err("ERROR: (gcloud.run.services.add-iam-policy-binding) a reason as long as gcloud's are, ".repeat(4)));
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into());
         let mut reached = egui::Pos2::ZERO;
         // Fonts load as the first frame ends, and are laid with from the next
@@ -750,7 +750,10 @@ mod tests {
         door.ask(None);
         assert_eq!(settle(&mut door), Some(Ok(false)));
         door.ask(Some(true));
+        door.looked = None;
+        assert!(door.asked.is_some() && !door.may_look(), "nothing more is asked until that is answered");
         assert_eq!(settle(&mut door), Some(Ok(true)));
+        assert!(door.may_look());
         assert_eq!(*live.lock().unwrap(), (true, 3));
     }
 

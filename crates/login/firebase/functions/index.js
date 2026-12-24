@@ -21,8 +21,8 @@ async function theWorld() {
   return world;
 }
 
-// Open to anyone, which is set on the service and not here: the
-// organisation lets nothing be granted to everyone, as `invoker` would.
+// Whether anyone may call it is the door's, `login::door`, which says so on
+// the service: an `invoker` here would set it again with every deploy.
 // Two instances at most bound what a flood of asks can cost
 exports.join = onRequest({ region: "europe-west1", memory: "256MiB", maxInstances: 2, concurrency: 80, timeoutSeconds: 20 }, async (request, response) => {
   if (request.method !== "POST") return void response.status(405).json({ refused: "malformed" });

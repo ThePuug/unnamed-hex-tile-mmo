@@ -19,10 +19,10 @@ use base64::{prelude::BASE64_STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::stun;
+use crate::{door, stun};
 
 /// Where a client asks to join (`firebase/functions/index.js`).
-const JOIN: &str = "https://europe-west1-yasno-games.cloudfunctions.net/join";
+pub(crate) const JOIN: &str = "https://europe-west1-yasno-games.cloudfunctions.net/join";
 /// The database the server hears it from (`firebase/database.rules.json`).
 const DATABASE: &str = "https://yasno-games-default-rtdb.europe-west1.firebasedatabase.app";
 
@@ -80,7 +80,7 @@ impl fmt::Display for Refusal {
     }
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into()
 }
 
@@ -110,8 +110,7 @@ pub fn join(socket: &UdpSocket, provider: &str, name: String, protocol: u64) -> 
     let unreachable = |e: ureq::Error| Refusal::Unreachable(e.to_string());
     let mut response = agent(JOIN_TIMEOUT).post(JOIN).send_json(join).map_err(unreachable)?;
     let status = response.status();
-    // Google's own answer: the function gives no such status
-    if status == 403 {
+    if door::turned_away(status) {
         return Err(Refusal::Shut);
     }
     let answer = response.body_mut().read_json().map_err(|e| Refusal::Unreachable(format!("{status}: {e}")))?;

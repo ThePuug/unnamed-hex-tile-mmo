@@ -85,6 +85,22 @@ Both the build and the function run as the project's default compute service
 account, which the organisation grants nothing: it holds
 `roles/cloudbuild.builds.builder` and `roles/firebasedatabase.admin` by hand.
 
+The admin console's JOINING switch lets anyone call the `join` service, or no
+one, by `gcloud` as `svc-yasno-internal`, which holds the project's custom role
+`loginDoor` on that service and nothing else. A deploy leaves all of it
+standing; a service made anew needs the role granted on it, and the tag
+`yasno-games/anyoneMayCall/yes`, which alone lets a thing past the
+organisation's rule on whom to grant to. The account's key is only in the
+`gcloud` of a machine that works the door. The organisation bans new keys, so
+one is made while `iam.managed.disableServiceAccountKeyCreation` is lifted from
+the project, and never written to a file:
+
+```bash
+gcloud iam service-accounts keys create - --iam-account=svc-yasno-internal@yasno-games.iam.gserviceaccount.com | gcloud auth activate-service-account --key-file=-
+gcloud config set account <your own>   # activating one makes it the active account
+cargo test -p login -- --ignored the_door_is_worked   # opens and shuts the live door, or shuts and opens it
+```
+
 Players are sent to the server that is the world: the one whose secret, 64 hex
 digits in `world-<port>` in the server's data folder, stands as
 `known/<secret>: true` in the database. A server without one is joined
