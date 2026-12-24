@@ -47,14 +47,16 @@ impl Slot {
 
 /// What a set is: an armour's weight, or what kind of thing is held. A
 /// map is held, and charts the ground round its holder. A base set's
-/// pieces are what a body shows in the slots nothing is worn in, and hair
-/// and a beard are of its look ([`crate::look`]): none is an item of
-/// anyone's ([`Kind::is_item`]).
+/// pieces are what a body shows in the slots nothing is worn in, and hair,
+/// a beard, a tail and a marking are of its look ([`crate::look`]): none is
+/// an item of anyone's ([`Kind::is_item`]).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Kind {
     Base,
     Hair,
     Beard,
+    Tail,
+    Marking,
     Light,
     Medium,
     Heavy,
@@ -69,7 +71,7 @@ impl Kind {
     /// Whether a piece of such a set is something a player owns, wears,
     /// bags or drops, and not of the body itself.
     pub fn is_item(self) -> bool {
-        !matches!(self, Kind::Base | Kind::Hair | Kind::Beard)
+        !matches!(self, Kind::Base | Kind::Hair | Kind::Beard | Kind::Tail | Kind::Marking)
     }
 
     /// Whether such a set is armour, of whatever weight: a dress for the

@@ -9,6 +9,7 @@ use common_bevy::{
         behind::Behind,
         entity_type::{ actor::*, * },
         heading::*, keybits::*,
+        look::People,
         position::{Position, VisualPosition},
         status::Status,
         *
@@ -276,14 +277,21 @@ pub fn do_spawn(
     }
 }
 
-/// The body an actor is drawn with: its rig under `actors/`, and the cut of
-/// every piece it wears under `models/` (`ActorIdentity::body`). A nest has
-/// none, and no name.
+/// The body an actor is drawn with, the stem of its rig under `actors/`
+/// (`ActorIdentity::body`). A nest has none, and no name.
 pub fn actor_name(typ: EntityType) -> &'static str {
     match typ {
         EntityType::Actor(desc) => desc.identity.body().unwrap_or(""),
         _ => panic!("couldn't find asset for entity type {:?}", typ)
     }
+}
+
+/// The body the garments and tools an actor wears are cut for, which names
+/// each one's file under `models/`: its own, or for a kin's the one its people
+/// is kin of.
+pub fn cut_name(typ: EntityType) -> &'static str {
+    let body = actor_name(typ);
+    People::of_body(body).map_or(body, People::cut)
 }
 
 pub(crate) fn get_asset(typ: EntityType) -> String {

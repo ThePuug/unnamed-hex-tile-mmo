@@ -766,8 +766,10 @@ is a piece and a seed, a byte in two halves: the cut in the high four
 bits, the colouring in the low four, each wrapping at what the piece and
 its set have, so every cut comes in every colouring. The halves are read
 through `Item::shape` and `Item::colouring` and nowhere else. The piece
-loads from `models/<piece>-<actor>.glb`, scene = its cut,
-as a child of the actor, and is painted in its colouring: each
+loads from `models/<piece>-<cut>.glb`, scene = its cut, `<cut>` the body
+it is cut for, the actor's own or the one its people is kin of
+(`actor::cut_name`), as a child of the actor, and is painted in its
+colouring: each
 mesh's material, by the name its glTF gives it, takes what the set's
 colouring makes of the name (`plugins::cel::Dye`). Its icon ships as a
 blank to a cut, light and material and no colour, and `plugins::icon`
@@ -775,9 +777,9 @@ paints it in each colouring as it loads. `client::systems::equipment` points its
 skin's joints at the actor's by name, or hangs a socket piece from the rig's
 `socket.<name>` node, and drops the GLB's copy of the rig.
 `client::systems::hiding` reads the node extras: `covers`, triangles of the
-actor's mesh the piece's leather lies over, listed by the name of the
-material they are of, each numbered in that material's own primitive;
-`socket`. It draws the actor from cached copies without them, shared by
+mesh of the body it is cut for that the piece's leather lies over, listed
+by the name of the material they are of, each numbered in that material's
+own primitive, and `kin`, the same of each kin's own mesh; `socket`. It draws the actor from cached copies without them, shared by
 every actor in the same combination, each holding the vertices it draws
 and no other, since a body's morph targets say something of every one; no
 piece hides any of another. `Piece::name` is the asset
@@ -786,22 +788,29 @@ stem, and code that needs one piece asks for it by that name
 (`Piece::fits`). A set of kind `Base` is what a body shows where
 nothing is worn: its pieces are drawn in the slots left empty
 (`Equipment::shown`) and are never an item, worn, bagged or kept, no
-more than the sets of kind `Hair` and `Beard` are (`Kind::is_item`).
+more than the sets of kind `Hair`, `Beard`, `Tail` and `Marking` are
+(`Kind::is_item`).
 
 **Looks.** What a character may look like is the assets' to say:
 `common::look::PEOPLES`, baked from `actors/looks.json`, a people to a
-body. Who an actor is carries its people (`ActorIdentity::Player`,
-`Settler`), so `ActorIdentity::body` still answers alone, for the
-physics' draft and the cut of every piece as for the drawing; the rest is
+body. Peoples are kin: one rig, one set of clips and one cut of every
+piece (`People::cut`), on skins of their own. Who an actor is carries its
+people (`ActorIdentity::Player`, `Settler`), so `ActorIdentity::body` still
+answers alone, for the physics' draft as for the drawing; the rest is
 its `Look`, one of each thing its people may have by the thing's number
 and its sliders in steps. A look is laid on by name
 (`client::systems::look`): each material under the actor whose name it
 has a colour for is painted (`cel::Dye`), and each `MorphWeights` node
 under it, the body's and every piece's, stands each target where
-`Look::weight` says. So a body, a piece, a face or a slider the assets
-add needs nothing here, and a target moves skin and never a joint. Hair
-and a beard are pieces of the kit the look wears, drawn by
-`Equipment::shown` as what is worn is. A `Look` a client sent is anything
+`Look::weight` says, the sum of what the people and each thing of its look
+stand it: a kin is a target of every piece, and a face moves a piece by
+the girth of the head it is on and has no target there. So a body, a piece, a face or a slider the assets
+add needs nothing here, and a target moves skin and never a joint. Hair, a
+beard, a tail and a marking are pieces of the kit the look wears, a
+catkin's ears and an owlkin's tufts being its hair, drawn by
+`Equipment::shown` as what is worn is, the last two whatever is worn. A
+marking lies on the very skin, so it is cut for the actor's own body and
+not for the one its people wears the cuts of. A `Look` a client sent is anything
 until `Look::fitted`, which the server applies as it reads one; it is set
 only on a character out of the world (`Characters::set_look`), through
 `Event::SetLook`, and answered with `Event::Wearing`. The creator

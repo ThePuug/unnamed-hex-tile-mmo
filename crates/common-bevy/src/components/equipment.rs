@@ -109,7 +109,7 @@ impl Piece {
             (Kind::Sword | Kind::Shield, _) => 3,
             (Kind::Axe | Kind::Mace, _) => 4,
             (Kind::Map, _) => 1,
-            (Kind::Base | Kind::Hair | Kind::Beard, _) => 0,
+            (Kind::Base | Kind::Hair | Kind::Beard | Kind::Tail | Kind::Marking, _) => 0,
         }
     }
 }
@@ -250,13 +250,16 @@ impl Equipment {
     /// Everything drawn on an actor of `look`: what it wears, and what is
     /// no item of anyone's, each piece of a base set (`Kind::Base`) none
     /// of whose slots anything is worn in, the look's hair where the head
-    /// is bare, and its beard but under a piece that closes over the face.
+    /// is bare, its beard but under a piece that closes over the face, and
+    /// its tail and its marking always: one comes out through what is worn,
+    /// and the other lies under it.
     pub fn shown(&self, look: Option<&Look>) -> impl Iterator<Item = Item> + '_ {
         let bare = |piece: &Piece| piece.slots().iter().all(|&slot| self.worn(slot).is_none());
         let hair = look.and_then(|look| look.hair).filter(bare);
         let beard = look.and_then(|look| look.beard).filter(|_| !self.worn(Slot::Head).is_some_and(|worn| worn.piece.shuts()));
         let base = Piece::all().filter(move |piece| piece.set().kind == Kind::Base && bare(piece));
-        self.items().chain(base.chain(hair).chain(beard).map(|piece| Item::of(piece, 0)))
+        let always = look.map_or([None; 2], |look| [look.tail, look.marking]).into_iter().flatten();
+        self.items().chain(base.chain(hair).chain(beard).chain(always).map(|piece| Item::of(piece, 0)))
     }
 }
 

@@ -1,8 +1,9 @@
 //! The faces of the body under a worn piece are not drawn. A piece's node
-//! extras list `covers`, the triangles of the wearer's own mesh its
-//! leather lies over, by the material they are of, which go while it is
-//! worn; no piece hides any of another. The build drops the same faces before it renders a proof
-//! sheet, so the sheet shows what the client draws.
+//! extras list `covers`, the triangles its leather lies over of the mesh of
+//! the body it is cut for, by the material they are of, and `kin`, the same
+//! of each other body that wears that cut, by the body's name; they go while
+//! it is worn. No piece hides any of another. The build drops the same faces
+//! before it renders a proof sheet, so the sheet shows what the client draws.
 
 use bevy::{
     gltf::{GltfExtras, GltfMaterialName},
@@ -19,32 +20,30 @@ use crate::systems::{
     equipment::{rig, SocketAnchor, Worn},
 };
 
-/// The triangles of the wearer's mesh a piece's node lies over: a glTF
-/// mesh is a primitive to each of its materials, and a triangle's number
-/// is its place in its own primitive.
+/// Triangles of a body's mesh, by the name of the material they are of: a
+/// glTF mesh is a primitive to each of its materials, and a triangle's
+/// number is its place in its own primitive.
+type Triangles = HashMap<String, Vec<u32>>;
+
+/// What a piece's node lies over: of the body it is cut for, and of each of
+/// its `kin` by the body's name.
 #[derive(Clone, Component, Debug, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum Covers {
-    /// By the material's name.
-    Of(HashMap<String, Vec<u32>>),
-    /// Of the mesh's first primitive.
-    First(Vec<u32>),
+pub struct Covers {
+    covers: Triangles,
+    #[serde(default)]
+    kin: HashMap<String, Triangles>,
 }
 
 impl Covers {
-    /// The triangles covered of the primitive in `material`, the mesh's
-    /// `first` or a later one.
-    fn of(&self, material: Option<&str>, first: bool) -> &[u32] {
-        match self {
-            Covers::Of(by) => material.and_then(|name| by.get(name)).map_or(&[], Vec::as_slice),
-            Covers::First(covered) if first => covered,
-            Covers::First(_) => &[],
-        }
+    /// The triangles covered of `body`'s primitive in `material`.
+    fn of(&self, body: &str, material: &str) -> &[u32] {
+        self.kin.get(body).unwrap_or(&self.covers).get(material).map_or(&[], Vec::as_slice)
     }
 }
 
 #[derive(Deserialize)]
 struct Extras {
+    #[serde(flatten)]
     covers: Option<Covers>,
     socket: Option<String>,
     /// A tether socket's loop round the body (`rope::Girth`)
@@ -215,10 +214,10 @@ pub fn hide_under(
             .collect();
         for node in body_nodes {
             let drawn: Vec<Entity> = children.iter_descendants(node).filter(|&e| primitives.contains(e)).collect();
-            for (at, primitive) in drawn.into_iter().enumerate() {
+            for primitive in drawn {
                 let covered: BTreeSet<u32> = {
-                    let material = primitives.get(primitive).ok().and_then(|(.., name)| name).map(|name| name.0.as_str());
-                    lying.iter().flat_map(|covers| covers.of(material, at == 0).iter().copied()).collect()
+                    let material = primitives.get(primitive).ok().and_then(|(.., name)| name).map_or("", |name| name.0.as_str());
+                    lying.iter().flat_map(|covers| covers.of(body, material).iter().copied()).collect()
                 };
                 redraw(&mut commands, &mut meshes, &mut cache, &mut primitives, primitive, &covered);
             }
@@ -267,24 +266,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn covers_parse_from_node_extras() {
-        let parsed: Extras = serde_json::from_str(r#"{"covers":[3,4],"socket":"waist","actor":"player"}"#).unwrap();
-        let flat = parsed.covers.unwrap();
-        assert_eq!((flat.of(Some("hide"), true), flat.of(Some("belly"), false)), (&[3, 4][..], &[][..]));
-        assert_eq!(parsed.socket.as_deref(), Some("waist"));
-    }
-
     /// A body of several materials loses of each what the piece says of
-    /// that one, whichever is drawn first.
+    /// that one.
     #[test]
     fn covers_are_of_the_material_they_name() {
-        let parsed: Extras = serde_json::from_str(r#"{"covers":{"hide":[3,4],"belly":[0]}}"#).unwrap();
+        let parsed: Extras = serde_json::from_str(r#"{"covers":{"hide":[3,4],"belly":[0]},"socket":"waist","actor":"player"}"#).unwrap();
         let covers = parsed.covers.unwrap();
-        for first in [true, false] {
-            assert_eq!(covers.of(Some("hide"), first), &[3, 4]);
-            assert_eq!(covers.of(Some("belly"), first), &[0]);
-            assert!(covers.of(Some("mouth"), first).is_empty() && covers.of(None, first).is_empty());
-        }
+        assert_eq!((covers.of("player", "hide"), covers.of("player", "belly"), covers.of("player", "mouth")), (&[3, 4][..], &[0][..], &[][..]));
+        assert_eq!(parsed.socket.as_deref(), Some("waist"));
+        assert!(serde_json::from_str::<Extras>(r#"{"loop":[0,0,0,0,0,0,0,0,0]}"#).unwrap().covers.is_none());
+    }
+
+    /// A kin's mesh is its own, and its triangles are numbered apart: it
+    /// loses what the piece says of it and nothing said of another.
+    #[test]
+    fn a_kin_loses_its_own_triangles() {
+        let parsed: Extras = serde_json::from_str(r#"{"covers":{"hide":[3,4]},"kin":{"catkin":{"hide":[7]},"owlkin":{}}}"#).unwrap();
+        let covers = parsed.covers.unwrap();
+        assert_eq!((covers.of("player", "hide"), covers.of("catkin", "hide"), covers.of("owlkin", "hide")), (&[3, 4][..], &[7][..], &[][..]));
     }
 }

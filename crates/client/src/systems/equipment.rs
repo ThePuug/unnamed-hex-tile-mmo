@@ -2,7 +2,8 @@
 //! gather's work in the hand of an actor at it, and keeps the local
 //! player's bag.
 //!
-//! A skinned piece's GLB ships its wearer's cut with a copy of that body's
+//! A skinned piece's GLB ships the cut for a body, which that one's kin
+//! wear too in a shape of their own (`look::shape`), with a copy of the
 //! rig, the joints its skin names; the body itself is not in it. The client
 //! keeps the piece, points its skin's joints at the actor's own joints of
 //! the same names and drops the copy, so the actor's clips move the piece
@@ -15,7 +16,7 @@ use common_bevy::components::{Air, AirTime};
 use common_bevy::{
     components::{
         entity_type::EntityType,
-        equipment::{Equipment, Item, Slot},
+        equipment::{Equipment, Item, Piece, Slot},
         look::Look,
     },
     message::{Event, *},
@@ -23,7 +24,7 @@ use common_bevy::{
 
 use crate::{
     plugins::cel::Dye,
-    systems::{actor::actor_name, hiding::Redress},
+    systems::{actor::{actor_name, cut_name}, hiding::Redress},
 };
 
 /// A worn piece's scene, a child of the actor wearing it.
@@ -147,8 +148,8 @@ pub fn do_inventory(
     }
 }
 
-/// Spawns a scene for each item newly drawn on an actor, its hair and
-/// beard among them (`Equipment::shown`, those cut for its body), and
+/// Spawns a scene for each item newly drawn on an actor, what is of its look
+/// among them (`Equipment::shown`, those cut for its body), and
 /// despawns the scene of each no longer drawn.
 pub fn dress(
     mut commands: Commands,
@@ -157,8 +158,10 @@ pub fn dress(
     worn: Query<(Entity, &Worn)>,
 ) {
     for (actor, typ, equipment, look, children) in &actors {
-        let body = actor_name(*typ);
-        let wanted: HashSet<Item> = equipment.shown(look).filter(|item| item.piece.fits(body)).collect();
+        // A marking is cut for the actor's own body, all else for the one its
+        // people wears the cuts of
+        let cut = |piece: Piece| [actor_name(*typ), cut_name(*typ)].into_iter().find(|body| piece.fits(body));
+        let wanted: HashSet<Item> = equipment.shown(look).filter(|item| cut(item.piece).is_some()).collect();
         let mut present = HashSet::new();
         for (piece, worn) in children.into_iter().flatten().filter_map(|&c| worn.get(c).ok()) {
             if wanted.contains(&worn.item) {
@@ -171,7 +174,8 @@ pub fn dress(
             }
         }
         for item in wanted.difference(&present) {
-            let path = format!("models/{}-{}.glb", item.piece.name(), body);
+            let Some(body) = cut(item.piece) else { continue };
+            let path = format!("models/{}-{body}.glb", item.piece.name());
             commands.spawn((
                 Worn { item: *item, bound: false, moved: Vec::new() },
                 Name::new(format!("worn:{}", item.piece.name())),
@@ -301,7 +305,7 @@ pub fn hold(
     }
     for (actor, typ, gathering, air) in &actors {
         let Some(tool) = in_hand(gathering, air).filter(|_| !holding.contains(&actor)) else { continue };
-        let path = format!("models/{tool}-{}.glb", actor_name(*typ));
+        let path = format!("models/{tool}-{}.glb", cut_name(*typ));
         commands.spawn((
             Held { tool, bound: false, moved: Vec::new() },
             Name::new(format!("held:{tool}")),

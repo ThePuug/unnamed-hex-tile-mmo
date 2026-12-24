@@ -259,8 +259,14 @@ fn looks() -> String {
             .collect();
         format!("&[{}]", each.join(", "))
     };
+    let targets = |of: &serde_json::Value| -> String {
+        let each: Vec<String> = of["targets"].as_object().unwrap_or_else(|| panic!("{path}: {of} does not say what it stands")).iter()
+            .map(|(name, by)| format!("({name:?}, {:?})", by.as_f64().unwrap_or_else(|| panic!("{path}: {name} is no number")) as f32))
+            .collect();
+        format!("&[{}]", each.join(", "))
+    };
     let shapes = |of: &serde_json::Value, what: &str| -> String {
-        let each: Vec<String> = numbered(of, what).iter().map(|(id, entry)| format!("Shape {{ id: {id}, morph: {:?} }}", entry["morph"].as_str())).collect();
+        let each: Vec<String> = numbered(of, what).iter().map(|(id, entry)| format!("Shape {{ id: {id}, morph: {:?}, targets: {} }}", entry["morph"].as_str(), targets(entry))).collect();
         format!("&[{}]", each.join(", "))
     };
     let names = |of: &serde_json::Value, what: &str| -> String {
@@ -275,21 +281,31 @@ fn looks() -> String {
         let sliders: Vec<String> = sliders
             .iter()
             .map(|(id, entry)| {
-                format!("Slider {{ id: {id}, part: Part::{}, morph: {:?} }}", variant(entry["part"].as_str().expect("a slider's part")), entry["morph"].as_str().expect("a slider's morph"))
+                format!(
+                    "Slider {{ id: {id}, part: Part::{}, morph: {:?}, targets: {} }}",
+                    variant(entry["part"].as_str().expect("a slider's part")),
+                    entry["morph"].as_str().expect("a slider's morph"),
+                    targets(entry),
+                )
             })
             .collect();
         out.push_str(&format!(
-            "    People {{ id: {id}, name: {:?}, body: {:?}, skins: {}, irises: {}, dyes: {}, faces: {}, builds: {}, sliders: &[{}], hair: {}, beards: {} }},\n",
+            "    People {{ id: {id}, name: {:?}, body: {:?}, cut: {:?}, targets: {}, skins: {}, irises: {}, dyes: {}, inks: {}, faces: {}, builds: {}, sliders: &[{}], hair: {}, beards: {}, tails: {}, markings: {} }},\n",
             people["name"].as_str().expect("a people's name"),
             people["body"].as_str().expect("a people's body"),
+            people["cut"].as_str().expect("the body a people's pieces are cut for"),
+            targets(&people),
             tints(&people, "skins"),
             tints(&people, "irises"),
             tints(&people, "dyes"),
+            tints(&people, "inks"),
             shapes(&people, "faces"),
             shapes(&people, "builds"),
             sliders.join(", "),
             names(&people, "hair"),
             names(&people, "beards"),
+            names(&people, "tails"),
+            names(&people, "markings"),
         ));
     }
     out.push_str("];\n");

@@ -82,8 +82,11 @@ pub fn look(look: &Look) -> Value {
         "skin": look.skin,
         "iris": look.iris,
         "dye": look.dye,
+        "ink": look.ink,
         "hair": look.hair.map(Piece::id),
         "beard": look.beard.map(Piece::id),
+        "tail": look.tail.map(Piece::id),
+        "marking": look.marking.map(Piece::id),
         "slides": slides,
     })
 }
@@ -95,7 +98,20 @@ pub fn read_look(kept: &Value) -> Option<Look> {
     let people = People::kept_as(number(kept, "people")?)?;
     let one = |field| number(kept, field).and_then(|id| id.try_into().ok()).unwrap_or(0);
     let piece = |field| number(kept, field).and_then(Piece::kept_as);
-    let mut look = Look { people, face: one("face"), build: one("build"), skin: one("skin"), iris: one("iris"), dye: one("dye"), hair: piece("hair"), beard: piece("beard"), ..Look::plain(people) };
+    let mut look = Look {
+        people,
+        face: one("face"),
+        build: one("build"),
+        skin: one("skin"),
+        iris: one("iris"),
+        dye: one("dye"),
+        ink: one("ink"),
+        hair: piece("hair"),
+        beard: piece("beard"),
+        tail: piece("tail"),
+        marking: piece("marking"),
+        ..Look::plain(people)
+    };
     for (at, slider) in people.declared().sliders.iter().enumerate() {
         let steps = kept.get("slides").and_then(|slides| slides.get(slider.id.to_string())).and_then(Value::as_i64);
         look.slides[at] = steps.unwrap_or(0).clamp(i8::MIN as i64, i8::MAX as i64) as i8;

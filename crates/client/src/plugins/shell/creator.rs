@@ -48,6 +48,9 @@ const EYES: &str = "\u{F0208}"; // md-eye
 const HAIR: &str = "\u{F10EF}"; // md-hair_dryer
 const DYE: &str = "\u{F0266}"; // md-format_color_fill
 const BEARD: &str = "\u{F15DE}"; // md-mustache
+const TAIL: &str = "\u{F095B}"; // md-sine_wave
+const MARKING: &str = "\u{F00E3}"; // md-brush
+const INK: &str = "\u{F058C}"; // md-water
 const SLIDER: &str = "\u{F084E}"; // md-arrow_expand_horizontal
 const NONE: &str = "\u{F073A}"; // md-cancel
 const LESS: &str = "\u{F0374}"; // md-minus
@@ -89,6 +92,9 @@ enum Row {
     People,
     Build,
     Skin,
+    Marking,
+    Ink,
+    Tail,
     Face,
     Iris,
     Hair,
@@ -132,7 +138,7 @@ impl Page {
         let look = Look::plain(people);
         let offered = |row: &Row| matches!(row, Row::Slide(_)) || row.count(&look) > 1;
         let rows: Vec<Row> = match self {
-            Page::Body => [Row::People, Row::Build, Row::Skin].into_iter().chain(slides(Part::Body)).collect(),
+            Page::Body => [Row::People, Row::Build, Row::Skin, Row::Marking, Row::Ink, Row::Tail].into_iter().chain(slides(Part::Body)).collect(),
             Page::Face => [Row::Face, Row::Iris].into_iter().chain(slides(Part::Face)).collect(),
             Page::Hair => vec![Row::Hair, Row::Dye, Row::Beard],
         };
@@ -167,6 +173,9 @@ impl Row {
             Row::People => PEOPLE,
             Row::Build => BUILD,
             Row::Skin => SKIN,
+            Row::Marking => MARKING,
+            Row::Ink => INK,
+            Row::Tail => TAIL,
             Row::Face => FACE,
             Row::Iris => EYES,
             Row::Hair => HAIR,
@@ -182,6 +191,9 @@ impl Row {
             Row::People => ["Be of the people before", "Be of the next people"],
             Row::Build => ["Have the build before", "Have the next build"],
             Row::Skin => ["Have the skin before", "Have the next skin"],
+            Row::Marking => ["Have the marking before", "Have the next marking"],
+            Row::Ink => ["Have ink of the colour before", "Have ink of the next colour"],
+            Row::Tail => ["Have the tail before", "Have the next tail"],
             Row::Face => ["Have the face before", "Have the next face"],
             Row::Iris => ["Have eyes of the colour before", "Have eyes of the next colour"],
             Row::Hair => ["Wear the hair before", "Wear the next hair"],
@@ -191,7 +203,8 @@ impl Row {
         }
     }
 
-    /// The hair or the beards there are to choose, none the first of them.
+    /// The hair, or whatever else is a piece, there is to choose, none the
+    /// first of it.
     fn pieces(names: &[&str]) -> Vec<Option<Piece>> {
         std::iter::once(None).chain(names.iter().map(|name| Piece::called(name)).filter(Option::is_some)).collect()
     }
@@ -203,6 +216,9 @@ impl Row {
             Row::People => People::all().count(),
             Row::Build => of.builds.len(),
             Row::Skin => of.skins.len(),
+            Row::Marking => Row::pieces(of.markings).len(),
+            Row::Ink => of.inks.len(),
+            Row::Tail => Row::pieces(of.tails).len(),
             Row::Face => of.faces.len(),
             Row::Iris => of.irises.len(),
             Row::Hair => Row::pieces(of.hair).len(),
@@ -219,6 +235,9 @@ impl Row {
             Row::People => People::all().position(|people| people == look.people),
             Row::Build => of.builds.iter().position(|shape| shape.id == look.build),
             Row::Skin => of.skins.iter().position(|tint| tint.id == look.skin),
+            Row::Marking => Row::pieces(of.markings).iter().position(|&piece| piece == look.marking),
+            Row::Ink => of.inks.iter().position(|tint| tint.id == look.ink),
+            Row::Tail => Row::pieces(of.tails).iter().position(|&piece| piece == look.tail),
             Row::Face => of.faces.iter().position(|shape| shape.id == look.face),
             Row::Iris => of.irises.iter().position(|tint| tint.id == look.iris),
             Row::Hair => Row::pieces(of.hair).iter().position(|&piece| piece == look.hair),
@@ -240,6 +259,9 @@ impl Row {
             Row::People => People::all().nth(place).map_or(look, |people| look.as_one_of(people)),
             Row::Build => Look { build: of.builds[place].id, ..look },
             Row::Skin => Look { skin: of.skins[place].id, ..look },
+            Row::Marking => Look { marking: Row::pieces(of.markings)[place], ..look },
+            Row::Ink => Look { ink: of.inks[place].id, ..look },
+            Row::Tail => Look { tail: Row::pieces(of.tails)[place], ..look },
             Row::Face => Look { face: of.faces[place].id, ..look },
             Row::Iris => Look { iris: of.irises[place].id, ..look },
             Row::Hair => Look { hair: Row::pieces(of.hair)[place], ..look },
@@ -277,6 +299,11 @@ impl Row {
             Some(piece) => Shown::Picture(format!("icons/{}-0.png", piece.name()), numeral.clone()),
             None => Shown::Sign(NONE),
         };
+        // What is little or nothing off the body is pictured on it
+        let on_body = |piece: Option<Piece>| match piece {
+            Some(piece) => Shown::Picture(picture(of.body, piece.name()), numeral.clone()),
+            None => Shown::Sign(NONE),
+        };
         match self {
             Row::People => {
                 let people = People::all().nth(place).unwrap_or(look.people);
@@ -285,6 +312,9 @@ impl Row {
             Row::Build => Shown::Picture(picture(of.body, &of.builds[place].morph.map_or_else(|| unmorphed("build", of.builds[place].id), str::to_owned)), numeral),
             Row::Face => Shown::Picture(picture(of.body, &of.faces[place].morph.map_or_else(|| unmorphed("face", of.faces[place].id), str::to_owned)), numeral),
             Row::Skin => Shown::Colour(of.skins[place].colours[0].1),
+            Row::Marking => on_body(Row::pieces(of.markings)[place]),
+            Row::Ink => Shown::Colour(of.inks[place].colours[0].1),
+            Row::Tail => on_body(Row::pieces(of.tails)[place]),
             Row::Iris => Shown::Colour(of.irises[place].colours[0].1),
             Row::Dye => Shown::Colour(of.dyes[place].colours[0].1),
             Row::Hair => piece(Row::pieces(of.hair)[place]),
