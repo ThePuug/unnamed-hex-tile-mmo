@@ -31,6 +31,7 @@ pub struct Build {
     pub breath: (f32, f32),
     pub edge: (f32, f32),
     pub round: (f32, f32),
+    pub grain: f32,
     pub pace: (f32, f32),
     pub lilt: (f32, f32),
 }
@@ -50,6 +51,9 @@ pub struct Tongue {
     /// How often a syllable says the one before it again.
     echoes: f32,
     stress: Stress,
+    /// How long a stressed syllable is and how long any other: near each
+    /// other a line patters, far apart it leans on its stresses.
+    pub beat: (f32, f32),
     /// The English words it has nothing for and leaves out.
     lacks: &'static [&'static str],
     pub build: Build,
@@ -57,22 +61,24 @@ pub struct Tongue {
 
 /// Every tongue, a people to each.
 pub static TONGUES: &[Tongue] = &[
-    // Consonants that crowd, a rolled r, short plain vowels
+    // Consonants that crowd, a rolled r, short plain vowels. A good half of its
+    // consonants stop the throat: a line of v, l and n is one long hum
     Tongue {
         people: "human",
         salt: 1,
         onsets: &[
-            (&[V], 1.2), (&[D], 1.2), (&[N], 1.2), (&[M], 1.0), (&[T], 1.1), (&[K], 1.0), (&[S], 0.9), (&[Z], 0.7), (&[L], 0.9), (&[R], 0.9),
-            (&[P], 0.7), (&[B], 0.8), (&[G], 0.7), (&[SH], 0.5), (&[ZH], 0.4), (&[CH], 0.5), (&[TS], 0.3), (&[KH], 0.4), (&[Y], 0.3),
-            (&[S, T], 0.4), (&[D, R], 0.4), (&[G, R], 0.3), (&[V, L], 0.3), (&[S, V], 0.3), (&[P, R], 0.4), (&[K, R], 0.3), (&[B, L], 0.2),
+            (&[T], 1.8), (&[K], 1.6), (&[P], 1.3), (&[S], 1.3), (&[CH], 0.8), (&[SH], 0.8), (&[KH], 0.6), (&[TS], 0.5),
+            (&[D], 0.9), (&[B], 0.7), (&[G], 0.6), (&[N], 0.6), (&[M], 0.6), (&[V], 0.5), (&[Z], 0.4), (&[R], 0.4), (&[L], 0.3), (&[ZH], 0.2),
+            (&[S, T], 0.6), (&[K, R], 0.5), (&[P, R], 0.5), (&[T, R], 0.5), (&[S, K], 0.4), (&[S, V], 0.3), (&[D, R], 0.3), (&[S, L], 0.2),
         ],
         hearts: &[(&[A], 1.4), (&[E], 1.1), (&[I], 0.9), (&[O], 1.0), (&[U], 0.5), (&[UH], 0.7)],
-        codas: &[(&[N], 1.0), (&[RR], 0.8), (&[L], 0.6), (&[S], 0.5), (&[T], 0.5), (&[M], 0.5), (&[SH], 0.3), (&[K], 0.4), (&[V], 0.2)],
-        shuts: 0.35,
+        codas: &[(&[T], 1.0), (&[K], 0.9), (&[S], 0.8), (&[SH], 0.6), (&[KH], 0.4), (&[RR], 0.6), (&[N], 0.5), (&[M], 0.3), (&[L], 0.3)],
+        shuts: 0.4,
         echoes: 0.0,
         stress: Stress::Drawn,
+        beat: (1.5, 0.78),
         lacks: &[],
-        build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.05, 0.35), edge: (0.45, 0.8), round: (0.0, 0.0), pace: (0.92, 1.12), lilt: (0.75, 1.2) },
+        build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.05, 0.35), edge: (0.45, 0.8), round: (0.0, 0.0), grain: 1.0, pace: (0.92, 1.12), lilt: (1.7, 2.3) },
     },
     // Vowels that slide into each other, purrs, nothing hard but p, t and k
     Tongue {
@@ -87,8 +93,9 @@ pub static TONGUES: &[Tongue] = &[
         shuts: 0.28,
         echoes: 0.05,
         stress: Stress::Last,
+        beat: (1.22, 0.86),
         lacks: &[],
-        build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.05, 0.25), edge: (0.5, 0.8), round: (0.0, 0.0), pace: (1.0, 1.2), lilt: (1.15, 1.6) },
+        build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.05, 0.25), edge: (0.5, 0.8), round: (0.0, 0.0), grain: 0.0, pace: (1.0, 1.2), lilt: (1.15, 1.6) },
     },
     // Long round vowels hooted out of a hollow chest, said over again, no hiss and no b
     Tongue {
@@ -103,8 +110,9 @@ pub static TONGUES: &[Tongue] = &[
         shuts: 0.25,
         echoes: 0.28,
         stress: Stress::First,
+        beat: (1.22, 0.86),
         lacks: &["the", "a", "an"],
-        build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.25, 0.5), edge: (0.1, 0.3), round: (0.6, 0.85), pace: (0.8, 0.95), lilt: (0.7, 1.05) },
+        build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.25, 0.5), edge: (0.1, 0.3), round: (0.6, 0.85), grain: 0.0, pace: (0.8, 0.95), lilt: (0.7, 1.05) },
     },
 ];
 

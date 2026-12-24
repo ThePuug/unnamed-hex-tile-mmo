@@ -17,6 +17,8 @@ pub struct Spoken {
     pub seconds: f32,
     /// Against a vowel said plainly, linear.
     pub loud: f32,
+    /// Its syllable is stressed.
+    pub stressed: bool,
     /// The phrase it is of: nothing of one phrase runs into the next.
     pub phrase: usize,
 }
@@ -63,9 +65,9 @@ fn tune(end: End) -> Tune {
     }
 }
 
-/// `phrases`, each at least one word, as `voice` says them. `rng` is the
-/// take's.
-pub fn deliver(phrases: &[(Vec<Word>, End)], voice: &Voice, rng: &mut Rng) -> Delivery {
+/// `phrases`, each at least one word, as `voice` says them, on the `beat` of
+/// its tongue. `rng` is the take's.
+pub fn deliver(phrases: &[(Vec<Word>, End)], beat: (f32, f32), voice: &Voice, rng: &mut Rng) -> Delivery {
     let mut out = Delivery { sounds: Vec::new(), tune: Vec::new(), seconds: 0.0 };
     let mut at = LEAD;
     let mut rest = 0.0;
@@ -81,9 +83,9 @@ pub fn deliver(phrases: &[(Vec<Word>, End)], voice: &Voice, rng: &mut Rng) -> De
             let through = if peak == 0 { 1.0 } else { (i as f32 / peak as f32).min(1.0) };
             let base = tune.from + (tune.to - tune.from) * through;
             let over = if i == peak { tune.last } else if stressed { tune.stress * (0.85 + 0.3 * rng.f32()) * (1.0 - 0.3 * through) } else { 0.0 };
-            let long = if stressed { 1.22 } else { 0.86 } * (0.95 + 0.1 * rng.f32());
+            let long = if stressed { beat.0 } else { beat.1 } * (0.95 + 0.1 * rng.f32());
             // The breath runs down as a phrase goes on
-            let loud = tune.loud * (1.0 - 0.18 * through) * if stressed { 1.0 } else { 0.72 };
+            let loud = tune.loud * (1.0 - 0.18 * through) * if stressed { 1.0 } else { 0.72 - 0.17 * voice.grain };
 
             let heart = syllable.sounds.iter().position(|s| s.manner == Manner::Vowel).expect("a syllable has a vowel");
             let (mut opens, mut shuts) = (at, at);
@@ -98,7 +100,7 @@ pub fn deliver(phrases: &[(Vec<Word>, End)], voice: &Voice, rng: &mut Rng) -> De
                 if k == heart {
                     opens = at;
                 }
-                out.sounds.push(Spoken { sound: *sound, from: at, seconds, loud, phrase });
+                out.sounds.push(Spoken { sound: *sound, from: at, seconds, loud, stressed, phrase });
                 at += seconds;
                 if k >= heart && sound.voiced {
                     shuts = at;
@@ -128,7 +130,7 @@ mod tests {
     fn delivered(end: End) -> Delivery {
         let tongue = &TONGUES[0];
         let words = ["bring", "the", "wagon"].map(|w| tongue.word(w)).to_vec();
-        deliver(&[(words, end)], &Voice::drawn(tongue, 1), &mut Rng::new(1))
+        deliver(&[(words, end)], tongue.beat, &Voice::drawn(tongue, 1), &mut Rng::new(1))
     }
 
     #[test]

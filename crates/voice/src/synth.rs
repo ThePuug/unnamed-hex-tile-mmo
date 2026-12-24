@@ -38,6 +38,9 @@ const RANGE: f32 = 12.0;
 /// How much of the air blown by is heard, against a pulse.
 const AIR: f32 = 0.28;
 
+/// A mouth at rest, Hz: what a vowel said without stress slides toward.
+const REST: [f32; 3] = [500.0, 1450.0, 2500.0];
+
 /// Closures a second in a trill.
 const TRILL: f32 = 26.0;
 
@@ -52,11 +55,13 @@ struct Frame {
     nose: f32,
     /// Hz.
     pitch: f32,
+    /// How hard the throat is pressed, 1 as in a stressed vowel.
+    effort: f32,
 }
 
 /// The line as samples, mono, at no level in particular.
 pub fn sound(said: &Delivery, voice: &Voice, rng: &Rng) -> Vec<f32> {
-    let mouths = mouths(&said.sounds);
+    let mouths = mouths(&said.sounds, voice.grain, &mut rng.fork(3));
     let frames = frames(said, &mouths, voice);
     let mut out = sing(&frames, voice, rng);
     even(&mut out, &frames);
@@ -67,17 +72,26 @@ pub fn sound(said: &Delivery, voice: &Voice, rng: &Rng) -> Vec<f32> {
 }
 
 /// Where each sound has the mouth: a consonant's is part way to the vowels
-/// beside it, the next one's more than the last one's.
-fn mouths(sounds: &[Spoken]) -> Vec<[f32; 3]> {
-    let vowel = |s: &&Spoken| s.sound.manner == Manner::Vowel;
+/// beside it, the next one's more than the last one's. By `grain` a vowel
+/// never comes out twice alike, and slides to rest where it is not stressed.
+fn mouths(sounds: &[Spoken], grain: f32, rng: &mut Rng) -> Vec<[f32; 3]> {
+    let mut astray = || 1.0 + 0.09 * grain * (rng.f32() - 0.5);
+    let vowels: Vec<[f32; 3]> = sounds
+        .iter()
+        .map(|spoken| {
+            let slid = if spoken.stressed { 0.0 } else { 0.18 * grain };
+            std::array::from_fn(|k| (spoken.sound.mouth[k] + (REST[k] - spoken.sound.mouth[k]) * slid) * astray())
+        })
+        .collect();
+    let vowel = |s: &(usize, &Spoken)| s.1.sound.manner == Manner::Vowel;
     let place = |(i, spoken): (usize, &Spoken)| {
         let Sound { manner, mouth, yields, .. } = spoken.sound;
         if manner == Manner::Vowel {
-            return mouth;
+            return vowels[i];
         }
-        let beside = |s: &&Spoken| s.phrase == spoken.phrase;
-        let next = sounds[i..].iter().take_while(beside).find(vowel).map(|s| s.sound.mouth);
-        let last = sounds[..i].iter().rev().take_while(beside).find(vowel).map(|s| s.sound.mouth);
+        let beside = |s: &(usize, &Spoken)| s.1.phrase == spoken.phrase;
+        let next = sounds.iter().enumerate().skip(i).take_while(beside).find(vowel).map(|(i, _)| vowels[i]);
+        let last = sounds.iter().enumerate().take(i).rev().take_while(beside).find(vowel).map(|(i, _)| vowels[i]);
         let toward = match (last, next) {
             (Some(last), Some(next)) => std::array::from_fn(|k| last[k] * 0.3 + next[k] * 0.7),
             (Some(one), None) | (None, Some(one)) => one,
@@ -179,13 +193,22 @@ fn frames(said: &Delivery, mouths: &[[f32; 3]], voice: &Voice) -> Vec<Frame> {
         if !(0.0..1.0).contains(&through) {
             continue;
         }
-        let (sung, blown) = throat(&spoken.sound, through);
+        let (mut sung, blown) = throat(&spoken.sound, through);
+        // What is half shut is well under a vowel, or the line hums on through it
+        if spoken.sound.manner != Manner::Vowel {
+            sung = sung.powf(1.0 + 1.2 * voice.grain);
+        }
         // The last of a phrase lets go of its breath
         let ends = sounds.get(now + 1).is_none_or(|next| next.phrase != spoken.phrase);
         let dying = if ends { 1.0 - 0.75 * ((through - 0.4) / 0.6).max(0.0) } else { 1.0 };
         frame.sung = sung * spoken.loud * dying;
         frame.blown = (blown + voice.breath * 0.4 * sung) * spoken.loud;
         frame.nose = if spoken.sound.manner == Manner::Nasal { 1.0 } else { 0.0 };
+        frame.effort = sung * spoken.loud * dying;
+        // A mouth shut while the throat sounds holds the breath back, and the pitch sinks
+        if spoken.sound.voiced && matches!(spoken.sound.manner, Manner::Stop | Manner::Hiss | Manner::Burst | Manner::Trill) {
+            frame.pitch -= 1.6 * voice.grain;
+        }
     }
 
     for k in 0..3 {
@@ -195,6 +218,7 @@ fn frames(said: &Delivery, mouths: &[[f32; 3]], voice: &Voice) -> Vec<Frame> {
     smooth(&mut out, 5, |f| &mut f.blown);
     smooth(&mut out, 12, |f| &mut f.nose);
     smooth(&mut out, 18, |f| &mut f.pitch);
+    smooth(&mut out, 14, |f| &mut f.effort);
     for frame in &mut out {
         frame.pitch = voice.pitch * 2f32.powf((frame.pitch / RANGE).tanh() * RANGE / 12.0);
         for f in &mut frame.mouth {
@@ -255,6 +279,13 @@ impl Pair {
         self.a = 1.0 - self.b - self.c;
     }
 
+    /// Stands `t` of the way from `one` to `other`.
+    fn lean(&mut self, one: &Pair, other: &Pair, t: f32) {
+        self.b = one.b + (other.b - one.b) * t;
+        self.c = one.c + (other.c - one.c) * t;
+        self.a = 1.0 - self.b - self.c;
+    }
+
     fn ring(&mut self, x: f32) -> f32 {
         let y = self.a * x + self.b * self.last[0] + self.c * self.last[1];
         self.last = [y, self.last[0]];
@@ -273,10 +304,12 @@ fn sing(frames: &[Frame], voice: &Voice, rng: &Rng) -> Vec<f32> {
     /// The pulse is worked out so many times a sample: where it breaks off
     /// falls between two, and moved to one of them it would rasp.
     const FINER: usize = 4;
-    let (mut unsteady, mut air) = (rng.fork(1), rng.fork(2));
-    // The share of a pulse the throat is open for, and where its buzz falls away
-    let open = 0.78 - 0.32 * voice.edge;
-    let dull = 1.0 - (-TAU * 1000.0 * 10f32.powf(voice.edge) / SR).exp();
+    let (mut unsteady, mut air, mut stray) = (rng.fork(1), rng.fork(2), rng.fork(3));
+    // What is a note in a steady throat is air in an uneven one from here up
+    let hollow = 1.0 - (-TAU * 2600.0 / SR).exp();
+    let mut under = 0.0f32;
+    // Where the pitch strays to, and where from
+    let (mut lean, mut drift) = (0.0f32, 0.0f32);
 
     let mut mouth = [Pair::default(); 8];
     let (mut nose, mut swallows) = (Pair::default(), Pair::default());
@@ -291,10 +324,29 @@ fn sing(frames: &[Frame], voice: &Voice, rng: &Rng) -> Vec<f32> {
             let lax = 1.0 + 0.7 * voice.breath * f32::from(k == 0) + frame.nose;
             pair.tune(freq, WIDTHS[k] * lax);
         }
+        // Open, the throat lets the lowest two leak down into the chest
+        let shut = [mouth[0], mouth[1]];
+        let leaky: [Pair; 2] = std::array::from_fn(|k| {
+            let mut pair = Pair::default();
+            pair.tune(frame.mouth[k] * (1.0 + 0.05 * voice.grain), WIDTHS[k] * (1.0 + 0.7 * voice.breath * f32::from(k == 0) + frame.nose + 2.2 * voice.grain));
+            pair
+        });
         swallows.tune(NOSE + SWALLOWED * frame.nose, 100.0);
         // No throat holds a pitch: it wanders a little, on no beat
         let t = n as f32 / 1000.0;
-        let wander = 1.0 + 0.004 * ((TAU * 4.7 * t).sin() + (TAU * 7.1 * t).sin() + (TAU * 12.7 * t).sin());
+        let sway = 0.004 * ((TAU * 4.7 * t).sin() + (TAU * 7.1 * t).sin() + (TAU * 12.7 * t).sin());
+        if n % 40 == 0 {
+            lean = stray.f32() * 2.0 - 1.0;
+        }
+        drift += (lean - drift) * 0.02;
+        let wander = 1.0 + sway * (1.0 - 0.5 * voice.grain) + 0.035 * drift * voice.grain;
+        // A throat let go of shuts softly: less edge, and open for longer
+        let slack = voice.grain * (1.0 - frame.effort).clamp(0.0, 1.0);
+        let edge = voice.edge * (1.0 - 0.7 * slack);
+        // The share of a pulse it is open for, and where its buzz falls away
+        let open = 0.78 - 0.32 * edge;
+        let dull = 1.0 - (-TAU * 1000.0 * 10f32.powf(edge) / SR).exp();
+        let uneven = 1.0 + voice.grain * (0.6 + 1.6 * slack);
         for i in 0..STEP {
             let x = i as f32 / STEP as f32;
             let of = |a: f32, b: f32| a + (b - a) * x;
@@ -304,8 +356,8 @@ fn sing(frames: &[Frame], voice: &Voice, rng: &Rng) -> Vec<f32> {
                 phase += pitch / SR / FINER as f32;
                 if phase >= 1.0 {
                     phase -= 1.0;
-                    quick = 1.0 + 0.012 * (unsteady.f32() - 0.5);
-                    strong = 1.0 + 0.10 * (unsteady.f32() - 0.5);
+                    quick = 1.0 + 0.012 * uneven * (unsteady.f32() - 0.5);
+                    strong = 1.0 + 0.10 * uneven * (unsteady.f32() - 0.5);
                 }
                 let through = phase / open;
                 if through < 1.0 {
@@ -316,8 +368,18 @@ fn sing(frames: &[Frame], voice: &Voice, rng: &Rng) -> Vec<f32> {
             pulse += voice.round * (0.35 * (TAU * phase).sin() - pulse);
             buzz += dull * (pulse * strong - buzz);
             let gust = (air.f32() * 2.0 - 1.0) * if phase < open { 1.0 } else { 0.5 + 0.5 * voice.round };
-            let mut y = buzz * of(frame.sung, next.sung) + AIR * gust * of(frame.blown, next.blown);
+            // High up a throat is breath more than note, however firm it is
+            under += hollow * (gust - under);
+            let high = (gust - under) * 0.18 * voice.grain * of(frame.sung, next.sung);
+            let mut y = buzz * of(frame.sung, next.sung) + AIR * gust * of(frame.blown, next.blown) + high;
             y = swallows.swallow(nose.ring(y));
+            if voice.grain > 0.0 {
+                let through = (phase / open).min(1.0);
+                let ajar = 6.75 * through * through * (1.0 - through);
+                for (k, pair) in mouth.iter_mut().take(2).enumerate() {
+                    pair.lean(&shut[k], &leaky[k], ajar);
+                }
+            }
             for pair in &mut mouth {
                 y = pair.ring(y);
             }

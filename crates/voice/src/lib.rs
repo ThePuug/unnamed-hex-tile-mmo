@@ -40,7 +40,7 @@ pub fn say(line: &str, tongue: &Tongue, voice: &Voice, mood: Mood, take: u64) ->
         return Vec::new();
     }
     let voice = voice.in_mood(mood);
-    let delivery = delivery::deliver(&phrases, &voice, &mut rng.fork(1));
+    let delivery = delivery::deliver(&phrases, tongue.beat, &voice, &mut rng.fork(1));
     let mut audio: Vec<[f32; 2]> = synth::sound(&delivery, &voice, &rng.fork(2)).into_iter().map(|s| [s, s]).collect();
     encode::set_loudest_moment(&mut audio, LEVEL + mood.loudness());
     if audio::measure::true_peak(&audio) > PEAK {

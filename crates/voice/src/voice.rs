@@ -19,6 +19,11 @@ pub struct Voice {
     /// How near its note is to a pure tone, 0 a throat that shuts at each
     /// pulse to 1 a flute.
     pub round: f32,
+    /// How uneven it is, 0 one that says a sound the same each time to 1 a
+    /// person's: no two pulses or vowels alike, duller as it quiets, more air
+    /// than note high up, and a mouth that rings only while the throat is
+    /// shut.
+    pub grain: f32,
     /// How fast it speaks, 1 unhurried.
     pub pace: f32,
     /// How far its pitch moves, 1 a plain speaker's.
@@ -79,6 +84,7 @@ impl Voice {
             pace: between(build.pace, rng.f32()),
             lilt: between(build.lilt, rng.f32()),
             round: between(build.round, rng.f32()),
+            grain: build.grain,
         }
     }
 
@@ -91,6 +97,7 @@ impl Voice {
             edge: (self.edge + turn.edge).clamp(0.0, 1.0),
             // A throat pressed hard is less of a flute
             round: self.round * (1.0 - turn.edge.max(0.0)),
+            grain: self.grain,
             pace: self.pace * turn.pace,
             lilt: self.lilt * turn.lilt,
         }
