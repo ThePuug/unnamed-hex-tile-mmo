@@ -9,7 +9,7 @@ use common_bevy::{
     components::{
         equipment::{Item, Lot, Piece},
         loadout::Loadout,
-        look::{Look, People},
+        look::{Look, People, Trait},
     },
     message::AbilityType,
 };
@@ -64,7 +64,8 @@ pub fn loadout(loadout: &Loadout) -> Value {
 }
 
 /// A look: its people, one of each thing the people may have, and how
-/// far along each slider that is off its middle, all by number.
+/// far along each slider, and each trait of its voice, that is off its
+/// middle, all by number.
 pub fn look(look: &Look) -> Value {
     let slides: serde_json::Map<String, Value> = look
         .people
@@ -75,6 +76,8 @@ pub fn look(look: &Look) -> Value {
         .filter(|(_, steps)| *steps != 0)
         .map(|(slider, steps)| (slider.id.to_string(), json!(steps)))
         .collect();
+    let voice: serde_json::Map<String, Value> =
+        Trait::ALL.iter().zip(look.voice).filter(|(_, steps)| *steps != 0).map(|(of, steps)| (of.id().to_string(), json!(steps))).collect();
     json!({
         "people": look.people.id(),
         "face": look.face,
@@ -88,6 +91,7 @@ pub fn look(look: &Look) -> Value {
         "tail": look.tail.map(Piece::id),
         "marking": look.marking.map(Piece::id),
         "slides": slides,
+        "voice": voice,
     })
 }
 
@@ -112,10 +116,14 @@ pub fn read_look(kept: &Value) -> Option<Look> {
         marking: piece("marking"),
         ..Look::plain(people)
     };
+    let steps = |field: &str, id: u32| {
+        let steps = kept.get(field).and_then(|steps| steps.get(id.to_string())).and_then(Value::as_i64);
+        steps.unwrap_or(0).clamp(i8::MIN as i64, i8::MAX as i64) as i8
+    };
     for (at, slider) in people.declared().sliders.iter().enumerate() {
-        let steps = kept.get("slides").and_then(|slides| slides.get(slider.id.to_string())).and_then(Value::as_i64);
-        look.slides[at] = steps.unwrap_or(0).clamp(i8::MIN as i64, i8::MAX as i64) as i8;
+        look.slides[at] = steps("slides", slider.id as u32);
     }
+    look.voice = Trait::ALL.map(|of| steps("voice", of.id()));
     Some(look.fitted())
 }
 

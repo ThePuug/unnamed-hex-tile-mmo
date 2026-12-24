@@ -798,7 +798,7 @@ piece (`People::cut`), on skins of their own. Who an actor is carries its
 people (`ActorIdentity::Player`, `Settler`), so `ActorIdentity::body` still
 answers alone, for the physics' draft as for the drawing; the rest is
 its `Look`, one of each thing its people may have by the thing's number
-and its sliders in steps. A look is laid on by name
+and its sliders in steps, and its voice (**Voices**). A look is laid on by name
 (`client::systems::look`): each material under the actor whose name it
 has a colour for is painted (`cel::Dye`), and each `MorphWeights` node
 under it, the body's and every piece's, stands each target where
@@ -823,10 +823,13 @@ look, and only the store can say whether it is free (`Store::call`, by
 (`Characters::call`). An actor is written of by `target_frame::called`, in
 `NAME_FONT`, since the default font has no Cyrillic.
 
-**Voices.** An NPC speaks by a `plugins::voices::Voiced::Say`: who, a line
-of English, a mood. The line is made in the tongue its look's people has
-(`voice::Tongue`) and the voice its look draws, off the main thread, and
-plays as its speaker's child, so it goes where the speaker goes. The
+**Voices.** An NPC speaks by a `plugins::voices::Voiced::Say`: at whom it is
+heard, or none for a screen, its look, a line of English, a mood. The line
+is made in the tongue the look's people has (`voice::Tongue`) and the voice
+the look has, its steps of each `look::Trait` between the ends of the
+people's (`Voice::of`), off the main thread, and plays as its speaker's
+child, so it goes where the speaker goes. A settler's is drawn with its look
+and a player's chosen in the creator, and there is no other voice. The
 English is shown nowhere, and what a player must know is on a panel in
 signs. A people the assets add needs a tongue of its own in
 `voice::tongue::TONGUES`. A word is drawn and never kept: a change to a

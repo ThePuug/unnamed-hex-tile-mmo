@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use common::building::{Fixture, Needs, Task, Wagon, Wants};
 use common_bevy::{
-    components::Actor,
+    components::{look::Look, Actor},
     message::{Do, Event},
 };
 use rand::seq::IndexedRandom;
@@ -24,6 +24,7 @@ pub fn answer(
     hailed: Res<Hailed>,
     carted: Res<Carted>,
     player: Query<(), With<Actor>>,
+    looks: Query<&Look>,
     mut before: Local<Option<Wants>>,
     mut voices: MessageWriter<Voiced>,
 ) {
@@ -34,9 +35,11 @@ pub fn answer(
             Some(wants) if answered => {
                 let (mood, lines) = lines(wants, carted.0.as_ref(), before.as_ref());
                 let line = lines.choose(&mut rand::rng()).expect("there is always something to say").clone();
-                voices.write(Voiced::Say { who, line, mood });
+                if let Ok(&look) = looks.get(who) {
+                    voices.write(Voiced::Say { at: Some(who), look, line, mood });
+                }
             }
-            None if before.is_some() => drop(voices.write(Voiced::Hush { who })),
+            None if before.is_some() => drop(voices.write(Voiced::Hush { at: Some(who) })),
             _ => {}
         }
     }
@@ -128,7 +131,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<Do>().add_message::<Voiced>().init_resource::<Hailed>().init_resource::<Carted>().add_systems(Update, answer);
         let player = app.world_mut().spawn(Actor).id();
-        let who = app.world_mut().spawn_empty().id();
+        let who = app.world_mut().spawn(Look::default()).id();
         let said = |app: &mut App| {
             app.update();
             app.world_mut().resource_mut::<Messages<Voiced>>().drain().collect::<Vec<_>>()
@@ -137,10 +140,10 @@ mod tests {
         assert!(said(&mut app).is_empty(), "hailed and not yet answered");
         app.world_mut().resource_mut::<Hailed>().said = Some((Wants::default(), Position::default()));
         app.world_mut().write_message(Do { event: Event::Wants { ent: player, wants: Some(Wants::default()) } });
-        assert!(matches!(&said(&mut app)[..], [Voiced::Say { who: by, .. }] if *by == who));
+        assert!(matches!(&said(&mut app)[..], [Voiced::Say { at: Some(by), .. }] if *by == who));
         assert!(said(&mut app).is_empty());
         app.world_mut().resource_mut::<Hailed>().said = None;
-        assert_eq!(said(&mut app), [Voiced::Hush { who }]);
+        assert_eq!(said(&mut app), [Voiced::Hush { at: Some(who) }]);
         assert!(said(&mut app).is_empty());
     }
 

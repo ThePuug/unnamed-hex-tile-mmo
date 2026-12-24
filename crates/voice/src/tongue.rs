@@ -20,8 +20,9 @@ pub enum Stress {
     Drawn,
 }
 
-/// What the voices of a people are drawn between, the largest of them to
-/// the smallest where the two go by size.
+/// The ends of what a people's voices are, the largest of them to the
+/// smallest where the two go by size: as far apart as the ends of a slider
+/// are to be heard, and no further than is still one of the people.
 #[derive(Debug)]
 pub struct Build {
     /// The pitch a voice speaks at, Hz.
@@ -78,7 +79,7 @@ pub static TONGUES: &[Tongue] = &[
         stress: Stress::Drawn,
         beat: (1.5, 0.78),
         lacks: &[],
-        build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.05, 0.35), edge: (0.45, 0.8), round: (0.0, 0.0), grain: 1.0, pace: (0.92, 1.12), lilt: (1.7, 2.3) },
+        build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.0, 0.45), edge: (0.35, 0.9), round: (0.0, 0.0), grain: 1.0, pace: (0.78, 1.28), lilt: (1.2, 2.7) },
     },
     // Vowels that slide into each other, purrs, nothing hard but p, t and k
     Tongue {
@@ -95,7 +96,7 @@ pub static TONGUES: &[Tongue] = &[
         stress: Stress::Last,
         beat: (1.22, 0.86),
         lacks: &[],
-        build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.05, 0.25), edge: (0.5, 0.8), round: (0.0, 0.0), grain: 0.0, pace: (1.0, 1.2), lilt: (1.15, 1.6) },
+        build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.0, 0.4), edge: (0.4, 0.9), round: (0.0, 0.0), grain: 0.0, pace: (0.85, 1.38), lilt: (0.8, 2.0) },
     },
     // Long round vowels hooted out of a hollow chest, said over again, no hiss and no b
     Tongue {
@@ -112,7 +113,7 @@ pub static TONGUES: &[Tongue] = &[
         stress: Stress::First,
         beat: (1.22, 0.86),
         lacks: &["the", "a", "an"],
-        build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.25, 0.5), edge: (0.1, 0.3), round: (0.6, 0.85), grain: 0.0, pace: (0.8, 0.95), lilt: (0.7, 1.05) },
+        build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.15, 0.65), edge: (0.05, 0.35), round: (0.55, 0.9), grain: 0.0, pace: (0.68, 1.1), lilt: (0.4, 1.4) },
     },
 ];
 

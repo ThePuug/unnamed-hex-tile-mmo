@@ -4,7 +4,7 @@ use audio::rng::Rng;
 
 use crate::tongue::Tongue;
 
-/// One speaker's voice.
+/// One speaker's voice, as the synthesizer has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Voice {
     /// The pitch it speaks at, Hz.
@@ -27,6 +27,20 @@ pub struct Voice {
     /// How fast it speaks, 1 unhurried.
     pub pace: f32,
     /// How far its pitch moves, 1 a plain speaker's.
+    pub lilt: f32,
+}
+
+/// What of a voice is its speaker's own, each from -1 to 1 between the ends
+/// of what its people's voices are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Traits {
+    /// From deep to high.
+    pub pitch: f32,
+    /// From clear to airy.
+    pub breath: f32,
+    /// From slow to quick.
+    pub pace: f32,
+    /// From flat to lively.
     pub lilt: f32,
 }
 
@@ -68,24 +82,30 @@ impl Mood {
 }
 
 impl Voice {
-    /// The voice `seed` has among those who speak `tongue`: the same one for
-    /// good. A deep voice comes of a long throat, by and large.
+    /// The voice one who speaks `tongue` has by its `traits`. A deep voice
+    /// comes of a long throat, and an airy one of a throat that shuts
+    /// softly.
+    pub fn of(tongue: &Tongue, traits: Traits) -> Voice {
+        let build = &tongue.build;
+        let between = |(a, b): (f32, f32), t: f32| a + (b - a) * (t.clamp(-1.0, 1.0) + 1.0) / 2.0;
+        Voice {
+            pitch: build.pitch.0 * (build.pitch.1 / build.pitch.0).powf(between((0.0, 1.0), traits.pitch)),
+            head: between(build.head, traits.pitch),
+            breath: between(build.breath, traits.breath),
+            edge: between(build.edge, -traits.breath),
+            round: between(build.round, traits.breath),
+            grain: build.grain,
+            pace: between(build.pace, traits.pace),
+            lilt: between(build.lilt, traits.lilt),
+        }
+    }
+
+    /// One of the voices those who speak `tongue` have, the same for a seed
+    /// each time.
     pub fn drawn(tongue: &Tongue, seed: u64) -> Voice {
         let mut rng = Rng::new(seed).fork(0x766f_6963);
-        let build = &tongue.build;
-        let between = |(a, b): (f32, f32), t: f32| a + (b - a) * t;
-        let small = rng.f32();
-        let head = (small * 0.75 + rng.f32() * 0.25).clamp(0.0, 1.0);
-        Voice {
-            pitch: build.pitch.0 * (build.pitch.1 / build.pitch.0).powf(small),
-            head: between(build.head, head),
-            breath: between(build.breath, rng.f32()),
-            edge: between(build.edge, rng.f32()),
-            pace: between(build.pace, rng.f32()),
-            lilt: between(build.lilt, rng.f32()),
-            round: between(build.round, rng.f32()),
-            grain: build.grain,
-        }
+        let mut one = || rng.f32() * 2.0 - 1.0;
+        Voice::of(tongue, Traits { pitch: one(), breath: one(), pace: one(), lilt: one() })
     }
 
     pub(crate) fn in_mood(&self, mood: Mood) -> Voice {

@@ -11,22 +11,25 @@
 //! below, 4 and 6 the thing before and after in it or move its slider, +
 //! and - turn the pages, and 0 closes. What may be chosen is the assets' to
 //! say (`common::look`), so a face, a hair or a people they add is in it
-//! with nothing done here.
+//! with nothing done here. A voice is heard as it is chosen ([`speak`]).
 
 use std::collections::HashMap;
 
 use bevy::{asset::LoadState, prelude::*};
+use rand::seq::IteratorRandom;
 
 use common::look::Part;
 use common_bevy::{
     components::{
         equipment::Piece,
-        look::{Look, People, STEPS},
+        look::{Look, People, Trait, STEPS},
         name::{self, Alphabet, CharacterName, LETTERS},
     },
     message::{Do, Event, Try},
 };
+use voice::Mood;
 
+use crate::plugins::voices::Voiced;
 use crate::systems::{
     closeup::{Frame, Said},
     equipment_panel::{CloseupView, CURSOR_ROW, UNWORN},
@@ -52,6 +55,15 @@ const TAIL: &str = "\u{F095B}"; // md-sine_wave
 const MARKING: &str = "\u{F00E3}"; // md-brush
 const INK: &str = "\u{F058C}"; // md-water
 const SLIDER: &str = "\u{F084E}"; // md-arrow_expand_horizontal
+const VOICE: &str = "\u{F05CB}"; // md-account_voice
+const PITCH: &str = "\u{F0387}"; // md-music_note
+const DEEP: &str = "\u{F0F6F}"; // md-music_clef_bass
+const HIGH: &str = "\u{F0F70}"; // md-music_clef_treble
+const BREATH: &str = "\u{F059D}"; // md-weather_windy
+const PACE: &str = "\u{F04C5}"; // md-speedometer
+const SLOW: &str = "\u{F0CD7}"; // md-turtle
+const QUICK: &str = "\u{F0907}"; // md-rabbit
+const LILT: &str = "\u{F147D}"; // md-waveform
 const NONE: &str = "\u{F073A}"; // md-cancel
 const LESS: &str = "\u{F0374}"; // md-minus
 const MORE: &str = "\u{F0415}"; // md-plus
@@ -63,6 +75,24 @@ const WAIT: &str = "\u{F051F}"; // md-timer_sand
 
 /// How many things a row shows at once.
 const COLUMNS: usize = 9;
+
+/// What is said in a voice as it is chosen, one of them at random. Each is
+/// short, since one is said at every step of a slider, and all are said in
+/// one mood, or the mood would be heard for the step.
+const SPOKEN: [&str; 12] = [
+    "Well met, friend!",
+    "Which way is the harbour?",
+    "I know this road.",
+    "Who goes there?",
+    "The wolves are close.",
+    "Have you any bread?",
+    "It is a fine morning.",
+    "Follow me!",
+    "Where is your horse?",
+    "We build here.",
+    "The night is cold...",
+    "Bring more wood!",
+];
 const CELL: f32 = 46.0;
 const GAP: f32 = 4.0;
 /// A row's sign, before its things.
@@ -102,6 +132,8 @@ enum Row {
     Beard,
     /// A slider of the people's, by its place among them.
     Slide(usize),
+    /// A trait of the voice, by its place among them.
+    Voice(usize),
 }
 
 /// A page of rows that belong together.
@@ -111,16 +143,18 @@ enum Page {
     Body,
     Face,
     Hair,
+    Voice,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Body, Page::Face, Page::Hair];
+    const ALL: [Page; 4] = [Page::Body, Page::Face, Page::Hair, Page::Voice];
 
     fn sign(self) -> &'static str {
         match self {
             Page::Body => BODY,
             Page::Face => FACE,
             Page::Hair => HAIR,
+            Page::Voice => VOICE,
         }
     }
 
@@ -136,11 +170,12 @@ impl Page {
         let of = people.declared();
         let slides = |part: Part| of.sliders.iter().enumerate().filter(move |(_, slider)| slider.part == part).map(|(at, _)| Row::Slide(at));
         let look = Look::plain(people);
-        let offered = |row: &Row| matches!(row, Row::Slide(_)) || row.count(&look) > 1;
+        let offered = |row: &Row| row.count(&look) > 1;
         let rows: Vec<Row> = match self {
             Page::Body => [Row::People, Row::Build, Row::Skin, Row::Marking, Row::Ink, Row::Tail].into_iter().chain(slides(Part::Body)).collect(),
             Page::Face => [Row::Face, Row::Iris].into_iter().chain(slides(Part::Face)).collect(),
             Page::Hair => vec![Row::Hair, Row::Dye, Row::Beard],
+            Page::Voice => (0..Trait::ALL.len()).map(Row::Voice).collect(),
         };
         rows.into_iter().filter(offered).collect()
     }
@@ -149,7 +184,7 @@ impl Page {
     fn frame(self) -> Frame {
         match self {
             Page::Body => Frame::BODY,
-            Page::Face | Page::Hair => Frame::HEAD,
+            Page::Face | Page::Hair | Page::Voice => Frame::HEAD,
         }
     }
 }
@@ -182,6 +217,34 @@ impl Row {
             Row::Dye => DYE,
             Row::Beard => BEARD,
             Row::Slide(_) => SLIDER,
+            Row::Voice(at) => match Trait::ALL[at] {
+                Trait::Pitch => PITCH,
+                Trait::Breath => BREATH,
+                Trait::Pace => PACE,
+                Trait::Lilt => LILT,
+            },
+        }
+    }
+
+    /// Whether it is a slider, which stops at its ends.
+    fn slides(self) -> bool {
+        matches!(self, Row::Slide(_) | Row::Voice(_))
+    }
+
+    /// What stands at either end of it, where it is a slider.
+    fn ends(self, look: &Look) -> [Shown; 2] {
+        let signs = |low, high| [Shown::Sign(low), Shown::Sign(high)];
+        match self {
+            Row::Slide(at) => {
+                let of = look.people.declared();
+                [("low", LESS), ("high", MORE)].map(|(end, instead)| Shown::Picture(picture(of.body, &format!("{}-{end}", of.sliders[at].morph)), instead.to_owned()))
+            }
+            Row::Voice(at) => match Trait::ALL[at] {
+                Trait::Pitch => signs(DEEP, HIGH),
+                Trait::Pace => signs(SLOW, QUICK),
+                Trait::Breath | Trait::Lilt => signs(LESS, MORE),
+            },
+            _ => signs(LESS, MORE),
         }
     }
 
@@ -200,6 +263,12 @@ impl Row {
             Row::Dye => ["Have hair of the colour before", "Have hair of the next colour"],
             Row::Beard => ["Wear the beard before", "Wear the next beard"],
             Row::Slide(_) => ["Move the slider back", "Move the slider on"],
+            Row::Voice(at) => match Trait::ALL[at] {
+                Trait::Pitch => ["Have a deeper voice", "Have a higher voice"],
+                Trait::Breath => ["Have a clearer voice", "Have an airier voice"],
+                Trait::Pace => ["Speak slower", "Speak quicker"],
+                Trait::Lilt => ["Speak flatter", "Speak livelier"],
+            },
         }
     }
 
@@ -224,7 +293,7 @@ impl Row {
             Row::Hair => Row::pieces(of.hair).len(),
             Row::Dye => of.dyes.len(),
             Row::Beard => Row::pieces(of.beards).len(),
-            Row::Slide(_) => 2 * STEPS as usize + 1,
+            Row::Slide(_) | Row::Voice(_) => 2 * STEPS as usize + 1,
         }
     }
 
@@ -244,6 +313,7 @@ impl Row {
             Row::Dye => of.dyes.iter().position(|tint| tint.id == look.dye),
             Row::Beard => Row::pieces(of.beards).iter().position(|&piece| piece == look.beard),
             Row::Slide(at) => Some((look.slides[at] + STEPS) as usize),
+            Row::Voice(at) => Some((look.voice[at] + STEPS) as usize),
         };
         place.unwrap_or(0)
     }
@@ -272,6 +342,11 @@ impl Row {
                 slides[at] = place as i8 - STEPS;
                 Look { slides, ..look }
             }
+            Row::Voice(at) => {
+                let mut voice = look.voice;
+                voice[at] = place as i8 - STEPS;
+                Look { voice, ..look }
+            }
         }
     }
 
@@ -279,7 +354,7 @@ impl Row {
     /// to the first, but a slider stops at its ends.
     fn moved(self, look: Look, by: isize) -> Look {
         let (at, count) = (self.chosen(&look) as isize + by, self.count(&look) as isize);
-        let place = if matches!(self, Row::Slide(_)) { at.clamp(0, count - 1) } else { at.rem_euclid(count) };
+        let place = if self.slides() { at.clamp(0, count - 1) } else { at.rem_euclid(count) };
         self.choose(look, place as usize)
     }
 
@@ -319,7 +394,7 @@ impl Row {
             Row::Dye => Shown::Colour(of.dyes[place].colours[0].1),
             Row::Hair => piece(Row::pieces(of.hair)[place]),
             Row::Beard => piece(Row::pieces(of.beards)[place]),
-            Row::Slide(_) => Shown::Sign(SLIDER),
+            Row::Slide(_) | Row::Voice(_) => Shown::Sign(self.sign()),
         }
     }
 }
@@ -567,6 +642,25 @@ pub fn ask(said: Res<Said>, stage: Res<State<super::Stage>>, mut creator: ResMut
     }
 }
 
+/// Says a line in the voice being chosen, as its page is turned to and each
+/// time it changes, never the one said last, and falls silent as the page
+/// is left.
+pub fn speak(creator: Res<Creator>, mut heard: Local<Option<(People, [i8; Trait::ALL.len()])>>, mut last: Local<Option<&'static str>>, mut voices: MessageWriter<Voiced>) {
+    let look = creator.draft.filter(|draft| draft.page == Page::Voice).map(|draft| draft.look);
+    let voice = look.map(|look| (look.people, look.voice));
+    if voice == *heard {
+        return;
+    }
+    *heard = voice;
+    let Some(look) = look else {
+        voices.write(Voiced::Hush { at: None });
+        return;
+    };
+    let line = SPOKEN.into_iter().filter(|&line| Some(line) != *last).choose(&mut rand::rng()).expect("there are others to say");
+    *last = Some(line);
+    voices.write(Voiced::Say { at: None, look, line: line.to_owned(), mood: Mood::Plain });
+}
+
 /// Takes the server's answer to a name asked for: the character has it,
 /// and the creator closes, or it is another's, and another is to be typed.
 pub fn answer(mut reader: MessageReader<Do>, mut creator: ResMut<Creator>) {
@@ -718,7 +812,7 @@ pub fn draw(
                     };
                     key(line, leading(at, draft.row, rows.len()));
                     match row {
-                        Row::Slide(slider) => slide(line, draft.look, slider, &sign, &mut load),
+                        row if row.slides() => slide(line, draft.look, row, &sign, &mut load),
                         _ => {
                             let (count, chosen) = (row.count(&draft.look), row.chosen(&draft.look));
                             // The things past the ninth are shown nine further on
@@ -795,20 +889,16 @@ fn pictured(cell: &mut ChildSpawnerCommands, picture: Handle<Image>, instead: im
     });
 }
 
-/// A slider under `line`: its two ends as the assets picture them, and
-/// between them a mark to each step, the one it stands at lit.
-fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, slider: usize, sign: &impl Fn(&str, f32, Color) -> S, load: &mut impl FnMut(String) -> Handle<Image>) {
-    let of = look.people.declared();
-    let mut end = |line: &mut ChildSpawnerCommands, which: &str, instead: &str| {
-        let shown = Shown::Picture(picture(of.body, &format!("{}-{which}", of.sliders[slider].morph)), instead.to_owned());
-        cell(line, shown, false, sign, load);
-    };
+/// The slider `row` is, under `line`: its two ends, and between them a mark
+/// to each step, the one it stands at lit.
+fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, row: Row, sign: &impl Fn(&str, f32, Color) -> S, load: &mut impl FnMut(String) -> Handle<Image>) {
+    let [low, high] = row.ends(&look);
     line.spawn(Node { width: Val::Px(STRIP), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|line| {
-        end(line, "low", LESS);
+        cell(line, low, false, sign, load);
         line.spawn(Node { flex_grow: 1.0, margin: UiRect::horizontal(Val::Px(8.0)), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|marks| {
-            crate::systems::slider::marks(marks, 2 * STEPS as usize + 1, (look.slides[slider] + STEPS) as usize, Some(STEPS as usize));
+            crate::systems::slider::marks(marks, row.count(&look), row.chosen(&look), Some(STEPS as usize));
         });
-        end(line, "high", MORE);
+        cell(line, high, false, sign, load);
     });
 }
 
@@ -875,7 +965,7 @@ mod tests {
             for row in Page::ALL.into_iter().flat_map(|page| page.rows(people)).filter(|&row| row != Row::People) {
                 let look = Look::plain(people);
                 let count = row.count(&look);
-                if matches!(row, Row::Slide(_)) {
+                if row.slides() {
                     let last = (0..count).fold(look, |look, _| row.moved(look, 1));
                     assert_eq!(row.chosen(&last), count - 1, "{row:?}");
                     assert_eq!(row.chosen(&(0..count).fold(last, |look, _| row.moved(look, -1))), 0, "{row:?}");
@@ -938,7 +1028,34 @@ mod tests {
             for at in 0..people.declared().sliders.len() {
                 assert_eq!(rows.iter().filter(|&&row| row == Row::Slide(at)).count(), 1);
             }
+            for at in 0..Trait::ALL.len() {
+                assert_eq!(rows.iter().filter(|&&row| row == Row::Voice(at)).count(), 1);
+            }
         }
+    }
+
+    /// A voice is heard as its page comes and as it changes, and not over
+    /// and over between, nor once the page is left.
+    #[test]
+    fn a_voice_is_heard_as_it_is_chosen() {
+        let mut app = App::new();
+        app.init_resource::<Creator>().add_message::<Voiced>().add_systems(Update, speak);
+        let mut work = |to: &dyn Fn(&mut Draft)| {
+            to(app.world_mut().resource_mut::<Creator>().draft.get_or_insert(Draft { look: Look::default(), page: Page::Body, row: 0, confirming: false }));
+            app.update();
+            app.world_mut().resource_mut::<Messages<Voiced>>().drain().collect::<Vec<_>>()
+        };
+        assert!(work(&|_| {}).is_empty());
+        assert!(matches!(&work(&|draft| draft.page = Page::Voice)[..], [Voiced::Say { at: None, .. }]));
+        assert!(work(&|_| {}).is_empty());
+        let mut last = String::new();
+        for step in (-STEPS..=STEPS).filter(|&step| step != 0) {
+            let said = work(&|draft| draft.look.voice[0] = step);
+            let [Voiced::Say { look, line, .. }] = &said[..] else { panic!("{said:?}") };
+            assert!(look.voice[0] == step && *line != last, "{line}");
+            last.clone_from(line);
+        }
+        assert_eq!(work(&|draft| draft.page = Page::Body), [Voiced::Hush { at: None }]);
     }
 
     #[test]

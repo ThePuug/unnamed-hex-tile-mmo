@@ -3,7 +3,7 @@
 //! Buffer sizing is derived from flow control parameters so the reliable channel
 //! can hold `budget_per_tick * send_rate * timeout * safety_margin` bytes.
 
-pub const PROTOCOL_ID: u64 = 15;
+pub const PROTOCOL_ID: u64 = 16;
 
 /// The channels a message crosses on, each by its id. What goes on one
 /// arrives, in the order it was sent, and neither waits on the other:

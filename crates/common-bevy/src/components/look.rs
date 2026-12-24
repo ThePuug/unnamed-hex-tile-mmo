@@ -12,6 +12,34 @@ use super::equipment::Piece;
 /// either way.
 pub const STEPS: i8 = 5;
 
+/// What of a voice is its character's to choose, in the order
+/// [`Look::voice`] has them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Trait {
+    /// From deep to high.
+    Pitch,
+    /// From clear to airy.
+    Breath,
+    /// From slow to quick.
+    Pace,
+    /// From flat to lively.
+    Lilt,
+}
+
+impl Trait {
+    pub const ALL: [Trait; 4] = [Trait::Pitch, Trait::Breath, Trait::Pace, Trait::Lilt];
+
+    /// The number a store keeps it by, its own for good.
+    pub fn id(self) -> u32 {
+        match self {
+            Trait::Pitch => 1,
+            Trait::Breath => 2,
+            Trait::Pace => 3,
+            Trait::Lilt => 4,
+        }
+    }
+}
+
 /// A people a character is of, by the number a store keeps it by. It
 /// picks the character's body.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -64,7 +92,8 @@ impl People {
 /// A character's look: one of each thing its people may have, by the
 /// thing's own number, and how far along each of its people's sliders it
 /// stands, in the order they are declared, in steps of [`STEPS`] either
-/// way. Server authority, sent to every client that sees the actor. One
+/// way; and, in such steps from the middle of its people's, its voice.
+/// Server authority, sent to every client that sees the actor. One
 /// that crossed the wire from a client is anything until it is
 /// [`Look::fitted`].
 #[derive(Clone, Component, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -81,6 +110,7 @@ pub struct Look {
     pub tail: Option<Piece>,
     pub marking: Option<Piece>,
     pub slides: [i8; SLIDERS],
+    pub voice: [i8; Trait::ALL.len()],
 }
 
 fn tint(of: &'static [Tint], id: u8) -> &'static Tint {
@@ -93,7 +123,7 @@ fn shape(of: &'static [Shape], id: u8) -> &'static Shape {
 
 impl Look {
     /// The first of everything `people` may have, without hair, a beard, a
-    /// tail or a marking, every slider in its middle.
+    /// tail or a marking, every slider and its voice in the middle.
     pub fn plain(people: People) -> Look {
         Look { people, ..default() }.fitted()
     }
@@ -121,6 +151,7 @@ impl Look {
             tail: listed(self.tail, of.tails),
             marking: listed(self.marking, of.markings),
             slides,
+            voice: self.voice.map(|steps| steps.clamp(-STEPS, STEPS)),
         }
     }
 
@@ -144,9 +175,12 @@ impl Look {
         let mut draws = Draws(seed);
         let mut slides = [0; SLIDERS];
         // The sum of two draws, so that most stand near the middle
-        for slide in slides.iter_mut().take(of.sliders.len()) {
+        let slid = |draws: &mut Draws| {
             let half = STEPS as usize + 1;
-            *slide = (draws.below(half) + draws.below(half)) as i8 - STEPS;
+            (draws.below(half) + draws.below(half)) as i8 - STEPS
+        };
+        for slide in slides.iter_mut().take(of.sliders.len()) {
+            *slide = slid(&mut draws);
         }
         let piece = |names: &[&str], at: usize| names.get(at).and_then(|name| Piece::called(name));
         let look = Look {
@@ -164,6 +198,7 @@ impl Look {
             tail: piece(of.tails, draws.below(of.tails.len() + 1)),
             marking: piece(of.markings, draws.below(2 * of.markings.len())),
             slides,
+            voice: std::array::from_fn(|_| slid(&mut draws)),
         };
         look.fitted()
     }
@@ -220,11 +255,11 @@ mod tests {
     #[test]
     fn any_look_is_fitted_to_its_people() {
         let garment = Piece::all().find(|piece| piece.set().kind.is_item());
-        let wild = Look { people: People(250), face: 250, build: 250, skin: 250, iris: 250, dye: 250, ink: 250, hair: garment, beard: garment, tail: garment, marking: garment, slides: [i8::MIN; SLIDERS] };
+        let wild = Look { people: People(250), face: 250, build: 250, skin: 250, iris: 250, dye: 250, ink: 250, hair: garment, beard: garment, tail: garment, marking: garment, slides: [i8::MIN; SLIDERS], voice: [i8::MIN; 4] };
         let fitted = wild.fitted();
         assert!(People::all().any(|people| people == fitted.people));
         assert_eq!([fitted.hair, fitted.beard, fitted.tail, fitted.marking], [None; 4], "no garment is hair");
-        assert!(fitted.slides.iter().all(|step| (-STEPS..=STEPS).contains(step)));
+        assert!(fitted.slides.iter().chain(&fitted.voice).all(|step| (-STEPS..=STEPS).contains(step)));
         for seed in 0..200 {
             let look = Look::drawn(seed);
             assert_eq!(look.fitted(), look, "seed {seed}");

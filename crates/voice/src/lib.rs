@@ -20,7 +20,7 @@ use audio::encode;
 use audio::rng::Rng;
 
 pub use tongue::Tongue;
-pub use voice::{Mood, Voice};
+pub use voice::{Mood, Traits, Voice};
 
 /// The loudest moment of a line said plainly, LUFS. A mood goes over it
 /// or under.
