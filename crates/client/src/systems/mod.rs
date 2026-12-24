@@ -46,6 +46,7 @@ pub mod shortcuts;
 pub mod rope;
 pub mod status_marks;
 pub mod struck;
+pub mod talk;
 pub mod target_frame;
 pub mod target_indicator;
 pub mod targeting;

@@ -55,7 +55,7 @@ fn walked_off(map: &Map, stood: &Position, now: &Position) -> bool {
 /// stood to hear it: nothing said while the player speaks with none.
 #[derive(Resource, Default)]
 pub struct Hailed {
-    settler: Option<Entity>,
+    pub settler: Option<Entity>,
     pub said: Option<(Wants, Position)>,
 }
 

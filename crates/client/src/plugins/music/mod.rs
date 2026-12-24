@@ -20,7 +20,7 @@
 //! No GeneralUser, no music: the client says so once and stays silent.
 
 mod fetch;
-mod take;
+pub mod take;
 
 use std::{
     ops::RangeInclusive,

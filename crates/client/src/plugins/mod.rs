@@ -16,5 +16,6 @@ pub mod music;
 pub mod settings;
 pub mod sfx;
 pub mod shell;
+pub mod voices;
 #[cfg(target_os = "windows")]
 pub mod window_menu;

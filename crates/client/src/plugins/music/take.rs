@@ -1,5 +1,6 @@
-//! A piece as its render left it, played from memory: interleaved stereo
-//! at the renderer's rate, never encoded.
+//! What was made as the game runs, a piece as its render left it or a line
+//! said (`plugins::voices`), played from memory: interleaved stereo at the
+//! renderer's rate, never encoded.
 
 use std::{num::NonZero, sync::Arc, time::Duration};
 

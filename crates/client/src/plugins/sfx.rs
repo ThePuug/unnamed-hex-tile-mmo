@@ -225,7 +225,7 @@ fn load(mut pools: ResMut<Pools>, mut sources: ResMut<Assets<AudioSource>>) {
 
 /// World units within which a sound is heard at its full level; past it
 /// the level falls by the square of the distance.
-const FULL_WITHIN: f32 = 6.0;
+pub const FULL_WITHIN: f32 = 6.0;
 
 /// World units between the two ears.
 const EAR_GAP: f32 = 2.0;

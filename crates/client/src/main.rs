@@ -107,7 +107,7 @@ fn main() {
     ));
     app.add_plugins(MaterialPlugin::<world::GiantMaterial>::default());
     app.add_plugins((crate::plugins::horizon::HorizonPlugin, crate::plugins::icon::IconPlugin));
-    app.add_plugins((SettingsPlugin, ShellPlugin, InkPlugin, crate::plugins::cel::CelPlugin, crate::systems::scene::plugin, crate::plugins::music::MusicPlugin, crate::plugins::sfx::SfxPlugin, crate::plugins::weather::WeatherPlugin));
+    app.add_plugins((SettingsPlugin, ShellPlugin, InkPlugin, crate::plugins::cel::CelPlugin, crate::systems::scene::plugin, crate::plugins::music::MusicPlugin, crate::plugins::sfx::SfxPlugin, crate::plugins::voices::VoicesPlugin, crate::plugins::weather::WeatherPlugin));
     #[cfg(target_os = "windows")]
     app.add_plugins(crate::plugins::window_menu::WindowMenuPlugin);
 
@@ -225,7 +225,7 @@ fn main() {
         crate::systems::building::update_claim,
         crate::systems::building::draw_ghost,
         // The wagon is asked after before a hail is let go, or the T that lets a settler be would look at its wagon
-        (crate::systems::settlers::load, crate::systems::settlers::request, crate::systems::settlers::do_wants, crate::systems::settlers::do_loaded, crate::systems::settlers::update, crate::systems::settlers::update_wagon).chain(),
+        (crate::systems::settlers::load, crate::systems::settlers::request, crate::systems::settlers::do_wants, crate::systems::talk::answer, crate::systems::settlers::do_loaded, crate::systems::settlers::update, crate::systems::settlers::update_wagon).chain(),
         (crate::systems::chart::request, crate::systems::chart::update).chain(),
         (equipment::hold, equipment::bind_held, equipment::stow).chain(),
         crate::systems::rune::bind,
