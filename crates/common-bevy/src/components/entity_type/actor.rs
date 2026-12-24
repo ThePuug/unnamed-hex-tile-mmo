@@ -131,15 +131,10 @@ impl ActorIdentity {
 
     /// How this actor is laid out along its trunk: as its body on four legs
     /// is, or its horse while `mounted`; None on two, which stand over their
-    /// position. One longer than a tile ends here as far behind its position
-    /// as its nose is ahead: what is past that lies where its front has been
-    /// ([`Behind`](crate::components::behind::Behind)), and neither walls nor
-    /// a drop has to do with it.
+    /// position.
     pub fn frame(&self, mounted: bool) -> Option<common::body::Frame> {
         let body = if mounted { Some(HORSE) } else { self.body() };
-        let frame = body.and_then(common::body::frame)?;
-        let long = crate::components::behind::is_long(frame.rear);
-        Some(common::body::Frame { rear: if long { common::body::NOSE } else { frame.rear }, ..frame })
+        body.and_then(common::body::frame)
     }
 
     /// How far off rock this actor is drawn: its body's half width, or its

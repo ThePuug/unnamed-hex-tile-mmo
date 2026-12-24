@@ -53,14 +53,24 @@ pub struct Frame {
     /// How far its back, its neck and its head turn between them, in
     /// radians: the most its trunk lies off the way it faces
     pub bends: f32,
+    /// How high it stands
+    pub height: f32,
 }
 
 impl Frame {
-    /// How far behind its position the point its hind legs stand by is: as
-    /// far in from its rear as its position is from its nose. A body no
-    /// longer than the two stands by its position alone.
+    /// How far behind its position the point its hind legs stand by is, the
+    /// distance between the two it stands by: as far in from its rear as its
+    /// position is from its nose. A body no longer than the two stands by its
+    /// position alone.
     pub fn hind(&self) -> f32 {
         (self.rear - NOSE).max(0.0)
+    }
+
+    /// Whether it is so long and low that it slinks, up and down faces and
+    /// over what is in its way: lower than half as high as its fore and its
+    /// hind legs are apart. A tail makes none one.
+    pub fn slinks(&self) -> bool {
+        2.0 * self.height < self.hips
     }
 }
 
@@ -69,7 +79,7 @@ impl Frame {
 pub fn frame(stem: &str) -> Option<Frame> {
     FRAMES.iter().find(|(body, _)| *body == stem).map(|&(_, [reach, hips, rear, bends])| {
         let back = reach - NOSE;
-        Frame { reach, hips: hips + back, rear: rear + back, bends }
+        Frame { reach, hips: hips + back, rear: rear + back, bends, height: height(stem).expect("a body stands some way high") }
     })
 }
 

@@ -12,7 +12,8 @@ use common::body::{Frame, NOSE};
 use qrz::{Convert, Qrz};
 
 use common_bevy::{
-    components::{behind::Behind, entity_type::{actor::ActorIdentity, EntityType}, heading::{Heading, HEADING_SLOTS}, position::Position, status::Status, Air, AirTime, Loc, Turn},
+    components::{behind::{spacing, Behind}, movement_intent_state::MovementIntentState, entity_type::{actor::ActorIdentity, EntityType}, heading::{Course, Heading, HEADING_SLOTS}, position::Position, status::Status, Air, AirTime, Loc, Turn},
+    path::{first_over, stands_on},
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
@@ -87,8 +88,8 @@ pub const LEASH_DISTANCE: i32 = 60;
 /// An NPC's body as its behaviour moves it: where it stands, which way it
 /// faces, the turn clock that paces its turning as a player's is paced, its
 /// airborne state, who it is and what it rides, which say how deep
-/// water floats it, the tiles a foe's body shuts to it, and what lies behind
-/// it where it is longer than a tile.
+/// water floats it, the tiles a foe's body shuts to it, what lies behind
+/// it where it is longer than a tile, and what its clients are told of it.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct Body {
@@ -100,6 +101,7 @@ pub struct Body {
     pub status: Option<&'static Status>,
     pub shut: Option<&'static Shut>,
     pub behind: Option<&'static Behind>,
+    pub intent: Option<&'static mut MovementIntentState>,
 }
 
 /// How many bearings off the line of its body one longer than a tile turns
@@ -123,6 +125,25 @@ impl BodyItem<'_, '_> {
         ActorIdentity::frame_of(self.typ, self.status)
     }
 
+    /// Whether it is longer than a tile and not laid out yet, as it is in the
+    /// tick it is put in the world: a way it found then would be one for a
+    /// body that turns where it stands.
+    pub fn unlaid(&self) -> bool {
+        self.behind.is_none() && matches!(self.typ, Some(EntityType::Actor(actor)) if actor.identity.length().is_some())
+    }
+
+    /// `climb` as its body, that goes `speed` world units a millisecond, has
+    /// it ([`Climb::by`])
+    pub fn climb(&self, climb: Climb, speed: f32) -> Climb {
+        climb.by(self.frame().as_ref(), speed)
+    }
+
+    /// The floor tile it backs onto: the last it came from, or the one before
+    /// a gap it was stretched over.
+    fn backs_onto(&self, map: &Map) -> Option<Qrz> {
+        self.behind?.left().iter().map(|&tile| *tile - Qrz::Z).find(|&tile| stands_on(map, tile))
+    }
+
     /// Whether it stands by its hind legs alone, past an edge that is no
     /// walk ([`movement::hangs`]): on its way down, as one off the ground is.
     pub fn hangs(&self, map: &Map) -> bool {
@@ -133,20 +154,29 @@ impl BodyItem<'_, '_> {
     /// and taking its `walk` once it faces the goal, at its own
     /// `movement_speed` and the `pace` its status leaves it (see
     /// [`physics::steer`]). The `Heading` is written only when it turns,
-    /// since every change to it is sent to clients.
+    /// since every change to it is sent to clients. Which way one that clings
+    /// goes is told them with it, for on a face its motion does not say.
     #[allow(clippy::too_many_arguments)]
     pub fn steer(&mut self, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let (frame, draft, shut) = (self.frame(), ActorIdentity::draft_of(self.typ, self.status), self.shut());
         let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, frame, draft, shut, dt, map, settings);
         self.position.offset = offset;
         self.airtime.state = airtime;
+        if let Some(intent) = self.intent.as_mut().filter(|_| self.behind.is_some()) {
+            intent.course = match walk {
+                Walk::Still => None,
+                Walk::Forward => Some(Course::AHEAD),
+                Walk::Backward => Some(Course::BACK),
+            };
+        }
         if *self.heading != self.turn.heading {
             *self.heading = self.turn.heading;
         }
     }
 
     /// Carries it `dt` milliseconds toward `next`, a neighbour of the floor
-    /// tile `start` it stands on: straight at its middle, or where that way
+    /// tile `start` it stands on or one straight over a gap from it: straight
+    /// at its middle, or where that way
     /// would cut across another tile, by the middle of its own, since a
     /// tile's corners stand where a cliff bends them and from its middle
     /// alone is every way on open. What it has to jump onto it turns to
@@ -159,13 +189,14 @@ impl BodyItem<'_, '_> {
         let Some(along) = Heading::between(start, next) else {
             return;
         };
-        let backs = self.behind.and_then(|behind| behind.left().first()).is_some_and(|&last| *last - Qrz::Z == next);
+        let backs = self.backs_onto(map) == Some(next);
+        let over = first_over(start, next);
         let (here, at) = (self.position.tile, self.position.offset);
         let toward = |tile: Qrz| Heading::toward(at, map.convert(tile - here));
         let outline = map.outline(here, start);
         let leads = |goal: &Heading| {
             let (_, side) = outline.exit(at.xz(), goal.to_world_dir());
-            outline.sides()[side].facing == (next.q - start.q, next.r - start.r)
+            outline.sides()[side].facing == (over.q - start.q, over.r - start.r)
         };
         let goal = toward(next).filter(leads).or_else(|| toward(start)).unwrap_or(along);
         if backs {
@@ -173,30 +204,35 @@ impl BodyItem<'_, '_> {
             let walk = if self.behind.and_then(Behind::ends_on).is_some_and(|end| self.shut().holds(*end)) { Walk::Still } else { Walk::Backward };
             return self.go(next, goal.reversed(), walk, movement_speed, pace, dt, map, settings);
         }
-        let arc = if Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
+        let arc = if next != over || Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
         let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
         self.go(next, goal, walk, movement_speed, pace, dt, map, settings);
     }
 
     /// Steers it ([`Self::steer`]) on its way to the tile `next`, but only
-    /// turns it where the walk would take it off an edge onto any other.
+    /// turns it where the walk would take it off an edge onto any other, or
+    /// down a face there.
     #[allow(clippy::too_many_arguments)]
     fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let stood = (*self.position, *self.turn, self.airtime.state);
         self.steer(goal, walk, movement_speed, pace, dt, map, settings);
-        if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map)) && self.position.reached(map).flat_distance(&next) != 0 {
+        let (from, to) = (stood.0.reached(map), self.position.reached(map));
+        let down = self.behind.is_some() && from.flat_distance(&to) != 0 && map.stood(from).zip(map.stood(to)).is_some_and(|(from, to)| !Climb::WALK.takes(map, from, to));
+        if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map) || down) && to.flat_distance(&next) != 0 {
             (*self.position, *self.turn, self.airtime.state) = stood;
             self.steer(goal, Walk::Still, movement_speed, pace, dt, map, settings);
         }
     }
 
     /// Has it leave the ground of `at`, the floor tile it has come to, for
-    /// `next` beside it, a ledge past a walk or a blockade, where the jump
+    /// `next` beside it, a ledge past a walk or a blockade, or over a gap from
+    /// it, where the jump
     /// comes down on it, and returns whether it did: a jump that goes ahead
     /// all the way, or, where it `holds`, one that stops over it. It is the next
     /// tick's, so this is a tick's last act: clients are told of a body
     /// about to jump and draw the whole of it, where one that had begun
-    /// would be well into it when they heard.
+    /// would be well into it when they heard. One that clings strides over a
+    /// gap, ahead or backing, and goes up and down a ledge on foot.
     #[allow(clippy::too_many_arguments)]
     pub fn jump(&mut self, at: Qrz, next: Qrz, holds: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
         // A jump's rise is reckoned from the tile's level: from ground that
@@ -204,14 +240,48 @@ impl BodyItem<'_, '_> {
         let dip = ((at.z + 1 - self.position.tile.z) as f32 * map.rise() - self.position.offset.y).max(0.0);
         // Its nose is held at the ledge until its feet are over that, and it
         // has as far to go before they come down: the slower it is, the
-        // higher it springs, by less than another level
-        let across = if self.frame().is_some() { Climb::height(map, at, next) + movement::over_for(1.1 * NOSE / (movement_speed * pace)).min(0.9 * map.rise()) } else { 0.0 };
-        let jump = Climb::rises(map, at, next).filter(|_| self.airtime.state.grounded()).map(|rises| {
-            movement::jump(ActorIdentity::crouch_of(self.typ, self.status, settings), rise_time(rise(rises as f32).max(across) + dip).ceil() as i16)
-        });
+        // higher it springs, by less than another level. Over a gap it has
+        // that to go too, and what is left before it, and springs as high as
+        // it can for it
+        let left = map.outline(self.position.tile, at).exit(self.position.offset.xz(), self.turn.heading.to_world_dir()).0;
+        let wide = (at.flat_distance(&next) - 1) as f32 * spacing();
+        let nose = self.frame().map_or(0.0, |_| NOSE);
+        let most = if wide > 0.0 { rise(movement::BOUND_DURATION_MS as f32) } else { 0.9 * map.rise() };
+        let across = if wide + nose > 0.0 { Climb::height(map, at, next).max(0.0) + movement::leap_over(if wide > 0.0 { wide + left } else { 0.0 }, nose, movement_speed * pace).min(most) } else { 0.0 };
+        let jump = if self.behind.is_some() {
+            (wide > 0.0).then(|| self.stride(at, next, map)).flatten()
+        } else {
+            let rises = if wide > 0.0 { Some(0.0) } else { Climb::rises(map, at, next).map(|rises| rise(rises as f32)) };
+            rises.map(|rises| movement::jump(ActorIdentity::crouch_of(self.typ, self.status, settings), rise_time(rises.max(across) + dip).ceil() as i16))
+        };
+        let jump = jump.filter(|_| self.airtime.state.grounded());
         let jump = jump.filter(|&jump| self.flown(next, jump, holds, movement_speed, pace, dt, map, settings));
         self.airtime.state = jump.unwrap_or(self.airtime.state);
         jump.is_some()
+    }
+
+    /// The stride that takes a body that clings from the floor tile `at` over
+    /// a gap onto `next` the way it goes: from the height of the ground at the
+    /// one edge to that at the other. None where its way comes to no `next`.
+    fn stride(&self, at: Qrz, next: Qrz, map: &Map) -> Option<Air> {
+        let here = self.position.tile;
+        let way = if self.backs_onto(map) == Some(next) { self.turn.heading.reversed() } else { self.turn.heading }.to_world_dir();
+        let height = |place, floor| movement::support_y_from(here, place, floor, ActorIdentity::draft_of(self.typ, self.status), map);
+        let (mut place, mut tile, mut edge) = (self.position.offset.xz(), at, None);
+        for _ in 0..=2 * at.flat_distance(&next) {
+            if tile.flat_distance(&next) == 0 {
+                let (from, high) = edge?;
+                let rises = (height(place, next) - high) / place.distance(from).max(1e-3);
+                return Some(Air::Striding { rises: (rises * 1000.0) as i16, over: false });
+            }
+            let outline = map.outline(here, tile);
+            let (far, side) = outline.exit(place, way);
+            let (q, r) = outline.side(side).facing;
+            place += way * far;
+            edge = edge.or(Some((place, height(place, at))));
+            tile = tile + Qrz { q, r, z: 0 };
+        }
+        None
     }
 
     /// How one in `air` goes on now to come down on `onto` from the tile it
@@ -222,14 +292,25 @@ impl BodyItem<'_, '_> {
     pub fn comes_down_on(&self, onto: Qrz, air: Air, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> Option<Walk> {
         let flown = |holds: bool| self.flown(onto, air, holds, movement_speed, pace, dt, map, settings);
         if flown(false) {
-            return Some(Walk::Forward);
+            return Some(self.toward(onto, air, map));
         }
         let there = self.position.reached(map).flat_distance(&onto) == 0;
         flown(true).then_some(if there { Walk::Still } else { Walk::Forward })
     }
 
+    /// How one in `air` goes on toward `onto`: ahead, or backing where it
+    /// strides over a gap it has behind it.
+    fn toward(&self, onto: Qrz, air: Air, map: &Map) -> Walk {
+        let way = Heading::toward(self.position.offset, map.convert(onto - self.position.tile));
+        match way {
+            Some(way) if matches!(air, Air::Striding { .. }) && self.turn.heading.turn_toward(way).1 > HEADING_SLOTS / 4 => Walk::Backward,
+            _ => Walk::Forward,
+        }
+    }
+
     /// Whether one in `air`, going on the way it faces, comes down on
-    /// `onto`, holding once it is over it where it `holds`: the flight
+    /// `onto`, holding once it is over it where it `holds`, and over nothing
+    /// but the tiles between: the flight
     /// itself, run in the ticks of `dt` milliseconds it would take, so
     /// whatever slows it or bends the ledge counts as it will.
     #[allow(clippy::too_many_arguments)]
@@ -237,10 +318,11 @@ impl BodyItem<'_, '_> {
         let (frame, draft) = (self.frame(), ActorIdentity::draft_of(self.typ, self.status));
         let (mut position, mut turn) = (*self.position, *self.turn);
         let from = position.reached(map);
-        let mut over = from;
-        while dt > 0 && air.airborne() && [from, onto].iter().any(|tile| tile.flat_distance(&over) == 0) && map.stood(over).is_some() {
+        let (mut over, ahead) = (from, self.toward(onto, air, map));
+        let between = |over: Qrz| from.flat_distance(&over) + over.flat_distance(&onto) == from.flat_distance(&onto);
+        while dt > 0 && air.airborne() && between(over) && map.stood(over).is_some() {
             let facing = turn.heading;
-            let walk = if holds && over.flat_distance(&onto) == 0 { Walk::Still } else { Walk::Forward };
+            let walk = if holds && over.flat_distance(&onto) == 0 { Walk::Still } else { ahead };
             (position.offset, air) = physics::steer(position, &mut turn, facing, walk, air, movement_speed, pace, frame, draft, self.shut(), dt, map, settings);
             over = position.reached(map);
         }

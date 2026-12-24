@@ -17,7 +17,7 @@ use std::{
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use qrz::{Convert, Qrz};
 
-use crate::{resources::map::Map, systems::movement::{is_full, Climb}};
+use crate::{components::behind::spacing, resources::map::Map, systems::movement::{blockaded, is_full, Climb, Gap}};
 
 /// How many tiles of its way a walker looks along for one to walk
 /// straight to: far enough to cross open ground without a turn, near
@@ -119,23 +119,102 @@ pub fn open(map: &Map, from: Qrz, mut came: Option<Qrz>, goal: Qrz, reached: imp
 
 /// How many steps a jump, or a drop past a walk, counts for in a search:
 /// what it costs over a step on foot, so a way keeps to the ground where
-/// that is no further.
+/// that is no further. A leap over a gap counts for one more than the tiles
+/// it goes, and a stride over one for more than it takes a body that clings
+/// to go down into it, along until it has room to come round, and up
+/// ([`Room::strides`]): what it can slink through it does.
 const HOP: i32 = 2;
 
 /// How many steps a tile backed onto counts for in a search: a body backs
 /// slower than it goes on, and goes the same ground again.
 const BACKS: i32 = 3;
 
+/// The tile beside `from` that the straight way to `to` goes over first: `to`
+/// itself where that is beside it.
+pub fn first_over(from: Qrz, to: Qrz) -> Qrz {
+    let far = from.flat_distance(&to).max(1);
+    from + Qrz { q: (to.q - from.q) / far, r: (to.r - from.r) / far, z: 0 }
+}
+
+/// Whether the tile `at`, kept as one a body came over, is ground it may stand
+/// on: one it was stretched over a gap at is not.
+pub fn stands_on(map: &Map, at: Qrz) -> bool {
+    map.stood(at + Qrz::Z) == Some(at)
+}
+
+/// How high the step from the floor tile `from` onto `to` beside it goes, up
+/// or down, for a body that clings: nothing on foot, and over a blockade by
+/// that too.
+fn faces(map: &Map, from: Qrz, to: Qrz) -> i32 {
+    let high = |tile: Qrz| tile.z + if blockaded(map, tile) { 2 } else { 0 };
+    let up = high(to) - high(from);
+    if common::grid::walked(high(from), high(to)) { 0 } else { up }
+}
+
+/// How far a body that clings has gone along the ground from the foot of a
+/// face it came down, until it is as far as it takes to go up one: twice as
+/// far as it is high ([`Gap::Strides`]).
+#[derive(Clone, Copy)]
+struct Room {
+    /// In tiles, how far that is, and how far one it goes down to must run
+    turns: i32,
+    enters: i32,
+}
+
+impl Room {
+    fn of(climb: Climb) -> Self {
+        let tiles = |far: f32| (far / spacing()).ceil() as i32;
+        match climb.gap {
+            Gap::Strides { height, .. } => Room { turns: tiles(2.0 * height), enters: tiles(height) },
+            _ => Room { turns: 0, enters: 0 },
+        }
+    }
+
+    /// How many steps a stride over `far` tiles counts for.
+    fn strides(self, far: i32) -> i32 {
+        far + if self.turns > 0 { 2 * HOP + self.turns } else { 1 }
+    }
+
+    /// How many tiles it is from the foot of a face on `to`, stepped onto
+    /// from `from`, where on that it was `gone`; nothing where it is past
+    /// all it takes. None where the step is one it has no room for.
+    fn after(self, map: &Map, gone: i32, from: Qrz, to: Qrz) -> Option<i32> {
+        let along = |tiles: i32| if tiles < self.turns { tiles } else { 0 };
+        if self.turns == 0 || from.flat_distance(&to) > 1 {
+            return Some(0);
+        }
+        match faces(map, from, to) {
+            0 => Some(if gone == 0 { 0 } else { along(gone + 1) }),
+            1.. => (gone == 0).then_some(0),
+            _ => {
+                let way = to - from;
+                let shut = (1..self.enters).any(|n| map.stood(Qrz { q: to.q + way.q * n, r: to.r + way.r * n, z: to.z + 1 }).is_none_or(|next| faces(map, to, next) > 0));
+                (!shut).then_some(along(1))
+            }
+        }
+    }
+
+    /// The same of one on the first of `came`, that came to it over the rest.
+    fn come(self, map: &Map, came: &[Qrz]) -> i32 {
+        let foot = came.windows(2).take(self.turns as usize).position(|two| faces(map, two[1], two[0]) != 0);
+        foot.filter(|&n| faces(map, came[n + 1], came[n]) < 0).map_or(0, |n| n as i32 + 1).min(self.turns) % self.turns.max(1)
+    }
+}
+
 /// The way from the floor tile `from`, by what `climb` steps, to the first
 /// tile found `reached` holds of, as [`find`] gives one, searched for
-/// toward `goal`. None where there is none within `most` tiles opened.
+/// toward `goal`. None where there is none within `most` tiles opened. A
+/// step of it past a tile or more is over a gap ([`Climb::crosses`]).
 ///
 /// A body longer than a tile goes by its turns ([`goes_on`]) from the tiles
 /// it `came` over, nearest first (`Behind::backs_by`), and may first back
-/// onto any of those but the last: its way then begins with them.
+/// onto any of those but the last: its way then begins with them. Come down a
+/// face it goes up none until it has room to ([`Room`]).
 pub fn search(map: &Map, from: Qrz, came: &[Qrz], goal: Qrz, reached: impl Fn(Qrz) -> bool, climb: Climb, most: usize) -> Option<Vec<Qrz>> {
-    // A long body come to a tile another way goes on from it another way
-    let entered = |back: Option<Qrz>, at: Qrz| back.filter(|_| !came.is_empty()).map_or(0, |back| (at.q - back.q + 1) * 3 + at.r - back.r + 1);
+    let room = Room::of(climb);
+    // A long body come to a tile another way goes on from it another way, and
+    // so does one with less room there
+    let entered = |back: Option<Qrz>, at: Qrz, gone: i32| gone * 9 + back.filter(|_| !came.is_empty()).map_or(0, |back| (at.q - back.q + 1) * 3 + at.r - back.r + 1);
     let key = |at: Qrz, entered: i32| (at.q, at.r, at.z, entered);
     // How far a tile lies off the line from `from` to `goal`, as the area
     // the three span: whole numbers, so ties fall the same way everywhere
@@ -146,9 +225,10 @@ pub fn search(map: &Map, from: Qrz, came: &[Qrz], goal: Qrz, reached: impl Fn(Qr
     // from, how many it has backed onto to be there
     let mut found: HashMap<(i32, i32, i32, i32), (i32, Result<(Qrz, i32), usize>)> = HashMap::new();
     let mut open = BinaryHeap::new();
-    let starts = std::iter::once((from, came.first().copied())).chain(came.windows(2).map(|pair| (pair[0], Some(pair[1]))));
-    for (backed, (at, back)) in starts.enumerate() {
-        let (steps, entered) = (backed as i32 * BACKS, entered(back, at));
+    let line_of: Vec<Qrz> = std::iter::once(from).chain(came.iter().copied()).collect();
+    for backed in (0..came.len().max(1)).filter(|&backed| backed == 0 || stands_on(map, came[backed - 1])) {
+        let (at, back) = (line_of[backed], line_of.get(backed + 1).copied());
+        let (steps, entered) = (backed as i32 * BACKS, entered(back, at, room.come(map, &line_of[backed..])));
         found.insert(key(at, entered), (steps, Err(backed)));
         open.push(Reverse((steps + at.flat_distance(&goal), off(at), steps, at.q, at.r, at.z, entered)));
     }
@@ -167,17 +247,22 @@ pub fn search(map: &Map, from: Qrz, came: &[Qrz], goal: Qrz, reached: impl Fn(Qr
                     Err(backed) => break backed,
                 }
             };
-            way.extend(came[..backed].iter().rev());
+            way.extend(came[..backed].iter().rev().filter(|&&tile| stands_on(map, tile)));
             way.reverse();
             return Some(way);
         }
         if found.len() >= most {
             continue;
         }
-        let back = stepped.map_or_else(|backed| came.get(backed).copied(), |(back, _)| Some(back)).filter(|_| !came.is_empty());
-        for next in map.steps(at, climb).filter(|&next| goes_on(back, next)) {
-            let steps = steps + if common::grid::walked(at.z, next.z) && !is_full(map, next) { 1 } else { HOP };
-            let entered = entered(Some(at), next);
+        let back = stepped.map_or_else(|backed| came.get(backed).copied(), |(back, _)| Some(first_over(at, back))).filter(|_| !came.is_empty());
+        for next in map.steps(at, climb).chain(climb.crosses(map, at)).filter(|&next| goes_on(back, first_over(at, next))) {
+            let Some(gone) = room.after(map, how / 9, at, next) else { continue };
+            let steps = steps + match at.flat_distance(&next) {
+                1 if common::grid::walked(at.z, next.z) && !is_full(map, next) => 1,
+                1 => HOP,
+                far => room.strides(far),
+            };
+            let entered = entered(Some(first_over(next, at)), next, gone);
             if found.get(&key(next, entered)).is_some_and(|&(best, _)| best <= steps) {
                 continue;
             }
@@ -420,5 +505,65 @@ mod tests {
         let way = search(&map, from, &came, goal, |at| at == goal, Climb::WALK, SEARCH).expect("a way out");
         assert!(way[..4] == came[..4] && goes_by(from, &came, &way), "{way:?}");
         assert_eq!(search(&map, from, &came[..3], goal, |at| at == goal, Climb::WALK, SEARCH), None);
+    }
+
+    fn slinker() -> Climb {
+        Climb::BOUND.by(Some(&common::body::frame("salamander").unwrap()), crate::systems::movement::MOVEMENT_SPEED)
+    }
+
+    /// Over a trench `wide` tiles across and `deep` levels down, as long as
+    /// the ground is wide, or no longer than a tile between ground a slinker
+    /// cannot climb: the way a salamander has, by the levels it goes at, its
+    /// front's on each tile it steps onto.
+    fn over_a_trench(wide: i32, deep: i32, long: bool) -> Option<Vec<i32>> {
+        let map = ground(12, move |q, r| (match (1..=wide).contains(&q) { true if long || r == 0 => -deep, true => 40, false => 0 }, common::Cover::NONE));
+        let from = Qrz { q: -2, r: 0, z: 0 };
+        let goal = Qrz { q: wide + 3, r: 0, z: 0 };
+        let way = search(&map, from, &[Qrz { q: -3, ..from }], goal, |at| at == goal, slinker(), 6000)?;
+        Some(way.iter().map(|tile| tile.z).collect())
+    }
+
+    /// A slinker goes down into a trench and up out of it where that is wide
+    /// enough for it to come round in, across it or along it, and no deeper
+    /// than it slinks; strides over one it cannot, and has no way over a wide
+    /// one it cannot.
+    #[test]
+    fn a_slinker_slinks_where_it_can_and_strides_where_it_cannot() {
+        for long in [false, true] {
+            assert_eq!(over_a_trench(2, 2, long), Some(vec![0, 0, -2, -2, 0, 0, 0]));
+            assert_eq!(over_a_trench(3, 4, long), Some(vec![0, 0, -4, -4, -4, 0, 0, 0]));
+            assert_eq!(over_a_trench(1, 30, long), Some(vec![0, 0, 0, 0, 0]), "a chasm");
+            assert_eq!(over_a_trench(2, 30, long), None);
+        }
+        assert_eq!(over_a_trench(1, 2, false), Some(vec![0, 0, 0, 0, 0]), "too narrow to come round in");
+        let along = over_a_trench(1, 2, true).unwrap();
+        assert_eq!(along.iter().filter(|&&z| z == -2).count(), 2, "and with room along it that way: {along:?}");
+    }
+
+    /// Down in a hole a tile wide it goes up no other side of it, but backs
+    /// out by the one it came down; in one of two tiles it may go on up.
+    #[test]
+    fn out_of_a_narrow_hole_a_slinker_backs() {
+        for (wide, backs) in [(1, true), (2, false)] {
+            let map = ground(12, move |q, r| (if r == 0 && (1..=wide).contains(&q) { -2 } else { 0 }, common::Cover::NONE));
+            let from = Qrz { q: wide, r: 0, z: -2 };
+            let came: Vec<Qrz> = (1..=8).map(|n| floor(&map, wide - n, 0)).collect();
+            let goal = floor(&map, 5, 0);
+            let way = search(&map, from, &came, goal, |at| at == goal, slinker(), 6000).unwrap();
+            assert_eq!(way[0] == came[0], backs, "{wide} wide: {way:?}");
+        }
+    }
+
+    /// What leaps goes over a chasm a tile wide and round one of two.
+    #[test]
+    fn a_way_leaps_a_narrow_chasm() {
+        for (wide, leaps) in [(1, true), (2, false)] {
+            let map = ground(12, move |q, r| (if (1..=wide).contains(&q) && r < 8 { -30 } else { 0 }, common::Cover::NONE));
+            let (from, goal) = (floor(&map, -1, 0), floor(&map, 5, 0));
+            let climb = Climb::BOUND.by(None, crate::systems::movement::MOVEMENT_SPEED);
+            let way = search(&map, from, &[], goal, |at| at == goal, climb, 6000).unwrap();
+            assert_eq!(way.len() as i32 == from.flat_distance(&goal) - 1, leaps, "{way:?}");
+            assert!(way.iter().all(|tile| tile.z == 0));
+        }
     }
 }

@@ -337,14 +337,15 @@ pub fn apply(
 /// crossing while it moves, which puts right how far the two have drifted.
 /// Motion is what physics produced this tick, so an input that moved nothing
 /// reports a stopped entity, but for a creature about to jump
-/// (`Trail::takes_off`), which goes ahead from where it stood.
+/// (`Trail::takes_off`), which goes ahead from where it stood. A body longer
+/// than a tile moves by its height too, on a face it clings to.
 pub fn broadcast_movement_intent(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
-    mut query: Query<(Entity, &Loc, &Position, &Heading, &AirTime, Option<&common_bevy::components::status::Status>, Option<&combat::behaviour::trail::Trail>, Option<&mut MovementIntentState>)>,
+    mut query: Query<(Entity, &Loc, &Position, &Heading, &AirTime, Option<&common_bevy::components::status::Status>, Option<&combat::behaviour::trail::Trail>, Option<&mut MovementIntentState>, Has<common_bevy::components::behind::Behind>)>,
     map: Res<Map>,
 ) {
-    for (ent, loc, position, heading, airtime, status, trail, state) in &mut query {
+    for (ent, loc, position, heading, airtime, status, trail, state, long) in &mut query {
         let burdened = status.is_some_and(|status| status.burden);
         let Some(mut state) = state else {
             commands.entity(ent).insert(MovementIntentState {
@@ -357,10 +358,11 @@ pub fn broadcast_movement_intent(
         };
 
         let crossed: Vec3 = map.convert(position.tile - state.last_tick.tile);
-        let step = (crossed + position.offset - state.last_tick.offset).xz();
-        let moving = step.length_squared() > 1e-8 || trail.is_some_and(|trail| trail.takes_off(airtime.state));
-        // A player goes the way its keys have it. An NPC goes ahead or back,
-        // and a walk keeps a non-negative component along its direction, a
+        let gone = crossed + position.offset - state.last_tick.offset;
+        let step = gone.xz();
+        let moving = step.length_squared() > 1e-8 || long && gone.y.abs() > 1e-4 || trail.is_some_and(|trail| trail.takes_off(airtime.state));
+        // A player goes the way its keys have it, and one that clings as it
+        // is steered. Any other NPC goes ahead or back, and a walk keeps a non-negative component along its direction, a
         // slide included, so the sign against the heading says which.
         let ahead = if step.dot(heading.to_world_dir()) < 0.0 { Course::BACK } else { Course::AHEAD };
         let course = moving.then(|| state.course.unwrap_or(ahead));

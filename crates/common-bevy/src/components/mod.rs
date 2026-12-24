@@ -101,6 +101,11 @@ pub enum Air {
     /// `left`, whatever its keys and whichever way it faces, until that is
     /// up or the ground is.
     Dashing { left: i16, way: heading::Heading },
+    /// Stretched across a gap it is too long to have to jump: it goes on as
+    /// on the ground to the edge, and from there, `over` it, as level as
+    /// before but for the thousandths of a unit it `rises` in each it goes,
+    /// until there is ground under it a walk from there.
+    Striding { rises: i16, over: bool },
 }
 
 impl Air {
@@ -117,7 +122,7 @@ impl Air {
 
     /// Whether the ground holds it up, a jump begun or not.
     pub fn held_up(self) -> bool {
-        matches!(self, Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. })
+        matches!(self, Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { over: false, .. })
     }
 
     /// Whether `other` is the same kind of state, whatever its clock reads.

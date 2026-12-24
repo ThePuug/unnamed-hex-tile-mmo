@@ -1,7 +1,7 @@
 //! What a body longer than a tile lies on: its `Loc`, where its front is,
 //! and the tiles that came over, nearest first. It follows its front as a
-//! snake does, so no part of it is ever where that has not been, in no rock
-//! and over no drop it did not take.
+//! snake does, so no part of it is ever where that has not been: in no rock,
+//! and over no drop it neither took nor was stretched across.
 //!
 //! It is worked out from the changes of `Loc` alone, which every client that
 //! sees the body is told in order, so the server and each of them have it on
@@ -19,7 +19,7 @@ use crate::{components::{heading::Heading, Loc}, resources::map::Map};
 const KEPT: usize = 8;
 
 /// How far it is from the middle of a tile to the middle of the next.
-fn spacing() -> f32 {
+pub fn spacing() -> f32 {
     3f32.sqrt() * HEX_RADIUS
 }
 
@@ -33,9 +33,10 @@ pub fn is_long(length: f32) -> bool {
 /// The tiles behind a body longer than one.
 #[derive(Clone, Component, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Behind {
-    /// Where its front is: its `Loc`, on the floor of that tile
+    /// Where its front is: its `Loc`, on the floor of that tile, or where it
+    /// is stretched over a gap at the level it goes over that at
     front: Loc,
-    /// The tiles its front has left, nearest first
+    /// The tiles its front has left, nearest first, and each as that was
     left: Vec<Loc>,
     /// How far behind its position it ends, in world units
     length: f32,
@@ -72,6 +73,11 @@ impl Behind {
     pub fn follow(&mut self, to: Loc, map: &Map) -> bool {
         let to = on_floor(to, map);
         let steps = self.front.flat_distance(&to);
+        if steps == 0 {
+            // Down a face to the floor, and up one from that
+            self.front = if to.z < self.front.z { to } else { self.front };
+            return true;
+        }
         if steps == 1 {
             self.left.insert(0, self.front);
             while self.left.get(1).is_some_and(|before| before.flat_distance(&to) <= 1) {
@@ -80,7 +86,7 @@ impl Behind {
             if self.left.first().is_some_and(|last| last.flat_distance(&to) == 0) {
                 self.left.remove(0);
             }
-        } else if steps > 1 {
+        } else {
             // Backward from the one it came to, nearest first
             let way = to.between(*self.front);
             let mut last = to;
@@ -132,10 +138,10 @@ impl Behind {
     }
 }
 
-/// `at` on the floor of its tile, or as it is where the map has none: a
-/// `Loc` on a slope is of the level its feet round to.
+/// `at` on the floor of its tile, or as it is where that is further under it
+/// than its feet round to on a slope, or the map has none.
 fn on_floor(at: Loc, map: &Map) -> Loc {
-    map.stood(*at).map_or(at, |floor| Loc::new(floor + Qrz::Z))
+    map.stood(*at).map(|floor| Loc::new(floor + Qrz::Z)).filter(|floor| walked(floor.z, at.z)).unwrap_or(at)
 }
 
 #[cfg(test)]

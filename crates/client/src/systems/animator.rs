@@ -739,24 +739,30 @@ fn grazes(ent: Entity, now: Duration) -> bool {
 
 pub fn update(
     mut commands: Commands,
-    mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>)>,
+    mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>, (Has<behind::Behind>, Option<&RemoteMotion>))>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
     trunks: Query<&crate::systems::trunk::Trunk>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
     time: Res<Time>,
 ) {
-    for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status) in &mut query {
+    for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status, (long, motion)) in &mut query {
         // Entity is moving if VisualPosition is actively interpolating
         let travel = vis_pos.to - vis_pos.from;
         let is_moving = !vis_pos.is_complete() && travel.length_squared() > 0.001;
         let travels = is_moving && travel.xz().length_squared() > 0.001;
         // Every re-target starts from where the visual is, so in steady
-        // motion it crosses each segment at the actor's own speed.
-        let ground_speed = if vis_pos.duration > 0.0 { travel.xz().length() / vis_pos.duration } else { 0.0 };
+        // motion it crosses each segment at the actor's own speed. The face
+        // one longer than a tile clings to is ground it covers too.
+        let covers = if long { travel.length() } else { travel.xz().length() };
+        let ground_speed = if vis_pos.duration > 0.0 { covers / vis_pos.duration } else { 0.0 };
         // Moving against the facing plays the gait in reverse.
         // To a side it goes ahead, its body turned that way (`actor::update`).
-        let direction = if travel.xz().dot(heading.to_world_dir()) < -0.2 * travel.xz().length() { -1. } else { 1. };
+        let backs = match motion.and_then(|motion| motion.course) {
+            Some(course) if long => course.aback(),
+            _ => travel.xz().dot(heading.to_world_dir()) < -0.2 * travel.xz().length(),
+        };
+        let direction = if backs { -1. } else { 1. };
         // Afloat where it is drawn, on its own body or its horse's. The
         // drawn point is taken in the render origin's frame, exact
         // however far out.

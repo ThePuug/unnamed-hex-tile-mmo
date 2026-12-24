@@ -15,7 +15,7 @@ use common_bevy::{
     plugins::nntree::*,
     resources::map::Map,
     settings::Settings,
-    systems::{bodies::{lain, nearest, Held}, movement::Climb, physics::Walk, targeting::unseen},
+    systems::{bodies::{lain, nearest, Held}, movement::{self, Climb}, physics::Walk, targeting::unseen},
 };
 use common_bevy::message::AbilityType;
 use qrz::{Convert, Qrz};
@@ -125,7 +125,7 @@ fn amble(commands: &mut Commands, npc: Entity, walks: bool) {
 /// it ([`BodyItem::jump`]): at a run, or where that would carry it past, at
 /// a walk, or where that is too slow to bring the length of it over, at a
 /// run it holds from once it is there. It is held to that pace until it is
-/// down.
+/// down. One that clings walks up it instead.
 #[allow(clippy::too_many_arguments)]
 fn take_off(commands: &mut Commands, npc: Entity, status: Option<&Status>, body: &mut BodyItem, trail: &mut Trail, step: Qrz, speed: f32, dt: i16, map: &Map, settings: &Settings) {
     let Some(at) = map.stood(body.position.reached(map)) else { return };
@@ -216,7 +216,7 @@ pub fn chase(
         let (own, pace) = (attrs.map_or(0.005, |a| a.movement_speed()), Status::pace_of(status, &settings));
         let floor = map.stood(**loc);
         let came = body.came();
-        let climbs = |climb: Climb| if came.is_empty() { climb } else { Climb::WALK };
+        let [bound, jump] = [Climb::BOUND, Climb::JUMP].map(|climb| body.climb(climb, own));
 
         // A step off the ground, a jump from its crouch on, it goes through
         // with, as brings it down where the step takes it
@@ -241,7 +241,7 @@ pub fn chase(
         }
         trail.onto = None;
 
-        if stands {
+        if stands || body.unlaid() {
             continue;
         }
         if committed {
@@ -258,7 +258,7 @@ pub fn chase(
                 returns(&mut commands, npc, false);
             } else if let Some(floor) = floor {
                 let place = map.stood(*home).unwrap_or(*home);
-                let next = match trail.lead(&map, floor, &came, place, |at| at.flat_distance(&place) <= HOME, climbs(Climb::BOUND), now) {
+                let next = match trail.lead(&map, floor, &came, place, |at| at.flat_distance(&place) <= HOME, bound, now) {
                     Lead::Along(next, _) => Some(next),
                     // With no way home it goes as near as it can
                     Lead::Open | Lead::Shut => step(&map, &nntree, floor, *home),
@@ -297,7 +297,7 @@ pub fn chase(
         let reach = range.0;
         let reached = |trail: &mut Trail, floor: Qrz, foe: Entity, at: Loc| {
             let at = come_at(foe, at);
-            trail.lead(&map, floor, &came, map.stood(*at).unwrap_or(*at - Qrz::Z), |from| Loc::new(from + Qrz::Z).distance(&at) <= reach, climbs(Climb::BOUND), now)
+            trail.lead(&map, floor, &came, map.stood(*at).unwrap_or(*at - Qrz::Z), |from| Loc::new(from + Qrz::Z).distance(&at) <= reach, bound, now)
         };
         let shut = held.zip(floor).filter(|_| had.is_none() || assigned.is_none()).is_some_and(|(foe, floor)| {
             q_target.get(foe).is_ok_and(|(&at, ..)| reached(&mut trail, floor, foe, at) == Lead::Shut)
@@ -326,7 +326,7 @@ pub fn chase(
                 false => stroll(&map, &nntree, floor, to),
                 true => {
                     let to = map.stood(Qrz { z: home.z, ..to })?;
-                    match trail.lead(&map, floor, &came, to, |at| at == to, climbs(Climb::JUMP), now) {
+                    match trail.lead(&map, floor, &came, to, |at| at == to, jump, now) {
                         Lead::Along(next, _) => Some(next),
                         Lead::Open => map.steps(floor, Climb::WALK).find(|next| next.flat_distance(&to) < floor.flat_distance(&to) && goes_on(came.first().copied(), *next) && uncrowded(&nntree, *next)),
                         Lead::Shut => None,
@@ -375,6 +375,14 @@ pub fn chase(
             continue;
         }
 
+        // On a face with its foe at the foot of it, its `Loc` is on the foe's
+        // tile already: it comes on down, to over the foe's head
+        if !came.is_empty() && loc.flat_distance(&target_loc) == 0 && movement::comes_lower(*body.position, &map) {
+            let facing = *body.heading;
+            body.steer(facing, Walk::Forward, own, pace, dt_ms, &map, &settings);
+            continue;
+        }
+
         // One longer than a tile strikes with more than its front: while any
         // part of it is by its foe it stays
         let lies = nearest(lain(*loc, body.behind), target_loc);
@@ -399,7 +407,7 @@ pub fn chase(
         // What leads it to its place round its target, or where nothing does,
         // to anywhere it strikes from
         let place = assigned.filter(|_| came.is_empty()).and_then(|hex| map.stood(hex.0));
-        let mut lead = place.map_or(Lead::Shut, |place| trail.lead(&map, floor, &came, place, |at| at == place, climbs(Climb::BOUND), now));
+        let mut lead = place.map_or(Lead::Shut, |place| trail.lead(&map, floor, &came, place, |at| at == place, bound, now));
         let placed = lead != Lead::Shut;
         if !placed {
             lead = reached(&mut trail, floor, held, target_loc);
@@ -430,8 +438,10 @@ pub fn chase(
             Lead::Along(next, _) => Some(next),
             Lead::Open | Lead::Shut => None,
         };
+        // One that clings comes down a face over its foe's head
+        let over_foe = |step: Qrz| Some(step) == along && !came.is_empty() && floor.z - step.z > 1;
         let tiles: Vec<Qrz> = std::iter::once(floor)
-            .chain(map.steps(floor, Climb::WALK).filter(|&step| Some(step) != along && goes_on(came.first().copied(), step)).chain(along).filter(|&step| uncrowded(&nntree, step) && !body.shut().holds(step)))
+            .chain(map.steps(floor, Climb::WALK).filter(|&step| Some(step) != along && goes_on(came.first().copied(), step)).chain(along).filter(|&step| uncrowded(&nntree, step) && (!body.shut().holds(step) || over_foe(step))))
             .collect();
         // Its target's back is worth a step only to a strike that lands
         // from there alone, ready to be struck, and only from where it
@@ -833,14 +843,17 @@ mod tests {
         }
     }
 
-    /// A hunter as long as the salamander, on the floor tile `(q, r)` with its
-    /// body straight behind it, west.
+    /// A salamander hunting, on the floor tile `(q, r)` with its body straight
+    /// behind it, west.
     fn long(app: &mut App, home: Entity, (q, r): (i32, i32)) -> Entity {
+        use common_bevy::{animal::Animal, components::entity_type::actor::{ActorIdentity, ActorImpl, Approach, Origin, Resilience}};
+        let body = ActorIdentity::Animal(Animal::Salamander);
         let hunter = npc(app, home, q);
         let at = Loc::new(app.world().resource::<Map>().get_by_qr(q, r).unwrap().0 + Qrz::Z);
         let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
-        let behind = Behind::laid(at, east, 6.0, app.world().resource::<Map>());
-        app.world_mut().entity_mut(hunter).insert((at, Position::at_tile(*at), east, Turn { heading: east, trunk: east.radians(), ..Turn::default() }, behind));
+        let behind = Behind::laid(at, east, body.length().unwrap(), app.world().resource::<Map>());
+        let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, body));
+        app.world_mut().entity_mut(hunter).insert((typ, ActorAttributes::default(), at, Position::at_tile(*at), east, Turn { heading: east, trunk: east.radians(), ..Turn::default() }, behind));
         app.world_mut().flush();
         hunter
     }
@@ -909,9 +922,122 @@ mod tests {
         }
     }
 
+    /// Up a ledge or a lone pillar, down one, and over rings of blockades, a
+    /// long body comes to its foe, never off the ground, as high as it slinks
+    /// and no higher; and at rest or on its way no two tiles it lies on are
+    /// further apart than that.
+    #[test]
+    fn no_ledge_and_no_blockade_keeps_a_long_body_off() {
+        const FOE: (i32, i32) = (10, 0);
+        let blockade = common::building::Construct { kind: common::building::Kind::Blockade, of: common::Material::Hardwood }.raised(common::Cover::NONE).unwrap();
+        let bare = common::Cover::NONE;
+        let grounds: [(&str, Box<dyn Fn(i32, i32) -> (i32, common::Cover)>, bool); 7] = [
+            ("up two", Box::new(move |q, _| (if q >= 5 { 2 } else { 0 }, bare)), true),
+            ("up three", Box::new(move |q, _| (if q >= 5 { 3 } else { 0 }, bare)), true),
+            ("up five", Box::new(move |q, _| (if q >= 5 { 5 } else { 0 }, bare)), false),
+            ("down three", Box::new(move |q, _| (if q >= 5 { 0 } else { 3 }, bare)), true),
+            ("up a stair of ledges", Box::new(move |q, _| (3 * ((q - 2) / 2).clamp(0, 4), bare)), true),
+            ("onto a pillar", Box::new(move |q, r| (if (q, r) == FOE { 3 } else { 0 }, bare)), true),
+            ("over blockades", Box::new(move |q, r| (0, if [3, 5].contains(&qrz::hex_distance((q, r), FOE)) { blockade } else { bare })), true),
+        ];
+        for (name, lies_at, comes) in grounds {
+            let (mut app, home) = ground();
+            lay(&mut app, &lies_at);
+            app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: 1, r: 0, z: lies_at(1, 0).0 + 1 }));
+            let hunter = long(&mut app, home, (1, 0));
+            app.world_mut().get_mut::<AttackRange>(hunter).unwrap().0 = 1;
+            let prey = actor(&mut app, Side::PLAYERS, FOE.0);
+            stand(&mut app, prey, Qrz { q: FOE.0, r: FOE.1, z: lies_at(FOE.0, FOE.1).0 });
+            let mut came = false;
+            for _ in 0..300 {
+                came |= live(&mut app, 1, |app| lies(app, hunter).iter().any(|tile| tile.distance(app.world().get::<Loc>(prey).unwrap()) <= 1));
+                assert!(app.world().get::<AirTime>(hunter).unwrap().state.grounded(), "{name}: off the ground on {:?}", lies(&app, hunter));
+                let tiles = lies(&app, hunter);
+                assert!(tiles.windows(2).skip(1).all(|two| two[0].flat_distance(&two[1]) == 1 && (two[0].z - two[1].z).abs() <= 3), "{name}: {tiles:?}");
+                if came { break; }
+            }
+            assert_eq!(came, comes, "{name}: it lies on {:?}", lies(&app, hunter));
+        }
+    }
+
+    /// Over a chasm a tile wide, that no jump comes back up out of, a creature
+    /// on two legs or four leaps to its foe, from wherever in its tile it
+    /// comes, and a long one strides, none of them down in it ever; over one
+    /// two tiles wide none comes, and none runs in.
+    #[test]
+    fn a_chasm_a_tile_wide_keeps_none_of_them_off() {
+        const DEEP: i32 = 12;
+        for (wide, comes) in [(1, true), (2, false)] {
+            for kind in 0..3 {
+                for side in -2..=2 {
+                    let (mut app, home) = ground();
+                    lay(&mut app, move |q, _| (if (6..6 + wide).contains(&q) { 0 } else { DEEP }, common::Cover::NONE));
+                    app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: 1, r: 0, z: DEEP + 1 }));
+                    let hunter = if kind == 2 { long(&mut app, home, (1, 0)) } else { npc(&mut app, home, 1) };
+                    if kind < 2 {
+                        let at = Qrz { q: 1, r: 0, z: DEEP + 1 };
+                        app.world_mut().entity_mut(hunter).insert((Loc::new(at), Position::new(at, Vec3::new(0.0, 0.0, 0.3 * side as f32)), ActorAttributes::default()));
+                        on_four(&mut app, hunter, kind == 1);
+                    }
+                    app.world_mut().get_mut::<AttackRange>(hunter).unwrap().0 = 1;
+                    let prey = actor(&mut app, Side::PLAYERS, 10);
+                    stand(&mut app, prey, Qrz { q: 10, r: side, z: DEEP });
+                    app.update();
+                    let by = |app: &App| lies(app, hunter).iter().any(|tile| tile.distance(app.world().get::<Loc>(prey).unwrap()) <= 1) && app.world().get::<AirTime>(hunter).unwrap().state.grounded();
+                    let mut came = false;
+                    for _ in 0..300 {
+                        came = live(&mut app, 1, by);
+                        let at = app.world().get::<Loc>(hunter).unwrap();
+                        assert!(at.z >= DEEP, "{wide} wide, kind {kind}, to {side}: it is down in it at {at:?}");
+                        if came { break; }
+                    }
+                    assert_eq!(came, comes, "{wide} wide, kind {kind}, to {side}: at {:?}", app.world().get::<Loc>(hunter));
+                }
+            }
+        }
+    }
+
+    /// To a foe at the bottom of a hole a tile wide a long body reaches down
+    /// from the rim, its front over the foe's head and the rest of it up on
+    /// the ground; and once that is gone it backs out the way it came, and
+    /// goes to the next.
+    #[test]
+    fn a_long_body_reaches_down_a_hole_and_backs_out() {
+        for deep in [2, 3, 4] {
+            let (mut app, home) = ground();
+            const HOLE: (i32, i32) = (8, 0);
+            lay(&mut app, move |q, r| (if (q, r) == HOLE { 0 } else { deep }, common::Cover::NONE));
+            app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: 3, r: 0, z: deep + 1 }));
+            let hunter = long(&mut app, home, (3, 0));
+            app.world_mut().get_mut::<AttackRange>(hunter).unwrap().0 = 1;
+            let prey = actor(&mut app, Side::PLAYERS, HOLE.0);
+            let foe = Qrz { q: HOLE.0, r: HOLE.1, z: 1 };
+            app.world_mut().entity_mut(hunter).insert(Shut::of(foe, [foe]));
+            let front = |app: &App| *app.world().get::<Loc>(hunter).unwrap();
+            assert!(live(&mut app, 200, |app| front(app).distance(&Loc::new(foe)) <= 1 && front(app).flat_distance(&foe) == 0), "{deep} deep it came only to {:?}", front(&app));
+            live(&mut app, 24, |_| false);
+            assert!(front(&app).z > foe.z && front(&app).distance(&Loc::new(foe)) <= 1, "it hangs at {:?}", front(&app));
+            assert!(!movement::comes_lower(*app.world().get::<Position>(hunter).unwrap(), app.world().resource::<Map>()), "over its foe's head");
+            let snap = common_bevy::systems::targeting::Ground::of(common_bevy::message::AbilityType::Snap, lies(&app, hunter).into_iter(), app.world().get::<Heading>(hunter), &Tuning::default()).unwrap();
+            assert!(snap.covers(Loc::new(foe)), "and snaps at it from there");
+            assert!(lies(&app, hunter)[1..].iter().all(|tile| tile.z == deep + 1), "the rest of it is on the rim: {:?}", lies(&app, hunter));
+
+            app.world_mut().entity_mut(prey).despawn();
+            app.world_mut().entity_mut(hunter).insert(Shut::NONE);
+            let heading = *app.world().get::<Heading>(hunter).unwrap();
+            let next = actor(&mut app, Side::PLAYERS, 0);
+            stand(&mut app, next, Qrz { q: 12, r: 3, z: deep });
+            assert!(live(&mut app, 200, |app| front(app).flat_distance(&foe) == 1), "it stays in the hole at {:?}", front(&app));
+            assert_eq!((front(&app).q, front(&app).r), (HOLE.0 - 1, HOLE.1), "out the way it came");
+            assert!(app.world().get::<Heading>(hunter).unwrap().turn_toward(heading).1 <= 3, "backing");
+            assert!(live(&mut app, 400, |app| lies(app, hunter).iter().any(|tile| tile.distance(app.world().get::<Loc>(next).unwrap()) <= 1)), "and on to the next: {:?}", lies(&app, hunter));
+        }
+    }
+
     /// Along a ridge a tile wide that turns at every other tile, too high to
-    /// come back up, one runs to its target and never off the edge, from
-    /// wherever in its tile and whichever way it faces.
+    /// come back up, one runs to its target, or leaps from where it turns to
+    /// where it comes round again, and never down off the edge, from wherever
+    /// in its tile and whichever way it faces.
     #[test]
     fn a_ridge_is_run_along_and_not_off() {
         const HIGH: i32 = 6;
@@ -932,7 +1058,7 @@ mod tests {
                 ActorAttributes::default(),
             ));
             app.update();
-            let came = live(&mut app, 400, |app| strikes(app, hunter, prey) || app.world().get::<AirTime>(hunter).unwrap().state.airborne());
+            let came = live(&mut app, 400, |app| strikes(app, hunter, prey) || app.world().get::<Loc>(hunter).unwrap().z < HIGH);
             assert!(came && strikes(&app, hunter, prey), "from {at}, slot {}: at {:?}", n * 7 % 24, app.world().get::<Loc>(hunter));
         }
     }

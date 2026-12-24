@@ -344,7 +344,7 @@ how a body moves, an edge walked off, a landing, a top cleared, ends the
 sub-step on the first whole millisecond past it, as a call may end on any.
 What an actor is doing off the ground is one state, `Air`: grounded,
 crouching for a jump, rising, falling by its age, dashing along a bearing
-for its time, or gliding, which
+for its time, striding over a gap (**Slinking**), or gliding, which
 sinks at one rate and carries it ahead whatever it holds. A crouch is on
 the ground (`Air::held_up`) and in the jump (`Air::airborne`) at once:
 it runs on for its length at the share of its pace it keeps, settings for
@@ -416,13 +416,34 @@ a circle to either side (`path::goes_on`) or back onto the tile it last
 left, which carries all of it back: it never turns on the spot, and a search
 for it opens a tile once for each way into it and starts from every tile it
 may back onto. It stands while any part of it is by its foe
-(`chase::chase`), for its blows are of its tail as of its jaws. To the
-physics it ends as far behind its position as its nose is ahead
-(`ActorIdentity::frame`), and it goes on foot. It is drawn along the line
-through those tiles (`systems::spine`), every joint on it, so whoever sees
-it has it lie the same; from its withers on, the neck and the head go by
-where it faces.
-Unbuilt: a ledge gone up or down, which for now it goes round.
+(`chase::chase`), for its blows are of its tail as of its jaws. It is drawn
+along the line through its tiles (`systems::spine`), every joint on it, faces
+and all, so whoever sees it has it lie the same: off the rock by its own
+height, and round each edge as its joints let it (`spine::Curve`). It is where
+that has it however fast its front goes: only what the curve comes to be at
+once is gone over to in time, since an easing trails what moves, and at a run
+that is half a body into the rock. From its withers on, the neck and the head
+go by where it faces.
+
+**Slinking.** A body lower than half as high as its fore and its hind legs are
+apart slinks (`body::Frame::slinks`), and clings to what it goes over
+(`movement::clings`); every body longer than a tile does, and no other, since
+only such a one is drawn on a face. A face lower than the two points it stands
+by are apart is ground to it, stood on edge, and a blockade is ground as high
+as its points. It goes up a face its way leads into and down one it leads
+over, at its pace, and stops part of the way as anywhere (`Walker::clung`), so
+it never jumps, and which face it is on is read from where it stands and kept
+nowhere. Its feet are over the lower tile until it is up, so its `Loc` is that
+tile's all the way. On a face it covers no ground, so what reads its motion
+for its way is told that instead (`MovementIntentState::course`). It cannot
+double back up and down any more than it can to a side: come down a face it
+goes along the ground for twice its own height before it goes up one
+(`path::Room`). So down a hole a tile wide it goes only for a foe there, over
+whose head its front stops (`movement::HANGS`), and it backs out. What it can
+slink through it does, and where it cannot, too deep or too narrow, it is
+stretched across (`Air::Striding`) if less of it would hang over than lie on
+the ground: level from edge to edge, its `Loc` and the tile behind it
+(`Behind`) at the level it goes over at and no floor of theirs.
 
 **Bodies.** Where a body lies is one read, `bodies::Lain`: its `Loc`, and of
 one longer than a tile the tiles behind it. Whether it is in the way, in
@@ -838,7 +859,12 @@ its fight, of its group or the next.
 **Climbs.** What a body steps onto from a tile is one rule,
 `movement::Climb`: a walk for settlers and wagons, a player's jump for a
 herd on its way, and for a wild creature in a chase or on its way home
-from one a `BOUND`, three levels and over a blockade. A search
+from one a `BOUND`, three levels and over a blockade; and each as the body it
+is of has it (`Climb::by`): over a gap a tile wide, however deep, as far as
+its jump carries it, and for one that slinks as it slinks (**Slinking**). A
+gap is ground that falls away from both sides further than a walk; a step over
+one is two tiles or more, so what takes a step to be to a tile beside asks
+`path::first_over`. A search
 (`path::search`), a chart (`chart::Leaf::climbed`) and the jump itself
 (`Body::jump`, where `Climb::rises` says) all read it: a way found by
 one climb and walked by another ends at the foot of a ledge. A creature

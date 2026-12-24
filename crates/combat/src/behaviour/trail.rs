@@ -57,10 +57,10 @@ impl Trail {
     }
 
     /// Notes the step from the floor tile `from` onto `next` as one it goes
-    /// through with, where it leaves the ground: a jump, or a drop past a
-    /// walk.
+    /// through with, where it leaves the ground: a jump, a gap, or a drop past
+    /// a walk.
     pub fn steps(&mut self, map: &Map, from: Qrz, next: Qrz) {
-        if !Climb::WALK.takes(map, from, next) {
+        if from.flat_distance(&next) > 1 || !Climb::WALK.takes(map, from, next) {
             self.onto = Some(next);
         }
     }
@@ -68,7 +68,7 @@ impl Trail {
     /// Whether it has begun its jump, in `air`, to the tile it is for: it
     /// goes on ahead there, though it may have stood until now.
     pub fn takes_off(&self, air: Air) -> bool {
-        self.onto.is_some() && matches!(air, Air::Crouching { .. } | Air::Rising(_))
+        self.onto.is_some() && matches!(air, Air::Crouching { .. } | Air::Rising(_) | Air::Striding { .. })
     }
 
     /// The step its way takes after `next`, where that is the one it takes
@@ -95,9 +95,10 @@ impl Trail {
         let last = came.first().copied();
         // On a tile it only cuts the corner of it goes on to the one its way
         // has next as from the tile it was on
-        let cuts = |next: Qrz| last.is_some_and(|last| last.flat_distance(&next) == 1) && path::goes_on(came.get(1).copied(), next);
-        let backs = |next: Qrz| last == Some(next) && came.len() > 1;
-        let goes = |next: Qrz| climb.takes(map, from, next) && from.flat_distance(&next) == 1 && (path::goes_on(last, next) || cuts(next) || backs(next));
+        let cuts = |next: Qrz| last.is_some_and(|last| last.flat_distance(&next) == 1 && climb.takes(map, last, next)) && path::goes_on(came.get(1).copied(), next);
+        let behind = came.iter().copied().find(|&tile| path::stands_on(map, tile));
+        let backs = |next: Qrz| behind == Some(next) && came.len() > 1;
+        let goes = |next: Qrz| climb.goes(map, from, next) && (path::goes_on(last, path::first_over(from, next)) || cuts(next) || backs(next));
         // What it has come to of its way is behind it, with whatever it went
         // over on its way there: a jump at a run leaves from a tile it was
         // never led from

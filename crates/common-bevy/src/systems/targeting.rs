@@ -50,10 +50,10 @@ pub fn faces(heading: Option<&Heading>, from: &Loc, to: &Loc) -> bool {
 }
 
 /// [`faces`] for an attacker that strikes within `arc` degrees either side
-/// of its heading (`ActorAttributes::strike_arc`). A target on its own tile
-/// is always in it.
+/// of its heading (`ActorAttributes::strike_arc`). A target in its own column,
+/// on its tile or under it as it hangs there, is always in it.
 pub fn faces_within(heading: Option<&Heading>, from: &Loc, to: &Loc, arc: f32) -> bool {
-    heading.is_none_or(|heading| **from == **to || off_heading(*heading, *from, *to) <= arc)
+    heading.is_none_or(|heading| from.flat_distance(to) == 0 || off_heading(*heading, *from, *to) <= arc)
 }
 
 /// The ground a blow lands on, as its striker lies and faces: what the server
