@@ -89,7 +89,7 @@ pub static TONGUES: &[Tongue] = &[
             &[&[UH, KH], &[A, KH], &[H, UH, H], &[O, H]],
             &[&[A, AA, UH, H], &[UH, AA, H], &[O, AA, UH]],
         ],
-        build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.0, 0.45), edge: (0.35, 0.9), round: (0.0, 0.0), grain: 1.0, pace: (0.78, 1.28), lilt: (1.2, 2.7) },
+        build: Build { pitch: (92.0, 225.0), head: (1.04, 0.84), breath: (0.0, 0.45), edge: (0.35, 0.9), round: (0.0, 0.0), grain: 1.0, pace: (0.78, 1.28), lilt: (0.3, 3.6) },
     },
     // Vowels that slide into each other, purrs, nothing hard but p, t and k
     Tongue {
@@ -112,7 +112,7 @@ pub static TONGUES: &[Tongue] = &[
             &[&[SPIT], &[M, I, AE], &[Y, AE, H], &[KH, AE]],
             &[&[M, Y, AA, O, W], &[M, I, AA, W], &[NY, AA, O, W]],
         ],
-        build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.0, 0.4), edge: (0.4, 0.9), round: (0.0, 0.0), grain: 0.0, pace: (0.85, 1.38), lilt: (0.8, 2.0) },
+        build: Build { pitch: (175.0, 290.0), head: (0.86, 0.72), breath: (0.0, 0.4), edge: (0.4, 0.9), round: (0.0, 0.0), grain: 0.0, pace: (0.85, 1.38), lilt: (0.2, 2.6) },
     },
     // Long round vowels hooted out of a hollow chest, said over again, no hiss and no b
     Tongue {
@@ -135,7 +135,7 @@ pub static TONGUES: &[Tongue] = &[
             &[&[WH, UH], &[H, O, K], &[WH, O]],
             &[&[H, OO, O], &[WH, OO, H, U], &[H, OH, U]],
         ],
-        build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.15, 0.65), edge: (0.05, 0.35), round: (0.55, 0.9), grain: 0.0, pace: (0.68, 1.1), lilt: (0.4, 1.4) },
+        build: Build { pitch: (120.0, 240.0), head: (1.10, 0.92), breath: (0.15, 0.65), edge: (0.05, 0.35), round: (0.55, 0.9), grain: 0.0, pace: (0.68, 1.1), lilt: (0.1, 1.7) },
     },
 ];
 
