@@ -5,7 +5,8 @@
 //! a variant of, and `GAIN`, the decibels that play the pool at its level
 //! in the mix. The client reads every file once as it starts, draws a
 //! pool as a bag — every variant once before any repeats, never the same
-//! one twice running — and applies that gain and distance, nothing else.
+//! one twice running — and applies that gain, distance and the player's
+//! volume for effects, nothing else.
 //! A pool with no file is silent.
 //!
 //! Whatever wants a sound writes a [`Play`]. A sound with an actor is
@@ -27,6 +28,7 @@ use rand::{seq::SliceRandom, Rng};
 
 use crate::{
     components::Viewed,
+    plugins::settings::AudioSettings,
     systems::{closeup::CloseupCamera, combat::Heard},
 };
 
@@ -232,12 +234,12 @@ const EAR_GAP: f32 = 2.0;
 
 /// Plays one variant of each pool asked for. A pool that is not there,
 /// or an actor that is gone, plays nothing.
-fn play(mut commands: Commands, mut plays: MessageReader<Play>, mut pools: ResMut<Pools>, bodies: Query<&Transform>) {
+fn play(mut commands: Commands, mut plays: MessageReader<Play>, mut pools: ResMut<Pools>, audio: Res<AudioSettings>, bodies: Query<&Transform>) {
     let mut rng = rand::rng();
     for play in plays.read() {
         let Some(pool) = pools.0.get_mut(play.pool) else { continue };
         let source = pool.variants[pool.bag.draw(&mut rng)].clone();
-        let settings = PlaybackSettings::DESPAWN.with_volume(Volume::Decibels(pool.gain));
+        let settings = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(Volume::Decibels(pool.gain).to_linear() * audio.effects.gain()));
         match play.at {
             None => {
                 commands.spawn((AudioPlayer(source), settings));

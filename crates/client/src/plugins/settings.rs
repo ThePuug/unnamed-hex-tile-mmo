@@ -371,16 +371,21 @@ impl From<Shadows> for u8 {
     }
 }
 
-/// What is heard. The music plugin reads it as it plays, so a change is
-/// heard at once.
+/// How loud each kind of sound is, one apart from another. Music and voices
+/// follow it as they play, so a change is heard at once; an effect is over
+/// too soon to, and takes it as it starts.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
     #[serde(deserialize_with = "lenient")]
     pub music: Level,
+    #[serde(deserialize_with = "lenient")]
+    pub effects: Level,
+    #[serde(deserialize_with = "lenient")]
+    pub voices: Level,
 }
 
-/// A volume in tenths, from silent to the level a piece was rendered at.
+/// A volume in tenths, from silent to the level a sound was made at.
 /// Kept as the count of tenths, and clamped as it is read back, so an
 /// edited file cannot play louder than full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,13 +394,13 @@ pub struct Level(u8);
 
 impl Default for Level {
     fn default() -> Self {
-        Level(10)
+        Level(Level::FULL)
     }
 }
 
 impl From<u8> for Level {
     fn from(tenths: u8) -> Self {
-        Level(tenths.min(10))
+        Level(tenths.min(Level::FULL))
     }
 }
 
@@ -406,20 +411,18 @@ impl From<Level> for u8 {
 }
 
 impl Level {
+    const FULL: u8 = 10;
+
     /// Stops at either end: a volume wrapping from silent to full would
     /// jump out at the listener.
     fn step(self, by: i32) -> Self {
-        Level((self.0 as i32 + by).clamp(0, 10) as u8)
-    }
-
-    pub fn label(self) -> String {
-        format!("{}%", self.0 * 10)
+        Level((self.0 as i32 + by).clamp(0, Self::FULL as i32) as u8)
     }
 
     /// The linear gain to play at. Squared, so each step moves evenly to
     /// the ear rather than crowding the change near silent.
     pub fn gain(self) -> f32 {
-        (self.0 as f32 / 10.0).powi(2)
+        (self.0 as f32 / Self::FULL as f32).powi(2)
     }
 }
 
@@ -512,16 +515,18 @@ enum Row {
     Samples,
     Shadows,
     Music,
+    Effects,
+    Voices,
 }
 
 impl Row {
-    const ALL: [Row; 7] = [Row::Display, Row::Resolution, Row::Vsync, Row::Rate, Row::Samples, Row::Shadows, Row::Music];
+    const ALL: [Row; 9] = [Row::Display, Row::Resolution, Row::Vsync, Row::Rate, Row::Samples, Row::Shadows, Row::Music, Row::Effects, Row::Voices];
 
     /// The heading it is listed under; rows of one section are adjacent.
     fn section(self) -> &'static str {
         match self {
             Row::Display | Row::Resolution | Row::Vsync | Row::Rate | Row::Samples | Row::Shadows => "Video",
-            Row::Music => "Audio",
+            Row::Music | Row::Effects | Row::Voices => "Audio",
         }
     }
 
@@ -534,12 +539,21 @@ impl Row {
             Row::Samples => "Anti-aliasing",
             Row::Shadows => "Shadows",
             Row::Music => "Music",
+            Row::Effects => "Effects",
+            Row::Voices => "Voices",
         }
     }
 
     /// The stops it has and the one it stands at, where it is a slider.
-    fn slider(self, video: &VideoSettings) -> Option<(usize, usize)> {
-        (self == Row::Shadows).then(|| (Shadows::MOST as usize + 1, video.shadows.stop() as usize))
+    fn slider(self, video: &VideoSettings, audio: &AudioSettings) -> Option<(usize, usize)> {
+        let level = |level: Level| Some((Level::FULL as usize + 1, level.0 as usize));
+        match self {
+            Row::Shadows => Some((Shadows::MOST as usize + 1, video.shadows.stop() as usize)),
+            Row::Music => level(audio.music),
+            Row::Effects => level(audio.effects),
+            Row::Voices => level(audio.voices),
+            _ => None,
+        }
     }
 
     /// Whether Left and Right change it: the resolution waits while the
@@ -548,7 +562,7 @@ impl Row {
         self != Row::Resolution || video.display.takes_resolution()
     }
 
-    fn value(self, video: &VideoSettings, audio: &AudioSettings) -> String {
+    fn value(self, video: &VideoSettings) -> String {
         match self {
             Row::Display => video.display.label().into(),
             Row::Resolution if !self.enabled(video) => "Desktop".into(),
@@ -556,9 +570,8 @@ impl Row {
             Row::Vsync => video.vsync.label().into(),
             Row::Rate => video.rate.label().into(),
             Row::Samples => video.samples.label().into(),
-            // Drawn as a slider
-            Row::Shadows => String::new(),
-            Row::Music => audio.music.label(),
+            // Drawn as sliders
+            Row::Shadows | Row::Music | Row::Effects | Row::Voices => String::new(),
         }
     }
 
@@ -586,6 +599,8 @@ impl Row {
             Row::Samples => video.samples = video.samples.step(by),
             Row::Shadows => video.shadows = video.shadows.step(by),
             Row::Music => audio.music = audio.music.step(by),
+            Row::Effects => audio.effects = audio.effects.step(by),
+            Row::Voices => audio.voices = audio.voices.step(by),
         }
         (video, audio)
     }
@@ -886,9 +901,9 @@ fn draw(
                 (false, true) => PLAIN,
             };
             let say = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(color));
-            match row.slider(&video) {
+            match row.slider(&video, &audio) {
                 None => {
-                    parent.spawn(say(format!("{before}{}{after}", row.value(&video, &audio))));
+                    parent.spawn(say(format!("{before}{}{after}", row.value(&video))));
                 }
                 Some((stops, at)) => {
                     parent.spawn(Node { align_items: AlignItems::Center, ..default() }).with_children(|line| {
@@ -911,6 +926,18 @@ mod tests {
     fn a_level_stops_at_either_end() {
         assert_eq!(Level::default().step(1), Level::default());
         assert_eq!(Level(0).step(-1), Level(0));
+    }
+
+    #[test]
+    fn each_kind_of_sound_has_a_volume_of_its_own() {
+        let (video, audio, panel) = (VideoSettings::default(), AudioSettings::default(), SettingsPanel::default());
+        let rows = [Row::Music, Row::Effects, Row::Voices];
+        for turned in rows {
+            let after = turned.change(&video, &audio, &panel, -1).1;
+            for row in rows {
+                assert_eq!(row.slider(&video, &after) != row.slider(&video, &audio), row == turned, "{turned:?} moved {row:?}");
+            }
+        }
     }
 
     /// The land's shade comes before any map, each stop after draws one map
@@ -970,7 +997,7 @@ mod tests {
         let panel = SettingsPanel { resolutions: offered.clone(), desktop: UVec2::new(2560, 1440), ..default() };
         let audio = AudioSettings::default();
         let borderless = VideoSettings { display: Display::Borderless, resolution: Some(offered[2]), ..default() };
-        assert_eq!(Row::Resolution.value(&borderless, &audio), "Desktop");
+        assert_eq!(Row::Resolution.value(&borderless), "Desktop");
         assert_eq!(Row::Resolution.change(&borderless, &audio, &panel, 1).0, borderless, "the row does not change");
         assert_eq!(Row::Resolution.change(&borderless, &audio, &panel, -1).0, borderless);
 
@@ -999,7 +1026,7 @@ mod tests {
                 samples: Samples::Two,
                 shadows: Shadows(2),
             },
-            audio: AudioSettings { music: Level(3) },
+            audio: AudioSettings { music: Level(3), effects: Level(0), voices: Level(7) },
         };
         assert_eq!(Saved::parse(&serde_json::to_string(&kept).unwrap()), kept);
     }
@@ -1012,6 +1039,7 @@ mod tests {
         assert_eq!(saved.video.shadows, Shadows(1));
         assert_eq!(saved.video.resolution, None);
         assert_eq!(saved.audio.music, Level(10));
+        assert_eq!(saved.audio.voices, Level(10), "one the file has not is full");
     }
 
     #[test]
