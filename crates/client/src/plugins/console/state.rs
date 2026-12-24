@@ -160,6 +160,8 @@ pub enum Staging {
     Party,
     /// One fighter at the balance arena's level, engaging it
     Opposition,
+    /// A monster of one at that actor's own level, engaging it
+    Monster,
 }
 
 /// The dens the console places, in menu order from numpad 1.
@@ -172,6 +174,18 @@ pub const DENS: [(&str, common_bevy::components::entity_type::actor::ActorIdenti
         ("Wild Pigs", Animal(Pig)), ("Goats", Animal(Goat)), ("Pumas", Animal(Puma)),
     ]
 };
+
+#[cfg(feature = "admin")]
+impl Staging {
+    /// What may be placed so, in menu order from numpad 1.
+    pub fn offers(self) -> &'static [(&'static str, common_bevy::components::entity_type::actor::ActorIdentity)] {
+        use common_bevy::{animal::Animal::Salamander, components::entity_type::actor::ActorIdentity::Animal};
+        match self {
+            Staging::Monster => &[("Salamander", Animal(Salamander))],
+            Staging::Den | Staging::Party | Staging::Opposition => &DENS,
+        }
+    }
+}
 
 impl MenuPath {
     /// Whether digits are typed in this menu, 0 with them, and every key is
@@ -208,6 +222,8 @@ impl MenuPath {
             MenuPath::Stage(Staging::Party) => "Stage Party",
             #[cfg(feature = "admin")]
             MenuPath::Stage(Staging::Opposition) => "Stage Opposition",
+            #[cfg(feature = "admin")]
+            MenuPath::Stage(Staging::Monster) => "Stage Monster",
         }
     }
 }

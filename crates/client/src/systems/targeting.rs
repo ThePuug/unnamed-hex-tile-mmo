@@ -41,7 +41,7 @@ pub fn update_targets(
             &nntree,
             |e| sides.get(e).ok().copied(),
             Side::is_hostile_to,
-            |at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side).is_some()),
+            |whose, at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side, whose).is_some()),
         );
     }
 }
@@ -64,7 +64,7 @@ pub fn update_ally_targets(
             |e| sides.get(e).ok().copied(),
             |own, side| side == own,
             // No body hides one of its own side from another
-            |_| false,
+            |_, _| false,
         );
     }
 }

@@ -208,8 +208,8 @@ pub fn update_console_menu(
                     gap(parent);
                     line(parent, "0. Back", 16.0, BACK);
                 }
-                MenuPath::Stage(_) => {
-                    for (i, (label, _)) in super::state::DENS.iter().enumerate() {
+                MenuPath::Stage(staging) => {
+                    for (i, (label, _)) in staging.offers().iter().enumerate() {
                         line(parent, format!("{}. {label}", i + 1), 16.0, Color::WHITE);
                     }
                     gap(parent);

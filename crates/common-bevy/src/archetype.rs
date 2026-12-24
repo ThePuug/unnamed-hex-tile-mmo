@@ -96,15 +96,6 @@ impl EnemyArchetype {
 }
 
 impl EnemyArchetype {
-    /// How near it comes to its foe to strike, in tiles: beside it for one
-    /// with blows of its own, which reach no further
-    pub fn reach(self) -> i32 {
-        match self.profile().ability.kind() {
-            crate::message::SkillKind::Blow => 1,
-            _ => crate::components::AttackRange::default().0,
-        }
-    }
-
     /// The skills an NPC of it holds: blows of its own, which it strikes in
     /// this order round and round (`activation::Cycle`), or skills a player's
     /// bar may hold too, which its mind chooses among

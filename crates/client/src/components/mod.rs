@@ -107,3 +107,73 @@ pub struct RemoteMotion {
     pub course: Option<common_bevy::components::heading::Course>,
     pub residual_us: u32,
 }
+
+/// The bearing an actor's trunk lies along where it is drawn, in radians
+/// clockwise from north, as the physics has it (`movement::trailed`): the
+/// local player's as predicted, any other's as simulated, and None until
+/// either has run. The server sends none for others, since a trunk comes to
+/// lie the same from any start.
+#[derive(Clone, Component, Copy, Debug, Default)]
+pub struct Lies(pub Option<f32>);
+
+/// How far off its place an actor is drawn, to be clear of rock
+/// (`movement::room`), and where its place was as it was last drawn.
+#[derive(Clone, Component, Copy, Debug, Default)]
+pub struct Clear {
+    pub out: Vec2,
+    was: Vec3,
+}
+
+/// How fast it comes clear of rock, in world units a second, beside what it
+/// goes meanwhile: let down from an edge it is clear of the wall under that
+/// in less than it falls the least drop past a walk.
+const COMES_CLEAR: f32 = 1.5;
+
+impl Clear {
+    /// Comes to `wanted` over `dt` seconds, with its place now at `at`: at
+    /// once by as far as that has gone, so walked into rock it is never drawn
+    /// in it, and else at [`COMES_CLEAR`]. What it needs no more it lets go of
+    /// at that alone, however far it goes: by as far, it would be drawn
+    /// standing as it walks away, until its place had caught up.
+    pub fn come(&mut self, wanted: Vec2, at: Vec3, dt: f32) -> Vec2 {
+        let drift = COMES_CLEAR * dt;
+        let most = at.xz().distance(self.was.xz()) + drift;
+        let way = self.out.normalize_or_zero();
+        let short = (wanted - self.out).dot(way);
+        let step = wanted - self.out - way * (short + drift).min(0.0);
+        self.out += step.clamp_length_max(most);
+        self.was = at;
+        self.out
+    }
+}
+
+#[cfg(test)]
+mod clear_tests {
+    use super::*;
+
+    /// Walked into it is clear at once, as far as it has walked; let down
+    /// beside rock it comes clear in a while, and stays.
+    #[test]
+    fn a_body_comes_clear_as_it_goes_and_drifts_as_it_stands() {
+        let mut clear = Clear::default();
+        assert_eq!(clear.come(Vec2::X * 0.2, Vec3::X * 0.2, 0.0), Vec2::X * 0.2);
+        let mut still = Clear::default();
+        let steps: Vec<f32> = (0..30).map(|_| still.come(Vec2::X * 0.3, Vec3::ZERO, 1.0 / 60.0).x).collect();
+        assert!(steps[0] < 0.05 && steps.windows(2).all(|two| two[0] <= two[1]) && steps[29] == 0.3, "{steps:?}");
+    }
+
+    /// Walking away from rock it is drawn going from the first, near as fast
+    /// as it goes, and in its place soon after.
+    #[test]
+    fn a_body_walking_away_is_drawn_going() {
+        const PACE: f32 = 7.5 / 60.0;
+        let mut clear = Clear::default();
+        clear.come(Vec2::X * 0.3, Vec3::X * 0.3, 0.0);
+        let drawn: Vec<f32> = (0..30).map(|n| {
+            let gone = n as f32 * PACE;
+            0.3 + gone + clear.come(Vec2::X * (0.3 - gone).max(0.0), Vec3::X * (0.3 + gone), 1.0 / 60.0).x
+        }).collect();
+        assert!(drawn.windows(2).all(|two| two[1] - two[0] > 0.75 * PACE), "{drawn:?}");
+        assert!((drawn[29] - (0.3 + 29.0 * PACE)).abs() < 1e-4, "{drawn:?}");
+    }
+}

@@ -512,7 +512,8 @@ mod tests {
             pace: 1.0,
             turn_pace: 1.0,
             collides: true,
-            nose: 0.0,
+            frame: None,
+            trunk: at.trunk,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(None, None),
             shut: Shut::NONE,
             settings,
@@ -530,7 +531,7 @@ mod tests {
                 queue: [Queued { under: Some(default()), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
             let turn = Turn { heading: common_bevy::components::heading::Heading::from_slot(walk as u8), ..default() };
             let start = Position::at_tile(map.get_by_qr(walk as i32 % 5 - 2, walk as i32 % 7 - 3).unwrap().0 + Qrz::Z);
-            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded };
+            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk };
             let mut open = 1;
             for tick in 0..250u32 {
                 // New keys every so often, a jump, a press in the air and a

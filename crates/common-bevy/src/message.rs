@@ -487,6 +487,11 @@ pub enum AbilityType {
     /// A blow of a wild dog's: a rush down a line, stopped by the first
     /// body in its way
     Rush,
+    /// A blow of a salamander's: its jaws snapped shut on what is before them
+    Snap,
+    /// A burst of a salamander's: its tail swung round behind it, from one
+    /// flank to the other ([`AbilityType::bursts`])
+    Swipe,
     /// A press at the moment a blow lands: it stops every blow from ahead
     /// for a moment, and leaves its user open for one where it stops none
     Parry,
@@ -508,18 +513,17 @@ pub enum SkillKind {
     Blow,
 }
 
-/// What a blow lands on: every tile within `reach` tiles and `half` degrees
-/// either side of its user's heading, that no body hides from its user
-/// (`bodies::hider`).
+/// How far and how wide a blow lands: within `reach` tiles and `half` degrees
+/// either side of the way it is struck (`targeting::Ground`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sweep {
-    pub reach: i32,
+    pub reach: f32,
     pub half: f32,
 }
 
 impl AbilityType {
     /// Every ability, the auto-attack first
-    pub const ALL: [AbilityType; 39] = [
+    pub const ALL: [AbilityType; 41] = [
         AbilityType::AutoAttack, AbilityType::Frenzy, AbilityType::Overpower, AbilityType::Punish,
         AbilityType::Counter, AbilityType::Leap, AbilityType::PerfectStride,
         AbilityType::Clash, AbilityType::Sidestep, AbilityType::Yank, AbilityType::Backstab,
@@ -530,6 +534,7 @@ impl AbilityType {
         AbilityType::SharpenedBlades, AbilityType::Ward, AbilityType::Lunge,
         AbilityType::Cut, AbilityType::Backcut, AbilityType::Cleave,
         AbilityType::Bite, AbilityType::Flurry, AbilityType::Rush, AbilityType::Parry,
+        AbilityType::Snap, AbilityType::Swipe,
     ];
 
     /// The number a store keeps the skill by. It is given once: a skill
@@ -577,6 +582,8 @@ impl AbilityType {
             AbilityType::Flurry => 39,
             AbilityType::Rush => 40,
             AbilityType::Parry => 41,
+            AbilityType::Snap => 42,
+            AbilityType::Swipe => 43,
         }
     }
 
@@ -594,7 +601,7 @@ impl AbilityType {
             Rend | Shiv | Skewer | Reprisal | Maul | Graze => SkillKind::Wound,
             Drag | Empower | Distract | Push | SharpenedBlades | Ward => SkillKind::Rune,
             AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => SkillKind::Strike,
-            Cut | Backcut | Cleave | Bite | Flurry | Rush => SkillKind::Blow,
+            Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe => SkillKind::Blow,
         }
     }
 
@@ -610,7 +617,7 @@ impl AbilityType {
             Counter | Clash | Vigil | Brace | Reprisal | Ward => Some(Approach::Vigilant),
             Yank | Maul | Drag | Push => Some(Approach::Binding),
             Leap | Pounce | Surge | Graze | Lunge => Some(Approach::Fluid),
-            AutoAttack | Cut | Backcut | Cleave | Bite | Flurry | Rush | Parry => None,
+            AutoAttack | Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe | Parry => None,
         }
     }
 
@@ -626,9 +633,17 @@ impl AbilityType {
         self.kind() == SkillKind::Blow || self == AbilityType::Parry
     }
 
+    /// Whether, of the blows, it is a burst: it lands on the ground and not
+    /// from its striker's body, so it goes past every body in the way, nothing
+    /// up on whom it lands on stops it, and what answers it is to be off that
+    /// ground, which is marked while it winds up
+    pub fn bursts(self) -> bool {
+        self == AbilityType::Swipe
+    }
+
     /// What it lands on, for a blow
     pub fn sweep(self, tuning: &crate::tuning::Tuning) -> Option<Sweep> {
-        tuning.blow(self).map(|blow| Sweep { reach: blow.reach.round() as i32, half: blow.half })
+        tuning.blow(self).map(|blow| Sweep { reach: blow.reach, half: blow.half })
     }
 
     /// The blows of a player's swing, in the order it strikes them
@@ -698,8 +713,9 @@ pub enum Outcome {
     Cancelled,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum Component {
+    Behind(crate::components::behind::Behind),
     CombatState(CombatState),
     Endurance(Endurance),
     Guard(Guard),
@@ -720,6 +736,7 @@ impl Component {
     /// is not set alone.
     pub fn insert_into(self, entity: &mut EntityCommands) {
         match self {
+            Component::Behind(v) => { entity.insert(v); }
             Component::CombatState(v) => { entity.insert(v); }
             Component::Endurance(v) => { entity.insert(v); }
             Component::Guard(v) => { entity.insert(v); }

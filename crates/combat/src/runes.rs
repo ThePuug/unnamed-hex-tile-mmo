@@ -112,7 +112,8 @@ pub fn control(mut abilities: Abilities) {
         let ability = stone.rune.ability();
         let Ok(&side) = abilities.rune_sides.get(ent) else { continue };
         let inside = |abilities: &Abilities, foe: Entity| abilities.lives(foe) && abilities.actors.get(foe)
-            .is_ok_and(|(at, _, _, theirs, ..)| theirs.is_some_and(|theirs| side.is_hostile_to(*theirs)) && at.flat_distance(&loc) <= stone.reach);
+            .is_ok_and(|(_, _, _, theirs, ..)| theirs.is_some_and(|theirs| side.is_hostile_to(*theirs)))
+            && abilities.lain.get(foe).is_ok_and(|body| body.tiles().any(|at| at.flat_distance(&loc) <= stone.reach));
 
         let mut pulse = stone.pulse;
         if let Some((_, caught)) = pulse.take_if(|(ends, _)| *ends <= now) {

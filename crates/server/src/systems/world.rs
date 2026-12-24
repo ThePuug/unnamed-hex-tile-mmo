@@ -21,6 +21,7 @@ use ::combat::RunTime;
 #[derive(QueryData)]
 pub struct Synced {
     loc: &'static Loc,
+    behind: Option<&'static common_bevy::components::behind::Behind>,
     typ: &'static EntityType,
     look: Option<&'static Look>,
     name: Option<&'static name::CharacterName>,
@@ -45,6 +46,7 @@ impl SyncedItem<'_, '_> {
             ent,
             *self.typ,
             **self.loc,
+            self.behind,
             self.look,
             self.name,
             self.attrs.copied(),
@@ -73,6 +75,7 @@ pub fn generate_actor_spawn_events(
     ent: Entity,
     typ: EntityType,
     qrz: Qrz,
+    behind: Option<&common_bevy::components::behind::Behind>,
     look: Option<&Look>,
     name: Option<&name::CharacterName>,
     attrs: Option<ActorAttributes>,
@@ -92,6 +95,10 @@ pub fn generate_actor_spawn_events(
 
     // Spawn event MUST come first to ensure entity exists before components arrive
     events.push(Do { event: Event::Spawn { ent, typ, qrz, attrs }});
+
+    if let Some(behind) = behind {
+        events.push(Do { event: Event::Incremental { ent, component: Component::Behind(behind.clone()) }});
+    }
 
     // Before what it wears, which is drawn on the look it has
     if let Some(look) = look {
@@ -265,7 +272,7 @@ mod tests {
             length: std::time::Duration::from_secs(1),
         };
         let met = |activation| generate_actor_spawn_events(
-            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None, None, None,
+            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None, None, None, None,
             Some(&status::Status::default()), activation, Some(common::gathering::Activity::Sleep),
         );
 

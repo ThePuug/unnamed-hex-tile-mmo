@@ -16,6 +16,7 @@
 //! no per-call smoothing, no per-step constants that are not scaled by `dt`.
 
 use bevy::prelude::*;
+use common::body::{Frame, NOSE};
 use common::exact::Exact;
 use common::grid::{walked, RISE};
 use qrz::{Convert, Qrz};
@@ -23,7 +24,7 @@ use qrz::{Convert, Qrz};
 use crate::{
     components::{
         entity_type::{actor::{ActorIdentity, Crouch}, EntityType},
-        heading::{Course, Heading},
+        heading::{world_dir, Course, Heading},
         position::Position,
         Air,
     },
@@ -464,11 +465,15 @@ pub struct MovementInput {
     /// tile's own rules stop it, and in a jump high enough it comes over a
     /// blockade ([`Climb`]).
     pub collides: bool,
-    /// How far ahead of its position its nose is
-    /// ([`ActorIdentity::nose`](crate::components::entity_type::actor::ActorIdentity::nose)):
-    /// a face that refuses it holds it by that too, and one it has turned
-    /// its nose into it steps back from.
-    pub nose: f32,
+    /// How a body on four legs is laid out along its trunk
+    /// ([`ActorIdentity::frame`](crate::components::entity_type::actor::ActorIdentity::frame)):
+    /// a face that refuses it holds it by whichever end goes first, its
+    /// nose or its rear, one it has turned its nose into it steps back
+    /// from, and its hind legs hold it up where its position is past an
+    /// edge. None on two legs.
+    pub frame: Option<Frame>,
+    /// The bearing its trunk lies along ([`Turn::trunk`](crate::components::Turn))
+    pub trunk: f32,
     /// How deep water must stand to float it, in world units
     /// ([`ActorIdentity::draft`](crate::components::entity_type::actor::ActorIdentity::draft)):
     /// shallower it wades, deeper it swims on the surface. Infinite for a
@@ -487,6 +492,7 @@ pub struct MovementOutput {
     pub heading: Heading,
     pub since_step_ms: u16,
     pub airtime: Air,
+    pub trunk: f32,
 }
 
 /// The levels a step from over `here_floor` onto `next_floor` passes
@@ -494,6 +500,130 @@ pub struct MovementOutput {
 /// there ([`standing_level`]). None where either has no floor.
 fn levels(here_floor: Option<Qrz>, next_floor: Option<Qrz>, draft: f32, map: &Map) -> Option<(i32, i32)> {
     Some((standing_level(here_floor?, draft, map), standing_level(next_floor?, draft, map)))
+}
+
+/// How fast the trunk of a body on four legs that stands comes round, in
+/// radians a millisecond.
+const COMES_ROUND: f32 = 0.5e-3;
+
+/// `angle` as the short way round.
+pub fn short_way(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// The bearing the trunk of a body laid out as `frame` comes to that lay
+/// along `trunk`, as it faces `facing` and covers `moved` in `ms`, ahead or
+/// backing alike: bent no further than it bends, drawn round by the ground
+/// it covers, and coming round of itself. At one speed it comes to the same
+/// however the time is sliced. On two legs it is the way it faces.
+pub fn trailed(trunk: f32, facing: f32, moved: f32, ms: f32, frame: Option<&Frame>) -> f32 {
+    let Some(frame) = frame else { return facing };
+    let off = short_way(facing - trunk).clamp(-frame.bends, frame.bends);
+    let gone = moved / frame.hips;
+    let kept = (-gone).exponential();
+    // What it comes round by itself is drawn round with the rest
+    let round = COMES_ROUND * ms * if gone > 1e-4 { (1.0 - kept) / gone } else { 1.0 };
+    facing - off.signum() * (off.abs() * kept - round).max(0.0)
+}
+
+/// How far over the ground under its position a body on four legs stands
+/// whose hind legs alone hold it up: nearer, its forelegs are down.
+const OVERHANG: f32 = RISE / 4.0;
+
+/// The floor under the hind legs of a body laid out as `frame`, its trunk
+/// along `trunk`, and the height it holds them at over the level of `tile`,
+/// with its position at `at` over `floor` and its feet at the height `feet`.
+/// None but where the ground under its position lies down a drop from
+/// theirs: on any other its position is what stands.
+#[allow(clippy::too_many_arguments)]
+fn hind_ground(tile: Qrz, at: Vec2, floor: Option<Qrz>, feet: f32, frame: &Frame, trunk: f32, draft: f32, map: &Map) -> Option<(Qrz, f32)> {
+    let hind = at - world_dir(trunk) * frame.hind();
+    let under = map.stood(map.tile_at(tile, Vec3::new(hind.x, feet, hind.y)))?;
+    drops(Some(under), floor, draft, map).then(|| (under, support_y_from(tile, hind, under, draft, map)))
+}
+
+/// How far a body is to be moved to be clear of rock, on the ground plane:
+/// one at `at` from the centre of `tile`, its feet there, that is a circle of
+/// `radius` about each of its `rounds` from that. Rock is the outline of a
+/// tile that stands a face over the ground the circle is on, or its body, and
+/// over its feet; not what stands on a tile. Between two that leave it no
+/// room it is moved to be as near the one as the other. It is for the
+/// drawing alone: what a body does goes by its position.
+pub fn room(tile: Qrz, at: Vec3, rounds: &[Vec2], radius: f32, draft: f32, map: &Map) -> Vec2 {
+    let on = |xz: Vec2| map.tile_at(tile, Vec3::new(xz.x, at.y, xz.y));
+    let stands = map.stood(on(at.xz()));
+    let near = |out: Vec2| {
+        rounds
+            .iter()
+            .flat_map(|&round| {
+                let middle = at.xz() + out + round;
+                let here = on(middle);
+                let floor = higher(map.stood(here), stands);
+                // A bent corner reaches in from the tile past the next, which
+                // is a face over this one where no two walks lead up to it
+                (1..=2).flat_map(move |ring| here.ring(ring).into_iter().map(move |way| (way, ring as i32))).filter_map(move |(beside, ring)| {
+                    let rock = map.stood(beside)?;
+                    let (from, to) = levels(floor, Some(rock), draft, map)?;
+                    let faces = to - from > ring && at.y + FOOTING < (to + 1 - tile.z) as f32 * map.rise();
+                    let sides = faces.then(|| map.outline(tile, rock).sides())?;
+                    sides
+                        .iter()
+                        .map(|side| side.from + side.along * (middle - side.from).dot(side.along).clamp(0.0, side.length))
+                        .map(|near| (near.distance(middle), near))
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .filter(|&(off, _)| off < radius && off > 1e-6)
+                        .map(|(off, near)| (off, (middle - near) / off))
+                })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let mut out = Vec2::ZERO;
+    // Out from one it may come to the next, where two meet
+    for _ in 0..4 {
+        let Some((off, way)) = near(out) else { break };
+        // As far as that takes it clear, or half as far, and half that, while
+        // it only comes nearer another
+        let nearer = |far: &f32| near(out + way * *far).is_none_or(|(then, _)| then > off + 1e-4);
+        let Some(far) = (0..5).map(|halved| (radius - off) / (1 << halved) as f32).find(nearer) else { break };
+        out += way * far;
+    }
+    out
+}
+
+/// Whether a body at `position` that the ground holds up stands by its hind
+/// legs alone, its position past an edge that is no walk.
+pub fn hangs(position: Position, trunk: f32, frame: Option<Frame>, draft: f32, map: &Map) -> bool {
+    let (at, feet) = (position.offset.xz(), position.offset.y);
+    let floor = map.stood(position.reached(map));
+    let ground = floor.map(|floor| support_y_from(position.tile, at, floor, draft, map));
+    frame.is_some_and(|frame| held_behind(position.tile, at, floor, ground, feet, &frame, trunk, draft, map).is_some())
+}
+
+/// The floor on which its hind legs hold up a body whose feet are at
+/// `feet`, its position over `floor` with what would hold that at `ground`:
+/// where it is over that, and no more than a level off what they stand on
+/// ([`hind_ground`]).
+#[allow(clippy::too_many_arguments)]
+fn held_behind(tile: Qrz, at: Vec2, floor: Option<Qrz>, ground: Option<f32>, feet: f32, frame: &Frame, trunk: f32, draft: f32, map: &Map) -> Option<Qrz> {
+    if ground.is_some_and(|ground| feet <= ground + OVERHANG) {
+        return None;
+    }
+    hind_ground(tile, at, floor, feet, frame, trunk, draft, map).filter(|(_, under)| (feet - under).abs() <= map.rise()).map(|(floor, _)| floor)
+}
+
+/// The higher of two floors a body has to do with.
+fn higher(a: Option<Qrz>, b: Option<Qrz>) -> Option<Qrz> {
+    a.into_iter().chain(b).max_by_key(|floor| floor.z)
+}
+
+/// Whether a step from over `from` to over `to` goes down an edge that is no
+/// walk, for a body that floats at `draft`.
+fn drops(from: Option<Qrz>, to: Option<Qrz>, draft: f32, map: &Map) -> bool {
+    match levels(from, to, draft, map) {
+        Some((from, to)) => to < from && !walked(from, to),
+        None => from.is_some(),
+    }
 }
 
 /// How high over the level of `tile` feet must stand to step from the tile
@@ -571,8 +701,15 @@ struct Walker<'a> {
     /// It goes round the footprints of what stands
     /// ([`MovementInput::collides`])
     collides: bool,
-    /// Where its nose is from its position, while it goes the way it faces
-    nose: Option<Vec2>,
+    /// How it is laid out on four legs, and the bearing its trunk lies along
+    frame: Option<Frame>,
+    trunk: f32,
+    /// The floor its hind legs stand on, while they alone hold it up
+    /// ([`hangs`])
+    hind: Option<Qrz>,
+    /// Where the end of it that goes first is from its position: its nose
+    /// while it goes the way it faces, and its rear while it backs
+    lead: Option<Vec2>,
     draft: f32,
     /// The tiles a foe's body shuts to it
     shut: Shut,
@@ -602,6 +739,19 @@ struct Walked {
 type Perch = (Vec2, f32);
 
 impl Walker<'_> {
+    /// Whether the ground under its position holds it up.
+    fn on_foot(&self) -> bool {
+        self.air.held_up() && self.hind.is_none()
+    }
+
+    /// The floor on which its hind legs hold it up, feet at `feet`, at `at`
+    /// over `floor` with its trunk along `trunk` ([`held_behind`]).
+    fn held_behind(&self, at: Vec2, floor: Option<Qrz>, feet: f32, trunk: f32) -> Option<Qrz> {
+        let frame = self.frame?;
+        let ground = floor.map(|floor| support_y_from(self.tile, at, floor, self.draft, self.map));
+        held_behind(self.tile, at, floor, ground, feet, &frame, trunk, self.draft, self.map)
+    }
+
     /// How far its feet have risen `ms` milliseconds into the sub-step.
     fn risen(&self, ms: f32) -> f32 {
         match self.air {
@@ -613,11 +763,12 @@ impl Walker<'_> {
     }
 
     /// Its feet's height at `at` over `floor`, `ms` into the sub-step: the
-    /// ground's on the ground, its perch's on one, and in the air what it
-    /// had come to by the last whole millisecond, where every call may end.
+    /// ground's on the ground, its perch's on one, its own where its hind
+    /// legs hold it, and in the air what it had come to by the last whole
+    /// millisecond, where every call may end.
     fn feet(&self, ms: f32, at: Vec2, floor: Option<Qrz>, perched: bool) -> f32 {
         match floor {
-            Some(floor) if self.air.held_up() && !perched => support_y_from(self.tile, at, floor, self.draft, self.map),
+            Some(floor) if self.on_foot() && !perched => support_y_from(self.tile, at, floor, self.draft, self.map),
             _ => self.y + self.risen(ms.floor()),
         }
     }
@@ -636,12 +787,14 @@ impl Walker<'_> {
 
     /// The milliseconds into the sub-step by which it has surely not come
     /// down on what stands at `height` under it `ms` in, and climbs under it
-    /// no faster than `climb` a millisecond.
+    /// no faster than `climb` a millisecond. Held up by its hind legs it
+    /// comes down on what comes up to it.
     fn above_until(&self, ms: f32, height: f32, climb: f32) -> f32 {
-        let gap = self.y + self.risen(ms) - height;
+        let gap = self.y + self.risen(ms) - height - if self.hind.is_some() { OVERHANG } else { 0.0 };
         // How fast the two close, and how that gathers speed.
         let (rate, pull) = match self.air {
-            Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } => return f32::INFINITY,
+            _ if self.on_foot() => return f32::INFINITY,
+            Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } => (climb, 0.0),
             Air::Rising(left) => (climb - JUMP_PULL * (left as f32 - ms), JUMP_PULL),
             Air::Falling(age) => (climb + GRAVITY * (age as f32 + ms), GRAVITY),
             Air::Gliding => (climb + glide_sink(self.settings), 0.0),
@@ -719,7 +872,7 @@ impl Walker<'_> {
     /// down on anything in a tile over `floor`, at `at` in it `ms` in, going
     /// on at no more than `speed` for no further than `reach`.
     fn aloft(&self, ms: f32, floor: Option<Qrz>, at: Vec2, speed: f32, reach: f32, about: &[Footprint]) -> f32 {
-        if self.air.held_up() {
+        if self.on_foot() {
             return f32::INFINITY;
         }
         let ground = floor.map_or(f32::INFINITY, |floor| {
@@ -738,18 +891,9 @@ impl Walker<'_> {
     /// its water's ([`wading`]). A glide passes over what would slow a walk
     /// through it.
     fn pace(&self, floor: Option<Qrz>) -> f32 {
-        match (self.air, floor) {
+        match (self.air, self.hind.or(floor)) {
             (Air::Gliding, _) | (_, None) => 1.0,
             (_, Some(floor)) => pace(self.map.cover_on(floor).fullness(), self.settings) * wading(floor, self.draft, self.settings, self.map),
-        }
-    }
-
-    /// Whether a step from over `from` to over `to` goes down an edge that
-    /// is no walk.
-    fn drops(&self, from: Option<Qrz>, to: Option<Qrz>) -> bool {
-        match levels(from, to, self.draft, self.map) {
-            Some((from, to)) => to < from && !walked(from, to),
-            None => from.is_some(),
         }
     }
 
@@ -841,10 +985,11 @@ impl Walker<'_> {
         })
     }
 
-    /// How far its nose is past a face that refuses it, turned to `heading`
-    /// at `pos` in `here` over `floor`: nothing with its nose clear.
-    fn nosed_in(&self, pos: Vec2, heading: Vec2, mut here: Qrz, mut floor: Option<Qrz>) -> f32 {
-        let Some(reach) = self.nose.map(|lead| lead.length()) else { return 0.0 };
+    /// How far a point `reach` from it the way `heading` goes, at `pos` in
+    /// `here` over `floor`, is past a face that refuses it: nothing with the
+    /// way there clear.
+    fn past(&self, pos: Vec2, heading: Vec2, reach: f32, mut here: Qrz, mut floor: Option<Qrz>) -> f32 {
+        let stands = self.hind.or(floor);
         let feet = self.y;
         let mut gone = 0.0;
         for _ in 0..FACES_PER_WALK {
@@ -856,7 +1001,7 @@ impl Walker<'_> {
             }
             let (q, r) = outline.side(over).facing;
             let next = here + Qrz { q, r, z: 0 };
-            if feet < entered_from(self.tile, floor, next, self.draft, !self.collides, &self.shut, self.map) {
+            if feet < entered_from(self.tile, higher(floor, stands), next, self.draft, !self.collides, &self.shut, self.map) {
                 return reach - gone;
             }
             (here, floor) = (next, self.map.stood(next));
@@ -898,18 +1043,18 @@ impl Walker<'_> {
     fn walk(&self, from: Vec2, heading: Vec2, speed: f32, ms: i16, mut here: Qrz, mut floor: Option<Qrz>) -> Walked {
         let (tile, map, whole) = (self.tile, self.map, ms as f32);
         let mut about = self.about(here);
-        let mut perch = self.air.held_up().then(|| self.footing(from, here, floor, self.y).1).flatten();
+        let mut perch = self.on_foot().then(|| self.footing(from, here, floor, self.y).1).flatten();
         let mut walked = Walked { moved: Vec2::ZERO, leaves: None, clears: i16::MAX, aloft: self.aloft(0.0, floor, from, speed, whole * speed, &about) };
         let (mut pos, mut left) = (from, whole);
         // Speed along `dir` as a fraction of full: the cosine of the incidence
         // while sliding, so a slide spends `left` faster than it covers ground.
         let (mut dir, mut rate) = (heading, 1.0);
         let mut pace = self.pace(floor);
-        let mut faces = Faces::of(self, here, floor);
+        let mut faces = Faces::of(self, here, floor, floor);
         // The line short of a refused face the walk slides along,
         // and where of the body it holds, from its position.
         let mut slid: Option<(Side, Vec2)> = None;
-        let mut nose = self.nose.map(|lead| Faces::led(self, from, lead));
+        let mut first = self.lead.map(|lead| Faces::led(self, from, floor, lead));
         // The footprint a round ended against, and whether it got anywhere.
         let mut against: Option<Footprint> = None;
         let mut stalled = false;
@@ -924,14 +1069,15 @@ impl Walker<'_> {
             // A slide goes no further along its face than the face does.
             let leaves = slid.map(|(line, lead)| line.left(pos + lead, dir)).filter(|&left| left < gone);
             let (held, gone) = leaves.map_or((held, gone), |left| (None, left));
-            // Its nose comes to faces of its own, and what holds that holds it.
-            let nosed = nose.as_ref().and_then(|nose| {
-                let (to_face, over) = nose.outline.exit(pos + nose.lead, dir);
-                let held = self.meets(nose, floor, pos, dir, run, (to_face, over), (now, fast), perch.is_some());
+            // The end that goes first comes to faces of its own, and what
+            // holds that holds it.
+            let led = first.as_ref().and_then(|first| {
+                let (to_face, over) = first.outline.exit(pos + first.lead, dir);
+                let held = self.meets(first, floor, pos, dir, run, (to_face, over), (now, fast), perch.is_some());
                 let (far, face, asked) = held.map_or((to_face, (over, 0), None), |(short, face, asked)| (short, face, Some(asked)));
                 (far < gone).then_some((far, face, asked))
             });
-            let gone = nosed.map_or(gone, |(far, ..)| far);
+            let gone = led.map_or(gone, |(far, ..)| far);
 
             // The first footprint the run meets before it is held or crosses:
             // the walker goes round it on its circle while the heading presses
@@ -1017,7 +1163,7 @@ impl Walker<'_> {
                 }
                 pos = end;
                 left -= spent;
-                nose = nose.map(|nose| Faces::led(self, pos, nose.lead));
+                first = first.map(|first| Faces::led(self, pos, floor, first.lead));
                 (dir, rate) = (heading, 1.0);
                 match (faced, stand) {
                     (Some((swept, _, face, refused)), _) => {
@@ -1052,13 +1198,13 @@ impl Walker<'_> {
                 }
                 pos += dir * gone;
                 left -= gone / fast;
-                if let Some((_, face, asked)) = nosed {
-                    let Some(ahead) = &nose else { break };
+                if let Some((_, face, asked)) = led {
+                    let Some(ahead) = &first else { break };
                     let Some(asked) = asked else {
                         let next = ahead.next(face.0);
-                        let ahead = Faces { lead: ahead.lead, ..Faces::of(self, next, map.stood(next)) };
+                        let ahead = Faces { lead: ahead.lead, ..Faces::of(self, next, map.stood(next), floor) };
                         (pos, (dir, rate, slid)) = self.goes_on(&ahead, face.0, floor, pos, (dir, heading), slid, whole - left, perch.is_some());
-                        nose = Some(ahead);
+                        first = Some(ahead);
                         continue;
                     };
                     walked.clears = walked.clears.min(self.clears(asked));
@@ -1079,10 +1225,10 @@ impl Walker<'_> {
             let Some(asked) = refused else {
                 let next = faces.next(face.0);
                 let next_floor = map.stood(next);
-                if self.air.held_up() && perch.is_none() && walked.leaves.is_none() && self.drops(floor, next_floor) {
+                if self.on_foot() && perch.is_none() && walked.leaves.is_none() && drops(floor, next_floor, self.draft, map) {
                     walked.leaves = floor.map(|floor| (whole - left, support_y_from(tile, pos, floor, self.draft, map)));
                 }
-                faces = Faces::of(self, next, next_floor);
+                faces = Faces::of(self, next, next_floor, next_floor);
                 here = next;
                 floor = next_floor;
                 pace = self.pace(floor);
@@ -1122,9 +1268,12 @@ fn slide(line: Side, heading: Vec2, came: Option<(Side, Vec2)>) -> Option<Vec2> 
 struct Faces<'a> {
     walker: &'a Walker<'a>,
     /// How far from the walker's position the point that comes to them is:
-    /// nothing, or its nose.
+    /// nothing, or the end of it that goes first ([`Walker::lead`]).
     lead: Vec2,
     here: Qrz,
+    /// The floor a step over them is judged from: the tile's, or where that
+    /// is lower, the one that holds the body up, since what its feet would
+    /// walk onto refuses no part of it that is out over a drop.
     floor: Option<Qrz>,
     outline: Outline,
     sides: [Side; 6],
@@ -1135,16 +1284,19 @@ struct Faces<'a> {
 }
 
 impl<'a> Faces<'a> {
-    fn of(walker: &'a Walker<'a>, here: Qrz, floor: Option<Qrz>) -> Self {
+    /// Those of the tile `here` over `floor`, met by a body that stands over
+    /// `stands`.
+    fn of(walker: &'a Walker<'a>, here: Qrz, floor: Option<Qrz>, stands: Option<Qrz>) -> Self {
         let outline = walker.map.outline(walker.tile, here);
+        let floor = higher(floor, walker.hind.or(stands));
         Faces { walker, lead: Vec2::ZERO, here, floor, outline, sides: outline.sides(), asked: Default::default(), lines: Default::default() }
     }
 
-    /// Those round the point `lead` from a walker at `pos`.
-    fn led(walker: &'a Walker<'a>, pos: Vec2, lead: Vec2) -> Self {
+    /// Those round the point `lead` from a walker at `pos` over `stands`.
+    fn led(walker: &'a Walker<'a>, pos: Vec2, stands: Option<Qrz>, lead: Vec2) -> Self {
         let at = pos + lead;
         let here = walker.map.tile_at(walker.tile, Vec3::new(at.x, walker.y, at.y));
-        Faces { lead, ..Faces::of(walker, here, walker.map.stood(here)) }
+        Faces { lead, ..Faces::of(walker, here, walker.map.stood(here), stands) }
     }
 
     /// The tile past face `k`.
@@ -1466,7 +1618,10 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         y: offset.y,
         air: input.airtime,
         collides: input.collides,
-        nose: None,
+        frame: input.frame,
+        trunk: input.trunk,
+        hind: None,
+        lead: None,
         draft: input.draft,
         shut: input.shut,
         settings: &input.settings,
@@ -1504,7 +1659,8 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         // the tile's level: on a slope the surface stands well above it in
         // the uphill part of a tile, and a level test read there falls
         // every few ticks.
-        if walker.air.held_up() {
+        walker.hind = if walker.air.held_up() { walker.held_behind(from, floor, walker.y, walker.trunk) } else { None };
+        if walker.on_foot() {
             match walker.footing(from, here, floor, walker.y).0 {
                 None => walker.air = walker.leaving(),
                 Some(ground) if walker.y > ground + map.rise() => walker.air = walker.leaving(),
@@ -1528,17 +1684,34 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         };
         let (mut dir, mut speed) = (dir.to_world_dir(), input.movement_speed * pace * kept);
         let ahead = heading.to_world_dir();
-        walker.nose = (input.nose > 0.0).then_some(ahead * input.nose);
-        // With its nose in a face it steps back until that is clear,
-        // whatever it holds.
-        let within = if walker.air.held_up() { walker.nosed_in(from, ahead, here, floor) } else { 0.0 };
-        let backs = within > 0.0;
-        if backs {
-            (dir, speed) = (-ahead, input.movement_speed * input.pace * BACK_PACE);
-            dt = dt.min((within / speed).ceil().clamp(1.0, dt as f32) as i16);
-        }
-        if backs || !onward {
-            walker.nose = None;
+        let mut backs = false;
+        walker.lead = None;
+        if let Some(frame) = input.frame {
+            let behind = -world_dir(walker.trunk);
+            // With its nose in a face it steps back until that is clear,
+            // whatever it holds, but its rear into no other: between the two
+            // it stands until it is turned.
+            let within = if walker.air.held_up() { walker.past(from, ahead, NOSE, here, floor) } else { 0.0 };
+            if within > 0.0 {
+                let reach = within + FACE_MARGIN;
+                let rear = from + behind * frame.rear;
+                let held = walker.past(from, behind, frame.rear, here, floor) > 0.0;
+                let on = map.tile_at(tile, Vec3::new(rear.x, walker.y, rear.y));
+                let room = if held { 0.0 } else { within.min(reach - walker.past(rear, -ahead, reach, on, map.stood(on))) };
+                backs = room > 0.0;
+                (dir, speed) = (-ahead, if backs { input.movement_speed * input.pace * BACK_PACE } else { 0.0 });
+                if speed > 0.0 {
+                    dt = dt.min((room / speed).ceil().clamp(1.0, dt as f32) as i16);
+                }
+            } else if onward {
+                walker.lead = Some(ahead * NOSE);
+            } else if course.aback() {
+                // One turned with its rear into a face backs no further
+                walker.lead = Some(behind * frame.rear);
+                if walker.past(from, behind, frame.rear, here, floor) > 0.0 {
+                    speed = 0.0;
+                }
+            }
         }
         let step = |dt: i16| match (input.course.is_some() || carried.is_some() || backs) && speed > 0.0 {
             true => walker.walk(from, dir, speed, dt, here, floor),
@@ -1560,6 +1733,57 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             dt = ends;
             walked = step(dt);
         }
+        // Where a walk of `ms` has it, over what, and how its trunk lies
+        let facing = heading.radians();
+        let come = |walked: &Walked, ms: i16| {
+            let at = from + walked.moved;
+            let feet = walker.y + walker.risen((ms - 1) as f32);
+            let floor = map.stood(map.tile_at(tile, Vec3::new(at.x, feet, at.y)));
+            (at, floor, trailed(walker.trunk, facing, walked.moved.length(), ms as f32, input.frame.as_ref()))
+        };
+        // The first of the milliseconds up to `dt` at the end of which `has`
+        // holds, that holds at the last
+        let first = |has: &dyn Fn(i16) -> bool| {
+            let (mut before, mut after) = (0, dt);
+            while after - before > 1 {
+                let ms = (before + after) / 2;
+                if has(ms) { after = ms } else { before = ms }
+            }
+            after
+        };
+        // It leaves the ground by its hind legs, and comes down on them, on
+        // a whole millisecond too.
+        let mut landed = None;
+        if walker.hind.is_some() {
+            let left = |ms: i16| {
+                let (at, floor, trunk) = come(&step(ms), ms);
+                let ground = floor.map(|floor| support_y_from(tile, at, floor, input.draft, map));
+                ground.is_none_or(|ground| walker.y > ground + OVERHANG) && walker.held_behind(at, floor, walker.y, trunk).is_none()
+            };
+            if left(dt) {
+                dt = first(&left);
+                walked = step(dt);
+            }
+        } else if let (Some(frame), Air::Falling(_) | Air::Gliding) = (input.frame, walker.air) {
+            let down = |ms: i16| {
+                let (at, floor, trunk) = come(&step(ms), ms);
+                let y = walker.y + walker.risen(ms as f32);
+                let ground = floor.map(|floor| support_y_from(tile, at, floor, input.draft, map));
+                hind_ground(tile, at, floor, walker.y, &frame, trunk, input.draft, map)
+                    .map(|(_, under)| under)
+                    .filter(|&under| y <= under && ground.is_none_or(|ground| under > ground + OVERHANG))
+            };
+            if down(dt).is_some() {
+                let ms = first(&|ms| down(ms).is_some());
+                // Come into from beside, that is rock and no ground
+                landed = down(ms).filter(|under| walker.y + walker.risen((ms - 1) as f32) > under - FOOTING);
+                if landed.is_some() {
+                    dt = ms;
+                    walked = step(dt);
+                }
+            }
+        }
+        let (_, over, trunk) = come(&walked, dt);
         dt0 -= dt;
         since_step_ms = since_step_ms.saturating_add(dt as u16).min(TURN_RESTED_MS);
         offset.x += walked.moved.x;
@@ -1570,15 +1794,17 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         // be under to be come down on.
         let was = walker.y + walker.risen((dt - 1) as f32);
         let here = map.tile_at(tile, Vec3 { y: was, ..offset });
-        let ground = walker.footing(offset.xz(), here, map.stood(here), was).0;
+        let ground = walker.footing(offset.xz(), here, over, was).0;
         let y = walker.y + walker.risen(dt as f32);
+        let stays = |feet: f32| if walker.held_behind(offset.xz(), over, feet, trunk).is_some() { walker.aged(dt) } else { walker.leaving() };
         (walker.y, walker.air) = match (walked.leaves, ground) {
-            (Some((_, edge)), _) => (edge, walker.leaving()),
-            (None, Some(ground)) if walker.air.held_up() => (ground, walker.aged(dt)),
+            (Some((_, edge)), _) => (edge, stays(edge)),
+            (None, Some(ground)) if walker.on_foot() || walker.hind.is_some() && y <= ground + OVERHANG => (ground, walker.aged(dt)),
+            _ if walker.hind.is_some() => (y, stays(y)),
             (None, Some(ground)) if y <= ground => (ground, Air::Grounded),
-            _ => (y, walker.aged(dt)),
+            _ => landed.map_or((y, walker.aged(dt)), |under| (under, Air::Grounded)),
         };
-        offset.y = walker.y;
+        (offset.y, walker.trunk) = (walker.y, trunk);
     }
 
     MovementOutput {
@@ -1586,6 +1812,7 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         heading,
         since_step_ms,
         airtime: walker.air,
+        trunk: walker.trunk,
     }
 }
 
@@ -1621,7 +1848,8 @@ mod tests {
             pace: 1.0,
             turn_pace: 1.0,
             collides: true,
-            nose: 0.0,
+            frame: None,
+            trunk: heading.radians(),
             draft: f32::INFINITY,
             shut: Shut::NONE,
             settings: Settings::default(),
@@ -1819,7 +2047,7 @@ mod tests {
 
     /// `input` carried on by `out`: position, heading and clock.
     fn carried(input: MovementInput, out: &MovementOutput) -> MovementInput {
-        MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, ..input }
+        MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, ..input }
     }
 
     #[test]
@@ -3301,12 +3529,12 @@ mod tests {
     /// A body on four legs, on the ground at `at`, facing `heading`.
     fn four_legged(at: Vec2, heading: Heading, moving: bool) -> MovementInput {
         let position = Position { offset: Vec3::new(at.x, 0.0, at.y), ..Position::at_tile(Qrz { q: 0, r: 0, z: 1 }) };
-        MovementInput { position, nose: common::body::NOSE, ..walking(heading, moving) }
+        MovementInput { position, frame: common::body::frame("horse"), ..walking(heading, moving) }
     }
 
     /// Whether its nose is over the tiles a wall stands on.
     fn nose_in(input: &MovementInput, map: &Map) -> bool {
-        let nose = input.position.offset.xz() + input.heading.to_world_dir() * input.nose;
+        let nose = input.position.offset.xz() + input.heading.to_world_dir() * NOSE;
         map.stood(map.tile_at(input.position.tile, Vec3::new(nose.x, input.position.offset.y, nose.y))).is_some_and(|floor| floor.z > 0)
     }
 
@@ -3338,7 +3566,7 @@ mod tests {
     fn a_nose_goes_down_a_way_a_tile_wide() {
         let map = walled(|q, _| q != 0);
         let long = run(four_legged(Vec2::ZERO, Heading::NORTH, true), 1000, 16, &map).position.offset;
-        let short = run(MovementInput { nose: 0.0, ..four_legged(Vec2::ZERO, Heading::NORTH, true) }, 1000, 16, &map).position.offset;
+        let short = run(MovementInput { frame: None, ..four_legged(Vec2::ZERO, Heading::NORTH, true) }, 1000, 16, &map).position.offset;
         assert!(long.distance(short) < 1e-3 && long.xz().length() > 5.0, "{long:?} and {short:?}");
     }
 
@@ -3365,8 +3593,201 @@ mod tests {
                 brink.insert(Qrz { q, r, z: -6 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
             }
         }
-        let mut at = four_legged(Vec2::new(-0.6, 0.0), Heading::from_degrees(90.0), false);
-        at.nose = 2.5;
+        let at = four_legged(Vec2::new(0.5, 0.0), Heading::from_degrees(90.0), false);
         assert!(run(at, 1500, 16, &brink).airtime.grounded(), "it backed off the edge");
+    }
+
+    /// Whatever way it backs at a cliff its rear is held out of it, it slides
+    /// on where the cliff lets it, and it comes to the same place however the
+    /// time is sliced.
+    #[test]
+    fn a_rear_stays_out_of_a_cliff() {
+        let rear = common::body::frame("horse").unwrap().rear;
+        for wall in [(|q, _| q >= 3) as fn(i32, i32) -> bool, |q, r| q >= 3 || r >= 3, |q, r| q + r / 2 >= 3] {
+            let map = walled(wall);
+            let rear_in = |at: &MovementInput| {
+                let rear = at.position.offset.xz() - world_dir(at.trunk) * rear;
+                map.stood(map.tile_at(at.position.tile, Vec3::new(rear.x, at.position.offset.y, rear.y))).is_some_and(|floor| floor.z > 0)
+            };
+            let (mut held, mut slid) = (0, 0);
+            for slot in 0..crate::components::heading::HEADING_SLOTS {
+                let start = MovementInput { course: Some(Course::BACK), movement_speed: 2.0 * MOVEMENT_SPEED, ..four_legged(Vec2::new(0.11, 0.07), Heading::from_slot(slot), true) };
+                let mut at = start;
+                for tick in 0..90 {
+                    let before = at.position.offset;
+                    at = run(at, 16, 16, &map);
+                    assert!(!rear_in(&at), "slot {slot}, tick {tick}: at {:?}", at.position.offset);
+                    let went = at.position.offset.distance(before);
+                    held += (went < 1e-4) as u32;
+                    slid += (went > 1e-3 && went < 0.9 * 16.0 * at.movement_speed * BACK_PACE) as u32;
+                }
+                let (fine, coarse) = (run(start, 480, 5, &map), run(start, 480, 120, &map));
+                assert!(fine.position.offset.distance(coarse.position.offset) < 1e-2, "slot {slot}: {:?} and {:?}", fine.position.offset, coarse.position.offset);
+            }
+            assert!(held > 0 && slid > 0, "held {held} ticks and slid {slid}");
+        }
+    }
+
+    /// Turned across a way narrower than it is long, it stands with its nose
+    /// in one side and its rear against the other, whatever it holds, and
+    /// goes on once it is turned back along it.
+    #[test]
+    fn a_body_across_a_way_narrower_than_itself_stands() {
+        let map = walled(|q, _| q != 0);
+        for slot in [5, 6, 7] {
+            for course in [None, Some(Course::AHEAD), Some(Course::BACK)] {
+                let across = MovementInput { course, ..four_legged(Vec2::new(0.3, 0.0), Heading::from_slot(slot), false) };
+                assert!(nose_in(&across, &map));
+                let stood = run(across, 1600, 16, &map);
+                assert!(stood.position.offset.distance(across.position.offset) < 0.5, "it slid to {:?}", stood.position.offset);
+                let out = run(MovementInput { heading: Heading::NORTH, course: Some(Course::AHEAD), ..stood }, 800, 16, &map);
+                assert!(out.position.offset.z < stood.position.offset.z - 3.0, "and is stuck there");
+            }
+        }
+    }
+
+    /// A horse running east off a ledge four levels high.
+    fn off_a_ledge() -> (Map, MovementInput) {
+        let (map, start) = ledge();
+        (map, MovementInput { frame: common::body::frame("horse"), movement_speed: 2.0 * MOVEMENT_SPEED, ..start })
+    }
+
+    /// Its hind legs hold it up, level, as far past an edge as they are
+    /// behind its position; there it falls, on the same moment however the
+    /// time is sliced.
+    #[test]
+    fn a_body_is_held_up_by_its_hind_legs() {
+        let (map, start) = off_a_ledge();
+        let left = |frame: Option<Frame>| {
+            let mut at = MovementInput { frame, ..start };
+            while at.airtime.held_up() {
+                let out = calculate_movement(at, 1, &map);
+                if out.airtime.held_up() {
+                    assert!(out.position.offset.y.abs() < 1e-3, "it stands level: {:?}", out.position.offset);
+                }
+                at = MovementInput { airtime: out.airtime, ..carried(at, &out) };
+            }
+            at.position.offset.xz().dot(start.heading.to_world_dir())
+        };
+        let further = left(start.frame) - left(None);
+        let hind = start.frame.unwrap().hind();
+        assert!((further - hind).abs() < 0.05, "it stood {further} further out, its hind legs {hind} behind");
+        let whole = run(start, 480, 480, &map);
+        assert!(matches!(whole.airtime, Air::Falling(age) if age > 0), "{:?}", whole.airtime);
+        for slice in [1, 16, 40, 120] {
+            let sliced = run(start, 480, slice, &map);
+            assert_eq!(sliced.airtime, whole.airtime, "{slice} ms slices");
+            assert!(sliced.position.offset.distance(whole.position.offset) < 1e-3, "{slice} ms slices: {:?} against {:?}", sliced.position.offset, whole.position.offset);
+        }
+    }
+
+    /// Stood with its forelegs out over an edge, whichever way that lies and
+    /// however it came there.
+    fn hanging() -> (Map, MovementInput) {
+        let (map, mut at) = off_a_ledge();
+        while !hangs(at.position, at.trunk, at.frame, at.draft, &map) {
+            at = run(at, 1, 1, &map);
+        }
+        at = run(at, 16, 16, &map);
+        assert!(at.airtime == Air::Grounded && hangs(at.position, at.trunk, at.frame, at.draft, &map));
+        (map, at)
+    }
+
+    /// With its forelegs out over an edge it stands there, jumps as from the
+    /// edge, at a run or on the spot, comes down on its hind legs again from
+    /// the one on the spot, and backs onto the ledge.
+    #[test]
+    fn a_body_hanging_over_an_edge_stands_jumps_and_backs_off_it() {
+        let (map, at) = hanging();
+        let rider = Status { mounted: true, ..Default::default() };
+        let still = MovementInput { course: None, ..at };
+        let stood = run(still, 1000, 16, &map);
+        assert_eq!((stood.airtime, stood.position), (Air::Grounded, at.position));
+
+        let pressed = press(Air::Grounded, None, &mut rider.clone(), &at.settings);
+        assert!(matches!(pressed, Air::Crouching { .. }), "a press there jumps, and opens no glider");
+        let top = |input: MovementInput| (0..40).fold((input, 0f32), |(at, top), _| { let at = run(at, 16, 16, &map); (at, top.max(at.position.offset.y)) });
+        let (gone, ran) = top(MovementInput { airtime: pressed, ..at });
+        assert!(ran > 0.95 * rise(JUMP_DURATION_MS as f32) && gone.position.offset.x > 3.0, "at a run it rose {ran}, to {:?}", gone.position.offset);
+        for slice in [16, 40, 120] {
+            let (down, rose) = top(MovementInput { airtime: pressed, ..still });
+            let sliced = run(MovementInput { airtime: pressed, ..still }, 1200, slice, &map);
+            assert!(rose > 0.95 * rise(JUMP_DURATION_MS as f32), "on the spot it rose {rose}");
+            assert_eq!(sliced.airtime, Air::Grounded, "{slice} ms slices");
+            assert!(sliced.position.offset.distance(at.position.offset) < 1e-2 && down.position.offset.distance(at.position.offset) < 3.2, "and comes down where it stood: {:?}", sliced.position.offset);
+        }
+
+        let backed = run(MovementInput { course: Some(Course::BACK), ..at }, 480, 16, &map);
+        assert_eq!(backed.airtime, Air::Grounded);
+        assert!(backed.position.offset.x < at.position.offset.x - 1.0 && backed.position.offset.y.abs() < 1e-3, "{:?}", backed.position.offset);
+        assert!(!hangs(backed.position, backed.trunk, backed.frame, backed.draft, &map));
+    }
+
+    /// Bent no further than it bends, whichever way round it is turned and
+    /// however far at once; straight once it has gone a few lengths, ahead or
+    /// back, or stood a while; and the same however the time is sliced.
+    #[test]
+    fn a_trunk_comes_after_its_head() {
+        let frame = common::body::frame("horse").unwrap();
+        let after = |facing: f32, moved: f32, ms: f32| trailed(0.0, facing, moved, ms, Some(&frame));
+        assert_eq!(trailed(0.0, 1.0, 0.0, 0.0, None), 1.0, "on two legs there is none");
+        for facing in [-3.0, -1.0, 0.2, 2.0, 3.1] {
+            assert!(short_way(facing - after(facing, 0.0, 0.0)).abs() <= frame.bends + 1e-5, "{facing}");
+            for (moved, ms) in [(6.0 * frame.hips, 0.0), (0.0, frame.bends / COMES_ROUND)] {
+                assert!(short_way(facing - after(facing, moved, ms)).abs() < 0.01);
+            }
+            for (moved, ms) in [(0.5, 0.0), (0.0, 100.0), (0.5, 100.0)] {
+                let parts = (0..10).fold(0.0, |trunk, _| trailed(trunk, facing, moved / 10.0, ms / 10.0, Some(&frame)));
+                assert!(short_way(after(facing, moved, ms) - parts).abs() < 1e-4);
+            }
+        }
+    }
+
+    /// Wherever a person or a horse comes to at a cliff, bent or straight, on
+    /// any way, its rear bent aside from a turn or not, it is drawn with its
+    /// whole width out of it, and where there is no rock near, where it is.
+    #[test]
+    fn a_body_is_drawn_clear_of_rock() {
+        let frame = common::body::frame("horse").unwrap();
+        for bent in [false, true] {
+            for turn in 0..12 {
+                let north = Vec2::from_angle(turn as f32 * 30f32.to_radians() + 0.05);
+                let map = cliff_along(north, 6.0, bent);
+                for slot in (0..crate::components::heading::HEADING_SLOTS).step_by(2) {
+                    let heading = Heading::from_slot(slot);
+                    for (four, course, aside) in [(false, Course::AHEAD, 0.0), (true, Course::AHEAD, 0.0), (true, Course::BACK, 0.0), (true, Course::BACK, 0.4)] {
+                        let start = four_legged(Vec2::new(0.11, 0.07), heading, true);
+                        let mut at = MovementInput { frame: start.frame.filter(|_| four), course: Some(course), trunk: heading.radians() + aside, ..start };
+                        let radius = common::body::radius(if four { "horse" } else { "player" });
+                        for tick in 0..160 {
+                            at = run(at, 16, 16, &map);
+                            let ends = [Vec2::ZERO, heading.to_world_dir() * (NOSE - radius), -world_dir(at.trunk) * (frame.rear - radius)];
+                            let rounds = &ends[..if four { 3 } else { 1 }];
+                            let out = room(at.position.tile, at.position.offset, rounds, radius, at.draft, &map);
+                            if tick == 0 {
+                                assert_eq!(out, Vec2::ZERO, "with none near it is where it is");
+                            }
+                            let inside = |p: Vec2| map.stood(map.tile_at(at.position.tile, Vec3::new(p.x, at.position.offset.y, p.y))).is_some_and(|floor| floor.z > 0);
+                            for &round in rounds {
+                                let middle = at.position.offset.xz() + out + round;
+                                let deep = (0..24).any(|n| inside(middle + Vec2::from_angle(n as f32 * 15f32.to_radians()) * (radius - 0.03)));
+                                assert!(!deep, "bent {bent}, facing {slot}, {course:?}, four {four}, tick {tick}: in rock at {middle}, moved {out}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// In a way narrower than it is wide it is drawn in the middle of it.
+    #[test]
+    fn a_body_with_no_room_is_drawn_between() {
+        let map = walled(|q, r| (q, r) == (1, -1) || (q, r) == (-1, 1));
+        let at = Vec3::new(0.05, 0.0, -0.03);
+        let tile = Qrz { q: 0, r: 0, z: 1 };
+        let out = room(tile, at, &[Vec2::ZERO], 1.2, f32::INFINITY, &map);
+        assert!((at.xz() + out).dot(map.convert(Qrz { q: 1, r: -1, z: 0 }).xz().normalize()).abs() < 0.03, "{out}");
+        assert_eq!(room(tile, Vec3::Y * 20.0, &[Vec2::ZERO], 1.2, f32::INFINITY, &map), Vec2::ZERO, "over it there is no rock");
     }
 }

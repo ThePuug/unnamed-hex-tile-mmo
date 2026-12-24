@@ -1,14 +1,14 @@
 //! The animals that wander an island in herds: what each is drawn as, whose
 //! way of fighting it has, and how many go together.
 //!
-//! An animal has no skill of its own. It fights as one of the archetypes
-//! does, by its bar, its build and its mind, so a kind added here needs
-//! nothing tuned.
+//! An animal fights as one of the archetypes does, by its bar, its build and
+//! its mind, so a kind added here needs nothing tuned; or, the build and the
+//! mind an archetype's, in a cycle of blows of its own ([`Animal::cycle`]).
 
 use common::den::Habitat;
 use serde::{Deserialize, Serialize};
 
-use crate::archetype::EnemyArchetype;
+use crate::{archetype::EnemyArchetype, message::AbilityType};
 
 /// A kind of animal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -16,10 +16,13 @@ pub enum Animal {
     Pig,
     Goat,
     Puma,
+    /// A monster of one, longer than a tile. Unbuilt: where it lives; it stands
+    /// only where the dev console puts it.
+    Salamander,
 }
 
 impl Animal {
-    pub const ALL: [Self; 3] = [Self::Pig, Self::Goat, Self::Puma];
+    pub const ALL: [Self; 4] = [Self::Pig, Self::Goat, Self::Puma, Self::Salamander];
 
     /// The number a store keeps the animal by, of one series with the
     /// archetypes' ([`EnemyArchetype::id`]): given once, and never again.
@@ -28,6 +31,7 @@ impl Animal {
             Self::Pig => 7,
             Self::Goat => 8,
             Self::Puma => 9,
+            Self::Salamander => 10,
         }
     }
 
@@ -36,6 +40,7 @@ impl Animal {
             Self::Pig => "Wild Pig",
             Self::Goat => "Goat",
             Self::Puma => "Puma",
+            Self::Salamander => "Salamander",
         }
     }
 
@@ -45,17 +50,28 @@ impl Animal {
             Self::Pig => "pig",
             Self::Goat => "goat",
             Self::Puma => "puma",
+            Self::Salamander => "salamander",
         }
     }
 
     /// The archetype it fights as: a pig rips and keeps the wound running, a
     /// goat springs clear and comes back in for one heavy blow, a puma
-    /// strikes from hiding.
+    /// strikes from hiding. A salamander has its build alone.
     pub const fn fights_as(self) -> EnemyArchetype {
         match self {
             Self::Pig => EnemyArchetype::Berserker,
             Self::Goat => EnemyArchetype::Skirmisher,
             Self::Puma => EnemyArchetype::Ambusher,
+            Self::Salamander => EnemyArchetype::Juggernaut,
+        }
+    }
+
+    /// The blows it strikes, in their order, where they are its own and not
+    /// the archetype's it fights as.
+    pub const fn cycle(self) -> Option<&'static [AbilityType]> {
+        match self {
+            Self::Salamander => Some(&[AbilityType::Snap, AbilityType::Swipe]),
+            Self::Pig | Self::Goat | Self::Puma => None,
         }
     }
 
@@ -73,6 +89,7 @@ impl Animal {
         match self {
             Self::Pig | Self::Goat => (3, 5),
             Self::Puma => (1, 2),
+            Self::Salamander => (1, 1),
         }
     }
 
@@ -82,6 +99,7 @@ impl Animal {
         match self {
             Self::Pig | Self::Goat => 6,
             Self::Puma => 2,
+            Self::Salamander => 0,
         }
     }
 }

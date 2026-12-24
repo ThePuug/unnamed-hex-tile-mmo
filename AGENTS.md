@@ -359,23 +359,75 @@ messages. A rider that opens one is off its horse by the same press, so
 a press leaves a status as well as an air, and a replay carries both
 from each queued input to the next.
 
-**Four legs.** The position of a body on four legs is `body::NOSE` behind
-its nose, and the client draws it to that. The walk carries the nose
-ahead of the position as a second point (`Faces::led`), held by the faces
-of the tile it is over as the position is by its own, and only the way
-the body faces: held off a wall all round, it would go through no way a
-tile wide, whose narrowest is one side. A turn is never refused: a nose
-turned into a face is stepped back out of (`Walker::nosed_in`), off no
-edge. What is behind the position is drawn and no more: the trunk trails
-it and tilts with the ground (`systems::trunk`), laid over the clip and
-taken off again before the clip goes on. How far the back, the neck and
-the head turn is the rig's to say, `turns` on the root of the body's file,
-about the upright: a neck that stands up twists more than it bends, so its
-stated bends are no measure of it. A body that stands while its trunk
-comes round steps by its `turn`, which declares how far a cycle turns it
-to its left, and is played backward to its right.
+**Clear of rock.** Where an actor is drawn is its place but beside rock: a
+body has a radius (`ActorIdentity::radius`), half its trunk's width as its
+mesh has it and an upright one's no less than a person's, and is drawn off
+rock by it, at its middle and, on four legs, by circles that reach its
+nose and its rear (`movement::room`, `components::Clear`). It comes there
+as it goes, or at a drift where it was let down beside rock, so one that
+steps off an edge is clear of the wall under it before it is down. The
+physics knows nothing of it and is not to: a walk held a radius off a wall
+jams where two tiles read that differently and in the ways a bent cliff
+leaves narrower than a body, and pushed out from it as it goes it comes to
+another place as its time is sliced. So what an actor does is asked of its
+`Position`, and only what is drawn on it, of its `Transform`.
 
-**Bodies.** In a fight a body shuts its tile to the other side: to their
+**Four legs.** A body on four legs stands by two points
+(`common::body::Frame`): its position, `body::NOSE` behind its nose, and
+its hind legs, as far in from its rear. The trunk trails the position
+(`movement::trailed`), its bearing kept in `Turn::trunk`, confirmed with
+the heading, so the physics and the drawing have the hind legs in one
+place; other actors' are not sent, since a trunk comes to lie the same
+from any start (`components::Lies`). The walk carries the end that goes
+first as a point of its own (`Walker::lead`, `Faces::led`), the nose
+ahead and the rear, along the trunk, backing, held by the faces of the
+tile it is over as the position is by its own. The end behind is held by
+nothing, and neither are the sides, or it would go through no way a tile
+wide, whose narrowest is one side. A turn is never refused: a nose turned
+into a face is stepped back out of (`Walker::past`), off no edge and with
+the rear into no other, and a rear turned into one backs no further.
+Either point on the ground holds the body up. With its position past an
+edge and its hind legs short of it (`movement::hangs`) it is grounded,
+level with the edge, though its tile is the one below: it may press a jump
+there, a step is judged from the floor its hind legs are on
+(`Walker::hind`), and a creature goes on until it is down, or it would be
+fought on the wrong tile. The client lays the trunk (`systems::trunk`) and
+its tilt over the clip and takes them off again before the clip goes on.
+How far the back, the neck and the head turn is the rig's to say, `turns`
+on the root of the body's file, about the upright: a neck that stands up
+twists more than it bends, so its stated bends are no measure of it. A
+body that stands while its trunk comes round steps by its `turn`, which
+declares how far a cycle turns it to its left, and is played backward to
+its right.
+
+**Long bodies.** One longer than a tile (`behind::is_long`) lies on its
+`Loc`, where its front is, and the tiles that came over
+(`components::behind::Behind`): it follows its front as a snake does, so
+no part of it is in rock or over a drop its front did not take. Its tiles
+are worked out from the changes of `Loc` and nothing else, on the server
+(`combat::actor::lie`) and by each client as it is told of one
+(`movement::do_loc`), and are sent only to a client that meets it and where
+`Loc` went otherwise than by a step. A second record of where a part of it
+is, or a tile read off how it is drawn, parts the two sides, and a player is
+stopped by what is not there. How many it lies on goes by its length along
+the way, faces counted, so `Behind::lies` is asked and no number assumed;
+what it keeps past those is for backing. It steps straight on or a sixth of
+a circle to either side (`path::goes_on`) or back onto the tile it last
+left, which carries all of it back: it never turns on the spot, and a search
+for it opens a tile once for each way into it and starts from every tile it
+may back onto. It stands while any part of it is by its foe
+(`chase::chase`), for its blows are of its tail as of its jaws. To the
+physics it ends as far behind its position as its nose is ahead
+(`ActorIdentity::frame`), and it goes on foot. It is drawn along the line
+through those tiles (`systems::spine`), every joint on it, so whoever sees
+it has it lie the same; from its withers on, the neck and the head go by
+where it faces.
+Unbuilt: a ledge gone up or down, which for now it goes round.
+
+**Bodies.** Where a body lies is one read, `bodies::Lain`: its `Loc`, and of
+one longer than a tile the tiles behind it. Whether it is in the way, in
+reach, struck or targeted is asked of those, and a read of its `Loc` alone
+knows only its front. In a fight a body shuts them all to the other side: to their
 feet, their targeting and their blows (`common_bevy::systems::bodies`).
 Whose it is shut by is read once a frame into `Held`, on the server and the
 client, and by nothing else; feet take it as `MovementInput::shut`, beside
@@ -391,11 +443,15 @@ keeps a list of threat.
 
 **Blows.** A blow names no target: it lands on every foe in its sweep
 (`AbilityType::sweep`) that no body hides, and a step breaks off none
-(`AbilityType::mobile`). An actor strikes its blows in a cycle
+(`AbilityType::mobile`). A burst (`AbilityType::bursts`) is hidden by no body
+and stopped by no block, so its ground is marked (`client::systems::telegraph`)
+by the rule it lands by: what any blow covers, and from where, is
+`targeting::Ground`'s to say, on the server and the client. An actor strikes its blows in a cycle
 (`activation::Cycle`), a player's swing and a creature's pattern alike, and
 which comes next is the cycle's whatever is asked for; a mind chooses none.
 A creature's goes on past a blow it lost, and only a player's starts over.
-Its bar is a creature's pattern, in order (`EnemyArchetype::bar`). The client
+Its bar is a creature's pattern, in order (`ActorIdentity::bar`), its own or
+its archetype's. The client
 starts its own player's blows and parry itself (`input::strike`), as an
 `Activate` it tells itself from the moment of the press: the server's of the
 same moment then starts nothing over (`combat::Heard`), so both must work the
@@ -607,7 +663,9 @@ tree's own `locate_within_distance` takes it squared, and handed 100
 searches radius 10. The tree passes over what lies too far by the straight
 line between axial coordinates, up to √2 times the hex distance, so
 `within_tiles` searches that much wider and measures what it finds: any
-other query of the tree misses along one axis of the grid.
+other query of the tree misses along one axis of the grid. One longer than a
+tile has an entry on each it lies on: `within_tiles` gives it once, at the
+nearest, and `tiles_within` every one.
 
 **What the cover draws.** A region's trees are drawn a patch at a time
 (`cover::draw::Patch`), each with a box of its own, since a far island is
@@ -644,7 +702,7 @@ one foot or the other, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
 bar, and
-the ones a skill plays of its own, `frenzy`, `lunge`, `parry` and `disengage`
+the ones a skill plays of its own, `frenzy`, `lunge`, `swipe`, `parry` and `disengage`
 for a Leap, whichever way it goes, and for a Graze as it springs clear — and
 `client::systems::animator::Clips` finds each by name from
 `Gltf::named_animations` when the scene is ready, so a new clip is a new

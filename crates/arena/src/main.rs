@@ -411,7 +411,7 @@ fn fight(west: Team, east: Team, settings: &Settings, seed: u64) -> Outcome {
     if settings.trace > 3 {
         app.init_resource::<Decisions>();
     }
-    app.add_systems(Update, (actor::update, tally_sent));
+    app.add_systems(Update, ((actor::update, actor::lie).chain(), tally_sent));
     app.add_systems(PostUpdate, actor::cleanup_despawned);
     app.finish();
     app.cleanup();

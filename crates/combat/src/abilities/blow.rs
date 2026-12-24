@@ -1,11 +1,12 @@
 //! A blow: it names no target and lands on every foe in its sweep, but for
 //! those a body hides from its user. What answers it is where its foe stands
-//! as it lands, and the parry.
+//! as it lands, and the parry. A burst (`AbilityType::bursts`) lands on whoever
+//! is on its ground, hidden or not, and only leaving it answers it.
 
 use common_bevy::{
     components::{behaviour::Side, status::Block, Loc},
     message::{AbilityType, Outcome, Sweep},
-    systems::targeting,
+    systems::targeting::Ground,
 };
 use bevy::{math::Vec3Swizzles, prelude::*};
 use qrz::{Convert, Qrz};
@@ -26,7 +27,7 @@ const SPRING_MS: u16 = 90;
 pub fn strike(abilities: &mut Abilities, cast: &Cast) {
     let tuning = *abilities.tuning;
     let (Some(sweep), Some(side)) = (cast.ability.sweep(&tuning), cast.side) else { return };
-    let struck = struck(abilities, cast, sweep, side);
+    let struck = struck(abilities, cast, side);
     let damage = cast.attrs.base_potency(&tuning) * cast.attrs.force(&tuning) * cast.strength * tuning.damage(cast.ability);
     for &(foe, _) in &struck {
         abilities.attack(cast, foe, Blow { damage, ..Blow::default() });
@@ -56,22 +57,33 @@ fn spring(abilities: &mut Abilities, cast: &Cast) {
     }
 }
 
-/// Everyone `cast`'s blow lands on and where each stands, nearest first: an
-/// actor, or a rune, which a blow strikes down as every attack does. The
-/// tree says who is about and each one's own `Loc` where it is: one that has
+/// Everyone `cast`'s blow lands on and where on each, nearest first: an
+/// actor, or a rune, which a blow strikes down as every attack does. One that
+/// lies on several tiles is struck once, on the nearest the blow lands on. The
+/// tree says who is about and each one's own body where it is: one that has
 /// stepped since the tree was brought up is judged where it stepped to.
-fn struck(abilities: &Abilities, cast: &Cast, sweep: Sweep, side: Side) -> Vec<(Entity, Loc)> {
+fn struck(abilities: &Abilities, cast: &Cast, side: Side) -> Vec<(Entity, Loc)> {
     let hostile = |other: Entity| abilities.actors.get(other).ok().and_then(|(_, _, _, side, ..)| side.copied())
         .or_else(|| abilities.rune_sides.get(other).ok().copied())
         .is_some_and(|theirs| side.is_hostile_to(theirs));
-    let stands = |other: Entity| abilities.runes.get(other).map(|(_, &at, _)| at).ok()
-        .or_else(|| abilities.actors.get(other).ok().filter(|_| abilities.lives(other)).map(|(&at, ..)| at));
-    let mut struck: Vec<(Entity, Loc)> = abilities.nntree.within_tiles(cast.loc, sweep.reach as i64 + 3)
+    let body: Vec<Loc> = abilities.lain.get(cast.ent).map_or(vec![cast.loc], |body| body.tiles().collect());
+    let Some(ground) = Ground::of(cast.ability, body.into_iter(), cast.heading.as_ref(), &abilities.tuning) else { return Vec::new() };
+    let from = ground.from();
+    let lands = |whose: Entity, at: Loc| ground.covers(at)
+        && (cast.ability.bursts() || abilities.hider(from, at, side, whose).is_none());
+    let met = |other: Entity| -> Option<Loc> {
+        if let Ok((_, &at, _)) = abilities.runes.get(other) {
+            return lands(other, at).then_some(at);
+        }
+        let body = abilities.lain.get(other).ok().filter(|_| abilities.lives(other))?;
+        let on = body.tiles().filter(|&at| lands(other, at)).min_by_key(|at| from.flat_distance(at));
+        on
+    };
+    let mut struck: Vec<(Entity, Loc)> = abilities.nntree.within_tiles(from, ground.within() as i64 + 3)
         .filter(|nn| nn.ent != cast.ent && hostile(nn.ent))
-        .filter_map(|nn| Some((nn.ent, stands(nn.ent)?)))
-        .filter(|&(_, at)| targeting::covers(sweep, cast.loc, cast.heading.as_ref(), at) && abilities.hider(cast.loc, at, side).is_none())
+        .filter_map(|nn| Some((nn.ent, met(nn.ent)?)))
         .collect();
-    struck.sort_by_key(|&(ent, at)| (cast.loc.flat_distance(&at), ent));
+    struck.sort_by_key(|&(ent, at)| (from.flat_distance(&at), ent));
     struck
 }
 
@@ -83,12 +95,12 @@ fn rush(abilities: &mut Abilities, cast: &Cast, sweep: Sweep, side: Side, met: O
     let Some(heading) = cast.heading else { return };
     let to = met.map_or_else(|| {
         let tile = (abilities.map.convert(Qrz { q: 1, r: 0, z: 0 }) - abilities.map.convert(Qrz::default())).xz().length();
-        let way = heading.to_world_dir() * tile * (sweep.reach + 1) as f32;
+        let way = heading.to_world_dir() * tile * (sweep.reach + 1.0);
         let ahead: Qrz = abilities.map.convert(Vec3::new(way.x, 0.0, way.y));
         *cast.loc + Qrz { z: 0, ..ahead }
     }, |met| *met);
     let mut at = *cast.loc;
-    for _ in 0..sweep.reach {
+    for _ in 0..sweep.reach.round() as i32 {
         let Some(next) = crate::leap::toward(&abilities.map, at, to, 1, abilities.leash(cast.ent)) else { break };
         if abilities.held.shuts(next, side, &abilities.map) {
             break;
@@ -149,9 +161,10 @@ mod tests {
         fought(secs, (-8, 0), level, false).0
     }
 
-    /// [`stood_against`], the player turned to the dog all through, and where it
-    /// `parries` with a parry up for every blow; and how each blow ended.
-    fn fought(secs: f32, from: (i32, i32), level: impl Fn(i32, i32) -> i32, parries: bool) -> (Vec<(AbilityType, i32, Moment)>, Vec<(AbilityType, Outcome)>) {
+    /// A fight of a player's, standing at the origin, with a wild dog that starts
+    /// at `from`, on ground whose levels are `level`: the player and where it
+    /// stands
+    fn staged(from: (i32, i32), level: impl Fn(i32, i32) -> i32) -> (App, Entity, Loc) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, NNTreePlugin, crate::BehaviourPlugin, crate::CombatPlugin));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
@@ -163,7 +176,7 @@ mod tests {
         app.insert_resource(ground);
         let stands = Qrz { q: 0, r: 0, z: level(0, 0) + 1 };
         app.insert_resource(common_bevy::components::resources::SpawnPoint(stands));
-        app.add_systems(Update, crate::actor::update);
+        app.add_systems(Update, (crate::actor::update, crate::actor::lie).chain());
         let at = Loc::new(stands);
         let tuning = Tuning::DEFAULT;
         let one = app.world_mut().spawn((
@@ -173,7 +186,13 @@ mod tests {
         app.world_mut().run_system_cached_with(|In((tuning, (q, r), z)): In<(Tuning, (i32, i32), i32)>, mut commands: Commands, time: Res<Time>| {
             crate::engagement::spawn_engagement(&tuning, Qrz { q, r, z: z + 1 }, ActorIdentity::Npc(EnemyArchetype::Berserker), Side::WILD, 10, 25, 1, |_, _| z, &mut commands, &time);
         }, (tuning, from, level(from.0, from.1))).unwrap();
+        (app, one, at)
+    }
 
+    /// [`stood_against`], the player turned to the dog all through, and where it
+    /// `parries` with a parry up for every blow; and how each blow ended.
+    fn fought(secs: f32, from: (i32, i32), level: impl Fn(i32, i32) -> i32, parries: bool) -> (Vec<(AbilityType, i32, Moment)>, Vec<(AbilityType, Outcome)>) {
+        let (mut app, one, at) = staged(from, level);
         let (mut began, mut ended) = (Vec::new(), Vec::new());
         let mut parry: Option<Moment> = None;
         for _ in 0..(secs / STEP.as_secs_f32()) as usize {
@@ -224,6 +243,64 @@ mod tests {
                 let (began, ended) = fought(12.0, from, level, true);
                 assert!(began.iter().any(|&(blow, ..)| blow == AbilityType::Rush), "from {from:?}: {began:?}");
                 assert!(ended.iter().all(|&(_, outcome)| outcome == Outcome::Blocked), "from {from:?}: {ended:?}");
+            }
+        }
+    }
+
+    /// A body longer than a tile that snaps and then swipes, coming at a player
+    /// from any side, does the one and the other in turn for as long as the
+    /// player stands by any part of it, neither walking nor turning as it winds
+    /// one up: whether that player is at its nose, steps back from it after the
+    /// first bite, or goes round to its tail and is out of its jaws' way.
+    #[test]
+    fn a_long_body_fights_its_cycle_over_and_over_wherever_beside_it_its_foe_stands() {
+        use common_bevy::components::{activation::Activating, behind::Behind, AttackRange};
+        for from in [(-8, 0), (0, -8), (6, 2)] {
+            for (tail, back) in [(false, false), (false, true), (true, false)] {
+                let (mut app, one, at) = staged(from, |_, _| 0);
+                let beast = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
+                let (loc, heading) = (*app.world().get::<Loc>(beast).unwrap(), Heading::default());
+                let lies = Behind::laid(loc, heading, 6.0, app.world().resource::<Map>());
+                app.world_mut().entity_mut(beast).insert((crate::behaviour::Bar(vec![AbilityType::Snap, AbilityType::Swipe]), AttackRange(1), heading, lies));
+                let mut began: Vec<(AbilityType, Outcome)> = Vec::new();
+                let mut stood = at;
+                let mut wound: Option<(Loc, Heading)> = None;
+                for _ in 0..(40.0 / STEP.as_secs_f32()) as usize {
+                    app.update();
+                    app.world_mut().get_mut::<Health>(one).unwrap().state = 1000.0;
+                    // Once it has struck, one that goes round stands beside its
+                    // tail from there on
+                    if tail && began.len() == 1 && stood == at {
+                        let body: Vec<Loc> = common_bevy::systems::bodies::lain(*app.world().get::<Loc>(beast).unwrap(), app.world().get::<Behind>(beast)).collect();
+                        let last = *body.last().unwrap();
+                        stood = last.ring(1).into_iter().map(Loc::new).find(|tile| body.iter().filter(|part| part.flat_distance(tile) <= 1).count() == 1).unwrap();
+                        app.world_mut().entity_mut(one).insert((stood, Position::at_tile(*stood)));
+                    }
+                    // One that steps back is a tile past where it strikes from
+                    if back && began.len() == 1 && stood == at {
+                        let front = *app.world().get::<Loc>(beast).unwrap();
+                        let away = Heading::between(*front, *at).unwrap().hex_dir();
+                        stood = Loc::new(*at + away);
+                        app.world_mut().entity_mut(one).insert((stood, Position::at_tile(*stood)));
+                    }
+                    let poses = (*app.world().get::<Loc>(beast).unwrap(), *app.world().get::<Heading>(beast).unwrap());
+                    if app.world().get::<Activating>(beast).unwrap().0.is_some() {
+                        assert_eq!(*wound.get_or_insert(poses), poses, "it stands and faces where it did until the blow lands");
+                    } else {
+                        wound = None;
+                    }
+                    for Do { event } in app.world_mut().resource_mut::<Messages<Do>>().drain() {
+                        if let Event::Resolved { ent, ability, outcome, dot: false, .. } = event {
+                            began.extend((ent == beast).then_some((ability, outcome)));
+                        }
+                    }
+                }
+                assert!(began.len() >= 6, "from {from:?}, tail {tail}, back {back}: {began:?}");
+                assert!(began.iter().enumerate().all(|(i, &(blow, _))| blow == [AbilityType::Snap, AbilityType::Swipe][i % 2]), "{began:?}");
+                let landed = |blow: AbilityType| began.iter().skip(2).filter(|&&(of, _)| of == blow).map(|&(_, outcome)| outcome == Outcome::Landed).collect::<Vec<bool>>();
+                if tail {
+                    assert!(landed(AbilityType::Snap).iter().all(|landed| !landed), "behind it, it snaps at the air: {began:?}");
+                }
             }
         }
     }

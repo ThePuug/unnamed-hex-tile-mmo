@@ -9,12 +9,10 @@ default = []
 dynamic = ["bevy/dynamic_linking", "common-bevy/dynamic"]
 
 [dependencies]
+common = { path = "../common" }
 common-bevy = { path = "../common-bevy" }
 bevy = "0.20"
 rand = "0.9"
 
 [dependencies.qrz]
 path = "../qrz"
-
-[dev-dependencies]
-common = { path = "../common" }

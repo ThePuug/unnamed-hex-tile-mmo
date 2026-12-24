@@ -28,6 +28,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Respawn { .. } => "Respawn",
         Event::Incremental { component, .. } => match component {
             Component::Loc(_) => "Inc:Loc",
+            Component::Behind(_) => "Inc:Behind",
             Component::Heading(_) => "Inc:Heading",
             Component::Health(_) => "Inc:Health",
             Component::Endurance(_) => "Inc:Endurance",

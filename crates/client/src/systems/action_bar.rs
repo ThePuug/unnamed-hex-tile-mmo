@@ -103,7 +103,7 @@ pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>
             ActorIdentity::Player(_) => held.copied().unwrap_or_default().0,
             ActorIdentity::Npc(_) | ActorIdentity::Animal(_) => {
                 let mut bar = [None; 8];
-                for (slot, ability) in bar.iter_mut().zip(actor.identity.fights_as().into_iter().flat_map(|archetype| archetype.bar())) {
+                for (slot, ability) in bar.iter_mut().zip(actor.identity.bar()) {
                     *slot = Some(ability);
                 }
                 bar
@@ -295,7 +295,7 @@ pub struct Gate<'w, 's> {
     server: Res<'w, crate::resources::Server>,
     time: Res<'w, Time>,
     map: Res<'w, common_bevy::resources::map::Map>,
-    locs: Query<'w, 's, &'static Loc>,
+    lain: Query<'w, 's, common_bevy::systems::bodies::Lain>,
 }
 
 impl Gate<'_, '_> {
@@ -306,8 +306,8 @@ impl Gate<'_, '_> {
 
     /// The gate's answer for `ability` used by the actor that `stands` now
     fn asks(&self, stands: &StandsItem<'_, '_>, ability: AbilityType) -> Result<(), AbilityFailReason> {
-        let target = stands.targets().and_then(|target| self.locs.get(target).ok());
-        stands.asks(&self.tuning, ability, self.now(), target, stands.swims(&self.map))
+        let target = stands.targets().and_then(|target| self.lain.get(target).ok()).map(|body| body.nearest(*stands.loc));
+        stands.asks(&self.tuning, ability, self.now(), target.as_ref(), stands.swims(&self.map))
     }
 }
 

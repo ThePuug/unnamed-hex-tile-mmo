@@ -48,6 +48,12 @@ impl TryFrom<u8> for Heading {
     }
 }
 
+/// The unit direction in the ground plane, as (x, z), of a `bearing` in
+/// radians clockwise from north.
+pub fn world_dir(bearing: f32) -> Vec2 {
+    Vec2::new(bearing.sine(), -bearing.cosine())
+}
+
 impl Heading {
     pub const NORTH: Heading = Heading(0);
 
@@ -89,10 +95,13 @@ impl Heading {
         }
     }
 
+    pub fn radians(self) -> f32 {
+        self.degrees().to_radians()
+    }
+
     /// Unit direction in the ground plane as (x, z): north is -z, east is +x.
     pub fn to_world_dir(self) -> Vec2 {
-        let turn = self.degrees().to_radians();
-        Vec2::new(turn.sine(), -turn.cosine())
+        world_dir(self.radians())
     }
 
     /// The heading nearest a ground-plane direction given as (x, z), or None

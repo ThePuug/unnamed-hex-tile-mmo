@@ -91,7 +91,7 @@ pub fn rows(menu: &MenuPath) -> &'static [MenuPath] {
         MenuPath::Root => &[MenuPath::World, MenuPath::Travel, MenuPath::Stages, MenuPath::Client],
         MenuPath::World => &[MenuPath::WorldClock, MenuPath::Rollback],
         MenuPath::Travel => &[MenuPath::GotoSelect, MenuPath::View],
-        MenuPath::Stages => &[MenuPath::Stage(Staging::Den), MenuPath::Stage(Staging::Party), MenuPath::Stage(Staging::Opposition)],
+        MenuPath::Stages => &[MenuPath::Stage(Staging::Den), MenuPath::Stage(Staging::Party), MenuPath::Stage(Staging::Opposition), MenuPath::Stage(Staging::Monster)],
         _ => &[],
     }
 }
@@ -238,7 +238,7 @@ const SIGN_KEYS: &[(KeyCode, char)] = &[
     (KeyCode::Period, '.'), (KeyCode::NumpadDecimal, '.'),
 ];
 
-/// Numpad 1 on stages the creature `DENS` lists in that row, and stays in
+/// Numpad 1 on stages the creature `Staging::offers` lists in that row, and stays in
 /// the menu so another can follow.
 fn handle_stage_menu(
     keyboard: &ButtonInput<KeyCode>,
@@ -247,9 +247,9 @@ fn handle_stage_menu(
 ) {
     // Every archetype listed has a key, or the zip drops the rows past the last
     const _: () = assert!(super::state::DENS.len() <= ROW_KEYS.len());
-    for (key, (_, kind)) in ROW_KEYS.into_iter().zip(super::state::DENS) {
+    for (key, (_, kind)) in ROW_KEYS.into_iter().zip(staging.offers()) {
         if keyboard.just_pressed(key) {
-            action_writer.write(DevConsoleAction::SpawnParty { kind, staging });
+            action_writer.write(DevConsoleAction::SpawnParty { kind: *kind, staging });
         }
     }
 }

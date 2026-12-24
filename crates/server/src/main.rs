@@ -117,7 +117,8 @@ fn main() {
     // Actor systems
     app.add_systems(Update, (
         combat::actor::update,
-    ));
+        combat::actor::lie,
+    ).chain());
 
     // World, network, and spawner systems
     app.add_systems(Update, (

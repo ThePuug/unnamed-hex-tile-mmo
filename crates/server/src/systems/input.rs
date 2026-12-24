@@ -309,7 +309,8 @@ pub fn apply(
             pace: status.pace(&settings),
             turn_pace: status.turn_pace(&settings),
             collides: true,
-            nose: common_bevy::components::entity_type::actor::ActorIdentity::nose_of(typ, Some(&status)),
+            frame: common_bevy::components::entity_type::actor::ActorIdentity::frame_of(typ, Some(&status)),
+            trunk: turn.trunk,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
             settings: *settings,
@@ -323,6 +324,7 @@ pub fn apply(
         *position = out.position;
         airtime.state = out.airtime;
         turn.since_step_ms = out.since_step_ms;
+        turn.trunk = out.trunk;
         if turn.heading != out.heading {
             turn.heading = out.heading;
             *heading = out.heading;

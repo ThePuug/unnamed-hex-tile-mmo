@@ -174,6 +174,8 @@ pub struct Abilities<'w, 's> {
     pub nntree: Res<'w, common_bevy::plugins::nntree::NNTree>,
     /// Whose body shuts which tile
     pub held: Res<'w, bodies::Held>,
+    /// Where each actor's body lies
+    pub lain: Query<'w, 's, bodies::Lain>,
     pub map: Res<'w, Map>,
     pub time: Res<'w, Time>,
     pub runtime: Res<'w, crate::RunTime>,
@@ -543,7 +545,7 @@ impl Abilities<'_, '_> {
                 }
             }
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush => blow::strike(self, &cast),
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => blow::strike(self, &cast),
             // It went by with nothing to stop: one that stops a blow ends there
             AbilityType::Parry => self.told(cast.ent, cast.ability, None, 0.0, Outcome::Missed),
             AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
@@ -576,7 +578,8 @@ impl Abilities<'_, '_> {
         if !self.lives(target) || !hostile || hidden {
             return Err(AbilityFailReason::NoTargets);
         }
-        Ok((target, loc))
+        // A body longer than a tile is struck where it is nearest
+        Ok((target, self.lain.get(target).map_or(loc, |body| body.nearest(cast.loc))))
     }
 
     /// Everyone a hit of `cast`'s on `target` lands on: `target`, and every
@@ -588,9 +591,16 @@ impl Abilities<'_, '_> {
             .map(|nn| nn.ent)
             .filter(|&other| other != target && other != cast.ent && self.lives(other))
             .filter(|&other| self.actors.get(other).is_ok_and(|(&loc, _, _, side, ..)| {
-                (loc.q, loc.r) == (at.q, at.r) && cast.side.zip(side.copied()).is_some_and(|(own, theirs)| own.is_hostile_to(theirs))
+                self.lies_on(other, loc, at) && cast.side.zip(side.copied()).is_some_and(|(own, theirs)| own.is_hostile_to(theirs))
             }));
         std::iter::once(target).chain(others).collect()
+    }
+
+    /// Whether the body of `ent`, which stands at `loc`, lies on the column of
+    /// `at`
+    fn lies_on(&self, ent: Entity, loc: Loc, at: Loc) -> bool {
+        let on = |tile: Loc| (tile.q, tile.r) == (at.q, at.r);
+        self.lain.get(ent).map_or(on(loc), |body| body.tiles().any(on))
     }
 
     /// What an NPC's swing or strike lands on: the hostile nearest in front
@@ -605,14 +615,14 @@ impl Abilities<'_, '_> {
             self.lives(other) && !targeting::unseen(self.statuses.get(other).ok(), range.copied().unwrap_or_default().0, cast.loc.flat_distance(&at))
         });
         let hostile = |other: Entity| cast.side.zip(side_of(other)).is_some_and(|(own, theirs)| own.is_hostile_to(theirs)) && seen(other);
-        let hidden = |at: Loc| cast.side.is_some_and(|side| self.hider(cast.loc, at, side).is_some());
+        let hidden = |whose: Entity, at: Loc| cast.side.is_some_and(|side| self.hider(cast.loc, at, side, whose).is_some());
         targeting::select_target(cast.ent, cast.loc, cast.heading.unwrap_or_default(), &self.nntree, hostile, cast.target, hidden)
     }
 
-    /// The body that hides what stands at `to` from one of `side` at `from`
+    /// The body that hides `whose` at `to` from one of `side` at `from`
     /// (`bodies::Held::hider`)
-    pub fn hider(&self, from: Loc, to: Loc, side: Side) -> Option<Entity> {
-        self.held.hider(from, to, side)
+    pub fn hider(&self, from: Loc, to: Loc, side: Side, whose: Entity) -> Option<Entity> {
+        self.held.hider(from, to, side, whose)
     }
 
     /// Takes `points` of `ent`'s guard, which a parry of its blow does and
@@ -800,11 +810,13 @@ impl Abilities<'_, '_> {
         }
 
         let flanked = targeting::flanked(facing.as_ref(), &at, &from);
-        let vigil = flanked && self.statuses.get(target).is_ok_and(|status| status.is_vigilant());
+        // Nothing stops what comes out of the ground
+        let stops = !ability.bursts();
+        let vigil = stops && flanked && self.statuses.get(target).is_ok_and(|status| status.is_vigilant());
         let mut block = None;
         // A parry stops what comes from ahead alone
         let up = self.statuses.get(target).ok().and_then(|status| status.blocking());
-        if !vigil && up.is_some_and(|block| block.ability != AbilityType::Parry || !flanked) {
+        if stops && !vigil && up.is_some_and(|block| block.ability != AbilityType::Parry || !flanked) {
             landing::update(target, &mut self.statuses, &mut self.writer, |status| block = status.stop());
         }
         if vigil || block.is_some() {
@@ -1002,7 +1014,7 @@ mod tests {
         app.world_mut().entity_mut(ent).insert((
             Chase { acquisition_range: 10, leash_distance: 30, roams: false },
             EntityType::default(),
-            crate::behaviour::Bar::of(common_bevy::archetype::EnemyArchetype::Berserker),
+            crate::behaviour::Bar::of(common_bevy::components::entity_type::actor::ActorIdentity::Npc(common_bevy::archetype::EnemyArchetype::Berserker)),
         ));
         ent
     }
@@ -2298,6 +2310,98 @@ mod tests {
         assert_eq!(parried(1, just), (0.0, tuning.guard_pool - tuning.parry_guard, true));
         let (hurt, left, free) = parried(-1, just);
         assert!(hurt > 0.0 && left == tuning.guard_pool && !free, "from behind it stops nothing: {hurt} {left} {free}");
+    }
+
+    /// A swipe lands on whoever is on its ground: through one that stands in the
+    /// way, and through a parry, which drains no guard by it; and on no one ahead.
+    #[test]
+    fn a_burst_goes_past_a_body_and_a_parry_and_spares_who_is_off_its_ground() {
+        let mut app = level_ground();
+        // Two beside its hips, one behind the other, and one before it
+        let beast = long_beast(&mut app, &[AbilityType::Swipe]);
+        let [near, far, ahead] = [(-1, -1), (-1, -2), (1, 0)].map(|(q, r)| {
+            let ent = swordsman(&mut app, q);
+            app.world_mut().entity_mut(ent).insert(Loc::new(Qrz { q, r, z: 1 }));
+            ent
+        });
+        fighting(&mut app, &[beast, near, far, ahead]);
+        let whole = [near, far, ahead].map(|ent| health(&app, ent));
+        let lands = winds_up(&mut app, beast, AbilityType::Swipe, ahead);
+        press(&mut app, near, AbilityType::Parry, lands - Duration::from_secs_f32(Tuning::DEFAULT.parry_secs * 0.5));
+        app.update();
+        clock_to(&mut app, lands);
+        app.update();
+        let hurt: Vec<bool> = [near, far, ahead].into_iter().zip(whole).map(|(ent, whole)| health(&app, ent) < whole).collect();
+        assert_eq!(hurt, [true, true, false], "the one parrying, the one behind it, and not the one ahead");
+        assert_eq!(guard(&app, beast).state, Tuning::DEFAULT.guard_pool);
+    }
+
+    /// A beast on the four tiles `(0, 0)` to `(-3, 0)`, facing up the axis
+    fn long_beast(app: &mut App, blows: &[AbilityType]) -> Entity {
+        let beast = striker(app, 0, blows[0]);
+        let ahead = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
+        let lies = common_bevy::components::behind::Behind::laid(*app.world().get::<Loc>(beast).unwrap(), ahead, 6.0, app.world().resource::<Map>());
+        assert_eq!(lies.lies().count(), 3);
+        app.world_mut().entity_mut(beast).insert((crate::behaviour::Bar(blows.to_vec()), lies, ahead));
+        beast
+    }
+
+    /// Whichever part of a long body a blow reaches it lands on it, and once
+    /// however many of its tiles the blow covers.
+    #[test]
+    fn a_blow_on_any_part_of_a_long_body_lands_once() {
+        for q in [1, -4] {
+            let mut app = level_ground();
+            let beast = long_beast(&mut app, &[AbilityType::Snap]);
+            let one = swordsman(&mut app, q);
+            turned_to(&mut app, one, -q.signum());
+            fighting(&mut app, &[one, beast]);
+            let said = used(&mut app, one, AbilityType::Cut, None);
+            let landed = said.iter().filter(|event| matches!(event, GameEvent::Resolved { ent, outcome: Outcome::Landed, .. } if *ent == one)).count();
+            assert_eq!(landed, 1, "from {q}: {said:?}");
+            assert!(health(&app, beast) < 1000.0);
+        }
+    }
+
+    /// Its snap is a blow as any other: a parry stops it and drains its guard.
+    #[test]
+    fn a_long_bodys_snap_is_parried() {
+        let tuning = Tuning::DEFAULT;
+        let mut app = level_ground();
+        let beast = long_beast(&mut app, &[AbilityType::Snap, AbilityType::Swipe]);
+        let one = swordsman(&mut app, 1);
+        turned_to(&mut app, one, -1);
+        fighting(&mut app, &[one, beast]);
+        let whole = health(&app, one);
+        let lands = winds_up(&mut app, beast, AbilityType::Snap, one);
+        assert_eq!(activating(&app, beast).unwrap().ability, AbilityType::Snap);
+        press(&mut app, one, AbilityType::Parry, lands - Duration::from_secs_f32(tuning.parry_secs * 0.5));
+        app.update();
+        clock_to(&mut app, lands);
+        app.update();
+        assert_eq!((health(&app, one), guard(&app, beast).state), (whole, tuning.guard_pool - tuning.parry_guard));
+    }
+
+    /// A swipe is its tail's: it lands on those beside its tail, past either
+    /// flank, and on none ahead of its hips.
+    #[test]
+    fn a_long_bodys_swipe_lands_round_its_tail() {
+        let mut app = level_ground();
+        let beast = long_beast(&mut app, &[AbilityType::Swipe]);
+        let at = |app: &mut App, q: i32, r: i32| {
+            let ent = swordsman(app, q);
+            app.world_mut().entity_mut(ent).insert(Loc::new(Qrz { q, r, z: 1 }));
+            ent
+        };
+        let (left, right, end) = (at(&mut app, -2, -1), at(&mut app, -3, 1), at(&mut app, -4, 0));
+        let (nose, shoulder) = (at(&mut app, 1, 0), at(&mut app, 0, 1));
+        let all = [left, right, nose, shoulder, end];
+        fighting(&mut app, &[left, right, nose, shoulder, end, beast]);
+        let whole = all.map(|ent| health(&app, ent));
+        winds_up(&mut app, beast, AbilityType::Swipe, nose);
+        finish(&mut app, beast);
+        let hurt: Vec<bool> = all.into_iter().zip(whole).map(|(ent, whole)| health(&app, ent) < whole).collect();
+        assert_eq!(hurt, [true, true, false, false, false], "beside the tail on both sides, not at its nose nor its shoulder, nor past the reach of its tip");
     }
 
     #[test]

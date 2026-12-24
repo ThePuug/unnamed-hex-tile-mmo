@@ -14,7 +14,7 @@ use common_bevy::{
     components::{behaviour::Side, heading::{Heading, SLOT_DEGREES}, position::Position, resources::{CombatState, Health}, status::Status, target::Target, Actor, Air, AirTime, Loc},
     plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
-    systems::{bodies::Held, targeting::{is_in_facing_cone, FACING_ARC, TARGET_RADIUS}},
+    systems::{bodies::{Held, Lain}, targeting::{is_in_facing_cone, FACING_ARC, TARGET_RADIUS}},
 };
 use qrz::Convert;
 
@@ -44,7 +44,7 @@ type Player = (With<Actor>, Without<crate::components::Displacing>);
 #[derive(SystemParam)]
 pub struct Facing<'w, 's> {
     player: Query<'w, 's, (Entity, &'static Position, &'static Heading), Player>,
-    positions: Query<'w, 's, &'static Position>,
+    positions: Query<'w, 's, (&'static Position, Lain)>,
     buffers: Res<'w, InputQueues>,
     map: Res<'w, Map>,
 }
@@ -57,13 +57,17 @@ impl Facing<'_, '_> {
     }
 
     /// The bearing of `foe`, in degrees, from where the player sees itself to
-    /// where it sees the foe. None where it stands on it.
+    /// where it sees the foe, or the nearest part of it. None where it stands on it.
     fn bearing(&self, foe: Entity) -> Option<f32> {
         let (player, position, _) = self.player.single().ok()?;
         let position = self.buffers.get(&player).and_then(|buffer| buffer.at).unwrap_or(*position);
-        let foe = self.positions.get(foe).ok()?;
-        let between: Vec3 = self.map.convert(foe.tile - position.tile);
-        let to = (between + foe.offset - position.offset).xz();
+        let (foe, body) = self.positions.get(foe).ok()?;
+        // Of one longer than a tile, the nearest part of it: its front where
+        // that is seen to be, and any other in the middle of its tile
+        let nearest = body.nearest(Loc::new(position.tile));
+        let (tile, offset) = if nearest == body.front() { (foe.tile, foe.offset) } else { (*nearest, Vec3::ZERO) };
+        let between: Vec3 = self.map.convert(tile - position.tile);
+        let to = (between + offset - position.offset).xz();
         (to.length() > 0.1).then(|| to.x.atan2(-to.y).to_degrees())
     }
 }
@@ -110,7 +114,7 @@ fn change(others: &[(Entity, f32, i32)], from: f32, side: i8) -> Option<Entity> 
 pub fn update(
     mut keys: Keys,
     player: Query<(Entity, &Loc, &Heading, &Target, &Side, Option<&Status>, &AirTime), With<Actor>>,
-    foes: Query<(&Loc, &Side, &Health, Option<&CombatState>)>,
+    foes: Query<(Lain, &Side, &Health, Option<&CombatState>)>,
     held: Res<Held>,
     nntree: Res<NNTree>,
     facing: Facing,
@@ -122,7 +126,7 @@ pub fn update(
     };
     let afoot = !status.is_some_and(|status| status.mounted) && air.step != Air::Gliding;
     let mut lock = kept.foe.filter(|_| afoot);
-    let stands = |foe: Entity| foes.get(foe).ok().filter(|(_, theirs, health, _)| side.is_hostile_to(**theirs) && health.state > 0.0).map(|(&at, ..)| at);
+    let stands = |foe: Entity| foes.get(foe).ok().filter(|(_, theirs, health, _)| side.is_hostile_to(**theirs) && health.state > 0.0).map(|(body, ..)| body.nearest(here));
     // Degrees off the heading, for one the player has in its sight
     let sighted = |foe: Entity, at: Loc| {
         let off = facing.off(foe).unwrap_or(0.0);
@@ -149,7 +153,7 @@ pub fn update(
                 .filter(|nn| nn.ent != me && nn.ent != foe && is_in_facing_cone(heading, here, nn.loc))
                 .filter_map(|nn| {
                     let at = stands(nn.ent)?;
-                    let off = sighted(nn.ent, at).filter(|_| held.hider(here, at, side).is_none())?;
+                    let off = sighted(nn.ent, at).filter(|_| held.hider(here, at, side, nn.ent).is_none())?;
                     Some((nn.ent, off, here.flat_distance(&at)))
                 })
                 .collect();
@@ -207,7 +211,7 @@ mod tests {
         world.entity_mut(me).insert((Actor, Heading::from_hex(qrz::Qrz { q: 1, r: 0, z: 0 }), Target::default(), AirTime::default()));
         world.insert_resource(Lock { foe: Some(chosen), faces: None });
         world.run_system_once(hold).unwrap();
-        assert_eq!(world.resource::<Held>().hider(at(0), at(3), Side::PLAYERS), Some(before));
+        assert_eq!(world.resource::<Held>().hider(at(0), at(3), Side::PLAYERS, chosen), Some(before));
         world.run_system_once(update).unwrap();
         assert_eq!(world.resource::<Lock>().foe, Some(chosen));
 

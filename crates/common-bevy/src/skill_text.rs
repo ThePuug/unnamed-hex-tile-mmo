@@ -177,6 +177,8 @@ pub fn does(ability: AbilityType, attrs: &ActorAttributes, tuning: &Tuning) -> S
         ),
         AbilityType::Bite => format!("bite what it faces for {}", say.strike()),
         AbilityType::Flurry => format!("bite every foe before it for {}", say.strike()),
+        AbilityType::Snap => format!("snap its jaws shut on what it faces for {}", say.strike()),
+        AbilityType::Swipe => format!("swing its tail round into every foe behind it for {}", say.strike()),
         AbilityType::Rush => format!("rush ahead, striking the first foe in its way for {}", say.strike()),
         AbilityType::Parry => format!(
             "stop every blow that lands from ahead within {}, and break its striker's guard. Stop none, and you are open for {}",

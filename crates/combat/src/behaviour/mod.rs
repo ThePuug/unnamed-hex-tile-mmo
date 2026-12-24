@@ -8,10 +8,11 @@ pub mod trail;
 pub mod utility;
 
 use bevy::{ecs::query::QueryData, math::Vec3Swizzles};
+use common::body::{Frame, NOSE};
 use qrz::{Convert, Qrz};
 
 use common_bevy::{
-    components::{entity_type::{actor::ActorIdentity, EntityType}, heading::Heading, position::Position, status::Status, Air, AirTime, Loc, Turn},
+    components::{behind::Behind, entity_type::{actor::ActorIdentity, EntityType}, heading::{Heading, HEADING_SLOTS}, position::Position, status::Status, Air, AirTime, Loc, Turn},
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
@@ -24,8 +25,8 @@ use common_bevy::{
 pub struct Bar(pub Vec<common_bevy::message::AbilityType>);
 
 impl Bar {
-    pub fn of(archetype: common_bevy::archetype::EnemyArchetype) -> Self {
-        Self(archetype.bar())
+    pub fn of(kind: common_bevy::components::entity_type::actor::ActorIdentity) -> Self {
+        Self(kind.bar())
     }
 
     /// The blows on it, the cycle its NPC strikes: none for one that chooses
@@ -86,7 +87,8 @@ pub const LEASH_DISTANCE: i32 = 60;
 /// An NPC's body as its behaviour moves it: where it stands, which way it
 /// faces, the turn clock that paces its turning as a player's is paced, its
 /// airborne state, who it is and what it rides, which say how deep
-/// water floats it, and the tiles a foe's body shuts to it.
+/// water floats it, the tiles a foe's body shuts to it, and what lies behind
+/// it where it is longer than a tile.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct Body {
@@ -97,12 +99,34 @@ pub struct Body {
     pub typ: Option<&'static EntityType>,
     pub status: Option<&'static Status>,
     pub shut: Option<&'static Shut>,
+    pub behind: Option<&'static Behind>,
 }
+
+/// How many bearings off the line of its body one longer than a tile turns
+/// its head, standing: as far as from one tile to the next.
+const NECK: u8 = HEADING_SLOTS / 6;
 
 impl BodyItem<'_, '_> {
     /// The tiles a foe's body shuts to it
     pub fn shut(&self) -> Shut {
         self.shut.copied().unwrap_or_default()
+    }
+
+    /// The floor tiles a body longer than a tile may back onto, nearest
+    /// first, and the one past them (`Behind::backs_by`); none for any other.
+    pub fn came(&self) -> Vec<Qrz> {
+        self.behind.map_or(&[][..], Behind::backs_by).iter().map(|&tile| *tile - Qrz::Z).collect()
+    }
+
+    /// How it is laid out, on four legs
+    fn frame(&self) -> Option<Frame> {
+        ActorIdentity::frame_of(self.typ, self.status)
+    }
+
+    /// Whether it stands by its hind legs alone, past an edge that is no
+    /// walk ([`movement::hangs`]): on its way down, as one off the ground is.
+    pub fn hangs(&self, map: &Map) -> bool {
+        self.airtime.state.grounded() && movement::hangs(*self.position, self.turn.trunk, self.frame(), ActorIdentity::draft_of(self.typ, self.status), map)
     }
 
     /// Carries it `dt` milliseconds toward `goal`, turning on its turn clock
@@ -112,8 +136,8 @@ impl BodyItem<'_, '_> {
     /// since every change to it is sent to clients.
     #[allow(clippy::too_many_arguments)]
     pub fn steer(&mut self, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
-        let (draft, shut) = (ActorIdentity::draft_of(self.typ, self.status), self.shut());
-        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, ActorIdentity::nose_of(self.typ, self.status), draft, shut, dt, map, settings);
+        let (frame, draft, shut) = (self.frame(), ActorIdentity::draft_of(self.typ, self.status), self.shut());
+        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, frame, draft, shut, dt, map, settings);
         self.position.offset = offset;
         self.airtime.state = airtime;
         if *self.heading != self.turn.heading {
@@ -128,12 +152,14 @@ impl BodyItem<'_, '_> {
     /// alone is every way on open. What it has to jump onto it turns to
     /// before it goes, since a turn taken walking is wider than a tile and
     /// may lead round one for good, and stops at the foot of until it jumps
-    /// ([`Self::jump`]).
+    /// ([`Self::jump`]). A body longer than a tile backs onto the one it came
+    /// from.
     #[allow(clippy::too_many_arguments)]
     pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let Some(along) = Heading::between(start, next) else {
             return;
         };
+        let backs = self.behind.and_then(|behind| behind.left().first()).is_some_and(|&last| *last - Qrz::Z == next);
         let (here, at) = (self.position.tile, self.position.offset);
         let toward = |tile: Qrz| Heading::toward(at, map.convert(tile - here));
         let outline = map.outline(here, start);
@@ -142,6 +168,11 @@ impl BodyItem<'_, '_> {
             outline.sides()[side].facing == (next.q - start.q, next.r - start.r)
         };
         let goal = toward(next).filter(leads).or_else(|| toward(start)).unwrap_or(along);
+        if backs {
+            // Facing as it came, and onto no foe with its end
+            let walk = if self.behind.and_then(Behind::ends_on).is_some_and(|end| self.shut().holds(*end)) { Walk::Still } else { Walk::Backward };
+            return self.go(next, goal.reversed(), walk, movement_speed, pace, dt, map, settings);
+        }
         let arc = if Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
         let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
         self.go(next, goal, walk, movement_speed, pace, dt, map, settings);
@@ -153,7 +184,7 @@ impl BodyItem<'_, '_> {
     fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let stood = (*self.position, *self.turn, self.airtime.state);
         self.steer(goal, walk, movement_speed, pace, dt, map, settings);
-        if stood.2.grounded() && self.airtime.state.airborne() && self.position.reached(map).flat_distance(&next) != 0 {
+        if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map)) && self.position.reached(map).flat_distance(&next) != 0 {
             (*self.position, *self.turn, self.airtime.state) = stood;
             self.steer(goal, Walk::Still, movement_speed, pace, dt, map, settings);
         }
@@ -174,8 +205,7 @@ impl BodyItem<'_, '_> {
         // Its nose is held at the ledge until its feet are over that, and it
         // has as far to go before they come down: the slower it is, the
         // higher it springs, by less than another level
-        let nose = ActorIdentity::nose_of(self.typ, self.status);
-        let across = if nose > 0.0 { Climb::height(map, at, next) + movement::over_for(1.1 * nose / (movement_speed * pace)).min(0.9 * map.rise()) } else { 0.0 };
+        let across = if self.frame().is_some() { Climb::height(map, at, next) + movement::over_for(1.1 * NOSE / (movement_speed * pace)).min(0.9 * map.rise()) } else { 0.0 };
         let jump = Climb::rises(map, at, next).filter(|_| self.airtime.state.grounded()).map(|rises| {
             movement::jump(ActorIdentity::crouch_of(self.typ, self.status, settings), rise_time(rise(rises as f32).max(across) + dip).ceil() as i16)
         });
@@ -204,14 +234,14 @@ impl BodyItem<'_, '_> {
     /// whatever slows it or bends the ledge counts as it will.
     #[allow(clippy::too_many_arguments)]
     fn flown(&self, onto: Qrz, mut air: Air, holds: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) -> bool {
-        let (nose, draft) = (ActorIdentity::nose_of(self.typ, self.status), ActorIdentity::draft_of(self.typ, self.status));
+        let (frame, draft) = (self.frame(), ActorIdentity::draft_of(self.typ, self.status));
         let (mut position, mut turn) = (*self.position, *self.turn);
         let from = position.reached(map);
         let mut over = from;
         while dt > 0 && air.airborne() && [from, onto].iter().any(|tile| tile.flat_distance(&over) == 0) && map.stood(over).is_some() {
             let facing = turn.heading;
             let walk = if holds && over.flat_distance(&onto) == 0 { Walk::Still } else { Walk::Forward };
-            (position.offset, air) = physics::steer(position, &mut turn, facing, walk, air, movement_speed, pace, nose, draft, self.shut(), dt, map, settings);
+            (position.offset, air) = physics::steer(position, &mut turn, facing, walk, air, movement_speed, pace, frame, draft, self.shut(), dt, map, settings);
             over = position.reached(map);
         }
         air.grounded() && over.flat_distance(&onto) == 0
@@ -235,10 +265,16 @@ impl BodyItem<'_, '_> {
     }
 
     /// Turns it `dt` milliseconds toward the tile `to` at its `pace`,
-    /// standing where it is.
+    /// standing where it is: one longer than a tile no further off the line
+    /// of its body than its [`NECK`] turns.
     #[allow(clippy::too_many_arguments)]
     pub fn face(&mut self, loc: &Loc, to: Qrz, pace: f32, dt: i16, map: &Map, settings: &Settings) {
-        if let Some(goal) = Heading::between(**loc, to) {
+        let line = self.behind.and_then(|behind| behind.left().first()).and_then(|&last| Heading::between(*last, **loc));
+        let within = |goal: Heading| line.map_or(goal, |line| {
+            let (way, steps) = line.turn_toward(goal);
+            line.turned(way as i32 * steps.min(NECK) as i32)
+        });
+        if let Some(goal) = Heading::between(**loc, to).map(within) {
             self.steer(goal, Walk::Still, 0.0, pace, dt, map, settings);
         }
     }

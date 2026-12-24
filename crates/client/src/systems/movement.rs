@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 
-use crate::components::{Displacing, RemoteMotion};
+use crate::components::{Displacing, Lies, RemoteMotion};
 use crate::resources::RenderOrigin;
 use common_bevy::{
     components::{
+        behind::Behind,
         entity_type::{actor::ActorIdentity, EntityType},
         status::Status,
         heading::Heading,
@@ -55,7 +56,7 @@ const LOC_SETTLE_SECS: f32 = 0.125;
 pub fn predict_local_player(
     fixed_time: Res<Time<Fixed>>,
     origin: Res<RenderOrigin>,
-    mut query: Query<(&Position, &Turn, &mut Heading, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&EntityType>), Without<Displacing>>,
+    mut query: Query<(&Position, &Turn, &mut Heading, &mut Lies, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&EntityType>), Without<Displacing>>,
     map: Res<Map>,
     mut buffers: ResMut<InputQueues>,
     settings: Res<Settings>,
@@ -64,11 +65,12 @@ pub fn predict_local_player(
 
     for (ent, buffer) in buffers.iter_mut() {
         assert!(!buffer.queue.is_empty(), "Queue invariant violation: entity {ent} has empty queue");
-        let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, typ)) = query.get_mut(ent) else { continue; };
+        let Ok((position, turn, mut heading, mut lies, mut airtime, mut visual, attrs, typ)) = query.get_mut(ent) else { continue; };
         let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
 
         let (out, _) = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, typ, &map, &settings);
         if *heading != out.heading { *heading = out.heading; }
+        lies.0 = Some(out.trunk);
         airtime.step = out.airtime;
         buffer.at = Some(out.position);
         let predicted = origin.render(&map, &out.position);
@@ -92,10 +94,10 @@ pub(crate) fn replayed(
     settings: &Settings,
 ) -> (MovementOutput, Status) {
     let mut status = Status::default();
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk };
     let end = queue.iter().rev().fold(start, |at, queued| {
         status = queued.under.unwrap_or(status);
-        let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms };
+        let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk };
         replay(queued, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
     });
     (end, status)
@@ -162,7 +164,7 @@ pub fn replay(
     let course = key_bits.course();
     let turns = status.turn_pace(settings);
     if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, turns), status, settings); }
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk };
     let unsent = Piece { dt: *unsent, shut: queued.shut };
     queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| advance(MovementInput {
         position: at.position,
@@ -175,7 +177,8 @@ pub fn replay(
         pace: status.pace(settings),
         turn_pace: turns,
         collides: true,
-        nose: ActorIdentity::nose_of(typ, Some(&*status)),
+        frame: ActorIdentity::frame_of(typ, Some(&*status)),
+        trunk: at.trunk,
         draft: ActorIdentity::draft_of(typ, Some(&*status)),
         shut,
         settings: *settings,
@@ -189,7 +192,7 @@ pub fn simulate_remote(
     time: Res<Time>,
     fixed_time: Res<Time<Fixed>>,
     origin: Res<RenderOrigin>,
-    mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>, Option<&Shut>), Without<Displacing>>,
+    mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Lies, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>, Option<&Shut>), Without<Displacing>>,
     buffers: Res<InputQueues>,
     map: Res<Map>,
     settings: Res<Settings>,
@@ -197,7 +200,7 @@ pub fn simulate_remote(
     let delta_us = time.delta().as_micros() as u32;
     let tick = fixed_time.timestep().as_secs_f32();
 
-    for (ent, mut motion, heading, mut position, mut airtime, mut visual, attrs, status, typ, shut) in &mut query {
+    for (ent, mut motion, heading, mut lies, mut position, mut airtime, mut visual, attrs, status, typ, shut) in &mut query {
         if buffers.get(&ent).is_some() { continue; }
         // Only a player's pill goes round what stands in a tile.
         let identity = match typ {
@@ -221,12 +224,14 @@ pub fn simulate_remote(
                 pace: identity.map_or(pace, |identity| identity.pace(pace)),
                 turn_pace: Status::turn_pace_of(status, &settings),
                 collides: player,
-                nose: ActorIdentity::nose_of(typ, status),
+                frame: ActorIdentity::frame_of(typ, status),
+                trunk: lies.0.unwrap_or(heading.radians()),
                 draft: ActorIdentity::draft_of(typ, status),
                 shut: shut.copied().unwrap_or_default(),
                 settings: *settings,
             }, dt as i16, &map);
             position.offset = out.position.offset;
+            lies.0 = Some(out.trunk);
             airtime.state = out.airtime;
             airtime.step = out.airtime;
         }
@@ -277,7 +282,7 @@ pub fn apply_displace(
     time: Res<Time>,
     mut commands: Commands,
     mut reader: MessageReader<Do>,
-    mut query: Query<(&Loc, &mut VisualPosition, Option<&EntityType>, Option<&Status>)>,
+    mut query: Query<(&Loc, &Heading, &mut Lies, &mut VisualPosition, Option<&EntityType>, Option<&Status>)>,
     sliding: Query<(Entity, &Displacing)>,
     map: Res<Map>,
 ) {
@@ -288,7 +293,9 @@ pub fn apply_displace(
     for message in reader.read() {
         let Do { event: Event::Displace { ent, destination, duration_ms, around } } = message else { continue };
         let (ent, destination, duration_ms) = (*ent, *destination, *duration_ms);
-        let Ok((loc, mut visual, typ, status)) = query.get_mut(ent) else { continue; };
+        let Ok((loc, heading, mut lies, mut visual, typ, status)) = query.get_mut(ent) else { continue; };
+        // Flung out along its way, its trunk is straight behind it
+        lies.0 = Some(heading.radians());
 
         // The floors it crosses: round `around` on its ring, or the
         // straightest way over the ground, which is what a tile with no
@@ -334,7 +341,7 @@ fn slid_over(from: qrz::Qrz, floors: &[qrz::Qrz], draft: f32, map: &Map, origin:
 /// `Teleport` jumps ([`do_teleport`]).
 pub fn do_loc(
     mut reader: MessageReader<Do>,
-    mut query: Query<(&mut Loc, &mut Position, &mut VisualPosition, Option<&Displacing>)>,
+    mut query: Query<(&mut Loc, &mut Position, &mut VisualPosition, Option<&Displacing>, Option<&mut Behind>)>,
     buffers: Res<InputQueues>,
     map: Res<Map>,
     origin: Res<RenderOrigin>,
@@ -344,7 +351,7 @@ pub fn do_loc(
     for message in reader.read() {
         let Do { event: Event::Incremental { ent, component: Component::Loc(loc) } } = message else { continue };
         let (ent, loc) = (*ent, *loc);
-        let Ok((mut loc0, mut position, mut visual, displacing)) = query.get_mut(ent) else { continue; };
+        let Ok((mut loc0, mut position, mut visual, displacing, behind)) = query.get_mut(ent) else { continue; };
         // The tile's centre as drawn.
         let centre: Vec3 = origin.render_tile(&map, *loc);
         let is_local = buffers.get(&ent).is_some();
@@ -365,6 +372,10 @@ pub fn do_loc(
         }
 
         *loc0 = loc;
+        // Each step as it is told, as the server took it
+        if let Some(mut behind) = behind {
+            behind.follow(loc, &map);
+        }
     }
 }
 

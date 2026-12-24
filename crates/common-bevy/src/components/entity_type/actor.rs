@@ -53,6 +53,25 @@ impl ActorIdentity {
         }
     }
 
+    /// What a wild creature holds: the blows it strikes in this order round and
+    /// round (`activation::Cycle`), its own or its archetype's, or the skills
+    /// its mind chooses among. Nothing, for what is none.
+    pub fn bar(&self) -> Vec<crate::message::AbilityType> {
+        match self {
+            ActorIdentity::Animal(animal) if animal.cycle().is_some() => animal.cycle().unwrap_or_default().to_vec(),
+            _ => self.fights_as().map_or(Vec::new(), EnemyArchetype::bar),
+        }
+    }
+
+    /// How near a wild creature comes to its foe to strike, in tiles: beside it
+    /// for one with blows of its own.
+    pub fn reach(&self) -> i32 {
+        match self.bar().first() {
+            Some(first) if first.kind() == crate::message::SkillKind::Blow => 1,
+            _ => crate::components::AttackRange::default().0,
+        }
+    }
+
     /// The number a store keeps a wild creature's kind by; none for what is
     /// none.
     pub fn kept(&self) -> Option<u32> {
@@ -110,20 +129,38 @@ impl ActorIdentity {
         }
     }
 
-    /// How far ahead of this actor's position its nose is, in world units:
-    /// its body's on four legs, or its horse's while `mounted`; nothing on
-    /// two, which stand over their position.
-    pub fn nose(&self, mounted: bool) -> f32 {
+    /// How this actor is laid out along its trunk: as its body on four legs
+    /// is, or its horse while `mounted`; None on two, which stand over their
+    /// position. One longer than a tile ends here as far behind its position
+    /// as its nose is ahead: what is past that lies where its front has been
+    /// ([`Behind`](crate::components::behind::Behind)), and neither walls nor
+    /// a drop has to do with it.
+    pub fn frame(&self, mounted: bool) -> Option<common::body::Frame> {
         let body = if mounted { Some(HORSE) } else { self.body() };
-        if body.is_some_and(common::body::four_legged) { common::body::NOSE } else { 0.0 }
+        let frame = body.and_then(common::body::frame)?;
+        let long = crate::components::behind::is_long(frame.rear);
+        Some(common::body::Frame { rear: if long { common::body::NOSE } else { frame.rear }, ..frame })
     }
 
-    /// The nose of the actor `typ` names, under `status`
-    /// ([`ActorIdentity::nose`]); none for what is no actor.
-    pub fn nose_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>) -> f32 {
+    /// How far off rock this actor is drawn: its body's half width, or its
+    /// horse's while `mounted`.
+    pub fn radius(&self, mounted: bool) -> f32 {
+        let body = if mounted { Some(HORSE) } else { self.body() };
+        body.map_or(common::body::PERSON, common::body::radius)
+    }
+
+    /// How far behind its position the body of this actor ends, where it is
+    /// longer than a tile.
+    pub fn length(&self) -> Option<f32> {
+        self.body().and_then(common::body::frame).map(|frame| frame.rear).filter(|&rear| crate::components::behind::is_long(rear))
+    }
+
+    /// The frame of the actor `typ` names, under `status`
+    /// ([`ActorIdentity::frame`]); none for what is no actor.
+    pub fn frame_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>) -> Option<common::body::Frame> {
         match typ {
-            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.nose(status.is_some_and(|s| s.mounted)),
-            _ => 0.0,
+            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.frame(status.is_some_and(|s| s.mounted)),
+            _ => None,
         }
     }
 

@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use bevy::{gltf::GltfNode, prelude::*, world_serialization::WorldInstanceReady};
+use common::body::NOSE;
 
 use crate::{components::*, systems::{following_turn, animator::{Clip, Clips, Rig}}};
 use common_bevy::{
     components::{
+        behind::Behind,
         entity_type::{ actor::*, * },
         heading::*, keybits::*,
         position::{Position, VisualPosition},
@@ -14,6 +16,7 @@ use common_bevy::{
     message::{ Event, * },
     plugins::nntree::NearestNeighbor,
     resources::map::Map,
+    systems::movement::{room, support_y_from},
 };
 
 /// Plays an actor's scene once it is spawned: every clip its GLB holds, each
@@ -87,7 +90,12 @@ pub fn face(current: Quat, heading: Heading, turn_pace: f32, dt: f32) -> Quat {
     if current.angle_between(facing) < FACING_SNAP {
         return facing;
     }
-    current.slerp(facing, 1.0 - (-following_turn(FACING_EASE, turn_pace) * dt).exp())
+    current.slerp(facing, eased(turn_pace, dt))
+}
+
+/// How much of what is left of a turn the facing goes in `dt` seconds.
+pub fn eased(turn_pace: f32, dt: f32) -> f32 {
+    1.0 - (-following_turn(FACING_EASE, turn_pace) * dt).exp()
 }
 
 /// Bearings a body stepping to a side is drawn turned toward it.
@@ -95,19 +103,53 @@ const SIDEWAYS: i32 = 3;
 
 /// Places each actor where it is drawn, turned toward its heading — or,
 /// sliding round a target, toward the way it goes, so it runs round rather
-/// than sideways; the heading takes the turn back as the slide ends.
+/// than sideways; the heading takes the turn back as the slide ends. It is
+/// drawn off its place where that is nearer rock than it is wide
+/// ([`Clear`]), its middle, its nose and its rear all clear of it; not at
+/// work, whose tool meets what it works from its place, nor longer than a
+/// tile, which lies where it has been (`systems::spine`).
+#[allow(clippy::type_complexity)]
 pub fn update(
-    mut query: Query<(&Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>, Option<&KeyBits>, Option<&RemoteMotion>), (With<Loc>, Without<DeathMarker>)>,
+    mut query: Query<(
+        &Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>, Option<&KeyBits>, Option<&RemoteMotion>,
+        (Option<&mut Clear>, Option<&Lies>, Option<&AirTime>, Has<crate::systems::gathering::Gathering>, Has<Behind>),
+    ), (With<Loc>, Without<DeathMarker>)>,
+    (map, origin): (Res<Map>, Res<crate::resources::RenderOrigin>),
     time: Res<Time>,
     sea: crate::plugins::water::Sea,
     settings: Res<common_bevy::settings::Settings>,
 ) {
-    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion) in &mut query {
+    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion, (clear, lies, air, works, long)) in &mut query {
         // The visual, not the position: the same value the camera reads,
         // whichever runs first. Afloat on the sea it rides the swell, as
         // the camera does.
-        let final_pos = vis.current();
-        let final_pos = final_pos + Vec3::Y * sea.floats(final_pos, typ, status);
+        let place = vis.current();
+        let final_pos = place + Vec3::Y * sea.floats(place, typ, status);
+        let final_pos = final_pos + clear.map_or(Vec3::ZERO, |mut clear| {
+            let mounted = status.is_some_and(|status| status.mounted);
+            let identity = match typ {
+                Some(EntityType::Actor(actor)) if !works && !long => Some(actor.identity),
+                _ => None,
+            };
+            let draft = ActorIdentity::draft_of(typ, status);
+            let wanted = identity.map_or(Vec2::ZERO, |identity| {
+                let radius = identity.radius(mounted);
+                let ends = identity.frame(mounted).map(|frame| {
+                    let trunk = lies.and_then(|lies| lies.0).unwrap_or(heading.radians());
+                    [Vec2::ZERO, heading.to_world_dir() * (NOSE - radius), -world_dir(trunk) * (frame.rear - radius).max(0.0)]
+                });
+                room(origin.tile(), place, ends.as_ref().map_or(&[Vec2::ZERO][..], |ends| &ends[..]), radius, draft, &map)
+            });
+            let out = clear.come(wanted, place, time.delta_secs());
+            if out == Vec2::ZERO {
+                return Vec3::ZERO;
+            }
+            // On the ground there as it is on the ground in its place
+            let ground = |at: Vec2| map.stood(origin.tile_at(&map, Vec3::new(at.x, place.y, at.y))).map(|floor| support_y_from(origin.tile(), at, floor, draft, &map));
+            let up = ground(place.xz()).zip(ground(place.xz() + out)).map_or(0.0, |(here, there)| there - here);
+            let up = if air.is_none_or(|air| air.step.held_up()) && up.abs() < map.rise() { up } else { 0.0 };
+            Vec3::new(out.x, up, out.y)
+        });
 
         let circling = displacing.filter(|d| d.around.is_some())
             .and_then(|_| Heading::toward(vis.from, vis.to));
@@ -186,6 +228,8 @@ pub fn do_spawn(
                         NearestNeighbor::new(ent, loc),
                         Heading::default(),
                         Turn::default(),
+                        crate::components::Lies::default(),
+                        crate::components::Clear::default(),
                         KeyBits::default(),
                         Visibility::default(),
                         Position::at_tile(qrz),

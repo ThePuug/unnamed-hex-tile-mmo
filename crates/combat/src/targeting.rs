@@ -32,7 +32,7 @@ pub fn update_targets(
             &nntree,
             |e| sides.get(e).ok().copied().filter(|_| e == ent || seen(e)),
             Side::is_hostile_to,
-            |at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side).is_some()),
+            |whose, at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side, whose).is_some()),
         );
     }
 }

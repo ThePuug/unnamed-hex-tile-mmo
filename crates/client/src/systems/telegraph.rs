@@ -4,18 +4,24 @@
 //! second outline grows from the tile's middle and meets the first as the
 //! skill lands. The viewed actor's own tile is spoked while the skill would
 //! land on it, so standing in one reads apart from standing beside one.
+//!
+//! A burst names no one: the ground it will land on is marked the same way
+//! for every foe of its striker, where it covers the tiles. A tile more than one is to
+//! land on is marked once, for the first: the ground says whether a tile is
+//! safe and for how long, however many strike.
+//!
 //! Drawn afresh each frame from the activations as they stand, with the
 //! target indicators' gizmos, so a telegraph goes as its activation does.
 
-use std::ops::RangeInclusive;
+use std::{collections::HashMap, ops::RangeInclusive};
 
 use bevy::prelude::*;
 use qrz::Qrz;
 
 use common_bevy::{
-    components::{activation::Activating, heading::Heading, resources::Health, ActorAttributes, AttackRange, Loc},
+    components::{activation::Activating, behaviour::Side, heading::Heading, resources::Health, ActorAttributes, AttackRange, Loc},
     resources::map::Map,
-    systems::targeting,
+    systems::{bodies::Lain, targeting::{self, Ground}},
     tuning::Tuning,
 };
 
@@ -52,52 +58,91 @@ pub fn covered(within: &RangeInclusive<i32>, from: Loc, heading: Option<&Heading
     std::iter::once(*from).chain(rings).filter(|tile| lands(within, from, heading, arc, Loc::new(*tile))).collect()
 }
 
+/// The tiles `under`, a burst's ground, lies on, each as `ground` has it at its
+/// column.
+fn tiles_of(under: Ground, ground: impl Fn(i32, i32) -> Option<Qrz>) -> Vec<Qrz> {
+    (0..=under.within())
+        .flat_map(|radius| under.from().ring(radius))
+        .filter_map(|at| ground(at.q, at.r))
+        .filter(|&tile| under.covers(Loc::new(tile)))
+        .collect()
+}
+
 /// Draws the telegraph of every skill under way that names the viewed
-/// actor as its target. Nothing is drawn while the viewed actor is dead.
+/// actor as its target, and of every foe's burst. Nothing is drawn while the
+/// viewed actor is dead.
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     mut gizmos: Gizmos<TargetGizmos>,
-    viewed: Query<(Entity, &Loc, &Health), With<Viewed>>,
-    strikers: Query<(&Activating, &Loc, Option<&Heading>, Option<&AttackRange>, Option<&ActorAttributes>)>,
+    viewed: Query<(Entity, &Loc, &Health, Option<&Side>), With<Viewed>>,
+    strikers: Query<(&Activating, Lain, Option<&Heading>, Option<&AttackRange>, Option<&ActorAttributes>, Option<&Side>)>,
     tuning: Res<Tuning>,
     map: Res<Map>,
     origin: Res<RenderOrigin>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
 ) {
-    let Ok((aimed_at, stood, health)) = viewed.single() else {
+    let Ok((aimed_at, stood, health, own)) = viewed.single() else {
         return;
     };
     if health.state <= 0.0 {
         return;
     }
     let now = server.now(time.elapsed().as_millis());
-    for (activating, from, heading, own_reach, attrs) in &strikers {
+    // Each tile as the one struck meets it at its height
+    let met = |q: i32, r: i32| map.stood(Qrz { q, r, z: stood.z });
+    let mut mark = |tile: Qrz, stands: bool, progress: f32| {
+        let vertices = drawn_vertices(&map, &origin, tile);
+        let (corners, middle) = (&vertices[..6], vertices[6]);
+        let color = if stands { STOOD_IN } else { DANGER }.with_alpha(FAINT + (1.0 - FAINT) * progress);
+        gizmos.linestrip((0..=6).map(|corner| corners[corner % 6]), color);
+        gizmos.linestrip((0..=6).map(|corner| middle + (corners[corner % 6] - middle) * progress), color);
+        if stands {
+            for corner in corners {
+                gizmos.line(middle, *corner, color);
+            }
+        }
+    };
+
+    // The ground of every burst, each tile for the first to land there
+    let mut soonest: HashMap<Qrz, (std::time::Duration, f32)> = HashMap::new();
+    for (activating, body, heading, .., side) in &strikers {
+        let Some(activation) = activating.0.filter(|activation| activation.ability.bursts()) else { continue };
+        if !own.zip(side).is_some_and(|(own, theirs)| own.is_hostile_to(*theirs)) {
+            continue;
+        }
+        let Some(ground) = Ground::of(activation.ability, body.tiles(), heading, &tuning) else { continue };
+        let lands = (activation.left(now), activation.progress(now));
+        for tile in tiles_of(ground, met) {
+            let first = soonest.entry(tile).or_insert(lands);
+            if lands.0 < first.0 {
+                *first = lands;
+            }
+        }
+    }
+    // The tile stood on is drawn last, over the rest
+    let mut marked: Vec<(bool, Qrz, f32)> = soonest.into_iter().map(|(tile, (_, progress))| ((tile.q, tile.r) == (stood.q, stood.r), tile, progress)).collect();
+    marked.sort_by_key(|&(stands, ..)| stands);
+    for (stands, tile, progress) in marked {
+        mark(tile, stands, progress);
+    }
+
+    for (activating, body, heading, own_reach, attrs, _) in &strikers {
+        let from = body.front();
         let Some(activation) = activating.0.filter(|activation| activation.target == Some(aimed_at)) else { continue };
         let reach = activation.ability.reach(&tuning, own_reach.copied().unwrap_or_default().0);
         let Some(within) = reach else { continue };
         let arc = attrs.copied().unwrap_or_default().strike_arc(&tuning);
         let progress = activation.progress(now);
-        let inside = lands(&within, *from, heading, arc, *stood);
+        let inside = lands(&within, from, heading, arc, *stood);
 
-        // Each tile as the one struck meets it at its height
-        let met = |q: i32, r: i32| map.stood(Qrz { q, r, z: stood.z });
-        let mut tiles = covered(&within, *from, heading, arc, met);
+        let mut tiles = covered(&within, from, heading, arc, met);
         // The tile stood on is drawn once, spoked, after the rest
         tiles.retain(|tile| !inside || (tile.q, tile.r) != (stood.q, stood.r));
         let stood_on = inside.then(|| met(stood.q, stood.r)).flatten();
 
-        for (tile, color) in tiles.into_iter().map(|tile| (tile, DANGER)).chain(stood_on.map(|tile| (tile, STOOD_IN))) {
-            let vertices = drawn_vertices(&map, &origin, tile);
-            let (corners, middle) = (&vertices[..6], vertices[6]);
-            let color = color.with_alpha(FAINT + (1.0 - FAINT) * progress);
-            gizmos.linestrip((0..=6).map(|corner| corners[corner % 6]), color);
-            gizmos.linestrip((0..=6).map(|corner| middle + (corners[corner % 6] - middle) * progress), color);
-            if Some(tile) == stood_on {
-                for corner in corners {
-                    gizmos.line(middle, *corner, color);
-                }
-            }
+        for (tile, stands) in tiles.into_iter().map(|tile| (tile, false)).chain(stood_on.map(|tile| (tile, true))) {
+            mark(tile, stands, progress);
         }
     }
 }
@@ -137,6 +182,27 @@ mod tests {
                     }
                     assert_eq!(drawn.len(), drawn.iter().collect::<std::collections::HashSet<_>>().len(), "each once");
                 }
+            }
+        }
+    }
+
+    /// A swipe's ground is behind its striker and none of it ahead, and what
+    /// is marked is what it lands on, no more and no less.
+    #[test]
+    fn a_swipes_ground_is_what_it_lands_on() {
+        let stands = Loc::new(Qrz { q: 3, r: -7, z: 0 });
+        for slot in 0..HEADING_SLOTS {
+            let heading = Heading::from_slot(slot);
+            // Straight behind it, and none of it, as one with a tail lies
+            let back = |n: i32| Loc::new(*stands + heading.hex_dir() * -n);
+            for lies in [1, 4] {
+                let ground = Ground::of(AbilityType::Swipe, (0..lies).map(back), Some(&heading), &Tuning::default()).unwrap();
+                let marked = tiles_of(ground, flat);
+                for tile in around(stands, 8, flat) {
+                    assert_eq!(marked.contains(&tile), ground.covers(Loc::new(tile)), "{tile:?} at heading {slot}");
+                }
+                let ahead = heading.hex_dir();
+                assert!(!marked.contains(&(*stands + ahead)) && marked.contains(&*back(lies.min(3) - 1)), "facing {slot}, lying on {lies}");
             }
         }
     }

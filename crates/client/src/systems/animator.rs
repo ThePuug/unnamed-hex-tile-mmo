@@ -55,6 +55,8 @@ pub enum Clip {
     Disengage,
     /// A rush at what stands ahead.
     Lunge,
+    /// A tail swung round.
+    Swipe,
     Chop,
     Mine,
     Pickup,
@@ -70,15 +72,15 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 27] = [
+    pub const ALL: [Clip; 28] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
         Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
-        Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge,
+        Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge, Clip::Swipe,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
-    const ONE_SHOTS: [Clip; 6] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge];
+    const ONE_SHOTS: [Clip; 7] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge, Clip::Swipe];
 
     /// The jumps, each a whole one with moments of its own.
     const JUMPS: [Clip; 4] = [Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight];
@@ -112,6 +114,7 @@ impl Clip {
             Clip::Parry => "parry",
             Clip::Disengage => "disengage",
             Clip::Lunge => "lunge",
+            Clip::Swipe => "swipe",
             Clip::Chop => "chop",
             Clip::Mine => "mine",
             Clip::Pickup => "pickup",
@@ -156,10 +159,11 @@ impl Clip {
             AbilityType::Sidestep | AbilityType::Pounce => Some(Clip::Disengage),
             AbilityType::Yank => Some(Clip::Counter),
             // A swing goes out, comes back and goes out again
-            AbilityType::Cut | AbilityType::Cleave | AbilityType::Bite => Some(Clip::Attack),
+            AbilityType::Cut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Snap => Some(Clip::Attack),
             AbilityType::Backcut => Some(Clip::Counter),
             AbilityType::Flurry => Some(Clip::Frenzy),
             AbilityType::Rush => Some(Clip::Lunge),
+            AbilityType::Swipe => Some(Clip::Swipe),
             AbilityType::Parry => Some(Clip::Parry),
         }
     }
@@ -172,11 +176,11 @@ impl Clip {
     }
 
     /// What an actor whose asset lacks this one-shot plays instead: a
-    /// Frenzy and a rush's lunge fall back to the attack, a sweep that blocks to the counter.
+    /// Frenzy, a rush's lunge and a swipe fall back to the attack, a sweep that blocks to the counter.
     /// A Leap has none, drawn by its displacement alone.
     fn stand_in(self) -> Option<Clip> {
         match self {
-            Clip::Frenzy | Clip::Lunge => Some(Clip::Attack),
+            Clip::Frenzy | Clip::Lunge | Clip::Swipe => Some(Clip::Attack),
             Clip::Parry => Some(Clip::Counter),
             _ => None,
         }

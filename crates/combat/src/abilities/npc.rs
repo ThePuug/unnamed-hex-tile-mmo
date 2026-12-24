@@ -115,7 +115,10 @@ impl Abilities<'_, '_> {
 
     /// The next blow of `ent`'s cycle, where it strikes it now at `foe`, its
     /// target as it sees it: rested behind the last, activating nothing, with
-    /// room in its pack's attack capacity, and that one in the blow's sweep.
+    /// room in its pack's attack capacity, and that one in the blow's sweep. A
+    /// burst, and any blow of a body longer than a tile, comes in its turn with
+    /// that one beside any part of it, whether or not it will land there: such
+    /// a body cannot turn on the spot, and would never strike one behind it.
     /// None for one with no blows of its own.
     fn blow_due(&self, ent: Entity, foe: Option<Foe>, target: Option<Entity>) -> Option<Option<AbilityType>> {
         let pattern = self.pattern(ent);
@@ -123,10 +126,12 @@ impl Abilities<'_, '_> {
         let cycle = self.cycles.get(ent).copied().unwrap_or_default();
         let (_, blow) = cycle.next(&pattern, now, None)?;
         let (&at, _, heading, ..) = self.actors.get(ent).ok()?;
-        let sweep = blow.sweep(&self.tuning)?;
+        let body: Vec<Loc> = self.lain.get(ent).map_or(vec![at], |body| body.tiles().collect());
+        let ground = targeting::Ground::of(blow, body.iter().copied(), heading, &self.tuning)?;
+        let beside = |foe: Loc| (blow.bursts() || body.len() > 1) && body.iter().any(|tile| tile.distance(&foe) <= 1);
         let due = now >= cycle.rested(&pattern, &self.tuning)
             && self.activation_of(ent).is_none()
-            && foe.is_some_and(|foe| targeting::covers(sweep, at, heading, foe.at))
+            && foe.is_some_and(|foe| ground.covers(foe.at) || beside(foe.at))
             && !self.capacity_taken(ent, target);
         Some(due.then_some(blow))
     }

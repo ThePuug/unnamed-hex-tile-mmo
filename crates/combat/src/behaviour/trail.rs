@@ -81,14 +81,23 @@ impl Trail {
     }
 
     /// What leads from the floor tile `from`, by what `climb` steps, to
-    /// `goal`: to the first tile `reached` holds of. A way once found is
+    /// `goal`: to the first tile `reached` holds of. A body longer than a tile
+    /// goes by its turns from the tiles it `came` over, and may back onto
+    /// them ([`path::search`]). A way once found is
     /// kept to while the goal stays: ground that looks open again a step
     /// along it may lead back into what it goes round.
-    pub fn lead(&mut self, map: &Map, from: Qrz, goal: Qrz, reached: impl Fn(Qrz) -> bool, climb: Climb, now: Moment) -> Lead {
+    #[allow(clippy::too_many_arguments)]
+    pub fn lead(&mut self, map: &Map, from: Qrz, came: &[Qrz], goal: Qrz, reached: impl Fn(Qrz) -> bool, climb: Climb, now: Moment) -> Lead {
         if self.is_shut(goal, now) {
             return Lead::Shut;
         }
         let same = self.goal == Some(goal);
+        let last = came.first().copied();
+        // On a tile it only cuts the corner of it goes on to the one its way
+        // has next as from the tile it was on
+        let cuts = |next: Qrz| last.is_some_and(|last| last.flat_distance(&next) == 1) && path::goes_on(came.get(1).copied(), next);
+        let backs = |next: Qrz| last == Some(next) && came.len() > 1;
+        let goes = |next: Qrz| climb.takes(map, from, next) && from.flat_distance(&next) == 1 && (path::goes_on(last, next) || cuts(next) || backs(next));
         // What it has come to of its way is behind it, with whatever it went
         // over on its way there: a jump at a run leaves from a tile it was
         // never led from
@@ -99,24 +108,24 @@ impl Trail {
             if self.open_from == Some(from) {
                 return Lead::Open;
             }
-            if let Some(&next) = self.way.last().filter(|&&next| climb.takes(map, from, next) && from.flat_distance(&next) == 1) {
+            if let Some(&next) = self.way.last().filter(|&&next| goes(next)) {
                 return Lead::Along(next, self.way.len());
             }
         }
         let on_one = !self.way.is_empty();
         (self.goal, self.open_from) = (Some(goal), None);
         self.way.clear();
-        if !on_one && path::open(map, from, goal, &reached) {
+        if !on_one && path::open(map, from, last, goal, &reached) {
             self.open_from = Some(from);
             return Lead::Open;
         }
-        let Some(mut way) = path::search(map, from, goal, &reached, climb, SEARCH) else {
+        let Some(mut way) = path::search(map, from, came, goal, &reached, climb, if came.is_empty() { SEARCH } else { 4 * SEARCH }) else {
             self.goal = None;
             self.shut = [Some((goal, now)), self.shut[0].filter(|&(shut, _)| shut != goal)];
             return Lead::Shut;
         };
         // As short as straight, and on foot: the ground is open again
-        if way.len() as i32 <= from.flat_distance(&goal) && path::open(map, from, goal, &reached) || way.is_empty() {
+        if way.len() as i32 <= from.flat_distance(&goal) && path::open(map, from, last, goal, &reached) || way.is_empty() {
             self.open_from = Some(from);
             return Lead::Open;
         }
@@ -148,7 +157,7 @@ mod tests {
     fn follow(map: &Map, from: Qrz, goal: Qrz) -> Option<Vec<Qrz>> {
         let (mut trail, mut at, mut came) = (Trail::default(), from, Vec::new());
         while at != goal {
-            at = match trail.lead(map, at, goal, |at| at == goal, Climb::BOUND, Moment::ZERO) {
+            at = match trail.lead(map, at, &[], goal, |at| at == goal, Climb::BOUND, Moment::ZERO) {
                 Lead::Open => map.steps(at, Climb::WALK).find(|next| next.flat_distance(&goal) < at.flat_distance(&goal))?,
                 Lead::Along(next, _) => next,
                 Lead::Shut => return None,
@@ -163,7 +172,7 @@ mod tests {
     fn open_ground_asks_for_no_way() {
         let map = ground(|_, _| 0);
         let (from, goal) = (Qrz { q: -6, r: 0, z: 0 }, Qrz { q: 6, r: 0, z: 0 });
-        assert_eq!(Trail::default().lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO), Lead::Open);
+        assert_eq!(Trail::default().lead(&map, from, &[], goal, |at| at == goal, Climb::BOUND, Moment::ZERO), Lead::Open);
         assert_eq!(follow(&map, from, goal).map(|came| came.len()), Some(12));
     }
 
@@ -185,11 +194,11 @@ mod tests {
         let map = ground(|q, r| if (q, r) == (4, 0) { 4 } else { 0 });
         let (from, goal) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 4, r: 0, z: 4 });
         let mut trail = Trail::default();
-        assert_eq!(trail.lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO), Lead::Shut);
+        assert_eq!(trail.lead(&map, from, &[], goal, |at| at == goal, Climb::BOUND, Moment::ZERO), Lead::Shut);
         // A ledge beside it, and it can be come to by that
         map.insert(Qrz { q: 3, r: 0, z: 2 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
         map.remove(Qrz { q: 3, r: 0, z: 0 });
-        assert_eq!(trail.lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO + SHUT / 2), Lead::Shut, "not yet looked for again");
-        assert!(matches!(trail.lead(&map, from, goal, |at| at == goal, Climb::BOUND, Moment::ZERO + SHUT), Lead::Along(..)));
+        assert_eq!(trail.lead(&map, from, &[], goal, |at| at == goal, Climb::BOUND, Moment::ZERO + SHUT / 2), Lead::Shut, "not yet looked for again");
+        assert!(matches!(trail.lead(&map, from, &[], goal, |at| at == goal, Climb::BOUND, Moment::ZERO + SHUT), Lead::Along(..)));
     }
 }

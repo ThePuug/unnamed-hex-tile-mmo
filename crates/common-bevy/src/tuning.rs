@@ -476,6 +476,8 @@ pub struct Tuning {
     pub bite: Blow,
     pub flurry: Blow,
     pub rush: Blow,
+    pub snap: Blow,
+    pub swipe: Blow,
     /// Seconds behind a blow of a player's swing within which the next follows
     /// it, and past which the swing starts over
     pub chain_secs: f32,
@@ -774,6 +776,8 @@ impl Tuning {
         bite: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 1.0, half: 30.0 },
         flurry: Blow { activation: 1.3, rest: 1.0, damage: 3.5, reach: 1.0, half: 100.0 },
         rush: Blow { activation: 1.2, rest: 2.5, damage: 4.5, reach: 4.0, half: 15.0 },
+        snap: Blow { activation: 1.0, rest: 1.0, damage: 4.0, reach: 1.0, half: 45.0 },
+        swipe: Blow { activation: 1.6, rest: 2.0, damage: 5.0, reach: 1.9, half: 95.0 },
         chain_secs: 0.5,
         flurry_clear: 3.0,
         parry_cost: 10.0,
@@ -796,6 +800,8 @@ impl Tuning {
             AbilityType::Bite => &self.bite,
             AbilityType::Flurry => &self.flurry,
             AbilityType::Rush => &self.rush,
+            AbilityType::Snap => &self.snap,
+            AbilityType::Swipe => &self.swipe,
             _ => return None,
         })
     }
@@ -840,7 +846,7 @@ impl Tuning {
             AbilityType::Ward => self.ward_cost,
             AbilityType::Parry => self.parry_cost,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush => 0.0,
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => 0.0,
         }
     }
 
@@ -882,7 +888,7 @@ impl Tuning {
             AbilityType::Ward => self.ward_activation,
             AbilityType::Parry => self.parry_secs + self.parry_open_secs,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush => self.blow(ability).map_or(0.0, |blow| blow.activation),
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => self.blow(ability).map_or(0.0, |blow| blow.activation),
         }
     }
 
@@ -925,7 +931,7 @@ impl Tuning {
             AbilityType::Ward => self.ward_recharge,
             AbilityType::Parry => 0.0,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush => 0.0,
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => 0.0,
         }
     }
 
@@ -953,7 +959,7 @@ impl Tuning {
             | AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
             | AbilityType::SharpenedBlades | AbilityType::Ward | AbilityType::Parry => 0.0,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush => self.blow(ability).map_or(0.0, |blow| blow.damage),
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => self.blow(ability).map_or(0.0, |blow| blow.damage),
         }
     }
 
@@ -1018,7 +1024,7 @@ impl Tuning {
             AbilityType::Ward => self.ward_load,
             AbilityType::Parry => 0.0,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush => 0.0,
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => 0.0,
         }
     }
 

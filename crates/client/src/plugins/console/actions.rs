@@ -193,8 +193,9 @@ pub fn send_spawn_party(
         let (level, size) = match staging {
             Staging::Den => den_for(attrs.total_level().min(u8::MAX as u32) as u8, rand::Rng::random_bool(&mut rand::rng(), 0.5)),
             Staging::Party | Staging::Opposition => PARTY,
+            Staging::Monster => (attrs.total_level().min(u8::MAX as u32) as u8, 1),
         };
-        let engage = staging == Staging::Opposition;
+        let engage = matches!(staging, Staging::Opposition | Staging::Monster);
         writer.write(common_bevy::message::Try { event: common_bevy::message::Event::SpawnParty { ent, kind, level, size, engage } });
         info!("Stage: {size}x{kind:?}@{level}{}", if engage { ", engaging" } else { "" });
     }

@@ -3,12 +3,13 @@
 //! striker, which flashes as a parry pressed would stop that blow and stays
 //! white for as long as one would: a press on the white is never too early. Nothing is drawn on the
 //! ground, and nothing of a blow bound for another: however many fight, only
-//! those about to strike the player light up.
+//! those about to strike the player light up. A burst is no body's to warn of:
+//! its ground is marked (`telegraph`), and no parry answers it.
 
 use bevy::prelude::*;
 use common_bevy::{
     components::{activation::Activating, behaviour::Side, heading::Heading, resources::Health, Loc},
-    systems::{bodies::Held, targeting::covers},
+    systems::{bodies::Held, targeting::Ground},
     tuning::Tuning,
 };
 
@@ -30,7 +31,7 @@ fn line(left: f32, parry: f32) -> Line {
 }
 
 pub fn update(
-    viewed: Query<(&Loc, &Side, &Health), With<Viewed>>,
+    viewed: Query<(Entity, &Loc, &Side, &Health), With<Viewed>>,
     strikers: Query<(Entity, &Activating, &Loc, Option<&Heading>, &Side)>,
     held: Res<Held>,
     tuning: Res<Tuning>,
@@ -39,16 +40,16 @@ pub fn update(
     mut warned: ResMut<Warned>,
 ) {
     let now = server.now(time.elapsed().as_millis());
-    let warns = |(&at, side, health): (&Loc, &Side, &Health)| -> Vec<(Entity, Line)> {
+    let warns = |(viewed, &at, side, health): (Entity, &Loc, &Side, &Health)| -> Vec<(Entity, Line)> {
         if health.state <= 0.0 {
             return Vec::new();
         }
         let mut warned: Vec<(Entity, Line)> = strikers.iter()
             .filter(|(.., theirs)| side.is_hostile_to(**theirs))
             .filter_map(|(striker, activating, &from, heading, &theirs)| {
-                let activation = activating.0?;
-                let sweep = activation.ability.sweep(&tuning)?;
-                let lands = covers(sweep, from, heading, at) && held.hider(from, at, theirs).is_none();
+                let activation = activating.0.filter(|activation| !activation.ability.bursts())?;
+                let ground = Ground::of(activation.ability, std::iter::once(from), heading, &tuning)?;
+                let lands = ground.covers(at) && held.hider(from, at, theirs, viewed).is_none();
                 lands.then_some((striker, line(activation.left(now).as_secs_f32(), tuning.parry_secs)))
             })
             .collect();

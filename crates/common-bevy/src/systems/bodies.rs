@@ -1,23 +1,61 @@
-//! What a body in a fight shuts to the other side: its tile, to their feet,
-//! their targeting and their blows. A friend goes and strikes past it as if
+//! Where a body lies ([`Lain`]), and what one in a fight shuts to the other
+//! side: every tile it lies on, to their feet, their targeting and their blows. A friend goes and strikes past it as if
 //! it were not there. So a line of bodies is a wall to its foes, and what
 //! stands behind it is out of their reach until the line has a gap.
 //!
-//! A body shuts its tile ([`holds`]) while it lives, is in combat and is not
+//! A body shuts its tiles ([`holds`]) while it lives, is in combat and is not
 //! under a glider. To feet the tile is closed by [`Shut`], which the physics
 //! takes with its input as it takes the ground from the `Map`; to targeting
 //! and to a blow by [`Held::hider`].
 
 use std::collections::HashMap;
 
-use bevy::prelude::*;
+use bevy::{ecs::query::QueryData, prelude::*};
 use qrz::Qrz;
 
 use crate::{
-    components::{behaviour::Side, resources::{CombatState, Health}, Air, AirTime, Loc},
+    components::{behaviour::Side, behind::Behind, resources::{CombatState, Health}, Air, AirTime, Loc},
     plugins::nntree::NNTree,
     resources::map::Map,
 };
+
+/// Where an actor's body lies: on the tile it stands on, and of one longer
+/// than that on the tiles behind ([`Behind`]) as well. Whatever is asked of a
+/// body, whether it is in the way, in reach or struck, is asked of these and
+/// not of its `Loc` alone.
+#[derive(QueryData)]
+pub struct Lain {
+    at: &'static Loc,
+    behind: Option<&'static Behind>,
+}
+
+impl LainItem<'_, '_> {
+    /// The tile its front is on, which it goes and faces by
+    pub fn front(&self) -> Loc {
+        *self.at
+    }
+
+    /// Every tile it lies on, its front's first
+    pub fn tiles(&self) -> impl Iterator<Item = Loc> + '_ {
+        lain(*self.at, self.behind)
+    }
+
+    /// The nearest of them to `from`, the furthest forward of two as near
+    pub fn nearest(&self, from: Loc) -> Loc {
+        nearest(self.tiles(), from)
+    }
+}
+
+/// Every tile a body lies on that stands at `at` with `behind` it, its
+/// front's first ([`Lain::tiles`]).
+pub fn lain(at: Loc, behind: Option<&Behind>) -> impl Iterator<Item = Loc> + '_ {
+    std::iter::once(at).chain(behind.into_iter().flat_map(Behind::lies))
+}
+
+/// The nearest of a body's `tiles` to `from`, the first of two as near.
+pub fn nearest(tiles: impl Iterator<Item = Loc>, from: Loc) -> Loc {
+    tiles.min_by_key(|tile| from.distance(tile)).unwrap_or(from)
+}
 
 /// How far about a body the tiles shut to it are read, in tiles: further
 /// than any piece of time carries one.
@@ -85,15 +123,15 @@ impl Shut {
     }
 }
 
-/// Whether a body shuts the tile it is on.
+/// Whether a body shuts the tiles it lies on.
 pub fn holds(combat: Option<&CombatState>, health: Option<&Health>, air: Option<&AirTime>) -> bool {
     combat.is_some_and(|combat| combat.in_combat)
         && health.is_some_and(|health| health.state > 0.0)
         && air.is_none_or(|air| air.state != Air::Gliding)
 }
 
-/// Every body that shuts its tile, by its column: who it is, where it
-/// stands and whose side it is on ([`hold`]). What shuts a tile is read
+/// Every tile a body shuts, by its column: whose body it is, where that lies
+/// on it and whose side it is on ([`hold`]). What shuts a tile is read
 /// here and nowhere else.
 #[derive(Default, Resource)]
 pub struct Held(HashMap<(i32, i32), Vec<(Entity, Loc, Side)>>);
@@ -122,14 +160,14 @@ impl Held {
         Shut::of(at, (0..=ABOUT).flat_map(|radius| at.ring(radius)).filter(shuts))
     }
 
-    /// The body that hides what stands at `to` from one of `side` at
-    /// `from`: the nearest on the line between them. None where the line is
-    /// clear.
-    pub fn hider(&self, from: Loc, to: Loc, side: Side) -> Option<Entity> {
+    /// The body that hides `whose`, or the part of it at `to`, from one of
+    /// `side` at `from`: the nearest on the line between them. None where the
+    /// line is clear, as it is of `whose` own body.
+    pub fn hider(&self, from: Loc, to: Loc, side: Side, whose: Entity) -> Option<Entity> {
         if self.0.is_empty() {
             return None;
         }
-        hider(from, to, |tile| self.on(tile, side).next())
+        hider(from, to, |tile| self.on(tile, side).find(|&(ent, _)| ent != whose))
     }
 }
 
@@ -154,19 +192,21 @@ pub fn hider(from: Loc, to: Loc, held: impl Fn(Qrz) -> Option<(Entity, Loc)>) ->
     })
 }
 
-/// Finds every body that shuts its tile, afresh each frame, and has each
+/// Finds every body that shuts its tiles, afresh each frame, and has each
 /// foe near one know it ([`Shut`]). It is read round the bodies that do, so
 /// what no fight is near costs nothing.
 pub fn hold(
-    bodies: Query<(Entity, &Loc, &Side, Option<&CombatState>, Option<&Health>, Option<&AirTime>)>,
+    bodies: Query<(Entity, Lain, &Side, Option<&CombatState>, Option<&Health>, Option<&AirTime>)>,
     mut kept: Query<(Entity, &Loc, &Side, &mut Shut)>,
     mut held: ResMut<Held>,
     nntree: Res<NNTree>,
     map: Res<Map>,
 ) {
     held.0.clear();
-    for (ent, &at, &side, ..) in bodies.iter().filter(|(_, _, _, combat, health, air)| holds(*combat, *health, *air)) {
-        held.0.entry((at.q, at.r)).or_default().push((ent, at, side));
+    for (ent, body, &side, ..) in bodies.iter().filter(|(_, _, _, combat, health, air)| holds(*combat, *health, *air)) {
+        for at in body.tiles() {
+            held.0.entry((at.q, at.r)).or_default().push((ent, at, side));
+        }
     }
     let mut found: HashMap<Entity, Shut> = default();
     for &(_, at, side) in held.0.values().flatten() {
@@ -248,6 +288,43 @@ mod tests {
             assert_eq!(shut.beside(Qrz { q: 0, r: 0, z: 6 }).count_ones(), 1, "its feet at {level}");
             assert!(held.shuts(Qrz { q: 1, r: 0, z: 6 }, Side::PLAYERS, &map) && !held.shuts(Qrz { q: 1, r: 0, z: 6 }, Side::WILD, &map));
         }
+    }
+
+    /// A body on several tiles shuts each to its foes and none to its friends,
+    /// hides what is behind any of them, and no part of itself.
+    #[test]
+    fn a_long_body_shuts_every_tile_it_lies_on_and_hides_no_part_of_itself() {
+        use crate::{components::{entity_type::{decorator::Decorator, EntityType}, heading::Heading}, plugins::nntree::{NNTreePlugin, NearestNeighbor}};
+        let mut app = App::new();
+        app.add_plugins(NNTreePlugin).init_resource::<Held>();
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        for (q, r) in (-9..=9).flat_map(|q| (-9..=9).map(move |r| (q, r))) {
+            map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator::default()));
+        }
+        let at = |q: i32, r: i32| Loc::new(Qrz { q, r, z: 1 });
+        let ahead = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
+        let behind = Behind::laid(at(3, 0), ahead, 6.0, &map);
+        app.insert_resource(map).add_systems(Update, hold);
+        let mut fights = |at: Loc, side: Side| {
+            let ent = app.world_mut().spawn((at, side, Shut::default(), CombatState { in_combat: true, ..default() }, Health::full(100.0))).id();
+            app.world_mut().entity_mut(ent).insert(NearestNeighbor::new(ent, at));
+            ent
+        };
+        let (beast, foe, friend) = (fights(at(3, 0), Side::WILD), fights(at(1, 1), Side::PLAYERS), fights(at(1, -1), Side::WILD));
+        app.world_mut().entity_mut(beast).insert(behind);
+        app.update();
+        let lies: Vec<Loc> = app.world_mut().query::<Lain>().get(app.world(), beast).unwrap().tiles().collect();
+        assert_eq!(lies, [at(3, 0), at(2, 0), at(1, 0), at(0, 0)]);
+        let shut = |app: &App, ent: Entity| *app.world().get::<Shut>(ent).unwrap();
+        assert!(lies.iter().all(|&tile| shut(&app, foe).holds(*tile) && !shut(&app, friend).holds(*tile)));
+        assert!(!shut(&app, foe).holds(*at(4, 0)) && !shut(&app, foe).holds(*at(-1, 0)));
+
+        let held = app.world().resource::<Held>();
+        let other = Entity::PLACEHOLDER;
+        for &tile in &lies {
+            assert_eq!(held.hider(at(-3, 0), tile, Side::PLAYERS, beast), None, "{tile:?} is in sight past the rest of it");
+        }
+        assert_eq!(held.hider(at(1, 2), at(1, -2), Side::PLAYERS, other), Some(beast), "what is behind its middle is not");
     }
 
     #[test]

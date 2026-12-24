@@ -26,6 +26,26 @@ fn gltf(path: &str) -> serde_json::Value {
     serde_json::from_slice(&bytes[20..20 + length]).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
+/// Every vertex of the meshes of the GLB at `path`, as it is modelled.
+fn vertices(path: &str, json: &serde_json::Value) -> Vec<[f32; 3]> {
+    let bytes = fs::read(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let blob = &bytes[20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize + 8..];
+    let at = |of: &serde_json::Value, what: &str| of[what].as_u64().unwrap_or(0) as usize;
+    json["meshes"].as_array().unwrap_or_else(|| panic!("{path}: no mesh"))
+        .iter()
+        .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
+        .flat_map(|primitive| {
+            let of = &json["accessors"][at(&primitive["attributes"], "POSITION")];
+            let view = &json["bufferViews"][at(of, "bufferView")];
+            let (start, stride) = (at(view, "byteOffset") + at(of, "byteOffset"), at(view, "byteStride").max(12));
+            (0..at(of, "count")).map(move |n| std::array::from_fn(|k| {
+                let from = start + n * stride + 4 * k;
+                f32::from_le_bytes(blob[from..from + 4].try_into().unwrap())
+            }))
+        })
+        .collect()
+}
+
 fn reaches() -> String {
     let json = gltf(CLIPS);
     let declared = json["nodes"].as_array().expect("nodes").iter()
@@ -311,29 +331,46 @@ fn heights(bodies: &[(String, serde_json::Value)]) -> String {
     format!("pub static HEIGHTS: &[(&str, f32)] = &[{}];\n", entries.join(", "))
 }
 
-/// How far each body's mesh reaches ahead of its root, by the stem of its
-/// rig, as it is modelled.
-fn reaches_ahead(bodies: &[(String, serde_json::Value)]) -> String {
+/// How each body that goes on four legs, those with a forefoot, is laid out
+/// along its trunk, by the stem of its rig: how far its mesh reaches ahead
+/// of its root, how far behind that its hips and its rear end are, as it is
+/// modelled, and how far its joints say they turn between them, in radians.
+fn frames(bodies: &[(String, serde_json::Value)]) -> String {
+    let entries: Vec<String> = bodies
+        .iter()
+        .filter_map(|(stem, json)| {
+            let nodes = json["nodes"].as_array()?;
+            let node = |name: &str| nodes.iter().find(|node| node["name"] == name);
+            node("footF.L")?;
+            let ends = |end: &'static str| json["meshes"].as_array().unwrap_or_else(|| panic!("{stem}: no mesh"))
+                .iter()
+                .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
+                .filter_map(move |primitive| json["accessors"][primitive["attributes"]["POSITION"].as_u64()? as usize][end][2].as_f64());
+            let (ahead, behind) = (-ends("min").fold(0.0, f64::min) as f32, ends("max").fold(0.0, f64::max) as f32);
+            let hips = node("pelvis").and_then(|node| node["translation"][2].as_f64()).unwrap_or_else(|| panic!("{stem}: no pelvis")) as f32;
+            let turns = node(stem).and_then(|root| root["extras"]["turns"].as_object()).unwrap_or_else(|| panic!("{stem}: its file does not say how far it bends"));
+            let bends = turns.values().filter_map(|turn| turn.as_f64()).sum::<f64>().to_radians() as f32;
+            Some(format!("({stem:?}, [{ahead:?}, {hips:?}, {behind:?}, {bends:?}])"))
+        })
+        .collect();
+    format!("pub static FRAMES: &[(&str, [f32; 4])] = &[{}];\n", entries.join(", "))
+}
+
+/// Half the width of every body, by the stem of its rig, as it is modelled:
+/// on four legs its trunk's, over its knees, and on two its legs', since it
+/// is modelled with its arms out.
+fn half_widths(bodies: &[(String, serde_json::Value)]) -> String {
     let entries: Vec<String> = bodies
         .iter()
         .map(|(stem, json)| {
-            let ahead = json["meshes"].as_array().unwrap_or_else(|| panic!("{stem}: no mesh"))
-                .iter()
-                .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
-                .filter_map(|primitive| json["accessors"][primitive["attributes"]["POSITION"].as_u64()? as usize]["min"][2].as_f64())
-                .fold(0.0, f64::min) as f32;
-            format!("({stem:?}, {:?})", -ahead)
+            let mesh = vertices(&format!("{ACTORS}/{stem}-basic.glb"), json);
+            let knees = 0.35 * mesh.iter().map(|at| at[1]).fold(0.0, f32::max);
+            let four = json["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|node| node["name"] == "footF.L"));
+            let half = mesh.iter().filter(|at| (at[1] > knees) == four).map(|at| at[0].abs()).fold(0.0, f32::max);
+            format!("({stem:?}, {half:?})")
         })
         .collect();
-    format!("pub static REACHES: &[(&str, f32)] = &[{}];\n", entries.join(", "))
-}
-
-/// The bodies that go on four legs, by the stems of their rigs: those with
-/// a forefoot.
-fn four_legged(bodies: &[(String, serde_json::Value)]) -> String {
-    let on_four = |json: &serde_json::Value| json["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|node| node["name"] == "footF.L"));
-    let stems: Vec<&String> = bodies.iter().filter(|(_, json)| on_four(json)).map(|(stem, _)| stem).collect();
-    format!("pub static FOUR_LEGGED: &[&str] = &{stems:?};\n")
+    format!("pub static HALF_WIDTHS: &[(&str, f32)] = &[{}];\n", entries.join(", "))
 }
 
 /// Every body's waterline, by the stem of its rig: the height of the water
@@ -361,7 +398,7 @@ fn waterlines(bodies: &[(String, serde_json::Value)]) -> String {
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let bodies = bodies();
-    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies) + &four_legged(&bodies) + &reaches_ahead(&bodies)).unwrap();
+    fs::write(Path::new(&out).join("bodies.rs"), waterlines(&bodies) + &heights(&bodies) + &half_widths(&bodies) + &frames(&bodies)).unwrap();
     fs::write(Path::new(&out).join("reaches.rs"), reaches()).unwrap();
     fs::write(Path::new(&out).join("dens.rs"), dens()).unwrap();
     fs::write(Path::new(&out).join("kit.rs"), kit()).unwrap();

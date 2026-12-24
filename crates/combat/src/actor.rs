@@ -1,9 +1,10 @@
 //! What every fighter needs beside the fight, which its installer
-//! schedules: its `Loc` following its `Position`, and the dead removed.
+//! schedules: its `Loc` following its `Position`, what is behind that
+//! following it, and the dead removed.
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::{position::Position, resources::RespawnTimer, Loc},
+    components::{behind::Behind, entity_type::EntityType, heading::Heading, position::Position, resources::RespawnTimer, Loc},
     message::{Component, Do, Event},
     resources::map::Map,
 };
@@ -22,6 +23,33 @@ pub fn update(
             **loc0 = qrz;
             writer.write(Do { event: Event::Incremental { ent, component: Component::Loc(Loc::new(qrz)) } });
         }
+    }
+}
+
+/// Has each body longer than a tile follow its `Loc` ([`Behind`]), and lays
+/// out each new one behind the way it faces. Clients that see it follow each
+/// step by themselves, so it is sent only where it went otherwise.
+pub fn lie(
+    mut commands: Commands,
+    mut writer: MessageWriter<Do>,
+    mut long: Query<(Entity, &Loc, &mut Behind), Changed<Loc>>,
+    new: Query<(Entity, &Loc, &Heading, &EntityType), (Added<EntityType>, Without<Behind>)>,
+    map: Res<Map>,
+) {
+    let mut tell = |ent: Entity, behind: &Behind| {
+        writer.write(Do { event: Event::Incremental { ent, component: Component::Behind(behind.clone()) } });
+    };
+    for (ent, &loc, mut behind) in &mut long {
+        if !behind.follow(loc, &map) {
+            tell(ent, &behind);
+        }
+    }
+    for (ent, &loc, &heading, typ) in &new {
+        let EntityType::Actor(actor) = typ else { continue };
+        let Some(length) = actor.identity.length() else { continue };
+        let behind = Behind::laid(loc, heading, length, &map);
+        tell(ent, &behind);
+        commands.entity(ent).insert(behind);
     }
 }
 
