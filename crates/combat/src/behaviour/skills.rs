@@ -205,6 +205,11 @@ fn parts(ability: AbilityType) -> &'static [(&'static str, Part)] {
         AbilityType::Rend | AbilityType::Shiv | AbilityType::Skewer | AbilityType::Reprisal
         | AbilityType::Maul | AbilityType::Graze => &[("wound", Part::Strike)],
         AbilityType::Drag | AbilityType::Distract | AbilityType::Push => &[("rune", Part::Rune)],
+        // A blow comes in its user's cycle, and no mind chooses it
+        AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+        | AbilityType::Rush => &[],
+        // A player's alone
+        AbilityType::Parry => &[],
         // Unbuilt: a mind weighs no rune that works on blows
         AbilityType::Empower | AbilityType::SharpenedBlades | AbilityType::Ward => &[],
     }

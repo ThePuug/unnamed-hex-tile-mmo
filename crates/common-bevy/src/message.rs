@@ -64,8 +64,12 @@ pub enum Event {
     Incremental { ent: Entity, component: Component },
     Spawn { ent: Entity, typ: EntityType, qrz: Qrz, attrs: Option<ActorAttributes> },
     /// Client → Server: `ent` asks to use `ability` on `target`, a player's
-    /// choice the gate checks and never substitutes.
-    UseAbility { ent: Entity, ability: AbilityType, target: Option<Entity> },
+    /// choice the gate checks and never substitutes, pressed `at` on the
+    /// game clock as its client runs it. That runs ahead by the trip here
+    /// (`Server::lead`), so the press arrives first and is held until then
+    /// (`abilities::Pressed`): it is judged as its player saw it, and one
+    /// that says a moment already past is judged as it arrives.
+    UseAbility { ent: Entity, ability: AbilityType, target: Option<Entity>, at: Moment },
     /// Server → Client: `ent` began using a skill, sent once, whole: what,
     /// on whom, the moment it began on the game clock and how long until
     /// it lands, no time for a skill that takes hold at once. A control
@@ -80,14 +84,16 @@ pub enum Event {
     /// Server → Client: `ent`'s `ability` recharges from `began`, on the
     /// game clock, for `length`, sent once as its activation ends.
     Recharge { ent: Entity, ability: AbilityType, began: Moment, length: std::time::Duration },
-    /// Client → Server: ask for the server's game world time
-    Ping,
+    /// Client → Server: ask for the server's game world time, sent `at` on
+    /// the client's own reading of it
+    Ping { at: Moment },
     /// Server → Client: the answer to a Ping, the server's game world time
-    /// as it answered
-    Pong { dt: Moment },
+    /// as it answered, and `early`, how many milliseconds before its moment
+    /// the Ping came: fewer than none for one that came after
+    Pong { dt: Moment, early: i32 },
     /// Server → Client: the state a remote entity is simulated from. Sent
     /// when any of it changes and at every tile crossing while moving.
-    MovementIntent { ent: Entity, position: Position, heading: Heading, moving: bool, back: bool, airtime: Air, burdened: bool },
+    MovementIntent { ent: Entity, position: Position, heading: Heading, course: Option<Course>, airtime: Air, burdened: bool },
     /// Server → Client: the entity slides to a standing-height tile under an
     /// ability (lunge, knockback), arriving after `duration_ms`; round the
     /// tile `around` on its ring when given (a flank), else the straight way.
@@ -466,12 +472,32 @@ pub enum AbilityType {
     /// A rune: the next skill a foe lands on an ally in its reach lands
     /// lighter, and spends it (`rune::Rune::Ward`)
     Ward,
+    /// A blow, the first of a player's swing: an arc before it
+    Cut,
+    /// A blow, the second, struck close behind a Cut
+    Backcut,
+    /// A blow, the third and last, struck close behind a Backcut: the
+    /// heaviest and the widest
+    Cleave,
+    /// A blow of a wild dog's: a bite at what it faces
+    Bite,
+    /// A blow of a wild dog's: bites to every side of its front, before it
+    /// springs clear
+    Flurry,
+    /// A blow of a wild dog's: a rush down a line, stopped by the first
+    /// body in its way
+    Rush,
+    /// A press at the moment a blow lands: it stops every blow from ahead
+    /// for a moment, and leaves its user open for one where it stops none
+    Parry,
 }
 
 /// The kinds of skill ([`AbilityType::kind`]): a strike, a blow on a
 /// target in reach; a defence, which stops or escapes what is coming; a
 /// stance, a while of something on its user; a wound, a blow that leaves
-/// damage running on its target; a rune, a while of something on a place
+/// damage running on its target; a rune, a while of something on a place;
+/// a blow, which names no target and lands on every foe in its sweep, and
+/// is on no bar
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SkillKind {
     Strike,
@@ -479,11 +505,21 @@ pub enum SkillKind {
     Stance,
     Wound,
     Rune,
+    Blow,
+}
+
+/// What a blow lands on: every tile within `reach` tiles and `half` degrees
+/// either side of its user's heading, that no body hides from its user
+/// (`bodies::hider`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sweep {
+    pub reach: i32,
+    pub half: f32,
 }
 
 impl AbilityType {
     /// Every ability, the auto-attack first
-    pub const ALL: [AbilityType; 32] = [
+    pub const ALL: [AbilityType; 39] = [
         AbilityType::AutoAttack, AbilityType::Frenzy, AbilityType::Overpower, AbilityType::Punish,
         AbilityType::Counter, AbilityType::Leap, AbilityType::PerfectStride,
         AbilityType::Clash, AbilityType::Sidestep, AbilityType::Yank, AbilityType::Backstab,
@@ -492,6 +528,8 @@ impl AbilityType {
         AbilityType::Rend, AbilityType::Shiv, AbilityType::Skewer, AbilityType::Reprisal, AbilityType::Maul,
         AbilityType::Graze, AbilityType::Empower, AbilityType::Distract, AbilityType::Push,
         AbilityType::SharpenedBlades, AbilityType::Ward, AbilityType::Lunge,
+        AbilityType::Cut, AbilityType::Backcut, AbilityType::Cleave,
+        AbilityType::Bite, AbilityType::Flurry, AbilityType::Rush, AbilityType::Parry,
     ];
 
     /// The number a store keeps the skill by. It is given once: a skill
@@ -532,6 +570,13 @@ impl AbilityType {
             AbilityType::SharpenedBlades => 32,
             AbilityType::Ward => 33,
             AbilityType::Lunge => 34,
+            AbilityType::Cut => 35,
+            AbilityType::Backcut => 36,
+            AbilityType::Cleave => 37,
+            AbilityType::Bite => 38,
+            AbilityType::Flurry => 39,
+            AbilityType::Rush => 40,
+            AbilityType::Parry => 41,
         }
     }
 
@@ -545,15 +590,16 @@ impl AbilityType {
         use AbilityType::*;
         match self {
             PerfectStride | Bloodlust | Brace | Surge | Vigil | Lurk => SkillKind::Stance,
-            Counter | Clash | Sidestep | Yank | Pounce | Leap => SkillKind::Defence,
+            Counter | Clash | Sidestep | Yank | Pounce | Leap | Parry => SkillKind::Defence,
             Rend | Shiv | Skewer | Reprisal | Maul | Graze => SkillKind::Wound,
             Drag | Empower | Distract | Push | SharpenedBlades | Ward => SkillKind::Rune,
             AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => SkillKind::Strike,
+            Cut | Backcut | Cleave | Bite | Flurry | Rush => SkillKind::Blow,
         }
     }
 
     /// The Approach it plays as, which groups the skills and binds
-    /// nothing: none for the auto-attack, which is every actor's
+    /// nothing: none for what no bar holds ([`AbilityType::pooled`])
     pub fn approach(self) -> Option<crate::components::entity_type::actor::Approach> {
         use crate::components::entity_type::actor::Approach;
         use AbilityType::*;
@@ -564,9 +610,30 @@ impl AbilityType {
             Counter | Clash | Vigil | Brace | Reprisal | Ward => Some(Approach::Vigilant),
             Yank | Maul | Drag | Push => Some(Approach::Binding),
             Leap | Pounce | Surge | Graze | Lunge => Some(Approach::Fluid),
-            AutoAttack => None,
+            AutoAttack | Cut | Backcut | Cleave | Bite | Flurry | Rush | Parry => None,
         }
     }
+
+    /// Whether a player's bar may hold it: every skill but the auto-attack,
+    /// the blows, and the parry, which every player has
+    pub fn pooled(self) -> bool {
+        self.approach().is_some()
+    }
+
+    /// Whether its user goes on as it will while it is under way: a step
+    /// cancels neither a blow nor a parry
+    pub fn mobile(self) -> bool {
+        self.kind() == SkillKind::Blow || self == AbilityType::Parry
+    }
+
+    /// What it lands on, for a blow
+    pub fn sweep(self, tuning: &crate::tuning::Tuning) -> Option<Sweep> {
+        tuning.blow(self).map(|blow| Sweep { reach: blow.reach.round() as i32, half: blow.half })
+    }
+
+    /// The blows of a player's swing, in the order it strikes them
+    /// (`activation::Cycle`)
+    pub const SWING: [AbilityType; 3] = [AbilityType::Cut, AbilityType::Backcut, AbilityType::Cleave];
 
     /// Whether it puts up a block (`Status::block`)
     pub fn blocks(self) -> bool {
@@ -635,6 +702,7 @@ pub enum Outcome {
 pub enum Component {
     CombatState(CombatState),
     Endurance(Endurance),
+    Guard(Guard),
     Equipment(Equipment),
     Health(Health),
     Heading(Heading),
@@ -654,6 +722,7 @@ impl Component {
         match self {
             Component::CombatState(v) => { entity.insert(v); }
             Component::Endurance(v) => { entity.insert(v); }
+            Component::Guard(v) => { entity.insert(v); }
             Component::Equipment(v) => { entity.insert(v); }
             Component::Health(v) => { entity.insert(v); }
             Component::Heading(v) => { entity.insert(v); }

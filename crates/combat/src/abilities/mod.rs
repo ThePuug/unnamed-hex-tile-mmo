@@ -23,6 +23,11 @@
 //! whatever names one hostile strikes every hostile standing on its tile
 //! ([`Abilities::on_hex`]), each an attack of its own.
 //!
+//! A blow alone names no one: it lands on every foe its sweep covers as it
+//! ends ([`blow`]), and its user goes on as it will meanwhile. No attack
+//! lands on what a body hides from its striker
+//! (`common_bevy::systems::bodies`).
+//!
 //! What each ability costs, how long it activates and recharges and how
 //! far it reaches are the ability's own to say (`Tuning::cost`,
 //! `Tuning::activation`, `Tuning::recharge`, `AbilityType::reach`), the
@@ -36,6 +41,7 @@
 //! chooses.
 
 pub mod block;
+pub mod blow;
 pub mod commitment;
 pub mod leap;
 pub mod npc;
@@ -52,19 +58,19 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use common_bevy::{
     commitment::{rung, Commitment},
     components::{
-        activation::{Activating, Activation, Effort, Recharge, Recharges},
+        activation::{Activating, Activation, Cycle, Effort, Recharge, Recharges},
         behaviour::Side,
         entity_type::EntityType,
         heading::Heading,
-        resources::{CombatState, Endurance, Health, RespawnTimer},
+        resources::{CombatState, Endurance, Guard, Health, RespawnTimer},
         status::{Stance, Status},
         target::Target,
         ActorAttributes, AttackRange, Attribute, Loc, Swing,
     },
     message::{AbilityType, Component as MessageComponent, Do, Event as GameEvent, Outcome, SkillKind, Try},
-    moment::Moment,
+    moment::{lasting, Moment},
     resources::map::Map,
-    systems::{combat::damage, targeting},
+    systems::{bodies, combat::damage, targeting},
     tuning::Tuning,
 };
 
@@ -146,6 +152,8 @@ pub struct Abilities<'w, 's> {
     pub statuses: Query<'w, 's, &'static mut Status>,
     pub swings: Query<'w, 's, &'static mut Swing>,
     pub combat: Query<'w, 's, &'static mut CombatState>,
+    pub guards: Query<'w, 's, &'static mut Guard>,
+    pub cycles: Query<'w, 's, &'static mut Cycle>,
     pub surges: Query<'w, 's, &'static stance::Surged>,
     pub targets: Query<'w, 's, (Entity, &'static Target)>,
     pub npcs: Query<'w, 's, (Entity, &'static EntityType, &'static crate::behaviour::Bar), With<Chase>>,
@@ -164,6 +172,8 @@ pub struct Abilities<'w, 's> {
     pub runes: Query<'w, 's, (Entity, &'static Loc, &'static mut crate::runes::RuneStone)>,
     pub rune_sides: Query<'w, 's, &'static Side, With<crate::runes::RuneStone>>,
     pub nntree: Res<'w, common_bevy::plugins::nntree::NNTree>,
+    /// Whose body shuts which tile
+    pub held: Res<'w, bodies::Held>,
     pub map: Res<'w, Map>,
     pub time: Res<'w, Time>,
     pub runtime: Res<'w, crate::RunTime>,
@@ -174,22 +184,49 @@ pub struct Abilities<'w, 's> {
     pub decisions: Option<ResMut<'w, crate::behaviour::Decisions>>,
 }
 
+/// A player's press, held until its moment on the game clock.
+#[derive(Clone, Copy, Debug)]
+pub struct Pressed {
+    ent: Entity,
+    ability: AbilityType,
+    target: Option<Entity>,
+    at: Moment,
+}
+
+/// The furthest ahead of the server's clock a press is taken at its word: a
+/// client's runs ahead by its trip here and a margin (`Server::lead`).
+const PRESSED_AHEAD: Duration = Duration::from_millis(500);
+
 /// Lands every activation that has ended, then uses every ability due or
 /// asked for this frame: the auto-attacks that have come due, what players
-/// asked, in the order asked, then what each NPC chooses.
-pub fn use_abilities(mut reader: MessageReader<Try>, mut abilities: Abilities) {
-    abilities.finish();
-    // Swings go before skills: a Leap moves its user as it is used, so a
-    // swing after it would strike from where it lands
-    abilities.swing();
+/// asked, each at the moment it was pressed or as it arrived, whichever is
+/// later, then what each NPC chooses. What lands and what is pressed go in
+/// the order of their moments, so a parry pressed before a blow lands is up
+/// for it, and one pressed after is not, whatever frame both fall in.
+pub fn use_abilities(mut reader: MessageReader<Try>, mut held: Local<Vec<Pressed>>, mut abilities: Abilities) {
+    let now = abilities.game_now();
+    let mut let_go = Vec::new();
     for message in reader.read() {
-        match message {
-            Try { event: GameEvent::UseAbility { ent, ability, target } } => {
-                abilities.cast(*ent, *ability, *target).ok();
+        match message.event {
+            GameEvent::UseAbility { ent, ability, target, at } => {
+                held.push(Pressed { ent, ability, target, at: at.max(now).min(now + PRESSED_AHEAD) });
             }
-            Try { event: GameEvent::Release { ent } } => abilities.let_go(*ent),
+            GameEvent::Release { ent } => let_go.push(ent),
             _ => {}
         }
+    }
+    held.sort_by_key(|pressed| pressed.at);
+    let due = held.partition_point(|pressed| pressed.at <= now);
+    for pressed in held.drain(..due) {
+        abilities.finish(pressed.at);
+        abilities.cast_as(pressed.ent, pressed.ability, pressed.target, false, pressed.at).ok();
+    }
+    abilities.finish(now);
+    // Swings go before an NPC's skills: a Leap moves its user as it is
+    // used, so a swing after it would strike from where it lands
+    abilities.swing();
+    for ent in let_go {
+        abilities.let_go(ent);
     }
     abilities.skills();
 }
@@ -200,6 +237,12 @@ pub fn stepped(trigger: On<crate::Stepped>, mut abilities: Abilities) {
     abilities.step(trigger.event().ent);
 }
 
+/// What a dash of the actor a `crate::Dashed` names does to its skills
+/// ([`Abilities::dash`]).
+pub fn dashed(trigger: On<crate::Dashed>, mut abilities: Abilities) {
+    abilities.dash(trigger.event().ent);
+}
+
 impl Abilities<'_, '_> {
     /// Uses `ability` for `ent` now if the gate lets it. Returns whether
     /// it was used; a refusal is told to no one.
@@ -207,10 +250,12 @@ impl Abilities<'_, '_> {
         self.cast(ent, ability, asked).is_ok()
     }
 
-    /// Swings for every actor whose auto-attack has come due at the hostile
-    /// it targets: an NPC's from its chase, a player's from its facing.
+    /// Swings for every NPC whose auto-attack has come due at the hostile it
+    /// chases. A player strikes its own blows, and so does a creature that
+    /// has any.
     fn swing(&mut self) {
         let due: Vec<(Entity, Entity)> = self.targets.iter()
+            .filter(|&(ent, _)| self.pattern(ent).is_empty())
             .filter_map(|(ent, target)| Some((ent, target.entity?)))
             .collect();
         for (ent, target) in due {
@@ -218,14 +263,22 @@ impl Abilities<'_, '_> {
         }
     }
 
-    /// Lands every activation whose time has run, the soonest ended first,
+    /// The blows `ent` strikes, in the order of its cycle: a player's swing,
+    /// or those on an NPC's bar. None for one whose skills are chosen.
+    fn pattern(&self, ent: Entity) -> Vec<AbilityType> {
+        if self.loadouts.contains(ent) {
+            return AbilityType::SWING.to_vec();
+        }
+        self.npcs.get(ent).map_or(Vec::new(), |(.., bar)| bar.blows())
+    }
+
+    /// Lands every activation whose time has run by `now`, the soonest ended first,
     /// and starts its skill's recharge. One a skill landing before it this
     /// frame interrupted lands nothing. An activation its user still holds
     /// at its end runs on to the hold's limit instead
     /// ([`commitment`]), and the skill queued behind one that landed
     /// starts as it does.
-    fn finish(&mut self) {
-        let now = self.game_now();
+    fn finish(&mut self, now: Moment) {
         let mut due: Vec<(Moment, Entity)> = self.skills.iter()
             .filter_map(|(ent, activating, _)| activating.0.filter(|activation| activation.ends() <= now).map(|activation| (activation.ends(), ent)))
             .collect();
@@ -252,7 +305,7 @@ impl Abilities<'_, '_> {
         }
         if let Some((ability, target)) = effort.queued.filter(|_| !forced) {
             self.tell_queued(ent, None);
-            if self.cast_as(ent, ability, target, true).is_err() {
+            if self.cast_as(ent, ability, target, true, activation.ends()).is_err() {
                 self.break_run(ent);
             }
         }
@@ -262,20 +315,33 @@ impl Abilities<'_, '_> {
     /// the reason it was refused, or with none where there is nothing to
     /// tell: a dead caster, a swing not yet due.
     pub fn cast(&mut self, ent: Entity, ability: AbilityType, asked: Option<Entity>) -> Result<(), Option<AbilityFailReason>> {
-        self.cast_as(ent, ability, asked, false)
+        let now = self.game_now();
+        self.cast_as(ent, ability, asked, false, now)
     }
 
-    /// [`Abilities::cast`], `queued` where the skill comes off its user's
-    /// queue as the one before it lands
-    fn cast_as(&mut self, ent: Entity, ability: AbilityType, asked: Option<Entity>, queued: bool) -> Result<(), Option<AbilityFailReason>> {
+    /// [`Abilities::cast`] as of `now`, `queued` where the skill comes off
+    /// its user's queue as the one before it lands
+    fn cast_as(&mut self, ent: Entity, asked_for: AbilityType, asked: Option<Entity>, queued: bool, now: Moment) -> Result<(), Option<AbilityFailReason>> {
         let tuning = *self.tuning;
-        let now = self.game_now();
+        // Which blow of its cycle an actor strikes is the server's to say,
+        // whichever it asks for
+        let player = self.loadouts.get(ent).ok();
+        let pattern = if asked_for.kind() == SkillKind::Blow { self.pattern(ent) } else { Vec::new() };
+        let cycle = self.cycles.get(ent).copied().unwrap_or_default();
+        let lapses = player.map(|_| lasting(tuning.chain_secs));
+        let struck = cycle.next(&pattern, now, lapses);
+        let ability = struck.map_or(asked_for, |(_, blow)| blow);
         let Some(mut cast) = self.caster(ent, ability, asked) else { return Err(None) };
         let status = self.statuses.get(ent).ok().copied().unwrap_or_default();
 
-        // A player uses only what its bar holds
-        if ability != AbilityType::AutoAttack && self.loadouts.get(ent).is_ok_and(|loadout| !loadout.holds(ability)) {
+        // A player uses only what its bar holds, its swing and its parry
+        if player.is_some_and(|loadout| !loadout.holds(asked_for) && !matches!(asked_for, AbilityType::Cut | AbilityType::Parry)) {
             return Err(Some(AbilityFailReason::NotHeld));
+        }
+
+        // A blow is rested from before the next
+        if struck.is_some() && self.activation_of(ent).is_none() && now < cycle.rested(&pattern, &tuning) {
+            return Err(Some(AbilityFailReason::Recharging));
         }
 
         // An auto-attack comes due on its own clock
@@ -288,15 +354,20 @@ impl Abilities<'_, '_> {
 
         // The skill under way asked for again is abandoned; another asked
         // for near enough its end waits its turn behind it
-        let under_way = self.activation_of(ent);
+        let mut under_way = self.activation_of(ent);
+        // A parry breaks off its user's own blow, but not another parry
+        if ability == AbilityType::Parry && under_way.is_some_and(|activation| activation.ability.kind() == SkillKind::Blow) {
+            self.end(ent, Outcome::Cancelled);
+            under_way = None;
+        }
         let busy = under_way.is_some();
         if let Some(activation) = under_way.filter(|_| ability != AbilityType::AutoAttack && ability.kind() != SkillKind::Stance) {
-            if activation.ability == ability {
+            if activation.ability == ability && !ability.mobile() {
                 self.abandon(ent);
                 return Ok(());
             }
             if now.until(activation.ends()).as_secs_f32() <= cast.attrs.queue_window(&tuning) {
-                self.queue(ent, ability, asked);
+                self.queue(ent, asked_for, asked);
                 return Ok(());
             }
         }
@@ -331,7 +402,7 @@ impl Abilities<'_, '_> {
         // Its price is paid as the skill starts, however it ends
         let paid = self.pay(ent, &cast.attrs, tuning.cost(ability));
         let haste = if queued { rung(tuning.cadence_haste, tuning.cadence_haste_step, cast.attrs.rungs(Commitment::Cadence).core).clamp(0.0, 0.9) } else { 0.0 };
-        let length = Duration::from_secs_f32(tuning.activation(ability) * (1.0 - haste));
+        let length = lasting(tuning.activation(ability) * (1.0 - haste));
         let run = match (queued, self.efforts.get(ent).map_or(0, |effort| effort.run)) {
             (true, run) => run.saturating_add(1),
             (false, _) => 0,
@@ -354,6 +425,12 @@ impl Abilities<'_, '_> {
                 activating.0 = Some(activation);
             }
             self.quicken(ent, &cast.attrs, length);
+        }
+        if let Some(((place, _), mut cycle)) = struck.zip(self.cycles.get_mut(ent).ok()) {
+            cycle.strike(place, activation.ends());
+        }
+        if ability == AbilityType::Parry {
+            blow::raise(self, ent);
         }
         Ok(())
     }
@@ -465,6 +542,10 @@ impl Abilities<'_, '_> {
                     self.gather(&cast, hex);
                 }
             }
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+            | AbilityType::Rush => blow::strike(self, &cast),
+            // It went by with nothing to stop: one that stops a blow ends there
+            AbilityType::Parry => self.told(cast.ent, cast.ability, None, 0.0, Outcome::Missed),
             AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
             | AbilityType::SharpenedBlades | AbilityType::Ward => {
                 let cut = cast.ability.rune().is_some_and(|rune| crate::runes::cut(self, &cast, rune).is_ok());
@@ -524,7 +605,40 @@ impl Abilities<'_, '_> {
             self.lives(other) && !targeting::unseen(self.statuses.get(other).ok(), range.copied().unwrap_or_default().0, cast.loc.flat_distance(&at))
         });
         let hostile = |other: Entity| cast.side.zip(side_of(other)).is_some_and(|(own, theirs)| own.is_hostile_to(theirs)) && seen(other);
-        targeting::select_target(cast.ent, cast.loc, cast.heading.unwrap_or_default(), &self.nntree, hostile, cast.target)
+        let hidden = |at: Loc| cast.side.is_some_and(|side| self.hider(cast.loc, at, side).is_some());
+        targeting::select_target(cast.ent, cast.loc, cast.heading.unwrap_or_default(), &self.nntree, hostile, cast.target, hidden)
+    }
+
+    /// The body that hides what stands at `to` from one of `side` at `from`
+    /// (`bodies::Held::hider`)
+    pub fn hider(&self, from: Loc, to: Loc, side: Side) -> Option<Entity> {
+        self.held.hider(from, to, side)
+    }
+
+    /// Takes `points` of `ent`'s guard, which a parry of its blow does and
+    /// nothing struck at it. Broken by it, `ent` stands open for
+    /// `Tuning::guard_open_secs`, held as by a stun, which ends the skill it
+    /// was activating.
+    pub fn unguard(&mut self, ent: Entity, points: f32) {
+        let (rest, open) = (self.tuning.guard_rest_secs, self.tuning.guard_open_secs);
+        let Ok(mut guard) = self.guards.get_mut(ent) else { return };
+        if guard.broken() || points <= 0.0 {
+            return;
+        }
+        let broke = guard.drain(points, rest, open);
+        self.writer.write(Do { event: GameEvent::Incremental { ent, component: MessageComponent::Guard(*guard) } });
+        if broke {
+            self.stun(ent, open);
+        }
+    }
+
+    /// Ends `ability`, which `ent` has under way, as done to `target`: its user
+    /// is free at once
+    pub fn free(&mut self, ent: Entity, ability: AbilityType, target: Entity) {
+        if self.activation_of(ent).is_some_and(|activation| activation.ability == ability) {
+            self.conclude(ent);
+            self.told(ent, ability, Some(target), 0.0, Outcome::Landed);
+        }
     }
 
     /// The leash `ent`'s moves keep inside: an NPC's, round its
@@ -561,6 +675,10 @@ impl Abilities<'_, '_> {
     /// level between them; on no foe, its user's Talent alone.
     fn recharge(&mut self, ent: Entity, ability: AbilityType, target: Option<Entity>) {
         let tuning = *self.tuning;
+        // A blow is paced by its cycle, and a parry by its own length
+        if ability.mobile() {
+            return;
+        }
         let edge = self.actors.get(ent).map_or(0.0, |(_, attrs, _, side, ..)| {
             let foe = target.and_then(|target| self.actors.get(target).ok())
                 .filter(|(.., theirs, _, _)| side.zip(*theirs).is_some_and(|(own, theirs)| own.is_hostile_to(*theirs)));
@@ -583,6 +701,11 @@ impl Abilities<'_, '_> {
     pub fn end(&mut self, ent: Entity, outcome: Outcome) {
         let Some((activation, effort)) = self.conclude(ent) else { return };
         self.recharge(ent, activation.ability, activation.target);
+        // A creature's cycle goes on past a blow it lost, the next in its own
+        // time, or a player that breaks one off learns no cycle but its start
+        if let Some(mut cycle) = self.cycles.get_mut(ent).ok().filter(|_| self.loadouts.contains(ent)) {
+            cycle.restart();
+        }
         self.told(ent, activation.ability, activation.target, 0.0, outcome);
         if effort.queued.is_some() {
             self.tell_queued(ent, None);
@@ -671,9 +794,17 @@ impl Abilities<'_, '_> {
             dealt = damage::spread(dealt, tuning.damage_spread, draw);
         }
 
-        let vigil = self.statuses.get(target).is_ok_and(|status| status.is_vigilant()) && targeting::flanked(facing.as_ref(), &at, &from);
+        // One stood open by its broken guard is struck the harder
+        if self.guards.get(target).is_ok_and(|guard| guard.broken()) {
+            dealt *= 1.0 + tuning.guard_open_share;
+        }
+
+        let flanked = targeting::flanked(facing.as_ref(), &at, &from);
+        let vigil = flanked && self.statuses.get(target).is_ok_and(|status| status.is_vigilant());
         let mut block = None;
-        if !vigil && self.statuses.get(target).is_ok_and(|status| status.blocking().is_some()) {
+        // A parry stops what comes from ahead alone
+        let up = self.statuses.get(target).ok().and_then(|status| status.blocking());
+        if !vigil && up.is_some_and(|block| block.ability != AbilityType::Parry || !flanked) {
             landing::update(target, &mut self.statuses, &mut self.writer, |status| block = status.stop());
         }
         if vigil || block.is_some() {
@@ -681,6 +812,7 @@ impl Abilities<'_, '_> {
             match block.map(|block| (block.ability, block.power)) {
                 Some((AbilityType::Clash, seconds)) => self.stun(source, seconds * target_attrs.grasp(&tuning)),
                 Some((AbilityType::Counter, share)) => self.land(target, source, AbilityType::Counter, dealt * share),
+                Some((AbilityType::Parry, _)) => blow::parried(self, target, source),
                 _ => {}
             }
             return Outcome::Blocked;
@@ -895,7 +1027,7 @@ mod tests {
     }
 
     fn ask(app: &mut App, ent: Entity, ability: AbilityType, target: Option<Entity>) -> Vec<GameEvent> {
-        app.world_mut().write_message(Try { event: GameEvent::UseAbility { ent, ability, target } });
+        app.world_mut().write_message(Try { event: GameEvent::UseAbility { ent, ability, target, at: Moment::ZERO } });
         frame(app)
     }
 
@@ -2035,5 +2167,203 @@ mod tests {
         let said = used(&mut app, caster, AbilityType::SharpenedBlades, None);
         assert!(said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, died: false } if *ent == empower)), "the damage rune before is lifted");
         assert!(!said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, .. } if *ent == ward)), "a support rune stands beside it");
+    }
+
+    // --- Blows, parries and guards ---
+
+    /// A player at `(q, 0)`, facing up the q axis
+    fn swordsman(app: &mut App, q: i32) -> Entity {
+        let ent = actor(app, Side::PLAYERS, q);
+        app.world_mut().entity_mut(ent).insert(common_bevy::components::loadout::Loadout::DEFAULT);
+        ent
+    }
+
+    /// A creature that strikes `blow` alone, at `(q, 0)`, its guard whole
+    fn striker(app: &mut App, q: i32, blow: AbilityType) -> Entity {
+        let ent = npc(app, q);
+        app.world_mut().entity_mut(ent).insert((crate::behaviour::Bar(vec![blow]), Guard::full(Tuning::DEFAULT.guard_pool)));
+        ent
+    }
+
+    fn press(app: &mut App, ent: Entity, ability: AbilityType, at: Moment) {
+        app.world_mut().write_message(Try { event: GameEvent::UseAbility { ent, ability, target: None, at } });
+    }
+
+    /// Has `ent` begin its blow at `target` and returns when that lands
+    fn winds_up(app: &mut App, ent: Entity, blow: AbilityType, target: Entity) -> Moment {
+        ask(app, ent, blow, Some(target));
+        activating(app, ent).expect("it winds up").ends()
+    }
+
+    fn guard(app: &App, ent: Entity) -> Guard {
+        *app.world().get::<Guard>(ent).unwrap()
+    }
+
+    fn fighting(app: &mut App, ents: &[Entity]) {
+        for &ent in ents {
+            app.world_mut().get_mut::<CombatState>(ent).unwrap().in_combat = true;
+        }
+        app.update();
+    }
+
+    #[test]
+    fn a_blow_lands_on_every_foe_in_its_sweep_and_on_none_a_body_hides() {
+        let mut app = arena();
+        let one = swordsman(&mut app, 0);
+        let (near, behind) = (actor(&mut app, Side::WILD, 1), actor(&mut app, Side::WILD, 2));
+        let friend = actor(&mut app, Side::PLAYERS, 1);
+        fighting(&mut app, &[one, near, behind, friend]);
+        let whole = health(&app, near);
+        used(&mut app, one, AbilityType::Cut, None);
+        assert!(health(&app, near) < whole);
+        assert_eq!((health(&app, behind), health(&app, friend)), (whole, whole), "neither what a body hides nor a friend");
+
+        // Out of the fight a body hides nothing
+        app.world_mut().get_mut::<CombatState>(near).unwrap().in_combat = false;
+        app.world_mut().get_mut::<Health>(near).unwrap().state = 0.0;
+        app.update();
+        used(&mut app, one, AbilityType::Cut, None);
+        assert!(health(&app, behind) < whole);
+    }
+
+    #[test]
+    fn a_blow_is_struck_on_the_move_and_misses_one_who_has_left_its_sweep() {
+        let mut app = arena();
+        let (one, dog) = (swordsman(&mut app, 0), striker(&mut app, 1, AbilityType::Bite));
+        turned_to(&mut app, dog, -1);
+        fighting(&mut app, &[one, dog]);
+        ask(&mut app, one, AbilityType::Cut, None);
+        let later = game_now(&app) + Duration::from_millis(200);
+        clock_to(&mut app, later);
+        app.world_mut().trigger(crate::Stepped { ent: one });
+        app.world_mut().flush();
+        assert!(activating(&app, one).is_some(), "a step breaks off no blow");
+        app.world_mut().trigger(crate::Dashed { ent: one });
+        app.world_mut().flush();
+        assert!(activating(&app, one).is_none(), "and a dash does");
+
+        let whole = health(&app, one);
+        winds_up(&mut app, dog, AbilityType::Bite, one);
+        moved_to(&mut app, one, -1);
+        let said = finish(&mut app, dog);
+        assert_eq!((outcome(&said, dog, AbilityType::Bite), health(&app, one)), (Some(Outcome::Missed), whole));
+    }
+
+    #[test]
+    fn a_players_swing_is_three_blows_in_their_order_whatever_it_asks_for() {
+        let mut app = arena();
+        let one = swordsman(&mut app, 0);
+        app.update();
+        let mut struck = Vec::new();
+        for _ in 0..4 {
+            press(&mut app, one, AbilityType::Cut, Moment::ZERO);
+            frame(&mut app);
+            struck.push(activating(&app, one).expect("it swings").ability);
+            finish(&mut app, one);
+            let rested = app.world().get::<Cycle>(one).unwrap().rested(&AbilityType::SWING, &Tuning::DEFAULT);
+            let on = rested.max(game_now(&app));
+            clock_to(&mut app, on);
+        }
+        assert_eq!(struck, [AbilityType::Cut, AbilityType::Backcut, AbilityType::Cleave, AbilityType::Cut]);
+        for other in [AbilityType::Cleave, AbilityType::Rush] {
+            let later = game_now(&app) + Duration::from_secs(2);
+            clock_to(&mut app, later);
+            press(&mut app, one, other, Moment::ZERO);
+            frame(&mut app);
+            assert!(activating(&app, one).is_none(), "{other:?} is no player's to ask for");
+        }
+    }
+
+    /// A parry pressed `before` the blow of a foe at `q` lands, both judged in
+    /// one frame well after: the player's health lost, the guard the foe has
+    /// left, and whether the player is free
+    fn parried(q: i32, before: Duration) -> (f32, f32, bool) {
+        let mut app = arena();
+        let (one, dog) = (swordsman(&mut app, 0), striker(&mut app, q, AbilityType::Bite));
+        turned_to(&mut app, dog, -q);
+        fighting(&mut app, &[one, dog]);
+        let whole = health(&app, one);
+        let lands = winds_up(&mut app, dog, AbilityType::Bite, one);
+        press(&mut app, one, AbilityType::Parry, lands - before);
+        app.update();
+        clock_to(&mut app, lands);
+        app.update();
+        (whole - health(&app, one), guard(&app, dog).state, activating(&app, one).is_none())
+    }
+
+    #[test]
+    fn a_parry_stops_the_blow_it_is_up_for_drains_its_strikers_guard_and_frees_its_user() {
+        let tuning = Tuning::DEFAULT;
+        let just = Duration::from_secs_f32(tuning.parry_secs * 0.5);
+        assert_eq!(parried(1, just), (0.0, tuning.guard_pool - tuning.parry_guard, true));
+        let (hurt, left, free) = parried(-1, just);
+        assert!(hurt > 0.0 && left == tuning.guard_pool && !free, "from behind it stops nothing: {hurt} {left} {free}");
+    }
+
+    #[test]
+    fn a_parry_costs_endurance_and_one_that_stops_nothing_leaves_its_user_open() {
+        let tuning = Tuning::DEFAULT;
+        let mut app = arena();
+        let one = swordsman(&mut app, 0);
+        app.update();
+        let pool = endurance(&app, one);
+        ask(&mut app, one, AbilityType::Parry, None);
+        assert!((pool - endurance(&app, one) - tuning.parry_cost).abs() < 1.0);
+        press(&mut app, one, AbilityType::Cut, Moment::ZERO);
+        frame(&mut app);
+        assert_eq!(activating(&app, one).map(|activation| activation.ability), Some(AbilityType::Parry), "it can do nothing else meanwhile");
+        let said = finish(&mut app, one);
+        assert_eq!(outcome(&said, one, AbilityType::Parry), Some(Outcome::Missed));
+    }
+
+    #[test]
+    fn a_broken_guard_ends_what_its_holder_was_at_and_opens_it_and_its_cycle_goes_on() {
+        let tuning = Tuning::DEFAULT;
+        let mut app = arena();
+        let (one, dog) = (swordsman(&mut app, 0), striker(&mut app, 1, AbilityType::Bite));
+        app.world_mut().entity_mut(dog).insert(crate::behaviour::Bar(vec![AbilityType::Bite, AbilityType::Flurry, AbilityType::Rush]));
+        turned_to(&mut app, dog, -1);
+        fighting(&mut app, &[one, dog]);
+        used(&mut app, one, AbilityType::Cut, None);
+        let plain = 1000.0 - health(&app, dog);
+        winds_up(&mut app, dog, AbilityType::Bite, one);
+        finish(&mut app, dog);
+        let rested = game_now(&app) + Duration::from_secs(2);
+        clock_to(&mut app, rested);
+        winds_up(&mut app, dog, AbilityType::Bite, one);
+        assert_eq!(activating(&app, dog).unwrap().ability, AbilityType::Flurry, "the next of its cycle, whatever is asked");
+        app.world_mut().run_system_once(move |mut abilities: Abilities| abilities.unguard(dog, 1_000.0)).unwrap();
+        assert!(guard(&app, dog).broken() && status(&app, dog).is_held() && activating(&app, dog).is_none());
+
+        let before = health(&app, dog);
+        let later = game_now(&app) + Duration::from_secs(1);
+        clock_to(&mut app, later);
+        used(&mut app, one, AbilityType::Cut, None);
+        let open = before - health(&app, dog);
+        assert!(open > plain * (1.0 + tuning.guard_open_share) * (1.0 - 2.0 * tuning.damage_spread), "{open} against {plain}");
+
+        let recovered = game_now(&app) + Duration::from_secs_f32(tuning.guard_open_secs);
+        clock_to(&mut app, recovered);
+        // A hold runs down by the frame and not by the clock
+        app.world_mut().get_mut::<Status>(dog).unwrap().held = None;
+        winds_up(&mut app, dog, AbilityType::Bite, one);
+        assert_eq!(activating(&app, dog).unwrap().ability, AbilityType::Rush, "the one behind the blow it lost, which is not struck again");
+    }
+
+    #[test]
+    fn a_guard_rests_then_gathers_and_a_broken_one_is_whole_at_once() {
+        let mut held = Guard::full(100.0);
+        assert!(!held.drain(40.0, 4.0, 3.0) && held.state == 60.0);
+        held.gather(0.1, 3.9);
+        assert_eq!(held.state, 60.0, "it rests first");
+        held.gather(0.1, 0.2);
+        held.gather(0.1, 1.0);
+        assert_eq!(held.state, 70.0);
+        assert!(held.drain(80.0, 4.0, 3.0) && held.broken());
+        assert!(!held.drain(80.0, 4.0, 3.0), "a broken one has none to take");
+        held.gather(0.1, 2.0);
+        assert!(held.broken());
+        held.gather(0.1, 1.1);
+        assert_eq!(held.state, 100.0);
     }
 }

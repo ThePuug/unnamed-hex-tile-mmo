@@ -16,12 +16,11 @@ use common_bevy::message::{Event, Try};
 use common_bevy::settings::{Setting, Settings};
 
 use crate::{
-    plugins::console::DevConsole,
     systems::{
         character_panel::{CharacterPanelState, PanelTab, TabContent},
         drop_panel::{DropChoice, KEYCODE_DROP},
         equipment_panel::{icon, BAG_WIDTH, CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
-        focus::{NumpadFocus, Panel},
+        focus::Panel,
         gathering::ENTRY_KEYS,
         keycap::{corner_keycap, hint_row, Hint},
     },
@@ -88,14 +87,12 @@ impl BagCursor {
     }
 }
 
-/// While the bag tab has the numpad, a digit selects the cell at that
+/// On the bag tab a digit selects the cell at that
 /// column of the cursor's row, or nothing where the cell is empty; `.`
 /// moves the cursor down a row, wrapping to the top; Enter opens the drop
 /// panel on the selected stack, or drops the selected piece.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
-    console: Res<DevConsole>,
-    focus: Res<NumpadFocus>,
     state: Res<CharacterPanelState>,
     mut cursor: ResMut<BagCursor>,
     mut choice: ResMut<DropChoice>,
@@ -103,16 +100,17 @@ pub fn handle_numpad(
     player: Query<(Entity, &Inventory, &Equipment), With<Actor>>,
     mut writer: MessageWriter<Try>,
 ) {
-    if !focus.has(Panel::Character) || console.visible || state.tab != PanelTab::Bag {
+    if state.tab != PanelTab::Bag {
         return;
     }
     let Ok((ent, bag, worn)) = player.single() else { return };
     let cells = cells_of(bag, worn);
-    if keys.take(KeyCode::NumpadDecimal, "Show the bag's next row") {
+    let mut keys = keys.of(Panel::Character);
+    if keys.pressed(KeyCode::NumpadDecimal, "Show the bag's next row") {
         cursor.row = (cursor.row + 1) % rows(cells.len());
     }
     for (column, key) in ENTRY_KEYS.iter().enumerate() {
-        if keys.take(*key, "Select the stack in this column") {
+        if keys.pressed(*key, "Select the stack in this column") {
             cursor.picked = cells.get(cursor.row * BAG_WIDTH + column).map(|&cell| Pick::of(cell));
         }
     }
@@ -121,7 +119,7 @@ pub fn handle_numpad(
         Some(crate::systems::settlers::Kept::Store) => "Choose how much of the selected stack to leave in the storehouse",
         None => "Choose how much of the selected stack to drop, or drop the selected piece",
     };
-    if keys.take(KEYCODE_DROP, does) {
+    if keys.pressed(KEYCODE_DROP, does) {
         match cursor.selected(&cells) {
             Some(Lot::Stack(stack)) => choice.open(stack),
             // A wagon carries materials and no pieces, and a storehouse keeps none

@@ -1,5 +1,5 @@
-//! The row of signs in the bottom right corner: the keys that open a panel
-//! or do a thing nothing else on screen names, a sign over the cap of each,
+//! The row of signs in the bottom right corner: the keys that fight, open a
+//! panel or do a thing nothing else on screen names, a sign over the cap of each,
 //! so a player finds them without being told. A sign is lit while what its
 //! key opens is open and dim while its key would do nothing here, never
 //! gone, so what a map or a hub allows is known before there is one. The
@@ -7,7 +7,11 @@
 
 use bevy::prelude::*;
 
-use common_bevy::components::{behaviour::PlayerControlled, equipment::Equipment, status::Status, Actor};
+use common_bevy::{
+    components::{behaviour::PlayerControlled, equipment::Equipment, resources::Endurance, status::Status, target::Target, Actor},
+    settings::{Setting, Settings},
+    tuning::Tuning,
+};
 
 use crate::{
     plugins::shell::{menu::GameMenu, Stage},
@@ -16,6 +20,8 @@ use crate::{
         character_panel::{CharacterPanelState, KEYCODE_CHARACTER_PANEL},
         chart::{in_hand, Reading, KEYCODE_MAP},
         help::{Keys, KEYCODE_HELP},
+        input::{KEYCODE_DASH, KEYCODE_PARRY, KEYCODE_SWING},
+        lock::{Lock, KEYCODE_CHANGE, KEYCODE_LOCK},
         keycap::{keycap, Cap},
         mount::KEYCODE_MOUNT,
         planning::{Planning, KEYCODE_PLAN},
@@ -26,6 +32,11 @@ use crate::{
 /// What a key of the row opens or does.
 #[derive(Clone, Copy, Component, Debug, PartialEq, Eq)]
 pub enum Shortcut {
+    Swing,
+    Parry,
+    Dash,
+    Lock,
+    Change,
     Character,
     Build,
     Map,
@@ -37,7 +48,12 @@ pub enum Shortcut {
 
 /// The row, left to right: each with the cap of its key and its sign in
 /// the glyph font.
-const ROW: [(Shortcut, Cap, &str); 7] = [
+const ROW: [(Shortcut, Cap, &str); 12] = [
+    (Shortcut::Swing, Cap::of(KEYCODE_SWING), "\u{f04e5}"),
+    (Shortcut::Parry, Cap::of(KEYCODE_PARRY), "\u{f132}"),
+    (Shortcut::Dash, Cap::of(KEYCODE_DASH), "\u{f046e}"),
+    (Shortcut::Lock, Cap::of(KEYCODE_LOCK), "\u{f05b}"),
+    (Shortcut::Change, Cap::of(KEYCODE_CHANGE), "\u{f0ec}"),
     (Shortcut::Character, Cap::of(KEYCODE_CHARACTER_PANEL), "\u{f007}"),
     (Shortcut::Build, Cap::of(KEYCODE_BUILD), "\u{f08ea}"),
     (Shortcut::Map, Cap::of(KEYCODE_MAP), "\u{f279}"),
@@ -126,16 +142,24 @@ pub fn update(
     reading: Res<Reading>,
     planning: Res<Planning>,
     sheltered: Res<Sheltered>,
-    player: Query<(Option<&Equipment>, Option<&Status>), (With<Actor>, With<PlayerControlled>)>,
+    lock: Res<Lock>,
+    (tuning, settings): (Res<Tuning>, Res<Settings>),
+    player: Query<(Option<&Equipment>, Option<&Status>, Option<&Endurance>, Option<&Target>), (With<Actor>, With<PlayerControlled>)>,
     mut row: Single<&mut Visibility, With<Row>>,
     mut signs: Query<(&Shortcut, &mut TextColor)>,
 ) {
     // A view has no character, and its keys act on nothing
     let player = player.single().ok().filter(|_| *stage.get() == Stage::Playing && !menu.open);
     row.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
-    let Some((worn, status)) = player else { return };
+    let Some((worn, status, endurance, target)) = player else { return };
+    let pays = |cost: f32| endurance.is_some_and(|endurance| endurance.state >= cost);
     for (shortcut, mut colour) in &mut signs {
         let shade = match shortcut {
+            Shortcut::Swing => Shade::Plain,
+            Shortcut::Parry => Shade::of(false, pays(tuning.parry_cost)),
+            Shortcut::Dash => Shade::of(false, pays(settings.get(Setting::DashCost) as f32)),
+            Shortcut::Lock => Shade::of(lock.foe.is_some(), target.is_some_and(|target| target.entity.is_some())),
+            Shortcut::Change => Shade::of(false, lock.foe.is_some()),
             Shortcut::Character => Shade::of(character.visible, true),
             Shortcut::Build => Shade::of(build.open, true),
             Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),

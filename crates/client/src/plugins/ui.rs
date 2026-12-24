@@ -47,7 +47,7 @@ impl Plugin for UiPlugin {
 
         // Over where the actors are drawn this frame, seen from where the
         // camera stands in it
-        app.add_systems(PostUpdate, (combat_ui::update_floating_text, combat_ui::update_world_bars, combat_ui::update_activation_bars, nameplate::update, aim::offer).before(bevy::ui::UiSystems::Prepare));
+        app.add_systems(PostUpdate, (combat_ui::update_floating_text, combat_ui::update_world_bars, combat_ui::update_guard, combat_ui::update_activation_bars, nameplate::update, aim::offer).before(bevy::ui::UiSystems::Prepare));
 
         // Character panel systems
         app.add_systems(

@@ -8,7 +8,7 @@
 //! shows one.
 
 use bevy::prelude::*;
-use common_bevy::message::{AbilityType, Do, Event as GameEvent, Outcome};
+use common_bevy::message::{AbilityType, Do, Event as GameEvent, Outcome, SkillKind};
 use common_bevy::moment::Moment;
 
 use crate::components::FloatingText;
@@ -55,7 +55,7 @@ pub fn outcome_word(outcome: Outcome) -> &'static str {
 pub const REFUSED: Color = Color::srgb(0.95, 0.45, 0.4);
 
 /// The word over one `ability` works on as it lands with no damage of
-/// its own: pulled, pushed or turned. None for a skill that lands by its
+/// its own: pulled, pushed, turned, or its blow parried. None for a skill that lands by its
 /// damage, or on its user, or as a rune that works on no foe.
 fn worked(ability: AbilityType) -> Option<&'static str> {
     use AbilityType::*;
@@ -63,9 +63,11 @@ fn worked(ability: AbilityType) -> Option<&'static str> {
         Yank | Drag => Some("Pulled"),
         Push => Some("Pushed"),
         Distract => Some("Turned"),
+        Parry => Some("Parried"),
         AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => None,
         Rend | Shiv | Skewer | Reprisal | Maul | Graze => None,
         Counter | Clash | Leap | Sidestep | Pounce => None,
+        Cut | Backcut | Cleave | Bite | Flurry | Rush => None,
         PerfectStride | Bloodlust | Brace | Surge | Vigil | Lurk => None,
         Empower | SharpenedBlades | Ward => None,
     }
@@ -109,12 +111,16 @@ fn rises(ability: AbilityType, outcome: Outcome, damage: f32) -> Option<(String,
         Outcome::Landed if damage > 0.0 => Some((format!("{damage:.0}"), true)),
         Outcome::Landed => worked(ability).map(|word| (word.to_string(), true)),
         Outcome::Missed if ability.rune().is_some() => None,
+        // A blow is struck at no one: one that lands on none, or that its
+        // user broke off, has no one to be told over
+        Outcome::Missed | Outcome::Cancelled if ability.kind() == SkillKind::Blow => None,
         Outcome::Blocked | Outcome::Missed => Some((outcome_word(outcome).to_string(), true)),
         Outcome::Interrupted | Outcome::Cancelled => Some((outcome_word(outcome).to_string(), false)),
     }
 }
 
-/// As a skill resolves, the body its damage lands on flashes, and its
+/// As a skill resolves, the body its damage lands on flashes, as does one
+/// whose blow is parried, and its
 /// damage, or the word for how it ended, rises ([`rises`]) in its
 /// outcome's colour.
 pub fn on_resolved(
@@ -129,7 +135,7 @@ pub fn on_resolved(
         let Some((text, on_target)) = rises(ability, outcome, damage) else { continue };
         // A strike at no one, or at one gone from here, misses over its user
         let from = if on_target { target.unwrap_or(ent) } else { ent };
-        if outcome == Outcome::Landed && damage > 0.0 {
+        if outcome == Outcome::Landed && (damage > 0.0 || ability == AbilityType::Parry) {
             if let Ok(mut struck) = commands.get_entity(from) {
                 struck.try_insert(Struck(now));
             }
@@ -288,12 +294,16 @@ mod tests {
 
     #[test]
     fn every_ending_but_a_rune_letting_go_and_a_skill_taken_on_oneself_raises_something() {
-        for ability in AbilityType::ALL {
+        for ability in AbilityType::ALL.into_iter().filter(|ability| ability.kind() != SkillKind::Blow) {
             for outcome in [Outcome::Blocked, Outcome::Interrupted, Outcome::Cancelled] {
                 assert!(rises(ability, outcome, 0.0).is_some(), "{ability:?} {outcome:?}");
             }
             assert!(rises(ability, Outcome::Landed, 10.0).is_some());
             assert_eq!(rises(ability, Outcome::Missed, 0.0).is_none(), ability.rune().is_some(), "{ability:?} missing");
         }
+        // A blow stopped or broken by its foe says so; one struck at no one,
+        // or broken off by its own user, is nothing to tell
+        let blow = |outcome| rises(AbilityType::Cut, outcome, 0.0).is_some();
+        assert!(blow(Outcome::Blocked) && blow(Outcome::Interrupted) && !blow(Outcome::Missed) && !blow(Outcome::Cancelled));
     }
 }

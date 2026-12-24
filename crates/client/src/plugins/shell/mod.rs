@@ -11,7 +11,7 @@
 //! the client down again, so the next entry starts from nothing.
 
 pub mod creator;
-mod credits;
+pub mod credits;
 pub mod menu;
 mod screens;
 mod stay;

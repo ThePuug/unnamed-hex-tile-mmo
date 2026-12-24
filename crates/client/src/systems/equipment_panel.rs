@@ -12,7 +12,6 @@ use common_bevy::{
 };
 
 use crate::{
-    plugins::console::DevConsole,
     systems::character_panel::{close, CharacterPanel, CharacterPanelState, PanelTab, TabContent},
 };
 
@@ -212,41 +211,36 @@ fn held_square() -> (Node, BackgroundColor, BorderColor) {
 
 /// `0` closes the panel and `-` and `+` move between tabs; while the
 /// equipment tab shows, the digits act on its bag. The other tabs read their
-/// own keys. `/` does not open the console over the panel, and nothing is
-/// read while the console is open, which has the numpad then.
+/// own keys.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
-    console: Res<DevConsole>,
-    focus: Res<crate::systems::focus::NumpadFocus>,
     mut state: ResMut<CharacterPanelState>,
     mut panel: Query<&mut Visibility, With<CharacterPanel>>,
     player: Query<(Entity, &Inventory, &Equipment), With<Actor>>,
     mut writer: MessageWriter<Try>,
 ) {
-    if !focus.has(crate::systems::focus::Panel::Character) || console.visible {
-        return;
-    }
+    let mut keys = keys.of(crate::systems::focus::Panel::Character);
     if keys.back("Close the character panel") {
         if let Ok(mut visibility) = panel.single_mut() {
             close(&mut state, &mut visibility);
         }
         return;
     }
-    if keys.take(KeyCode::NumpadSubtract, "Show the tab above") {
+    if keys.pressed(KeyCode::NumpadSubtract, "Show the tab above") {
         state.tab = state.tab.above();
     }
-    if keys.take(KeyCode::NumpadAdd, "Show the tab below") {
+    if keys.pressed(KeyCode::NumpadAdd, "Show the tab below") {
         state.tab = state.tab.below();
     }
     if state.tab != PanelTab::Equipment {
         return;
     }
     let Ok((ent, bag, equipment)) = player.single() else { return };
-    if keys.take(KeyCode::NumpadDecimal, "Show the wearables' next row") {
+    if keys.pressed(KeyCode::NumpadDecimal, "Show the wearables' next row") {
         state.bag_row = (state.bag_row + 1) % rows(bag.items.len());
     }
     for (column, key) in crate::systems::gathering::ENTRY_KEYS.iter().enumerate() {
-        if !keys.take(*key, "Wear or take off the piece in this column") {
+        if !keys.pressed(*key, "Wear or take off the piece in this column") {
             continue;
         }
         let Some(&item) = bag.items.get(state.bag_row * BAG_WIDTH + column) else { continue };

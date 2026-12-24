@@ -38,12 +38,9 @@ pub struct LootWindow {
 }
 
 /// Asks the server to gather what the keys act on (`aim`) when G is
-/// pressed, where G is the key that acts on it; the menu holds it as it
-/// holds every gameplay key.
+/// pressed, where G is the key that acts on it.
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<crate::systems::focus::NumpadFocus>,
     window: Res<LootWindow>,
     loading: Res<crate::systems::settlers::Loading>,
     aiming: crate::systems::aim::Aiming,
@@ -52,29 +49,26 @@ pub fn request(
     mut writer: MessageWriter<Try>,
     mut settling: ResMut<crate::systems::input::Settling>,
 ) {
-    if menu.open {
-        return;
-    }
     // A view has no character, and nothing to gather with
     let Ok(ent) = player.single() else { return };
-    // An open loot window works the numpad while it is the panel opened
-    // last. One open on a storehouse is the storehouse's to work
+    // One open on a storehouse is the storehouse's to work
     // (`settlers::load`).
     let stored = loading.what() == Some(crate::systems::settlers::Kept::Store);
-    if window.cells.is_some() && !stored && focus.has(crate::systems::focus::Panel::Loot) {
+    if window.cells.is_some() && !stored {
+        let mut keys = keys.of(crate::systems::focus::Panel::Loot);
         for (slot, key) in ENTRY_KEYS.iter().take(common::TILE_SLOTS as usize).enumerate() {
-            if keys.take(*key, "Take the pile in this cell") {
+            if keys.pressed(*key, "Take the pile in this cell") {
                 writer.write(Try { event: Event::Take { ent, slot: Some(slot as u8) } });
             }
         }
-        if keys.take(KEYCODE_TAKE_ALL, "Take everything in the loot window") {
+        if keys.pressed(KEYCODE_TAKE_ALL, "Take everything in the loot window") {
             writer.write(Try { event: Event::Take { ent, slot: None } });
         }
         if keys.back("Close the loot window") {
             writer.write(Try { event: Event::CloseLoot { ent } });
         }
     }
-    if !keys.pressed(KEYCODE_GATHER, "Gather the tree, boulder or reeds outlined, or open the pile") {
+    if !keys.world().pressed(KEYCODE_GATHER, "Gather the tree, boulder or reeds outlined, or open the pile") {
         return;
     }
     let Some((_, aim)) = aiming.aim(claims.lives) else {

@@ -111,6 +111,27 @@ impl Qrz {
         }).collect()
     }
 
+    /// The tiles the straight line from this one's middle to `to`'s runs
+    /// over between them, one to each ring crossed, nearest first, all at
+    /// this tile's z. Where the line runs along the edge two tiles share it
+    /// is over both, and the second is there. Worked out in whole numbers,
+    /// so a line and the same one the other way run over the same tiles.
+    pub fn between(&self, to: Qrz) -> Vec<(Qrz, Option<Qrz>)> {
+        let span = self.flat_distance(&to);
+        // Everything `span` times over, where the line's points are whole
+        let off = |tile: Qrz, (q, r): (i32, i32)| {
+            let (dq, dr) = ((q - tile.q * span) as i64, (r - tile.r * span) as i64);
+            dq * dq + dq * dr + dr * dr
+        };
+        (1..span).map(|k| {
+            let at = (self.q * (span - k) + to.q * k, self.r * (span - k) + to.r * k);
+            let corner = Qrz { q: at.0.div_euclid(span), r: at.1.div_euclid(span), z: self.z };
+            let mut round = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(q, r)| corner + Qrz { q, r, z: 0 });
+            round.sort_by_key(|&tile| (off(tile, at), tile.q, tile.r));
+            (round[0], (off(round[1], at) == off(round[0], at)).then_some(round[1]))
+        }).collect()
+    }
+
     /// The six neighbours at this tile's z, in `DIRECTIONS`' order.
     pub fn neighbors(&self) -> Vec<Qrz> {
         DIRECTIONS.map(|d| *self + d).to_vec()
@@ -168,6 +189,33 @@ pub(crate) fn round(q0: f64, r0: f64, z0: f64) -> Qrz {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn between_runs_over_a_tile_to_each_ring_the_same_both_ways() {
+        let here = Qrz { q: 2, r: -1, z: 3 };
+        for radius in 1..=6 {
+            for to in here.ring(radius) {
+                let way = here.between(to);
+                assert_eq!(way.len(), radius as usize - 1);
+                for (k, (tile, beside)) in way.iter().enumerate() {
+                    for tile in std::iter::once(tile).chain(beside) {
+                        assert_eq!((here.flat_distance(tile), to.flat_distance(tile)), (k as i32 + 1, (radius as usize - k - 1) as i32));
+                    }
+                }
+                let mut back = to.between(here);
+                back.reverse();
+                assert_eq!(way, back, "to {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn between_is_over_both_tiles_whose_edge_it_runs_along() {
+        let here = Qrz { q: 0, r: 0, z: 0 };
+        assert_eq!(here.between(Qrz { q: 2, r: 0, z: 0 }), vec![(Qrz { q: 1, r: 0, z: 0 }, None)]);
+        let (one, other) = (Qrz { q: 0, r: 1, z: 0 }, Qrz { q: 1, r: 0, z: 0 });
+        assert_eq!(here.between(Qrz { q: 1, r: 1, z: 0 }), vec![(one, Some(other))]);
+    }
 
     #[test]
     fn beyond_runs_straight_on_a_neighbour_at_a_time() {

@@ -96,23 +96,27 @@ pub enum Air {
     Falling(i16),
     /// Under a glider: sinking at one rate and carried ahead.
     Gliding,
+    /// On the ground, dashing along the bearing `way` for the milliseconds
+    /// `left`, whatever its keys and whichever way it faces, until that is
+    /// up or the ground is.
+    Dashing { left: i16, way: heading::Heading },
 }
 
 impl Air {
     /// Whether it is on the ground with no jump begun.
     pub fn grounded(self) -> bool {
-        self == Air::Grounded
+        matches!(self, Air::Grounded | Air::Dashing { .. })
     }
 
     /// Whether it is off the ground, or bound to leave it: a jump is gone
     /// through with from its crouch on.
     pub fn airborne(self) -> bool {
-        self != Air::Grounded
+        !self.grounded()
     }
 
     /// Whether the ground holds it up, a jump begun or not.
     pub fn held_up(self) -> bool {
-        matches!(self, Air::Grounded | Air::Crouching { .. })
+        matches!(self, Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. })
     }
 
     /// Whether `other` is the same kind of state, whatever its clock reads.

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use common_bevy::{
     components::{behaviour::Side, heading::Heading, status::Status, AttackRange, Loc, target::Target},
     plugins::nntree::NNTree,
-    systems::targeting::{unseen, update_targets_impl},
+    systems::{bodies::Held, targeting::{unseen, update_targets_impl}},
 };
 use crate::behaviour::chase::Chase;
 
@@ -18,6 +18,7 @@ pub fn update_targets(
     sides: Query<&Side>,
     others: Query<(&Loc, Option<&Status>, Option<&AttackRange>)>,
     nntree: Res<NNTree>,
+    held: Res<Held>,
 ) {
     for (ent, loc, heading, mut target) in &mut query {
         let seen = |other: Entity| others.get(other).is_ok_and(|(at, status, range)| {
@@ -31,6 +32,7 @@ pub fn update_targets(
             &nntree,
             |e| sides.get(e).ok().copied().filter(|_| e == ent || seen(e)),
             Side::is_hostile_to,
+            |at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side).is_some()),
         );
     }
 }

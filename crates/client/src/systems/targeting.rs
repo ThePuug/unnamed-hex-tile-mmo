@@ -8,22 +8,31 @@ use common_bevy::{
         ally_target::AllyTarget,
         behaviour::Side,
         heading::Heading,
-        Loc,
-        target::Target,
+        target::{Selection, Target},
+        Actor, Loc,
     },
     plugins::nntree::NNTree,
-    systems::targeting::update_targets_impl,
+    systems::{bodies::Held, targeting::update_targets_impl},
 };
+
+use crate::systems::lock::Lock;
 
 /// Selects every actor's hostile `Target` each frame, so a target that
 /// moves out of reach or arc is dropped at once, not only when the actor
-/// itself turns or moves.
+/// itself turns or moves. The player's is the foe it has locked, while it has
+/// one (`lock::Lock`).
 pub fn update_targets(
-    mut query: Query<(Entity, &Loc, &Heading, &mut Target)>,
+    mut query: Query<(Entity, &Loc, &Heading, &mut Target, Has<Actor>)>,
     sides: Query<&Side>,
     nntree: Res<NNTree>,
+    held: Res<Held>,
+    lock: Res<Lock>,
 ) {
-    for (ent, loc, heading, mut target) in &mut query {
+    for (ent, loc, heading, mut target, player) in &mut query {
+        if let Some(foe) = lock.foe.filter(|_| player) {
+            target.select(Some(foe));
+            continue;
+        }
         update_targets_impl(
             ent,
             *loc,
@@ -32,6 +41,7 @@ pub fn update_targets(
             &nntree,
             |e| sides.get(e).ok().copied(),
             Side::is_hostile_to,
+            |at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side).is_some()),
         );
     }
 }
@@ -53,6 +63,8 @@ pub fn update_ally_targets(
             &nntree,
             |e| sides.get(e).ok().copied(),
             |own, side| side == own,
+            // No body hides one of its own side from another
+            |_| false,
         );
     }
 }

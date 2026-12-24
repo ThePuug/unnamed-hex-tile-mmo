@@ -136,7 +136,13 @@ fn main() {
     // Keys move the character only while the world is played: loading, it
     // stands where the server put it.
     let playing = in_state(crate::plugins::shell::Stage::Playing);
-    app.add_systems(PreUpdate, input::update_keybits.run_if(playing));
+    // Who has a key is settled behind the keys going down and before anything
+    // reads one, or a press is read for one frame and by the order of another.
+    app.add_systems(PreUpdate, crate::systems::focus::track.after(bevy::input::InputSystems));
+    // The lock is worked before the arrows it changes the meaning of, and
+    // both on whose body shuts which tile this frame.
+    app.add_systems(PreUpdate, (common_bevy::systems::bodies::hold, crate::systems::lock::update, input::strike, input::update_keybits)
+        .chain().after(renet::write_do).after(crate::systems::focus::track).run_if(playing));
 
     app.add_systems(FixedUpdate, (
         // Loading, the character is not in play, and no time passes for it
@@ -145,6 +151,7 @@ fn main() {
         movement::simulate_remote,
         common_bevy::components::status::tick_status,
         common_bevy::systems::combat::resources::regenerate_resources,
+        common_bevy::systems::combat::resources::gather_guard,
     ));
 
     app.add_systems(FixedPostUpdate, (
@@ -188,6 +195,7 @@ fn main() {
 
     app.add_systems(Update, (
         combat::track,
+        crate::systems::warn::update,
         struck::on_resolved,
         actor::do_incremental,
         // A Loc that arrives with a slide must see the Displacing marker the
@@ -224,7 +232,6 @@ fn main() {
         crate::systems::rope::throw,
         mount::request,
         (mount::saddle, mount::seat, crate::systems::trunk::find).chain(),
-        crate::systems::focus::track,
         crate::systems::loot_window::update,
         common_bevy::systems::movement::update_burden,
     ).run_if(in_state(crate::plugins::shell::Stage::Playing)));
@@ -253,6 +260,10 @@ fn main() {
     app.of_the_world(crate::resources::RenderOrigin::default);
     app.of_the_world(common_bevy::haven::Haven::default);
     app.of_the_character(input::Settling::default);
+    app.of_the_character(crate::systems::lock::Lock::default);
+    app.init_resource::<common_bevy::systems::bodies::Held>();
+    app.register_required_components::<common_bevy::components::ActorAttributes, common_bevy::components::activation::Cycle>();
+    app.register_required_components::<common_bevy::components::ActorAttributes, common_bevy::systems::bodies::Shut>();
     app.init_resource::<crate::systems::rope::RopeKit>();
     app.init_resource::<common_bevy::tuning::Tuning>();
     app.init_resource::<common_bevy::settings::Settings>();
@@ -278,7 +289,7 @@ fn main() {
     app.add_systems(Update, crate::systems::chart::keep);
     app.of_the_character(crate::systems::chart::Drawing::default);
     app.init_resource::<movement::Corrections>();
-    app.of_the_character(crate::systems::focus::NumpadFocus::default);
+    app.init_resource::<crate::systems::focus::Focus>();
     app.init_resource::<crate::systems::help::Help>();
     app.of_the_character(camera::Look::default);
     app.add_systems(Startup, crate::systems::help::setup);

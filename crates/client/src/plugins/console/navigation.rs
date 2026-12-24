@@ -1,5 +1,7 @@
 use bevy::prelude::*;
 
+use crate::systems::{focus::{Focus, Panel, KEYCODE_CONSOLE}, gathering::KEYCODE_CLOSE};
+
 use super::state::{GotoCoordType, GotoInputState, Staging};
 
 use super::{
@@ -12,40 +14,38 @@ use super::{
 /// the menu is rebuilt (`ui::update_console_menu`) for a change, never for
 /// a frame.
 pub fn handle_console_input(
-    mut keyboard: ResMut<ButtonInput<KeyCode>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
     mut console: ResMut<DevConsole>,
-    focus: Res<crate::systems::focus::NumpadFocus>,
+    focus: Res<Focus>,
     mut action_writer: MessageWriter<DevConsoleAction>,
     time: Res<Time>,
 ) {
+    // Shut, its key is the world's; open, a line typed in front of it has
+    // every key
+    if !focus.reaches(console.visible.then_some(Panel::Console), KEYCODE_CONSOLE) {
+        return;
+    }
     let before = console.clone();
     let state = console.bypass_change_detection();
-    handle(&mut keyboard, state, !focus.is_empty(), &mut action_writer, time.delta_secs());
+    handle(&keyboard, state, &mut action_writer, time.delta_secs());
     if *state != before {
         console.set_changed();
     }
 }
 
 fn handle(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
-    panelled: bool,
     action_writer: &mut MessageWriter<DevConsoleAction>,
     dt: f32,
 ) {
-    // Toggle console visibility with NumpadDivide. A panel that is open
-    // (`panelled`) has the numpad, that key with the rest, so the console
-    // does not open over it.
-    let panel_has_numpad = panelled && !console.visible;
-    if keyboard.just_pressed(KeyCode::NumpadDivide) && !panel_has_numpad {
+    if keyboard.just_pressed(KEYCODE_CONSOLE) {
         console.visible = !console.visible;
 
         if console.visible {
             console.current_menu = MenuPath::Root;
             console.history.clear();
         }
-
-        keyboard.clear_just_pressed(KeyCode::NumpadDivide);
         return;
     }
 
@@ -53,19 +53,9 @@ fn handle(
         return;
     }
 
-    // Back key: Numpad0 normally, Escape when numpad digits have other meaning
-    let uses_escape_back = matches!(
-        console.current_menu,
-        MenuPath::GotoInput | MenuPath::WorldClock
-    );
-
-    let back_pressed = if uses_escape_back {
-        keyboard.just_pressed(KeyCode::Escape)
-    } else {
-        keyboard.just_pressed(KeyCode::Numpad0)
-    };
-
-    if back_pressed {
+    // Left a step at a time as any panel is, but where digits are typed 0
+    // is one of them
+    if keyboard.just_pressed(KeyCode::Escape) || keyboard.just_pressed(KEYCODE_CLOSE) && !console.current_menu.is_typed() {
         if console.current_menu == MenuPath::Root {
             console.visible = false;
         } else {
@@ -76,12 +66,6 @@ fn handle(
                 console.clock_buf.clear();
             }
             console.current_menu = console.history.pop().unwrap_or(MenuPath::Root);
-        }
-
-        if uses_escape_back {
-            keyboard.clear_just_pressed(KeyCode::Escape);
-        } else {
-            keyboard.clear_just_pressed(KeyCode::Numpad0);
         }
         return;
     }
@@ -130,10 +114,9 @@ fn open(console: &mut DevConsole, menu: MenuPath) {
 }
 
 /// A menu of menus: a digit opens the row it numbers.
-fn handle_group_menu(keyboard: &mut ButtonInput<KeyCode>, console: &mut DevConsole) {
+fn handle_group_menu(keyboard: &ButtonInput<KeyCode>, console: &mut DevConsole) {
     for (key, menu) in ROW_KEYS.into_iter().zip(rows(&console.current_menu.clone())) {
         if keyboard.just_pressed(key) {
-            keyboard.clear_just_pressed(key);
             open(console, menu.clone());
             return;
         }
@@ -143,13 +126,12 @@ fn handle_group_menu(keyboard: &mut ButtonInput<KeyCode>, console: &mut DevConso
 /// The stages, and past them the row that lays an outfit, which stays in
 /// the menu so another can follow.
 fn handle_stages_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
     let outfit = ROW_KEYS[rows(&MenuPath::Stages).len()];
     if keyboard.just_pressed(outfit) {
-        keyboard.clear_just_pressed(outfit);
         action_writer.write(DevConsoleAction::SpawnOutfit);
         return;
     }
@@ -157,7 +139,7 @@ fn handle_stages_menu(
 }
 
 fn handle_client_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
@@ -166,12 +148,10 @@ fn handle_client_menu(
     for (key, action) in ROW_KEYS.into_iter().zip(toggles) {
         if keyboard.just_pressed(key) {
             action_writer.write(action);
-            keyboard.clear_just_pressed(key);
             return;
         }
     }
     if keyboard.just_pressed(latency) {
-        keyboard.clear_just_pressed(latency);
         open(console, MenuPath::Latency);
     }
 }
@@ -187,7 +167,7 @@ const SCRUB_EASE_SECS: f32 = 3.0;
 /// quickening the longer they are held. Tab picks a field of the date and
 /// up and down step the clock by it. Space holds it, or lets it run on.
 fn handle_world_clock(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
     action_writer: &mut MessageWriter<DevConsoleAction>,
     dt: f32,
@@ -204,7 +184,6 @@ fn handle_world_clock(
 
     if keyboard.just_pressed(KeyCode::Tab) {
         console.clock_date_field = console.clock_date_field.next();
-        keyboard.clear_just_pressed(KeyCode::Tab);
     }
     let steps = keyboard.just_pressed(KeyCode::ArrowUp) as i32 - keyboard.just_pressed(KeyCode::ArrowDown) as i32;
     if steps != 0 {
@@ -212,12 +191,9 @@ fn handle_world_clock(
     }
     if keyboard.just_pressed(KeyCode::Space) {
         action_writer.write(DevConsoleAction::ToggleClockHold);
-        keyboard.clear_just_pressed(KeyCode::Space);
     }
 
     if keyboard.just_pressed(KeyCode::Enter) || keyboard.just_pressed(KeyCode::NumpadEnter) {
-        keyboard.clear_just_pressed(KeyCode::Enter);
-        keyboard.clear_just_pressed(KeyCode::NumpadEnter);
         let buf = console.clock_buf.trim().to_string();
         if buf.is_empty() {
             action_writer.write(DevConsoleAction::ResetClock);
@@ -235,13 +211,11 @@ fn handle_world_clock(
     for &(key, ch) in DIGIT_KEYS {
         if keyboard.just_pressed(key) {
             console.clock_buf.push(ch);
-            keyboard.clear_just_pressed(key);
         }
     }
 
     if keyboard.just_pressed(KeyCode::Backspace) {
         console.clock_buf.pop();
-        keyboard.clear_just_pressed(KeyCode::Backspace);
     }
 }
 
@@ -267,7 +241,7 @@ const SIGN_KEYS: &[(KeyCode, char)] = &[
 /// Numpad 1 on stages the creature `DENS` lists in that row, and stays in
 /// the menu so another can follow.
 fn handle_stage_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     action_writer: &mut MessageWriter<DevConsoleAction>,
     staging: Staging,
 ) {
@@ -276,19 +250,17 @@ fn handle_stage_menu(
     for (key, (_, kind)) in ROW_KEYS.into_iter().zip(super::state::DENS) {
         if keyboard.just_pressed(key) {
             action_writer.write(DevConsoleAction::SpawnParty { kind, staging });
-            keyboard.clear_just_pressed(key);
         }
     }
 }
 
 fn handle_view_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
     for (key, action) in [(KeyCode::Numpad1, DevConsoleAction::ViewTarget), (KeyCode::Numpad2, DevConsoleAction::StopViewing)] {
         if keyboard.just_pressed(key) {
             action_writer.write(action);
-            keyboard.clear_just_pressed(key);
         }
     }
 }
@@ -301,13 +273,12 @@ pub const LATENCY_STEP_MS: i64 = 25;
 /// any other key disarms. Asked for, the console shuts: the server stops
 /// under it, and an Enter pressed to play again must not ask twice.
 fn handle_rollback_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
     let mut chosen = console.rollback;
     if keyboard.just_pressed(KeyCode::NumpadEnter) {
-        keyboard.clear_just_pressed(KeyCode::NumpadEnter);
         if chosen.armed {
             action_writer.write(DevConsoleAction::Rollback { game: chosen.game, ms: chosen.ms() });
             console.rollback.armed = false;
@@ -325,7 +296,6 @@ fn handle_rollback_menu(
         (KeyCode::Numpad4, |r| r.amount = (r.amount + 1).min(999)),
     ] {
         if keyboard.just_pressed(key) {
-            keyboard.clear_just_pressed(key);
             change(&mut chosen);
             chosen.armed = false;
         }
@@ -336,43 +306,34 @@ fn handle_rollback_menu(
 }
 
 fn handle_latency_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
     let most = crate::network::AddedLatency::MOST.as_millis() as i64;
     for (key, ms) in [(KeyCode::Numpad1, LATENCY_STEP_MS), (KeyCode::Numpad2, -LATENCY_STEP_MS), (KeyCode::Numpad3, -most)] {
         if keyboard.just_pressed(key) {
             action_writer.write(DevConsoleAction::AddLatency(ms));
-            keyboard.clear_just_pressed(key);
         }
     }
 }
 
 fn handle_goto_select_menu(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
 ) {
-    let mut consumed = None;
-
     if keyboard.just_pressed(KeyCode::Numpad1) {
         console.history.push(console.current_menu.clone());
         console.current_menu = MenuPath::GotoInput;
         console.goto_input = Some(GotoInputState::new(GotoCoordType::WorldUnits));
-        consumed = Some(KeyCode::Numpad1);
     } else if keyboard.just_pressed(KeyCode::Numpad2) {
         console.history.push(console.current_menu.clone());
         console.current_menu = MenuPath::GotoInput;
         console.goto_input = Some(GotoInputState::new(GotoCoordType::QR));
-        consumed = Some(KeyCode::Numpad2);
-    }
-
-    if let Some(key) = consumed {
-        keyboard.clear_just_pressed(key);
     }
 }
 
 fn handle_goto_input(
-    keyboard: &mut ButtonInput<KeyCode>,
+    keyboard: &ButtonInput<KeyCode>,
     console: &mut DevConsole,
     action_writer: &mut MessageWriter<DevConsoleAction>,
 ) {
@@ -380,7 +341,6 @@ fn handle_goto_input(
 
     if keyboard.just_pressed(KeyCode::Tab) {
         input.active_field = 1 - input.active_field;
-        keyboard.clear_just_pressed(KeyCode::Tab);
         return;
     }
 
@@ -410,31 +370,24 @@ fn handle_goto_input(
                 }
             }
         }
-
-        keyboard.clear_just_pressed(KeyCode::Enter);
-        keyboard.clear_just_pressed(KeyCode::NumpadEnter);
         return;
     }
 
     for &(key, ch) in DIGIT_KEYS.iter().chain(SIGN_KEYS) {
         if keyboard.just_pressed(key) {
             if ch == '-' && !input.buffers[input.active_field].is_empty() {
-                keyboard.clear_just_pressed(key);
                 continue;
             }
             if ch == '.' {
                 if input.coord_type == GotoCoordType::QR || input.buffers[input.active_field].contains('.') {
-                    keyboard.clear_just_pressed(key);
                     continue;
                 }
             }
             input.buffers[input.active_field].push(ch);
-            keyboard.clear_just_pressed(key);
         }
     }
 
     if keyboard.just_pressed(KeyCode::Backspace) {
         input.buffers[input.active_field].pop();
-        keyboard.clear_just_pressed(KeyCode::Backspace);
     }
 }

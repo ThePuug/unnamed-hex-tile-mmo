@@ -53,6 +53,8 @@ pub enum Clip {
     Frenzy,
     Parry,
     Disengage,
+    /// A rush at what stands ahead.
+    Lunge,
     Chop,
     Mine,
     Pickup,
@@ -68,15 +70,15 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 26] = [
+    pub const ALL: [Clip; 27] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
         Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
-        Clip::Frenzy, Clip::Parry, Clip::Disengage,
+        Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
-    const ONE_SHOTS: [Clip; 5] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
+    const ONE_SHOTS: [Clip; 6] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge];
 
     /// The jumps, each a whole one with moments of its own.
     const JUMPS: [Clip; 4] = [Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight];
@@ -109,6 +111,7 @@ impl Clip {
             Clip::Frenzy => "frenzy",
             Clip::Parry => "parry",
             Clip::Disengage => "disengage",
+            Clip::Lunge => "lunge",
             Clip::Chop => "chop",
             Clip::Mine => "mine",
             Clip::Pickup => "pickup",
@@ -152,6 +155,12 @@ impl Clip {
             AbilityType::Clash => Some(Clip::Parry),
             AbilityType::Sidestep | AbilityType::Pounce => Some(Clip::Disengage),
             AbilityType::Yank => Some(Clip::Counter),
+            // A swing goes out, comes back and goes out again
+            AbilityType::Cut | AbilityType::Cleave | AbilityType::Bite => Some(Clip::Attack),
+            AbilityType::Backcut => Some(Clip::Counter),
+            AbilityType::Flurry => Some(Clip::Frenzy),
+            AbilityType::Rush => Some(Clip::Lunge),
+            AbilityType::Parry => Some(Clip::Parry),
         }
     }
 
@@ -163,11 +172,11 @@ impl Clip {
     }
 
     /// What an actor whose asset lacks this one-shot plays instead: a
-    /// Frenzy falls back to the attack, a Clash's sweep to the counter.
+    /// Frenzy and a rush's lunge fall back to the attack, a sweep that blocks to the counter.
     /// A Leap has none, drawn by its displacement alone.
     fn stand_in(self) -> Option<Clip> {
         match self {
-            Clip::Frenzy => Some(Clip::Attack),
+            Clip::Frenzy | Clip::Lunge => Some(Clip::Attack),
             Clip::Parry => Some(Clip::Counter),
             _ => None,
         }
@@ -657,7 +666,8 @@ pub fn play_abilities(
             commands.entity(ent).insert(Held(clip));
             continue;
         }
-        match (activation, clips.strike(clip)) {
+        // A parry is up from its press, so its sweep is shown then
+        match (activation.filter(|activation| activation.ability != AbilityType::Parry), clips.strike(clip)) {
             (Some(activation), Some(strike)) => {
                 let swing = Swing::new(strike, activation.length.as_secs_f32());
                 winding.0.insert(ent, WindUp { ability, ends: activation.ends(), node, swing, started: false });
@@ -741,7 +751,8 @@ pub fn update(
         // motion it crosses each segment at the actor's own speed.
         let ground_speed = if vis_pos.duration > 0.0 { travel.xz().length() / vis_pos.duration } else { 0.0 };
         // Moving against the facing plays the gait in reverse.
-        let direction = if travel.xz().dot(heading.to_world_dir()) < 0.0 { -1. } else { 1. };
+        // To a side it goes ahead, its body turned that way (`actor::update`).
+        let direction = if travel.xz().dot(heading.to_world_dir()) < -0.2 * travel.xz().length() { -1. } else { 1. };
         // Afloat where it is drawn, on its own body or its horse's. The
         // drawn point is taken in the render origin's frame, exact
         // however far out.
@@ -1049,6 +1060,7 @@ mod tests {
                     assert!(swung, "{ability:?} plays the attack, or a clip that falls back to it");
                 }
                 SkillKind::Stance => assert_eq!(clip, None, "{ability:?}"),
+                SkillKind::Blow => assert!(clip.is_some_and(|clip| Clip::ONE_SHOTS.contains(&clip)), "{ability:?}"),
                 SkillKind::Defence => assert!(clip.is_some_and(|clip| Clip::ONE_SHOTS.contains(&clip)), "{ability:?}"),
             }
         }

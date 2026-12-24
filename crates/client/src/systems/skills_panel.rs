@@ -20,11 +20,10 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    plugins::console::DevConsole,
     systems::{
         action_bar::{bar_grid, icon_path, slot_frame, SlotIcon, SlotKeybind, KEYS, READY, SLOT_PX},
         character_panel::{CharacterPanelState, PanelTab, TabContent},
-        focus::{NumpadFocus, Panel},
+        focus::Panel,
         gathering::ENTRY_KEYS,
         keycap::{hint_row, Hint},
         skill_text::{does, name, seconds, sentence},
@@ -138,6 +137,7 @@ fn kind_name(kind: SkillKind) -> &'static str {
         SkillKind::Stance => "Stances",
         SkillKind::Wound => "Wounds",
         SkillKind::Rune => "Runes",
+        SkillKind::Blow => "Blows",
     }
 }
 
@@ -300,30 +300,26 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
         });
 }
 
-/// While the skills tab has the numpad: `.` shows the next row of skills,
+/// On the skills tab: `.` shows the next row of skills,
 /// letting the one picked go; a digit picks the skill in its column of the
 /// row shown, or lets it go if it is the one picked. Off the tab, nothing
 /// stays picked.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
-    console: Res<DevConsole>,
-    focus: Res<NumpadFocus>,
     mut state: ResMut<CharacterPanelState>,
 ) {
     if state.tab != PanelTab::Skills || !state.visible {
         state.picked = None;
         return;
     }
-    if !focus.has(Panel::Character) || console.visible {
-        return;
-    }
-    if keys.take(KEYCODE_NEXT_ROW, "Show the next row of skills") {
+    let mut keys = keys.of(Panel::Character);
+    if keys.pressed(KEYCODE_NEXT_ROW, "Show the next row of skills") {
         state.skill_row = (state.skill_row + 1) % ROWS.len();
         state.picked = None;
     }
     let skills = row(state.skill_row);
     for (column, key) in ENTRY_KEYS.iter().enumerate() {
-        if !keys.take(*key, "Pick the skill in this column, to put on a bar key") {
+        if !keys.pressed(*key, "Pick the skill in this column, to put on a bar key") {
             continue;
         }
         let Some(&skill) = skills.get(column) else { continue };
@@ -354,6 +350,7 @@ pub fn place(
     let Ok((ent, held, attrs, combat)) = player.single() else { return };
     let attrs = attrs.copied().unwrap_or_default();
     let fighting = combat.is_some_and(|combat| combat.in_combat);
+    let mut keys = keys.of(Panel::Character);
     for (at, key) in KEYS.into_iter().enumerate() {
         let bar = pressed(held, skill, at);
         let does = match (held.0[at] == Some(skill), bar.fits(&tuning, &attrs)) {
@@ -362,7 +359,7 @@ pub fn place(
             (false, false) => format!("{} on this key is more than your Repertoire carries", name(skill)),
         };
         let does = if fighting { format!("{does}, once out of combat") } else { does };
-        if !keys.take(key, does) || fighting {
+        if !keys.pressed(key, does) || fighting {
             continue;
         }
         if !bar.fits(&tuning, &attrs) {
@@ -534,6 +531,7 @@ fn kind_line(skill: AbilityType) -> &'static str {
         SkillKind::Stance => "Stance",
         SkillKind::Wound => "Wound",
         SkillKind::Rune => "Rune",
+        SkillKind::Blow => "Blow",
     }
 }
 

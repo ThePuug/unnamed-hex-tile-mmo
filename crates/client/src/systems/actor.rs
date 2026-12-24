@@ -90,16 +90,19 @@ pub fn face(current: Quat, heading: Heading, turn_pace: f32, dt: f32) -> Quat {
     current.slerp(facing, 1.0 - (-following_turn(FACING_EASE, turn_pace) * dt).exp())
 }
 
+/// Bearings a body stepping to a side is drawn turned toward it.
+const SIDEWAYS: i32 = 3;
+
 /// Places each actor where it is drawn, turned toward its heading — or,
 /// sliding round a target, toward the way it goes, so it runs round rather
 /// than sideways; the heading takes the turn back as the slide ends.
 pub fn update(
-    mut query: Query<(&Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>), (With<Loc>, Without<DeathMarker>)>,
+    mut query: Query<(&Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>, Option<&KeyBits>, Option<&RemoteMotion>), (With<Loc>, Without<DeathMarker>)>,
     time: Res<Time>,
     sea: crate::plugins::water::Sea,
     settings: Res<common_bevy::settings::Settings>,
 ) {
-    for (&heading, mut transform0, vis, displacing, status, typ) in &mut query {
+    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion) in &mut query {
         // The visual, not the position: the same value the camera reads,
         // whichever runs first. Afloat on the sea it rides the swell, as
         // the camera does.
@@ -108,7 +111,12 @@ pub fn update(
 
         let circling = displacing.filter(|d| d.around.is_some())
             .and_then(|_| Heading::toward(vis.from, vis.to));
-        let turned = face(transform0.rotation, circling.unwrap_or(heading), Status::turn_pace_of(status, &settings), time.delta_secs());
+        // Stepping to a side it turns its body that way under it, and giving
+        // ground to a side the other, so its gait covers the ground it goes
+        // over. Its heading, which its targeting reads, is as it was.
+        let course = keys.and_then(KeyBits::course).or(motion.and_then(|motion| motion.course));
+        let leans = course.map_or(0, |course| course.side() as i32 * if course.aback() { -SIDEWAYS } else { SIDEWAYS });
+        let turned = face(transform0.rotation, circling.unwrap_or(heading.turned(leans)), Status::turn_pace_of(status, &settings), time.delta_secs());
         // Written only when it moves: the same value written again marks
         // the whole rig changed and the skin is re-extracted for nothing.
         if transform0.translation != final_pos || transform0.rotation != turned {
@@ -184,7 +192,7 @@ pub fn do_spawn(
                         VisualPosition::at(spawn_world),
                         // Simulated from the first frame, so one met
                         // standing falls onto the ground it is drawn on
-                        RemoteMotion { moving: false, back: false, residual_us: 0 },
+                        RemoteMotion { course: None, residual_us: 0 },
                     ))
                     .insert((
                         attrs_val,

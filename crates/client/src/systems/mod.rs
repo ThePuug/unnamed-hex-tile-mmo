@@ -31,6 +31,7 @@ pub mod input;
 pub mod keycap;
 pub mod slider;
 pub mod look;
+pub mod lock;
 pub mod loot_window;
 pub mod mount;
 pub mod movement;
@@ -53,6 +54,7 @@ pub mod text_box;
 pub mod trunk;
 pub mod typing;
 pub mod ui;
+pub mod warn;
 pub mod world;
 
 /// `from` eased toward `to` by the decay constant `k` over `dt`: the one

@@ -46,7 +46,7 @@ use common_bevy::{
 };
 
 use crate::systems::{
-    focus::{NumpadFocus, Panel},
+    focus::Panel,
     gathering::KEYCODE_CLOSE,
 };
 
@@ -329,8 +329,6 @@ pub fn in_hand(worn: &Equipment) -> Option<u32> {
 /// key, or when the hand holds none; and moves the window on it.
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<NumpadFocus>,
     mut reading: ResMut<Reading>,
     player: Query<(Entity, &Equipment, &Position), With<Actor>>,
     mut writer: MessageWriter<Try>,
@@ -350,39 +348,37 @@ pub fn request(
             reading.window.at = stood;
         }
     }
-    if menu.open {
-        return;
-    }
-    if keys.pressed(KEYCODE_MAP, "Read the map in your hand, or put it away") {
+    if keys.world().pressed(KEYCODE_MAP, "Read the map in your hand, or put it away") {
         match (reading.open, held) {
             (true, _) => reading.close(),
             (false, Some(_)) => reading.open = true,
             (false, None) => info!("chart: no map is in hand to read"),
         }
     }
-    if !reading.open || !focus.has(Panel::Chart) {
+    if !reading.open {
         return;
     }
+    let mut keys = keys.of(Panel::Chart);
     if keys.back("Put the map away") {
         reading.close();
         return;
     }
     if let Some(Sending { settler, offered, .. }) = reading.sending.clone() {
         let picked = reading.picked(reading.frame());
-        if keys.take(KEYCODE_SEND, "Send the wagon to the hub picked, by this map") {
+        if keys.pressed(KEYCODE_SEND, "Send the wagon to the hub picked, by this map") {
             if let (Some((ent, ..)), Some(to)) = (player, picked) {
                 writer.write(Try { event: Event::Send { ent, settler, to } });
             }
             reading.close();
             return;
         }
-        if keys.take(KEYCODE_NEXT, "Look at the next hub the wagon may be sent to") {
+        if keys.pressed(KEYCODE_NEXT, "Look at the next hub the wagon may be sent to") {
             let at = picked.and_then(|picked| offered.iter().position(|&hub| hub == picked)).map_or(0, |at| (at + 1) % offered.len());
             (reading.window.at, reading.window.follows) = (offered[at], false);
         }
     }
     for (key, by, way) in COMPASS.into_iter().flatten().map(|(cap, by, way)| (cap.key(), by, way)) {
-        if !keys.take(key, if key == KEYCODE_HERE { "Look where you stand on the map".to_owned() } else { format!("Look {way} on the map") }) {
+        if !keys.pressed(key, if key == KEYCODE_HERE { "Look where you stand on the map".to_owned() } else { format!("Look {way} on the map") }) {
             continue;
         }
         if key == KEYCODE_HERE {
@@ -394,10 +390,10 @@ pub fn request(
             reading.window.follows = false;
         }
     }
-    if keys.take(KEYCODE_NEARER, "Look closer at the map") && reading.window.scale > 0 {
+    if keys.pressed(KEYCODE_NEARER, "Look closer at the map") && reading.window.scale > 0 {
         reading.window.scale -= 1;
     }
-    if keys.take(KEYCODE_FURTHER, "Look at more of the map") && reading.window.scale + 1 < SCALES.len() {
+    if keys.pressed(KEYCODE_FURTHER, "Look at more of the map") && reading.window.scale + 1 < SCALES.len() {
         reading.window.scale += 1;
     }
 }

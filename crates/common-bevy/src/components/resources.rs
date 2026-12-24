@@ -58,8 +58,60 @@ impl Endurance {
     }
 }
 
+/// Guard: what a creature has to be brought through before it stands open.
+/// A parry and the blows that strike it drain it (`Tuning::blow`,
+/// `Tuning::parry_guard`), and one left alone gathers it again. At none it is
+/// open, held where it stands and struck harder, until its guard is whole
+/// again. A player has none. The server sends it as it is drained and both
+/// sides gather it (`resources::gather_guard`).
+#[derive(Clone, Component, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Guard {
+    pub state: f32,
+    pub max: f32,
+    /// Seconds until it gathers, or, broken, until it is whole
+    pub rest: f32,
+}
+
+impl Guard {
+    /// A guard of `max`, whole
+    pub fn full(max: f32) -> Self {
+        Self { state: max, max, rest: 0.0 }
+    }
+
+    /// Takes `points` of it. Whether that broke it, when it stays open for
+    /// `open` seconds; else it rests for `rest`. A broken one has none to
+    /// take.
+    pub fn drain(&mut self, points: f32, rest: f32, open: f32) -> bool {
+        if self.broken() || points <= 0.0 {
+            return false;
+        }
+        self.state = (self.state - points).max(0.0);
+        self.rest = if self.broken() { open } else { rest };
+        self.broken()
+    }
+
+    /// Runs it on `dt` seconds, gathering `regen` of its whole a second once
+    /// it has rested
+    pub fn gather(&mut self, regen: f32, dt: f32) {
+        if self.rest > 0.0 {
+            self.rest -= dt;
+            if self.rest <= 0.0 && self.broken() {
+                self.state = self.max;
+            }
+        } else {
+            self.state = (self.state + regen * self.max * dt).min(self.max);
+        }
+    }
+
+    /// Whether its holder stands open
+    pub fn broken(&self) -> bool {
+        self.state <= 0.0
+    }
+}
+
 /// Combat state component tracking whether entity is in combat
-/// - in_combat: Whether entity is currently in combat
+/// - in_combat: Whether entity is currently in combat, which it is from the
+///   moment a foe takes it as its target, or a blow is given or taken
 /// - last_action: the moment of the last combat action, on the server's clock
 #[derive(Clone, Component, Copy, Debug, Deserialize, Serialize)]
 pub struct CombatState {

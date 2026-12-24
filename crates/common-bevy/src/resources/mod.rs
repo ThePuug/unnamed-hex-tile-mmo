@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
 
-use crate::{components::status::Status, message::Event};
+use crate::{components::{position::Position, status::Status}, message::Event, systems::bodies::Shut};
 
 #[derive(Clone, Default, Resource)]
 pub struct InputQueues {
@@ -38,6 +38,10 @@ impl InputQueues {
         self.queues.remove(ent)
     }
 
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (Entity, &mut InputQueue)> {
+        self.queues.iter_mut().map(|(&k, v)| (k, v))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (Entity, &InputQueue)> {
         self.queues.iter().map(|(&k, v)| (k, v))
     }
@@ -57,17 +61,29 @@ pub struct Queued {
     pub input: Event,
     /// The time of it that has, a piece to each message, in order: the
     /// client's, which replays the pieces the server runs.
-    pub sent: Vec<u16>,
+    pub sent: Vec<Piece>,
+    /// The tiles shut to its player as the piece not yet sent began, the
+    /// client's
+    pub shut: Shut,
     /// The status it opened under where that changed as it opened, and none
     /// where it runs on what the one before it left: the client's, which
     /// replays each on what its player moved under then.
     pub under: Option<Status>,
 }
 
+/// A piece of an input's time, and the tiles shut to its player as it began:
+/// a foe that comes to stand where the player has since walked never stops
+/// the walk there again as it is replayed.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    pub dt: u16,
+    pub shut: Shut,
+}
+
 impl Queued {
     /// `input`, run on what the one before it leaves.
     pub fn next(input: Event) -> Self {
-        Queued { input, sent: Vec::new(), under: None }
+        Queued { input, sent: Vec::new(), shut: Shut::NONE, under: None }
     }
 }
 
@@ -78,6 +94,9 @@ pub struct InputQueue {
     /// Microseconds of fixed time not yet attributed to an input, so a
     /// 15.625 ms tick alternates 15 and 16 ms instead of losing the fraction.
     pub residual_us: u32,
+    /// Where every input of it played left its player, as of the last tick:
+    /// the client's
+    pub at: Option<Position>,
 }
 
 #[cfg(test)]

@@ -5,10 +5,9 @@
 use bevy::prelude::*;
 
 use crate::{
-    plugins::console::DevConsole,
     systems::{
         character_panel::*,
-        focus::{NumpadFocus, Panel},
+        focus::Panel,
     },
 };
 use common_bevy::{
@@ -55,34 +54,33 @@ pub fn step(mut draft: [Pair; 3], at: usize, change: Change, level: u32) -> [Pai
     if ActorAttributes::fits(&draft, level) { draft } else { before }
 }
 
-/// While the attributes tab has the numpad: `.` moves the cursor to the next
+/// On the attributes tab: `.` moves the cursor to the next
 /// pair, wrapping to the first; the keys of [`KEYS`] change the pair under it
 /// in the draft; Enter sends the draft once it has put in every step, out of
 /// combat.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
-    console: Res<DevConsole>,
-    focus: Res<NumpadFocus>,
     mut state: ResMut<CharacterPanelState>,
     player: Query<(Entity, &ActorAttributes, Option<&common_bevy::components::resources::CombatState>), With<Actor>>,
     mut writer: MessageWriter<Try>,
 ) {
-    if !focus.has(Panel::Character) || console.visible || state.tab != PanelTab::Attributes {
+    if state.tab != PanelTab::Attributes {
         return;
     }
     let Ok((ent, attrs, combat)) = player.single() else { return };
     let level = attrs.total_level();
-    if keys.take(KEYCODE_NEXT_PAIR, "Move to the next pair") {
+    let mut keys = keys.of(Panel::Character);
+    if keys.pressed(KEYCODE_NEXT_PAIR, "Move to the next pair") {
         state.pair = (state.pair + 1) % 3;
     }
     for (key, change, does) in KEYS {
-        if keys.take(key, does) {
+        if keys.pressed(key, does) {
             let own = attrs.pairs();
             let draft = step(state.pending_respec.unwrap_or(own), state.pair, change, level);
             state.pending_respec = (draft != own).then_some(draft);
         }
     }
-    if keys.take(KEYCODE_APPLY, "Apply the respec once every step is put in, out of combat") {
+    if keys.pressed(KEYCODE_APPLY, "Apply the respec once every step is put in, out of combat") {
         let fighting = combat.is_some_and(|combat| combat.in_combat);
         if let Some(draft) = state.pending_respec.filter(|draft| !fighting && ActorAttributes::is_complete(draft, level)) {
             // The draft stays until the server confirms it.

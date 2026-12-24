@@ -55,6 +55,9 @@ const LIFT_ELEVATION: f32 = 55_f32.to_radians();
 /// how far above it the crest of a climb stands, the same, so the frame
 /// points up the climb with sky over it.
 const PLAYER_DROP: f32 = 1.0 / 3.0;
+/// How far below the frame's centre a player locked on a foe stands, as a
+/// share of the half-height.
+const FIGHT_DROP: f32 = 0.05;
 const CREST_RISE: f32 = 1.0 / 3.0;
 /// The widest the lens opens to hold rising ground in the frame, and the
 /// rise ahead at which the frame has fully committed to the pose that
@@ -172,6 +175,16 @@ impl Pose {
     fn far(yaw: f32, settings: &Settings) -> Self {
         let elevation = (settings.get(Setting::CameraFarAngle) as f32).to_radians();
         Pose { yaw, elevation, fov: FAR_FOV, reach: settings.get(Setting::CameraFar) as f32 / CAMERA_DISTANCE, drop: PLAYER_DROP }
+    }
+
+    /// This pose, the land's, drawn back and up for a player `tall` that is
+    /// locked on a foe: over its head, with the foe before it in the frame,
+    /// and both clear of what is drawn along the frame's foot. No nearer and
+    /// no lower than the land has it.
+    fn fight(self, tall: f32, settings: &Settings) -> Self {
+        let elevation = (settings.get(Setting::CameraFightAngle) as f32).to_radians();
+        let reach = (settings.share(Setting::CameraFight) * tall / CAMERA_DISTANCE).min(1.0);
+        Pose { elevation: self.elevation.max(elevation), reach: self.reach.max(reach), drop: FIGHT_DROP, ..self }
     }
 
     /// This pose brought down to hold a climb of `up` ahead: the elevation
@@ -303,6 +316,7 @@ struct Trail {
     fov: Trailing,
     reach: Trailing,
     tilt: [Trailing; 2],
+    drop: Trailing,
     lift: Trailing,
     height: Trailing,
     clear: Trailing,
@@ -947,6 +961,8 @@ struct Player {
     tall: f32,
     /// Whether it hangs under a glider.
     gliding: bool,
+    /// Whether it is locked on a foe.
+    locked: bool,
 }
 
 impl CameraPose {
@@ -956,7 +972,7 @@ impl CameraPose {
     /// ground still to come leaves the camera as the last that was read
     /// had it.
     fn follow(&mut self, player: Player, look: &mut Look, held: Option<Pose>, settings: &Settings, dt: f32, map: &Map, origin: &RenderOrigin) -> Option<Transform> {
-        let Player { feet, behind, turn_pace, tall, gliding } = player;
+        let Player { feet, behind, turn_pace, tall, gliding, locked } = player;
         let here = origin.tile_at(map, feet);
         if here.flat_distance(&self.here) > CUT_TILES {
             (self.land, self.read, self.trail) = (None, None, None);
@@ -980,7 +996,7 @@ impl CameraPose {
         let land = self.land?;
 
         let eye = feet + Vec3::Y * EYE_HEIGHT;
-        let asks = land.pose;
+        let asks = if locked { land.pose.fight(tall, settings) } else { land.pose };
         let near = Pose::near(yaw, tall, settings);
         let boom_ease = 2.0 / settings.lasts(Setting::CameraLag).as_secs_f32();
         let trail = self.trail.get_or_insert(Trail {
@@ -988,6 +1004,7 @@ impl CameraPose {
             fov: Trailing::at(asks.fov),
             reach: Trailing::at(asks.reach.ln()),
             tilt: [land.tilt.x, land.tilt.y].map(Trailing::at),
+            drop: Trailing::at(asks.drop),
             lift: Trailing::at(0.0),
             height: Trailing::at(eye.y),
             clear: Trailing::at(1.0),
@@ -997,7 +1014,7 @@ impl CameraPose {
             elevation: trail.elevation.follow(asks.elevation, POSE_EASE, dt),
             fov: trail.fov.follow(asks.fov, POSE_EASE, dt),
             reach: trail.reach.follow(asks.reach.ln(), boom_ease, dt).exp(),
-            drop: PLAYER_DROP,
+            drop: trail.drop.follow(asks.drop, POSE_EASE, dt),
         };
         let tilt = Vec2::new(trail.tilt[0].follow(land.tilt.x, POSE_EASE, dt), trail.tilt[1].follow(land.tilt.y, POSE_EASE, dt)) * (1.0 - self.level);
 
@@ -1036,7 +1053,8 @@ impl CameraPose {
 pub fn update(
     mut state: ResMut<CameraPose>,
     mut camera: Query<(&mut Projection, &mut Transform), (With<Camera3d>, Without<CloseupCamera>)>,
-    actor: Query<(&VisualPosition, &Heading, Option<&Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&AirTime>), (With<crate::components::Viewed>, Without<Camera3d>)>,
+    actor: Query<(&VisualPosition, &Heading, Option<&Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&AirTime>, Has<Actor>), (With<crate::components::Viewed>, Without<Camera3d>)>,
+    lock: Res<crate::systems::lock::Lock>,
     sea: crate::plugins::water::Sea,
     mut look: ResMut<Look>,
     map: Res<Map>,
@@ -1045,7 +1063,7 @@ pub fn update(
     time: Res<Time>,
     render_origin: Res<RenderOrigin>,
 ) {
-    let Ok((visual, &heading, status, typ, air)) = actor.single() else { return };
+    let Ok((visual, &heading, status, typ, air, own)) = actor.single() else { return };
     let Ok((mut projection, mut c_transform)) = camera.single_mut() else { return };
     // The visual, not the actor's Transform: the same value the actor is
     // drawn at, whichever of the two systems runs first. Everything here is
@@ -1059,6 +1077,7 @@ pub fn update(
         turn_pace: Status::turn_pace_of(status, &settings),
         tall: crate::systems::combat_ui::height(typ, status).unwrap_or(STANDING_WU),
         gliding: air.is_some_and(|air| air.step == Air::Gliding),
+        locked: own && lock.foe.is_some(),
     };
     // The close-up holds the boom level with the eye whatever the ground says.
     let held = diagnostics.camera_closeup.then_some(Pose { elevation: 0.0, ..Pose::far(state.pose.yaw, &settings) });
@@ -1101,7 +1120,7 @@ mod tests {
     const FRAME: f32 = 1.0 / 120.0;
 
     fn on_foot(feet: Vec3, behind: f32) -> Player {
-        Player { feet, behind, turn_pace: 1.0, tall: STANDING_WU, gliding: false }
+        Player { feet, behind, turn_pace: 1.0, tall: STANDING_WU, gliding: false, locked: false }
     }
 
     fn near(yaw: f32) -> Pose {
@@ -1125,6 +1144,25 @@ mod tests {
         let under: Qrz = map.convert(Vec3::new(x, 0.0, z));
         let (floor, _) = map.get_by_qr(under.q, under.r).expect("loaded");
         Vec3::new(x, surface_y(Vec2::new(x, z), floor, map), z)
+    }
+
+    /// Locked on a foe the camera draws back and up, with the player higher
+    /// in the frame, over what a foe beside it is hidden by, and comes near
+    /// again as the lock goes.
+    #[test]
+    fn the_camera_stands_over_a_player_locked_on_a_foe() {
+        let map = laid(210, |_, _| 0, bare);
+        let feet = on_ground(0.0, 0.0, &map);
+        let mut camera = CameraPose::default();
+        let mut stood = |locked: bool| {
+            for _ in 0..(6.0 / FRAME) as usize {
+                camera.follow(Player { locked, ..on_foot(feet, 0.0) }, &mut Look::default(), None, &Settings::default(), FRAME, &map, &RenderOrigin::default()).expect("loaded");
+            }
+            camera.pose
+        };
+        let (free, locked, freed) = (stood(false), stood(true), stood(false));
+        assert!(locked.reach > 1.3 * free.reach && locked.elevation > free.elevation && locked.drop < free.drop, "{locked:?} from {free:?}");
+        assert!((freed.reach - free.reach).abs() < 1e-2 && (freed.elevation - free.elevation).abs() < 1e-2);
     }
 
     /// The camera is near on a plain and backs off at a cliff's edge,

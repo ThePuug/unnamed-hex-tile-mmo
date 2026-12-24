@@ -39,6 +39,16 @@ pub const RETURNING_HEALTH_REGEN: f32 = 100.0;
 /// Health an actor in combat regains each second: none
 pub const COMBAT_HEALTH_REGEN: f32 = 0.0;
 
+/// Has every guard gather over the tick it runs on, the server's and each
+/// client's alike (`Guard::gather`), so one is sent only as it is drained.
+pub fn gather_guard(tuning: Res<Tuning>, mut guards: Query<&mut Guard>, time: Res<Time>) {
+    for mut guard in &mut guards {
+        if guard.state < guard.max {
+            guard.gather(tuning.guard_regen, time.delta_secs());
+        }
+    }
+}
+
 /// Regenerates every actor's endurance and health over the tick it runs on.
 /// Endurance regenerates steadily, in combat or out, as fast for a deep
 /// pool as for a shallow one.

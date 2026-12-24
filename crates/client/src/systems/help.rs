@@ -1,5 +1,7 @@
 //! How the client reads a key: every press a player makes is read through
-//! [`Keys`], with what it does. While [`KEYCODE_HELP`] is held a press acts
+//! [`Keys`], as the panel or the world whose key it is, with what it does, and
+//! comes only where nothing in front takes it (`focus`). While
+//! [`KEYCODE_HELP`] is held a press acts
 //! on nothing; what each reader would have done with it shows beside the
 //! cap that names the key, or at one shared spot where none does. The
 //! dev console reads raw `ButtonInput`, and has no help. The
@@ -10,7 +12,7 @@ use std::{borrow::Cow, collections::HashSet};
 
 use bevy::{diagnostic::FrameCount, ecs::system::SystemParam, picking::{hover::HoverMap, pointer::PointerId}, prelude::*, window::PrimaryWindow};
 
-use crate::systems::{gathering::KEYCODE_CLOSE, keycap::Names};
+use crate::{plugins::shell::creator::Creator, systems::{focus::{Focus, Panel}, gathering::KEYCODE_CLOSE, keycap::Names, text_box::TextBox}};
 
 /// The key held to ask what the others do.
 pub const KEYCODE_HELP: KeyCode = KeyCode::AltRight;
@@ -37,64 +39,81 @@ pub struct Help {
     asked: Option<(KeyCode, u32, Vec<Cow<'static, str>>)>,
     /// Keys pressed while asking: they act on nothing until released
     spent: HashSet<KeyCode>,
-    /// Whether text is being typed: the keys that make it act on nothing
-    typing: bool,
 }
 
-/// The keyboard as a player works it. Each read names what the key does:
-/// while help is held, a press made then does nothing and says so instead.
+/// The keyboard as a player works it, read as one of what is open
+/// ([`Self::of`]) or as the world behind it all ([`Self::world`]).
 #[derive(SystemParam)]
 pub struct Keys<'w> {
-    input: ResMut<'w, ButtonInput<KeyCode>>,
+    input: Res<'w, ButtonInput<KeyCode>>,
     help: ResMut<'w, Help>,
     frame: Res<'w, FrameCount>,
+    focus: Res<'w, Focus>,
 }
 
 impl Keys<'_> {
-    /// Says whether text is being typed from here on (`typing::Typed`),
-    /// when the keys that make it do nothing else.
-    pub fn set_typing(&mut self, typing: bool) {
-        if self.help.typing != typing {
-            self.help.typing = typing;
-        }
+    /// The keys `panel` has.
+    pub fn of(&mut self, panel: Panel) -> Reader<'_> {
+        self.read_as(Some(panel))
     }
 
-    /// Whether `key` is taken up by text being typed.
-    fn types(&self, key: KeyCode) -> bool {
-        self.help.typing && crate::systems::typing::makes_text(key)
+    /// The keys nothing open takes.
+    pub fn world(&mut self) -> Reader<'_> {
+        self.read_as(None)
+    }
+
+    fn read_as(&mut self, panel: Option<Panel>) -> Reader<'_> {
+        Reader { input: &self.input, help: self.help.reborrow(), frame: self.frame.0, focus: &self.focus, panel }
+    }
+
+    /// Whether help is held, and keys pressed say what they do.
+    pub fn are_asked_about(&self) -> bool {
+        self.input.pressed(KEYCODE_HELP)
+    }
+}
+
+/// The keys as one reader has them. Each read names what the key does: while
+/// help is held, a press made then does nothing and says so instead. A key
+/// taken in front of this reader is not down to it, and it says nothing of it.
+pub struct Reader<'a> {
+    input: &'a ButtonInput<KeyCode>,
+    help: Mut<'a, Help>,
+    frame: u32,
+    focus: &'a Focus,
+    panel: Option<Panel>,
+}
+
+impl Reader<'_> {
+    /// Whether a press of `key` comes to this reader.
+    pub fn has(&self, key: KeyCode) -> bool {
+        self.focus.reaches(self.panel, key)
     }
 
     /// Whether `key` went down this frame, to do what `does` says.
     pub fn pressed(&mut self, key: KeyCode, does: impl Into<Cow<'static, str>>) -> bool {
-        self.read(key, does.into(), false)
-    }
-
-    /// [`Self::pressed`], and the press is taken: no reader after this one
-    /// sees it.
-    pub fn take(&mut self, key: KeyCode, does: impl Into<Cow<'static, str>>) -> bool {
-        self.read(key, does.into(), true)
+        if !self.input.just_pressed(key) || !self.has(key) {
+            return false;
+        }
+        if self.are_asked_about() {
+            self.ask(key, does.into());
+            return false;
+        }
+        true
     }
 
     /// Whether a panel is left by a step, doing what `does` says: by
-    /// [`KEYCODE_CLOSE`] or by Escape, whichever went down, and taken. The
-    /// panel that has the numpad reads it, once a frame, for whatever of its own is
-    /// innermost: a choice let go, then the panel shut.
+    /// [`KEYCODE_CLOSE`] or by Escape, whichever went down. Read once a
+    /// frame, for whatever of the panel's own is innermost: a choice let go,
+    /// then the panel shut.
     pub fn back(&mut self, does: &'static str) -> bool {
-        self.take(KEYCODE_CLOSE, does) | self.escaped(does)
-    }
-
-    /// Whether Escape went down to do what `does` says, and is taken: for
-    /// a panel's box whose digits are typed, which [`Self::back`]'s 0 is one
-    /// of. Never while a line is typed, which Escape leaves first.
-    pub fn escaped(&mut self, does: &'static str) -> bool {
-        !self.help.typing && self.take(KeyCode::Escape, does)
+        self.pressed(KEYCODE_CLOSE, does) | self.pressed(KeyCode::Escape, does)
     }
 
     /// Whether `key` is held, doing what `does` says while it is. A key
     /// held since before help was asked keeps acting; one pressed while it
     /// was does nothing until it is pressed again.
     pub fn held(&mut self, key: KeyCode, does: impl Into<Cow<'static, str>>) -> bool {
-        if self.types(key) {
+        if !self.has(key) {
             return false;
         }
         if self.input.just_pressed(key) && self.are_asked_about() {
@@ -103,25 +122,18 @@ impl Keys<'_> {
         !self.help.spent.contains(&key) && self.input.pressed(key)
     }
 
-    /// Whether `key` was let go this frame. Letting go says nothing of its
-    /// own: it ends what the key's press or hold said it does, and a key
-    /// pressed while help was asked began nothing to end.
-    pub fn released(&self, key: KeyCode) -> bool {
-        !self.types(key) && self.input.just_released(key) && !self.help.spent.contains(&key)
+    /// Whether `key` is down beside another whose press asks: it does what
+    /// that one says, and help says nothing of it.
+    pub fn is_down(&self, key: KeyCode) -> bool {
+        self.has(key) && self.input.pressed(key) && !self.help.spent.contains(&key)
     }
 
-    fn read(&mut self, key: KeyCode, does: Cow<'static, str>, take: bool) -> bool {
-        if !self.input.just_pressed(key) || self.types(key) {
-            return false;
-        }
-        if take {
-            self.input.clear_just_pressed(key);
-        }
-        if self.are_asked_about() {
-            self.ask(key, does);
-            return false;
-        }
-        true
+    /// Whether `key` was let go this frame, whatever has opened since it
+    /// went down. Letting go says nothing of its own: it ends what the key's
+    /// press or hold said it does, and a key pressed while help was asked
+    /// began nothing to end.
+    pub fn released(&self, key: KeyCode) -> bool {
+        self.input.just_released(key) && !self.help.spent.contains(&key)
     }
 
     /// Whether help is held, and keys pressed say what they do.
@@ -132,7 +144,7 @@ impl Keys<'_> {
     /// Notes what `key` does, beside what other readers said of it this
     /// frame.
     fn ask(&mut self, key: KeyCode, does: Cow<'static, str>) {
-        let frame = self.frame.0;
+        let frame = self.frame;
         self.help.spent.insert(key);
         match &mut self.help.asked {
             Some((asked, at, said)) if *asked == key && *at == frame => {
@@ -194,6 +206,7 @@ pub fn show(
     mut tip: Query<(&mut Node, &mut Visibility, &ComputedNode), With<Tooltip>>,
     mut text: Query<&mut Text, With<TooltipText>>,
     window: Query<&Window, With<PrimaryWindow>>,
+    (text_box, creator): (Res<TextBox>, Res<Creator>),
 ) {
     help.spent.retain(|key| input.pressed(*key));
     if !input.pressed(KEYCODE_HELP) {
@@ -210,7 +223,7 @@ pub fn show(
     let (now, over) = match &help.asked {
         Some((key, _, said)) => (said.join("\n"), cap_of(*key)),
         // Where text is typed the key may be half of a letter
-        None if input.pressed(KEYCODE_HELP) && !help.typing => (ASKING.to_owned(), cap_of(KEYCODE_HELP)),
+        None if input.pressed(KEYCODE_HELP) && !text_box.is_typing() && !creator.is_typing() => (ASKING.to_owned(), cap_of(KEYCODE_HELP)),
         None => match rested() {
             Some((describes, node, transform, _)) => (describes.0.clone(), Some((node, transform))),
             None => {
@@ -245,10 +258,11 @@ pub fn show(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+    use crate::systems::focus::Takes;
 
     fn app() -> App {
         let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<Help>().init_resource::<FrameCount>();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<Help>().init_resource::<FrameCount>().init_resource::<Focus>();
         app
     }
 
@@ -264,7 +278,10 @@ mod tests {
     /// Whether G, read as a press, and A, read as a held key, act.
     fn read(app: &mut App) -> (bool, bool) {
         app.world_mut()
-            .run_system_once(|mut keys: Keys| (keys.pressed(KeyCode::KeyG, "Gather"), keys.held(KeyCode::KeyA, "Move")))
+            .run_system_once(|mut keys: Keys| {
+                let mut keys = keys.world();
+                (keys.pressed(KeyCode::KeyG, "Gather"), keys.held(KeyCode::KeyA, "Move"))
+            })
             .unwrap()
     }
 
@@ -279,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_key_let_go_is_read_once_unless_its_press_was_only_asked_about() {
-        let released = |app: &mut App| app.world_mut().run_system_once(|keys: Keys| keys.released(KeyCode::KeyA)).unwrap();
+        let released = |app: &mut App| app.world_mut().run_system_once(|mut keys: Keys| keys.world().released(KeyCode::KeyA)).unwrap();
         let mut app = app();
         press(&mut app, &[KeyCode::KeyA]);
         assert!(!released(&mut app));
@@ -303,34 +320,56 @@ mod tests {
         assert_eq!(read(&mut app), (false, true), "help held after it, it still acts");
     }
 
-    /// One press leaves one thing: 0 and Escape both leave a panel by a step
-    /// and are taken, so what is under it stays, and Escape is the line's
-    /// while one is typed.
+    /// One press leaves one thing: 0 and Escape both leave the panel in
+    /// front by a step, whichever system reads first, and what is behind it
+    /// stays.
     #[test]
-    fn a_panel_is_left_by_one_press_which_nothing_under_it_sees() {
+    fn a_panel_is_left_by_one_press_which_nothing_behind_it_sees() {
         let mut app = app();
-        let back = |app: &mut App| app.world_mut().run_system_once(|mut keys: Keys| keys.back("Close")).unwrap();
+        app.world_mut().resource_mut::<Focus>().set(Panel::Character, Some(Takes::Numpad));
+        app.world_mut().resource_mut::<Focus>().set(Panel::Loot, Some(Takes::Numpad));
+        let back = |app: &mut App, panel: Panel| app.world_mut().run_system_once(move |mut keys: Keys| keys.of(panel).back("Close")).unwrap();
         for key in [KEYCODE_CLOSE, KeyCode::Escape] {
             press(&mut app, &[key]);
-            assert!(back(&mut app), "{key:?} leaves the panel on top");
-            assert!(!back(&mut app), "and not the one under it");
+            assert!(!back(&mut app, Panel::Character), "{key:?} does not leave the one behind");
+            assert!(back(&mut app, Panel::Loot), "and leaves the one in front");
             app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(key);
         }
-        app.world_mut().run_system_once(|mut keys: Keys| keys.set_typing(true)).unwrap();
+        app.world_mut().resource_mut::<Focus>().set(Panel::Line, Some(Takes::Every));
         press(&mut app, &[KeyCode::Escape]);
-        assert!(!back(&mut app), "the line typed is over the panel");
+        assert!(!back(&mut app, Panel::Loot), "the line typed is over the panel");
     }
 
-    /// While text is typed a letter is a letter, and nothing else.
+    /// While text is typed a letter is a letter, and nothing else; and a key
+    /// let go ends what it began, whatever was opened meanwhile.
     #[test]
-    fn the_keys_that_make_text_do_nothing_else_while_it_is_typed() {
+    fn a_key_taken_in_front_is_not_down_to_what_is_behind() {
         let mut app = app();
-        app.world_mut().run_system_once(|mut keys: Keys| keys.set_typing(true)).unwrap();
-        press(&mut app, &[KeyCode::KeyG, KeyCode::KeyA, KeyCode::Numpad8]);
+        app.world_mut().resource_mut::<Focus>().set(Panel::Line, Some(Takes::Every));
+        press(&mut app, &[KeyCode::KeyG, KeyCode::KeyA]);
         assert_eq!(read(&mut app), (false, false));
-        assert!(app.world_mut().run_system_once(|mut keys: Keys| keys.pressed(KeyCode::Numpad8, "Up")).unwrap(), "the numpad works on");
-        app.world_mut().run_system_once(|mut keys: Keys| keys.set_typing(false)).unwrap();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyA);
+        assert!(app.world_mut().run_system_once(|mut keys: Keys| keys.world().released(KeyCode::KeyA)).unwrap());
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyG);
+        app.world_mut().resource_mut::<Focus>().set(Panel::Line, None);
+        press(&mut app, &[KeyCode::KeyG, KeyCode::KeyA]);
         assert_eq!(read(&mut app), (true, true));
+    }
+
+    /// Help says what a press would do of the one it would come to alone.
+    #[test]
+    fn help_says_nothing_of_a_key_for_what_is_behind() {
+        let mut app = app();
+        app.world_mut().resource_mut::<Focus>().set(Panel::Loot, Some(Takes::Numpad));
+        press(&mut app, &[KEYCODE_HELP, KEYCODE_CLOSE]);
+        app.world_mut()
+            .run_system_once(|mut keys: Keys| {
+                keys.world().pressed(KEYCODE_CLOSE, "Jump");
+                keys.of(Panel::Loot).back("Close");
+            })
+            .unwrap();
+        let said = app.world().resource::<Help>().asked.clone().map(|(.., said)| said);
+        assert_eq!(said, Some(vec![Cow::from("Close")]));
     }
 
     #[test]

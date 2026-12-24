@@ -2,7 +2,7 @@ use std::{collections::HashSet, time::Duration};
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::{activation::Activating, ally_target::AllyTarget, entity_type::EntityType, status::Status, target::Target},
+    components::{activation::Activating, ally_target::AllyTarget, entity_type::EntityType, resources::Guard, status::Status, target::Target},
     message::{AbilityType, Do, Event as GameEvent, Outcome},
     moment::Moment,
 };
@@ -84,6 +84,12 @@ pub fn over(stands: &Transform, typ: Option<&EntityType>, status: Option<&Status
 /// The decay constant a bar's fill eases toward what it measures by
 const FILL_SPEED: f32 = 5.0;
 
+/// How tall a guard's line is, and its colour while it holds and while its
+/// holder stands open
+const GUARD_HEIGHT: f32 = 3.0;
+const GUARD: Color = Color::srgb(0.55, 0.78, 0.95);
+const OPEN: Color = Color::srgb(1.0, 0.85, 0.2);
+
 /// Where a node sits while what it follows is off screen
 pub const OFF_SCREEN: f32 = -10000.0;
 
@@ -120,6 +126,11 @@ pub fn setup_health_bars(mut commands: Commands) {
         .with_children(|parent| {
             parent.spawn((whole.clone(), BackgroundColor(TRACK)));
             parent.spawn((whole.clone(), BackgroundColor(fill), ZIndex(1), WorldBarFill));
+            if matches!(lane, Lane::Hostile) {
+                // A creature's guard, a thin line along the foot of its health
+                let foot = Node { height: Val::Px(GUARD_HEIGHT), top: Val::Px(BAR_HEIGHT), ..whole.clone() };
+                parent.spawn((foot, BackgroundColor(GUARD), ZIndex(1), GuardFill));
+            }
             // The target's stance, block and holds, standing on the bar
             crate::systems::status_marks::row(parent, crate::systems::status_marks::Of::Held(lane), Node {
                 position_type: PositionType::Absolute,
@@ -129,6 +140,31 @@ pub fn setup_health_bars(mut commands: Commands) {
                 ..default()
             });
         });
+    }
+}
+
+/// The line of a target's guard, under its health.
+#[derive(Component)]
+pub struct GuardFill;
+
+/// Draws the viewed actor's target's guard as far as it holds. One that
+/// stands open has the whole line in a colour of its own, running down as
+/// its guard is about to be whole again, and one with no guard has none.
+pub fn update_guard(
+    mut fills: Query<(&mut Node, &mut BackgroundColor), With<GuardFill>>,
+    guards: Query<&Guard>,
+    viewed: Query<&Target, With<Viewed>>,
+    tuning: Res<common_bevy::tuning::Tuning>,
+) {
+    let guard = viewed.single().ok().and_then(|target| target.entity).and_then(|target| guards.get(target).ok());
+    let (full, color) = match guard {
+        None => (0.0, GUARD),
+        Some(guard) if guard.broken() => (guard.rest / tuning.guard_open_secs.max(f32::EPSILON), OPEN),
+        Some(guard) => (guard.state / guard.max.max(f32::EPSILON), GUARD),
+    };
+    for (mut node, mut background) in &mut fills {
+        node.width = Val::Px(BAR_WIDTH * full.clamp(0.0, 1.0));
+        background.set_if_neq(BackgroundColor(color));
     }
 }
 
@@ -252,9 +288,11 @@ impl Showing {
     }
 }
 
-/// Shows every skill under way: over each actor activating one, a bar
-/// under where its health bar stands, made as the skill begins; for the
-/// viewed actor, the one bar above its skill bar. Each names its skill and
+/// Shows the skills under way that the viewed actor watches: its target's, in
+/// a bar under where its health bar stands, made as the skill begins, and its
+/// own, in the one bar above its skill bar. No other actor's is shown, or a
+/// field of fighters would be a field of bars; what is about to strike the
+/// viewed actor shows on its striker's body (`systems::warn`). Each names its skill and
 /// fills as the server's clock nears the moment it lands, then holds a
 /// moment, full, in the colour of how the skill ended with the word for it
 /// in the name's place (`struck::outcome_color`, `struck::outcome_word`),
@@ -269,6 +307,7 @@ pub fn update_activation_bars(
     mut fills: Query<(&mut Node, &mut BackgroundColor), (With<ActivationFill>, Without<ActivationBar>)>,
     mut names: Query<(&mut Text, &mut TextColor), With<ActivationName>>,
     camera_query: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
+    watching: Query<&Target, With<Viewed>>,
     scale: Res<UiScale>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
@@ -277,6 +316,7 @@ pub fn update_activation_bars(
     let here = Moment::ZERO + time.elapsed();
     let camera = camera_query.single().ok();
     let own = actors.iter().find(|(.., viewed)| *viewed).map(|(actor, ..)| actor);
+    let watched = watching.single().ok().and_then(|target| target.entity);
     let ended: Vec<(Entity, AbilityType, Outcome)> = reader.read()
         .filter_map(|message| match message.event {
             // A wound's tick is its skill's from an earlier use
@@ -289,9 +329,10 @@ pub fn update_activation_bars(
     for (bar, shows, mut showing, mut node, mut visibility) in &mut bars {
         let of = match shows.0 {
             None => own.and_then(|own| actors.get(own).ok()),
-            Some(actor) => actors.get(actor).ok().filter(|(.., viewed)| !viewed),
+            Some(actor) => actors.get(actor).ok().filter(|(.., viewed)| !viewed && watched == Some(actor)),
         };
-        let activation = of.and_then(|(_, activating, ..)| activating.0);
+        // The player's own blows are its hands' to tell, not a bar's
+        let activation = of.and_then(|(_, activating, ..)| activating.0).filter(|activation| shows.0.is_some() || !activation.ability.mobile());
         let next = match of {
             Some((actor, ..)) => showing.next(
                 activation.map(|activation| activation.ability),
@@ -346,7 +387,7 @@ pub fn update_activation_bars(
     }
 
     for (actor, activating, .., viewed) in &actors {
-        if activating.0.is_some() && !viewed && !barred.contains(&actor) {
+        if activating.0.is_some() && !viewed && watched == Some(actor) && !barred.contains(&actor) {
             let at = Node { position_type: PositionType::Absolute, left: Val::Px(OFF_SCREEN), ..default() };
             activation_bar(commands.spawn_empty(), Some(actor), BAR_WIDTH, at);
         }
@@ -366,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn an_actor_has_its_bar_while_its_skill_is_under_way_and_the_viewed_one_keeps_to_its_own() {
+    fn the_target_has_its_bar_while_its_skill_is_under_way_and_the_viewed_one_keeps_to_its_own() {
         let mut app = App::new();
         app.add_message::<Do>();
         app.init_resource::<Time>();
@@ -375,8 +416,9 @@ mod tests {
         app.add_systems(Update, update_activation_bars);
         let under_way = Activating(Some(Activation { ability: AbilityType::Overpower, target: None, began: Moment::ZERO, length: Duration::from_secs(2) }));
         let foe = app.world_mut().spawn((under_way, Transform::default())).id();
-        let viewed = app.world_mut().spawn((under_way, Transform::default(), Viewed)).id();
-        app.world_mut().spawn((Activating(None), Transform::default()));
+        let watches = Target { entity: Some(foe), last_target: Some(foe) };
+        let viewed = app.world_mut().spawn((under_way, Transform::default(), Viewed, watches)).id();
+        app.world_mut().spawn((under_way, Transform::default()));
         let own = app.world_mut().spawn_empty().id();
         activation_bar(app.world_mut().commands().entity(own), None, 200.0, Node::default());
         app.world_mut().flush();
@@ -385,7 +427,7 @@ mod tests {
         app.update();
         let mut standing = bars(&mut app);
         standing.sort();
-        assert_eq!(standing, vec![None, Some(foe)], "one over the foe, none over the viewed actor or the idle one");
+        assert_eq!(standing, vec![None, Some(foe)], "one over the foe it targets, none over the viewed actor or the other");
         assert_eq!(*app.world().get::<Visibility>(own).unwrap(), Visibility::Inherited, "the viewed actor's own shows");
         let mut names = app.world_mut().query::<(&Text, &ActivationName)>();
         assert!(names.iter(app.world()).all(|(text, _)| text.0 == "Overpower"), "each naming its skill");

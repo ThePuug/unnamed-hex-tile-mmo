@@ -15,7 +15,7 @@ use common_bevy::{
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
-    systems::{movement::{self, rise, rise_time, Climb}, physics::{self, Walk}, targeting::is_in_facing_cone},
+    systems::{bodies::Shut, movement::{self, rise, rise_time, Climb}, physics::{self, Walk}, targeting::is_in_facing_cone},
 };
 
 /// The skills an NPC weighs using: its archetype's
@@ -26,6 +26,12 @@ pub struct Bar(pub Vec<common_bevy::message::AbilityType>);
 impl Bar {
     pub fn of(archetype: common_bevy::archetype::EnemyArchetype) -> Self {
         Self(archetype.bar())
+    }
+
+    /// The blows on it, the cycle its NPC strikes: none for one that chooses
+    /// among skills
+    pub fn blows(&self) -> Vec<common_bevy::message::AbilityType> {
+        self.0.iter().copied().filter(|ability| ability.kind() == common_bevy::message::SkillKind::Blow).collect()
     }
 }
 
@@ -79,8 +85,8 @@ pub const LEASH_DISTANCE: i32 = 60;
 
 /// An NPC's body as its behaviour moves it: where it stands, which way it
 /// faces, the turn clock that paces its turning as a player's is paced, its
-/// airborne state, and who it is and what it rides, which say how deep
-/// water floats it.
+/// airborne state, who it is and what it rides, which say how deep
+/// water floats it, and the tiles a foe's body shuts to it.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct Body {
@@ -90,9 +96,15 @@ pub struct Body {
     pub airtime: &'static mut AirTime,
     pub typ: Option<&'static EntityType>,
     pub status: Option<&'static Status>,
+    pub shut: Option<&'static Shut>,
 }
 
 impl BodyItem<'_, '_> {
+    /// The tiles a foe's body shuts to it
+    pub fn shut(&self) -> Shut {
+        self.shut.copied().unwrap_or_default()
+    }
+
     /// Carries it `dt` milliseconds toward `goal`, turning on its turn clock
     /// and taking its `walk` once it faces the goal, at its own
     /// `movement_speed` and the `pace` its status leaves it (see
@@ -100,8 +112,8 @@ impl BodyItem<'_, '_> {
     /// since every change to it is sent to clients.
     #[allow(clippy::too_many_arguments)]
     pub fn steer(&mut self, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
-        let draft = ActorIdentity::draft_of(self.typ, self.status);
-        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, ActorIdentity::nose_of(self.typ, self.status), draft, dt, map, settings);
+        let (draft, shut) = (ActorIdentity::draft_of(self.typ, self.status), self.shut());
+        let (offset, airtime) = physics::steer(*self.position, &mut self.turn, goal, walk, self.airtime.state, movement_speed, pace, ActorIdentity::nose_of(self.typ, self.status), draft, shut, dt, map, settings);
         self.position.offset = offset;
         self.airtime.state = airtime;
         if *self.heading != self.turn.heading {
@@ -199,7 +211,7 @@ impl BodyItem<'_, '_> {
         while dt > 0 && air.airborne() && [from, onto].iter().any(|tile| tile.flat_distance(&over) == 0) && map.stood(over).is_some() {
             let facing = turn.heading;
             let walk = if holds && over.flat_distance(&onto) == 0 { Walk::Still } else { Walk::Forward };
-            (position.offset, air) = physics::steer(position, &mut turn, facing, walk, air, movement_speed, pace, nose, draft, dt, map, settings);
+            (position.offset, air) = physics::steer(position, &mut turn, facing, walk, air, movement_speed, pace, nose, draft, self.shut(), dt, map, settings);
             over = position.reached(map);
         }
         air.grounded() && over.flat_distance(&onto) == 0

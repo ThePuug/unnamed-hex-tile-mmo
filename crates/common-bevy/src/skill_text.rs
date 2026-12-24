@@ -171,6 +171,17 @@ pub fn does(ability: AbilityType, attrs: &ActorAttributes, tuning: &Tuning) -> S
             "for {}, no foe beyond your reach sees you until you attack. A skill struck from hiding lands {} harder",
             seconds(tuning.lurk_secs), percent(tuning.lurk_ambush),
         ),
+        AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave => format!(
+            "swing at every foe before you, going as you will: three blows close behind each other for {}, {} and {}",
+            damage(say.potency() * tuning.cut.damage), damage(say.potency() * tuning.backcut.damage), damage(say.potency() * tuning.cleave.damage),
+        ),
+        AbilityType::Bite => format!("bite what it faces for {}", say.strike()),
+        AbilityType::Flurry => format!("bite every foe before it for {}", say.strike()),
+        AbilityType::Rush => format!("rush ahead, striking the first foe in its way for {}", say.strike()),
+        AbilityType::Parry => format!(
+            "stop every blow that lands from ahead within {}, and break its striker's guard. Stop none, and you are open for {}",
+            seconds(tuning.parry_secs), seconds(tuning.parry_open_secs),
+        ),
     }
 }
 
@@ -279,7 +290,7 @@ mod tests {
     #[test]
     fn what_every_skill_does_fits_its_card() {
         let tuning = Tuning::DEFAULT;
-        for ability in AbilityType::ALL {
+        for ability in crate::components::loadout::Loadout::pool() {
             let said = does(ability, &ActorAttributes::default(), &tuning);
             assert!(said.len() <= CARD_CHARS, "{ability:?} takes {} characters: {said}", said.len());
         }
@@ -289,7 +300,7 @@ mod tests {
     fn every_skill_says_what_it_does_then_its_cost_with_no_aside() {
         let tuning = Tuning::DEFAULT;
         let attrs = ActorAttributes::default();
-        for ability in AbilityType::ALL.into_iter().filter(|&ability| ability != AbilityType::AutoAttack) {
+        for ability in AbilityType::ALL.into_iter().filter(|ability| ability.pooled()) {
             let said = describe(ability, &attrs, &tuning);
             assert!(said.starts_with(&format!("{}: ", name(ability))), "{said}");
             assert!(said.lines().last().is_some_and(|last| last.contains("endurance") && last.contains("activation") && last.ends_with("recharge")), "{said}");

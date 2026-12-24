@@ -23,7 +23,7 @@ use qrz::Convert;
 
 use crate::systems::{
     equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
-    focus::{NumpadFocus, Panel},
+    focus::Panel,
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
 };
 
@@ -288,8 +288,6 @@ pub fn sends(wagon: &Wagon) -> bool {
 /// the player moves, and hands over on numpad Enter.
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<NumpadFocus>,
     mut hailed: ResMut<Hailed>,
     mut carted: ResMut<Carted>,
     mut reading: ResMut<crate::systems::chart::Reading>,
@@ -307,10 +305,7 @@ pub fn request(
         hailed.said = None;
         return;
     };
-    if menu.open {
-        return;
-    }
-    let hail = keys.pressed(KEYCODE_HAIL, "Hail the settler outlined, or let it be; or claim the hearth or home outlined");
+    let hail = keys.world().pressed(KEYCODE_HAIL, "Hail the settler outlined, or let it be; or claim the hearth or home outlined");
     let Some((_, stood)) = hailed.said else {
         // The key is the aim's (`aim`): a hearth or a home is claimed, one
         // in place of another asked for twice; a wagon or a storehouse is
@@ -325,7 +320,7 @@ pub fn request(
             return;
         }
         // One that waits is confirmed on the key every panel confirms by
-        if claims.waits(time.elapsed()) && focus.is_empty() && keys.take(KEYCODE_TAKE_ALL, "Take the hearth or tent you asked for in place of your own") {
+        if claims.waits(time.elapsed()) && keys.world().pressed(KEYCODE_TAKE_ALL, "Take the hearth or tent you asked for in place of your own") {
             if let Some(tile) = claims.confirm(time.elapsed()) {
                 writer.write(Try { event: Event::Gather { ent, q: tile.0, r: tile.1, slot: common::building::SLOT as u8 } });
             }
@@ -344,12 +339,10 @@ pub fn request(
         hailed.said = None;
         return;
     }
-    if !focus.has(Panel::Settler) {
-        return;
-    }
+    let mut keys = keys.of(Panel::Settler);
     if keys.back("Let the settler be") {
         hailed.said = None;
-    } else if keys.take(KEYCODE_TAKE_ALL, "Hand the settler what it lacks of what you carry; or choose on your map where its wagon goes") {
+    } else if keys.pressed(KEYCODE_TAKE_ALL, "Hand the settler what it lacks of what you carry; or choose on your map where its wagon goes") {
         let Some(settler) = hailed.settler else { return };
         // Speaking of a wagon to send, it lacks nothing
         match carted.0.as_ref().filter(|wagon| sends(wagon)) {
@@ -372,8 +365,6 @@ pub fn request(
 #[allow(clippy::too_many_arguments)]
 pub fn load(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<NumpadFocus>,
     hailed: Res<Hailed>,
     mut loading: ResMut<Loading>,
     player: Query<(Entity, &common_bevy::components::equipment::Inventory), (With<Actor>, With<Position>)>,
@@ -388,10 +379,7 @@ pub fn load(
         }
         return;
     };
-    if menu.open {
-        return;
-    }
-    let look = keys.pressed(KEYCODE_HAIL, "Look at the wagon or the storehouse outlined, to move materials, or leave it");
+    let look = keys.world().pressed(KEYCODE_HAIL, "Look at the wagon or the storehouse outlined, to move materials, or leave it");
     let Some(looked) = &loading.0 else {
         let aimed = (look && hailed.said.is_none()).then(|| aiming.aim(claims.lives)).flatten().map(|(_, aim)| ((aim.stands.q, aim.stands.r), aim.acts));
         if let Some((at, crate::systems::aim::Acts::Look(kept))) = aimed {
@@ -410,12 +398,12 @@ pub fn load(
     let (mut sided, mut turned, mut paged) = (false, false, false);
     // The count being chosen as this frame's keys leave it, where they change it
     let mut chosen = None;
-    if focus.has(Panel::Store) && looked.choosing.is_some() {
+    let mut keys = keys.of(Panel::Store);
+    if let Some(mut choosing) = looked.choosing {
         use crate::systems::drop_panel::Chose;
-        let mut choosing = looked.choosing.expect("a stack is picked");
         let most = looked.picked(&held.stock).iter().find(|stack| stack.kind == choosing.kind).map_or(0, |stack| stack.count);
         let stowing = looked.stowing();
-        let left = if most == 0 { Chose::Cancelled } else { choosing.work(&mut keys, time.elapsed(), most, true, "Move the count chosen to the other side") };
+        let left = if most == 0 { Chose::Cancelled } else { choosing.work(&mut keys, time.elapsed(), most, "Move the count chosen to the other side") };
         match left {
             Chose::Still => chosen = Some(Some(choosing)).filter(|_| looked.choosing != Some(choosing)),
             Chose::Cancelled => chosen = Some(None),
@@ -433,7 +421,7 @@ pub fn load(
                 chosen = Some(None);
             }
         }
-    } else if focus.has(Panel::Store) {
+    } else {
         let stowing = looked.stowing();
         let moved = |stack: &common::Stack| Try {
             event: match looked.what {
@@ -444,17 +432,17 @@ pub fn load(
         };
         let shown = looked.paged(looked.picked(&held.stock)).iter();
         for (stack, key) in shown.clone().zip(ENTRY_KEYS) {
-            if keys.take(key, "Pick this stack, to choose how many of it go to the other side") {
+            if keys.pressed(key, "Pick this stack, to choose how many of it go to the other side") {
                 chosen = Some(Some(crate::systems::drop_panel::Choosing::of(*stack)));
             }
         }
-        if keys.take(KEYCODE_TAKE_ALL, "Move every stack shown to the other side") {
+        if keys.pressed(KEYCODE_TAKE_ALL, "Move every stack shown to the other side") {
             writer.write_batch(shown.map(moved));
         }
-        turned = keys.take(KEYCODE_SIDE, "Pick from the other side");
-        paged = keys.take(KEYCODE_PAGE, "Show the next page of the side picked from");
+        turned = keys.pressed(KEYCODE_SIDE, "Pick from the other side");
+        paged = keys.pressed(KEYCODE_PAGE, "Show the next page of the side picked from");
         if looked.cart.is_some() {
-            sided = keys.take(KEYCODE_BESIDE, "Set your bag or the wagon beside the storehouse");
+            sided = keys.pressed(KEYCODE_BESIDE, "Set your bag or the wagon beside the storehouse");
         }
         close = keys.back("Leave the wagon or the storehouse");
     }

@@ -30,7 +30,23 @@ const HEX_DIRS: [Qrz; 6] = [
 /// tile-to-tile bearings of the flat-top grid are every fourth slot from
 /// north.
 #[derive(Clone, Component, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub struct Heading(u8);
+
+impl From<Heading> for u8 {
+    fn from(heading: Heading) -> u8 {
+        heading.0
+    }
+}
+
+/// What is no bearing does not read off the wire.
+impl TryFrom<u8> for Heading {
+    type Error = &'static str;
+
+    fn try_from(slot: u8) -> Result<Self, Self::Error> {
+        if slot < HEADING_SLOTS { Ok(Heading(slot)) } else { Err("no such heading") }
+    }
+}
 
 impl Heading {
     pub const NORTH: Heading = Heading(0);
@@ -130,6 +146,60 @@ impl Heading {
     fn hex_index(self) -> usize {
         let per = HEADING_SLOTS / 6;
         ((self.0 + per / 2) / per) as usize % 6
+    }
+}
+
+/// Which way a body goes against the way it faces, in bearings clockwise of
+/// its heading: ahead, back, to a side or between two of them. The heading,
+/// and so the facing, holds whichever way it goes.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Course(i8);
+
+impl Course {
+    pub const AHEAD: Course = Course(0);
+    pub const BACK: Course = Course(Course::QUARTER * 2);
+    /// Bearings in a quarter turn
+    const QUARTER: i8 = HEADING_SLOTS as i8 / 4;
+
+    /// The course that goes `ahead`, 1 or back at -1, and to the `right`, 1
+    /// or to the left at -1. None for neither.
+    pub fn of(ahead: i8, right: i8) -> Option<Course> {
+        match (ahead, right) {
+            (0, 0) => None,
+            (0, right) => Some(Course(Self::QUARTER * right)),
+            (1, right) => Some(Course(Self::QUARTER / 2 * right)),
+            (_, 0) => Some(Course::BACK),
+            (_, right) => Some(Course((Self::QUARTER + Self::QUARTER / 2) * right)),
+        }
+    }
+
+    /// The course nearest `way`, a direction in the ground plane, of a body
+    /// that faces `heading`: ahead for no direction at all.
+    pub fn nearest(heading: Heading, way: Vec2) -> Course {
+        let Some(way) = Heading::from_world_dir(way) else { return Course::AHEAD };
+        let (turn, steps) = heading.turn_toward(way);
+        let eighth = Self::QUARTER / 2;
+        Course((steps as i8 + eighth / 2) / eighth * eighth * turn)
+    }
+
+    /// The bearing it goes along from `heading`
+    pub fn along(self, heading: Heading) -> Heading {
+        heading.turned(self.0 as i32)
+    }
+
+    /// How far it goes round from ahead, 0 to 1 for straight back
+    pub fn aside(self) -> f32 {
+        self.0.unsigned_abs() as f32 / Course::BACK.0 as f32
+    }
+
+    /// Whether it gives ground: further round than to a side
+    pub fn aback(self) -> bool {
+        self.0.unsigned_abs() > Self::QUARTER as u8
+    }
+
+    /// The side it goes to: -1 left, 1 right, 0 for neither
+    pub fn side(self) -> i8 {
+        if self == Course::BACK { 0 } else { self.0.signum() }
     }
 }
 

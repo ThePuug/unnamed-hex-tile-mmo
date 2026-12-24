@@ -614,7 +614,7 @@ pub fn navigate(
     panel: &mut ResMut<SettingsPanel>,
     video: &mut ResMut<VideoSettings>,
     audio: &mut ResMut<AudioSettings>,
-    keys: &mut crate::systems::help::Keys,
+    keys: &mut crate::systems::help::Reader,
 ) {
     const BACK: &str = "Close the settings";
     if keys.pressed(KeyCode::Escape, BACK) | keys.pressed(KeyCode::Enter, BACK) | keys.pressed(KeyCode::NumpadEnter, BACK) {

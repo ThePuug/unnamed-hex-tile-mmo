@@ -224,10 +224,11 @@ only. Physics, movement, and pathfinding read the `Map`.
 **INV-002 — InputQueue non-empty.** Every input queue holds ≥1 entry.
 Violations panic.
 
-**INV-003 — An attack resolves once, where both then stand.** Every strike
-and auto-attack lands through `combat::abilities::Abilities::attack` as its
-activation ends, a dive as it lands, which on the server is at once: reach,
-arc (`Abilities::lands`), block and interrupt are judged then and nowhere
+**INV-003 — An attack resolves once, where both then stand.** Every strike,
+blow and auto-attack lands through `combat::abilities::Abilities::attack` as
+its activation ends, a dive as it lands, which on the server is at once:
+reach, arc (`Abilities::lands`, a blow's sweep `abilities::blow`), the body
+in the way, block, parry and interrupt are judged then and nowhere
 else, and nothing of a skill with an activation lands at its cast. A second path that
 applies damage skips the block and the miss.
 
@@ -321,7 +322,7 @@ Movement is `Heading` (24 bearings) × speed × dt in
 held turn key steps the heading once per `TURN_REPEAT_MS` of input time
 at whole pace, slower as `Status::turn_pace` falls and never at none, inside
 the same loop, with `Turn` carrying the clock, so the wire carries
-keys and never a heading. The result must not depend on how dt is
+keys, and no heading but the one a locked player faces (**The lock**). The result must not depend on how dt is
 partitioned — no per-call smoothing, no per-step constant unscaled by dt —
 because an NPC, a remote player and a player's own replay each run it in
 slices of their own.
@@ -342,7 +343,8 @@ circle or a face of the tile, so it holds to the same rule. What changes
 how a body moves, an edge walked off, a landing, a top cleared, ends the
 sub-step on the first whole millisecond past it, as a call may end on any.
 What an actor is doing off the ground is one state, `Air`: grounded,
-crouching for a jump, rising, falling by its age, or gliding, which
+crouching for a jump, rising, falling by its age, dashing along a bearing
+for its time, or gliding, which
 sinks at one rate and carries it ahead whatever it holds. A crouch is on
 the ground (`Air::held_up`) and in the jump (`Air::airborne`) at once:
 it runs on for its length at the share of its pace it keeps, settings for
@@ -350,7 +352,8 @@ two legs and for four, and one that runs off an edge before it is out
 rises from there. The jump
 key is a press, and a press acts once, as the input carrying it opens
 (`movement::press`), on the server and in the client's replay alike: a
-jump from the ground, a glider opened or let go in the air. A press
+jump from the ground, a glider opened or let go in the air, a dash
+(`movement::dash`), which the server takes only where it is paid for. A press
 applied per message toggles a glide as many times as its input has
 messages. A rider that opens one is off its horse by the same press, so
 a press leaves a status as well as an air, and a replay carries both
@@ -371,6 +374,48 @@ about the upright: a neck that stands up twists more than it bends, so its
 stated bends are no measure of it. A body that stands while its trunk
 comes round steps by its `turn`, which declares how far a cycle turns it
 to its left, and is played backward to its right.
+
+**Bodies.** In a fight a body shuts its tile to the other side: to their
+feet, their targeting and their blows (`common_bevy::systems::bodies`).
+Whose it is shut by is read once a frame into `Held`, on the server and the
+client, and by nothing else; feet take it as `MovementInput::shut`, beside
+the ground and never read from the tree inside the physics. The client keeps
+the tiles shut with each piece of input it sends (`resources::Piece`), or a
+foe that comes to stand where the player has since walked would stop the walk
+there again as it is replayed. The two sides see a foe step at different
+times, so a player against a moving foe may be put right by a `Confirm`, the
+one correction that is no fault. Floors are compared and never levels: on a
+slope a body's level is the one its feet round to. A creature's foe is
+whichever body stands before the one it chases (`chase::chase`), so nothing
+keeps a list of threat.
+
+**Blows.** A blow names no target: it lands on every foe in its sweep
+(`AbilityType::sweep`) that no body hides, and a step breaks off none
+(`AbilityType::mobile`). An actor strikes its blows in a cycle
+(`activation::Cycle`), a player's swing and a creature's pattern alike, and
+which comes next is the cycle's whatever is asked for; a mind chooses none.
+A creature's goes on past a blow it lost, and only a player's starts over.
+Its bar is a creature's pattern, in order (`EnemyArchetype::bar`). The client
+starts its own player's blows and parry itself (`input::strike`), as an
+`Activate` it tells itself from the moment of the press: the server's of the
+same moment then starts nothing over (`combat::Heard`), so both must work the
+moment out alike, in whole milliseconds (`moment::lasting`).
+
+**The clock's lead.** A client's clock runs ahead of the server's
+(`Server::lead`) by the trip there and a margin its pings hold, and the
+server holds a press until its moment (`abilities::Pressed`). So what a
+player does at a moment is there before it, and a parry and a step are both
+judged as it saw them. Anything stamped by `Server::now` is on that clock; a
+press stamped with a moment past is judged as it arrives, or a client could
+answer a blow that has landed.
+
+**The lock.** Which foe a player is locked on is the client's alone
+(`client::systems::lock`), and while it is, the player faces that foe at
+once. The two sides see a foe at different places, so the client says the
+heading and neither works it out from the foe: it goes with the keys
+(`KeyBits::faces`), a new input as it changes, and both take it before each
+piece of the input runs (`KeyBits::faced`). The turn keys do nothing
+meanwhile.
 
 **Render origin.** The client draws about `client::resources::RenderOrigin`,
 a tile near the player at `z = 0`. A rendered position is
@@ -403,21 +448,33 @@ edge a millisecond apart. Remote entities run the same physics in
 the moment they are met, standing, until the first: the physics is what
 puts an actor on the ground.
 
-**Keys.** Every key a player presses is read through
+**Keys.** Who has a key is one order, front to back, of everything open
+over the world (`client::systems::focus`): the line being typed, which has
+every key, the dev console, the shell's screens, the panels, the last opened
+first, and the world behind them all. Each says which keys it takes (`focus::Takes`), and a
+press is the first's that takes it, whether or not it does anything with it.
+Every read is as one of them, `Keys::of(panel)` or `Keys::world()`, and asks
+the order; a reader that looks at what else is open for itself, or clears a
+press so that another misses it, decides by which system runs first. The
+order is settled once a frame (`focus::track`), so a press that shuts a panel
+is not the next one's too. What opens over the world is named there, or its
+keys move the player.
+
+Every key a player presses is read through
 `client::systems::help::Keys`, which takes what the key does: held Right
 Alt turns a press into that statement beside the cap naming the key
 (`keycap::Names`). A cap is drawn only from a `keycap::Cap`, made by
 `cap!` or `caps!` where the compiler evaluates it, so a key with no
 name for a cap does not build. A panel chooses on a row's key and does
 on Enter; how many of a stack is asked by `drop_panel::Choosing` and
-drawn by `drop_panel::spawn_entry`, wherever it is asked. The panel that
-has the numpad is left by `Keys::back`, 0 or Escape, a step at a time, and
-Escape opens the menu only where none is open; a panel that reads its own
-close key leaves Escape to nothing. A key nothing else on screen names has
+drawn by `drop_panel::spawn_entry`, wherever it is asked. A panel is
+left by `Reader::back`, 0 or Escape, a step at a time, and Escape opens the
+menu only where none is open; a panel that reads its own close key leaves
+Escape to nothing. A key nothing else on screen names has
 its sign and cap in the row of `systems::shortcuts`. A panel says
-what it can in signs from the glyph font and pictures, not words. Only the dev console reads raw `ButtonInput`, and
-has no help. Text is read as letters, by `typing::Typed`, and while it is
-typed the keys that make it do nothing else (`Keys::set_typing`).
+what it can in signs from the glyph font and pictures, not words. Only the dev console reads raw `ButtonInput`, once
+the order gives it the keys, and has no help. Text is read as letters, by
+`typing::Typed`.
 
 **The text box.** What is said and what the fight does are two logs of one
 box (`client::systems::text_box`). `shell::menu::route_keys` gives it its
@@ -547,7 +604,10 @@ on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert 
 `s = -q - r`, and `distance_2` returns it squared. A query goes through
 `NNTree::within_tiles`, which takes its radius in tiles and squares it: the
 tree's own `locate_within_distance` takes it squared, and handed 100
-searches radius 10.
+searches radius 10. The tree passes over what lies too far by the straight
+line between axial coordinates, up to √2 times the hex distance, so
+`within_tiles` searches that much wider and measures what it finds: any
+other query of the tree misses along one axis of the grid.
 
 **What the cover draws.** A region's trees are drawn a patch at a time
 (`cover::draw::Patch`), each with a box of its own, since a far island is
@@ -584,7 +644,7 @@ one foot or the other, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
 bar, and
-the three a skill plays of its own, `frenzy`, `parry` and `disengage`
+the ones a skill plays of its own, `frenzy`, `lunge`, `parry` and `disengage`
 for a Leap, whichever way it goes, and for a Graze as it springs clear — and
 `client::systems::animator::Clips` finds each by name from
 `Gltf::named_animations` when the scene is ready, so a new clip is a new
@@ -1027,6 +1087,9 @@ that break loudly:
   `PreUpdate` — what the server says of an actor it meets, its heading, its
   pools, a skill part way through, comes in the frame of its `Spawn`, and
   Update's readers lose what they find no actor for.
+- `focus::track.after(InputSystems)`, in `PreUpdate` before the first that
+  reads a key — before the keys go down it settles the last frame's order for
+  this frame's presses, and 0 in the dev console is a jump too.
 - `movement::do_loc.after(movement::apply_displace)` — a `Loc` that arrives
   with a slide must see the `Displacing` marker the slide inserted, or it
   snaps. The slide ends on its own time, never on the `Loc`,

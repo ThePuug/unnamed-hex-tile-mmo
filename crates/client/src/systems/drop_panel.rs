@@ -15,10 +15,9 @@ use common_bevy::{
 };
 
 use crate::{
-    plugins::console::DevConsole,
     systems::{
         character_panel::{CharacterPanelState, PanelTab},
-        focus::{NumpadFocus, Panel},
+        focus::Panel,
         gathering::ENTRY_KEYS,
     },
 };
@@ -101,32 +100,29 @@ impl Choosing {
         Choosing { kind: stack.kind, count: stack.count, typing: false, scroll: None }
     }
 
-    /// Works the box for a frame at `now`, no further than `most`: where
-    /// its panel `works` the numpad, digits type the count, + and -
-    /// scroll it, `.` or Escape cancels and Enter takes the count, doing what
-    /// `takes` says. A + or - held goes on moving it either way.
-    pub fn work(&mut self, keys: &mut crate::systems::help::Keys, now: Duration, most: u32, works: bool, takes: &'static str) -> Chose {
+    /// Works the box for a frame at `now`, no further than `most`: digits
+    /// type the count, + and - scroll it, `.` or Escape cancels and Enter
+    /// takes the count, doing what `takes` says. `keys` are its panel's.
+    pub fn work(&mut self, keys: &mut crate::systems::help::Reader, now: Duration, most: u32, takes: &'static str) -> Chose {
         self.count = self.count.min(most);
-        if works {
-            const CANCEL: &str = "Cancel the count";
-            if keys.take(KEYCODE_CANCEL, CANCEL) | keys.escaped(CANCEL) {
-                return Chose::Cancelled;
+        const CANCEL: &str = "Cancel the count";
+        if keys.pressed(KEYCODE_CANCEL, CANCEL) | keys.pressed(KeyCode::Escape, CANCEL) {
+            return Chose::Cancelled;
+        }
+        if keys.pressed(KEYCODE_DROP, takes) {
+            return Chose::Taken(self.count);
+        }
+        for (digit, key) in DIGIT_KEYS.iter().enumerate() {
+            if keys.pressed(*key, "Type a digit of the count") {
+                self.type_digit(digit as u32, most);
             }
-            if keys.take(KEYCODE_DROP, takes) {
-                return Chose::Taken(self.count);
-            }
-            for (digit, key) in DIGIT_KEYS.iter().enumerate() {
-                if keys.take(*key, "Type a digit of the count") {
-                    self.type_digit(digit as u32, most);
-                }
-            }
-            if keys.take(KEYCODE_ERASE, "Erase the count's last digit") {
-                self.erase();
-            }
-            for (key, more, does) in [(KEYCODE_MORE, true, MORE), (KEYCODE_LESS, false, LESS)] {
-                if keys.take(key, does) {
-                    self.press_scroll(more, now);
-                }
+        }
+        if keys.pressed(KEYCODE_ERASE, "Erase the count's last digit") {
+            self.erase();
+        }
+        for (key, more, does) in [(KEYCODE_MORE, true, MORE), (KEYCODE_LESS, false, LESS)] {
+            if keys.pressed(key, does) {
+                self.press_scroll(more, now);
             }
         }
         if let Some(scroll) = self.scroll {
@@ -179,13 +175,11 @@ impl DropChoice {
     }
 }
 
-/// Works the panel while it has the numpad: digits type the count, + and
+/// Works the panel: digits type the count, + and
 /// - scroll it, Enter drops that many and `.` closes it. It closes with
 /// the bag tab, and when the bag holds none of its stack.
 pub fn handle_keys(
     mut keys: crate::systems::help::Keys,
-    console: Res<DevConsole>,
-    focus: Res<NumpadFocus>,
     state: Res<CharacterPanelState>,
     time: Res<Time<Real>>,
     mut choice: ResMut<DropChoice>,
@@ -206,7 +200,7 @@ pub fn handle_keys(
         Some(Kept::Store) => "Leave the count chosen in the storehouse",
         None => "Drop the count chosen",
     };
-    match chosen.work(&mut keys, time.elapsed(), most, focus.has(Panel::Drop) && !console.visible, takes) {
+    match chosen.work(&mut keys.of(Panel::Drop), time.elapsed(), most, takes) {
         Chose::Still => choice.0 = Some(chosen),
         Chose::Cancelled => choice.0 = None,
         Chose::Taken(count) => {

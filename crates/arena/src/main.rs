@@ -888,7 +888,7 @@ mod tests {
             }
             ledger
         };
-        let (a, b) = (EnemyArchetype::Berserker, EnemyArchetype::Defender);
+        let (a, b) = (EnemyArchetype::Skirmisher, EnemyArchetype::Defender);
         Pairing { a, b, a_wins: 50.0, b_wins: 50.0, capped: 0.0, median: 40.0, left: 20.0, edge: 0.0, a_ledger: side(a), b_ledger: side(b), runs: 10.0 }
     }
 
@@ -901,8 +901,8 @@ mod tests {
             ("length", |row| row.median = 12.0),
             ("capped", |row| row.capped = 25.0),
             ("skills", |row| { row.a_ledger.landed.insert(AbilityType::AutoAttack, 5000.0); }),
-            ("dead", |row| { row.a_ledger.used.insert(AbilityType::Frenzy, 3); }),
-            ("dead", |row| { row.a_ledger.ended.extend([((AbilityType::Frenzy, Ended::Landed), 20), ((AbilityType::Frenzy, Ended::Blocked), 5)]); }),
+            ("dead", |row| { row.a_ledger.used.insert(AbilityType::Lunge, 3); }),
+            ("dead", |row| { row.a_ledger.ended.extend([((AbilityType::Lunge, Ended::Landed), 20), ((AbilityType::Lunge, Ended::Blocked), 5)]); }),
             ("answers", |row| { row.b_ledger.ended.insert((AbilityType::Defy, Ended::Missed), 400); }),
         ];
         for (name, worsen) in worse {

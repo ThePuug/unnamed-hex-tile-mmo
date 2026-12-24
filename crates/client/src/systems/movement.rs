@@ -21,9 +21,10 @@ use common_bevy::{
     },
     message::{Component, Event, *},
     moment::Moment,
-    resources::{map::Map, InputQueues, Queued},
+    resources::{map::Map, InputQueues, Piece, Queued},
     settings::Settings,
-    systems::movement::{advance, calculate_movement, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
+    systems::bodies::Shut,
+    systems::movement::{advance, calculate_movement, dash, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -56,12 +57,12 @@ pub fn predict_local_player(
     origin: Res<RenderOrigin>,
     mut query: Query<(&Position, &Turn, &mut Heading, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&EntityType>), Without<Displacing>>,
     map: Res<Map>,
-    buffers: Res<InputQueues>,
+    mut buffers: ResMut<InputQueues>,
     settings: Res<Settings>,
 ) {
     let tick = fixed_time.timestep().as_secs_f32();
 
-    for (ent, buffer) in buffers.iter() {
+    for (ent, buffer) in buffers.iter_mut() {
         assert!(!buffer.queue.is_empty(), "Queue invariant violation: entity {ent} has empty queue");
         let Ok((position, turn, mut heading, mut airtime, mut visual, attrs, typ)) = query.get_mut(ent) else { continue; };
         let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
@@ -69,6 +70,7 @@ pub fn predict_local_player(
         let (out, _) = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, typ, &map, &settings);
         if *heading != out.heading { *heading = out.heading; }
         airtime.step = out.airtime;
+        buffer.at = Some(out.position);
         let predicted = origin.render(&map, &out.position);
         visual.interpolate_toward(predicted, tick * VISUAL_TICKS);
     }
@@ -156,21 +158,26 @@ pub fn replay(
     // A held player's keys do nothing, as on the server
     let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
     if key_bits.is_pressed(KB_JUMP) { air = press(air, typ, status, settings); }
+    // Whether its player can pay for a dash is asked as the key is pressed
+    let course = key_bits.course();
+    let turns = status.turn_pace(settings);
+    if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, turns), status, settings); }
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air };
-    queued.sent.iter().chain([unsent]).fold(start, |at, &dt| advance(MovementInput {
+    let unsent = Piece { dt: *unsent, shut: queued.shut };
+    queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| advance(MovementInput {
         position: at.position,
-        heading: at.heading,
-        moving: key_bits.moving(),
-        back: key_bits.back(),
+        heading: key_bits.faced(at.heading, turns),
+        course,
         turn: key_bits.turn(),
         since_step_ms: at.since_step_ms,
         airtime: at.airtime,
         movement_speed,
         pace: status.pace(settings),
-        turn_pace: status.turn_pace(settings),
+        turn_pace: turns,
         collides: true,
         nose: ActorIdentity::nose_of(typ, Some(&*status)),
         draft: ActorIdentity::draft_of(typ, Some(&*status)),
+        shut,
         settings: *settings,
     }, dt, map))
 }
@@ -182,7 +189,7 @@ pub fn simulate_remote(
     time: Res<Time>,
     fixed_time: Res<Time<Fixed>>,
     origin: Res<RenderOrigin>,
-    mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>), Without<Displacing>>,
+    mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>, Option<&Shut>), Without<Displacing>>,
     buffers: Res<InputQueues>,
     map: Res<Map>,
     settings: Res<Settings>,
@@ -190,7 +197,7 @@ pub fn simulate_remote(
     let delta_us = time.delta().as_micros() as u32;
     let tick = fixed_time.timestep().as_secs_f32();
 
-    for (ent, mut motion, heading, mut position, mut airtime, mut visual, attrs, status, typ) in &mut query {
+    for (ent, mut motion, heading, mut position, mut airtime, mut visual, attrs, status, typ, shut) in &mut query {
         if buffers.get(&ent).is_some() { continue; }
         // Only a player's pill goes round what stands in a tile.
         let identity = match typ {
@@ -206,8 +213,7 @@ pub fn simulate_remote(
             let out = calculate_movement(MovementInput {
                 position: *position,
                 heading: *heading,
-                moving: motion.moving,
-                back: motion.back,
+                course: motion.course,
                 turn: 0,
                 since_step_ms: TURN_REPEAT_MS,
                 airtime: airtime.state,
@@ -217,6 +223,7 @@ pub fn simulate_remote(
                 collides: player,
                 nose: ActorIdentity::nose_of(typ, status),
                 draft: ActorIdentity::draft_of(typ, status),
+                shut: shut.copied().unwrap_or_default(),
                 settings: *settings,
             }, dt as i16, &map);
             position.offset = out.position.offset;
@@ -248,7 +255,7 @@ pub fn apply_intent(
     buffers: Res<InputQueues>,
 ) {
     for message in reader.read() {
-        let Do { event: Event::MovementIntent { ent, position, heading, moving, back, airtime, burdened } } = message else { continue };
+        let Do { event: Event::MovementIntent { ent, position, heading, course, airtime, burdened } } = message else { continue };
         let ent = *ent;
         if buffers.get(&ent).is_some() { continue; }
         let Ok((mut position0, mut heading0, mut airtime0, mut motion, mut status)) = query.get_mut(ent) else { continue; };
@@ -256,7 +263,7 @@ pub fn apply_intent(
         *position0 = *position;
         if *heading0 != *heading { *heading0 = *heading; }
         airtime0.state = *airtime;
-        (motion.moving, motion.back) = (*moving, *back);
+        motion.course = *course;
     }
 }
 
@@ -387,7 +394,7 @@ mod tests {
     use qrz::Qrz;
 
     fn input(seq: usize, key_bits: u8, dt: u16) -> Event {
-        Event::Input { ent: Entity::PLACEHOLDER, key_bits: KeyBits { key_bits, accumulator: 0 }, dt, seq: seq as u8 }
+        Event::Input { ent: Entity::PLACEHOLDER, key_bits: KeyBits::from(key_bits), dt, seq: seq as u8 }
     }
 
     /// What lays hold of a player holds it from where it stood: the ground

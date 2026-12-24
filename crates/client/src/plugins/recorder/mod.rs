@@ -54,7 +54,7 @@ use crate::{
         shell::{self, Entered, Stage},
     },
     resources::{LoadedChunks, RenderOrigin, Server, SummaryMeshes},
-    systems::{closeup::CloseupCamera, input},
+    systems::closeup::CloseupCamera,
 };
 use script::{camera_at, clock_at, handover, key_code, Anchor, CameraPath, Press, Script, Shot};
 use writer::{Frame, Writer};
@@ -81,7 +81,7 @@ impl Plugin for RecorderPlugin {
         app.init_resource::<Captured>();
         // No one is there to choose it
         app.insert_resource(crate::network::Route::Local);
-        app.add_systems(PreUpdate, (hold_clock, press_keys.after(bevy::input::InputSystems).before(input::update_keybits)));
+        app.add_systems(PreUpdate, (hold_clock, press_keys.after(bevy::input::InputSystems).before(crate::systems::focus::track)));
         // The path is laid over what the gameplay camera placed, so a shot
         // that hands over to it blends from the path into this frame's pose.
         app.add_systems(Update, (

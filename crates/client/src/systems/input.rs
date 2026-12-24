@@ -6,18 +6,25 @@
 use bevy::prelude::*;
 use qrz::Convert;
 
-use crate::{components::Displacing, *};
+use crate::{components::Displacing, systems::lock::Lock, *};
 use common_bevy::{
     components::{
+        activation::{Activating, Activation, Cycle},
+        behaviour::Side,
+        heading::Heading,
         keybits::*,
         position::Position,
+        resources::Endurance,
         status::Status,
         target::Target,
         ActorAttributes, AirTime, Turn,
     },
     message::{Event, *},
+    moment::{lasting, Moment},
     resources::{map::Map, *},
-    systems::movement::MOVEMENT_SPEED,
+    settings::Setting,
+    skill_text,
+    systems::{bodies::{Held, Shut}, combat::gate::AbilityFailReason, movement::{dash, MOVEMENT_SPEED}},
 };
 
 pub const KEYCODE_JUMP: KeyCode = KeyCode::Numpad0;
@@ -27,6 +34,23 @@ pub const KEYCODE_LEFT: KeyCode = KeyCode::ArrowLeft;
 pub const KEYCODE_RIGHT: KeyCode = KeyCode::ArrowRight;
 /// Held, the arrows look about instead of moving: the character stands.
 pub const KEYCODE_LOOK: KeyCode = KeyCode::ControlLeft;
+
+/// Held, the player swings, a blow behind the last (`Cycle::swing`).
+pub const KEYCODE_SWING: KeyCode = KeyCode::Space;
+/// Pressed as a blow lands, a parry.
+pub const KEYCODE_PARRY: KeyCode = KeyCode::KeyV;
+/// A dash the way the arrows go, back with none held.
+pub const KEYCODE_DASH: KeyCode = KeyCode::NumpadDecimal;
+
+/// Whether `key` moves the character, looks about it or strikes with it,
+/// beside the bar's.
+pub fn plays(key: KeyCode) -> bool {
+    [KEYCODE_JUMP, KEYCODE_UP, KEYCODE_DOWN, KEYCODE_LEFT, KEYCODE_RIGHT, KEYCODE_LOOK, KEYCODE_SWING, KEYCODE_PARRY, KEYCODE_DASH].contains(&key)
+}
+
+/// How long before a player may swing again a press of the key is kept for
+/// it, so one a little early is a swing and not nothing.
+const EARLY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Milliseconds an input stays open before a new one is opened for the same
 /// keys, so the server confirms at least this often.
@@ -57,10 +81,6 @@ impl Settling {
 pub fn update_keybits(
     mut keys: crate::systems::help::Keys,
     mut presses: crate::systems::action_bar::Presses,
-    console: Res<crate::plugins::console::DevConsole>,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<crate::systems::focus::NumpadFocus>,
-    panel: Res<crate::systems::character_panel::CharacterPanelState>,
     mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>, Option<&common_bevy::components::activation::Activating>, &Status), With<Actor>>,
     (tuning, settings): (Res<common_bevy::tuning::Tuning>, Res<common_bevy::settings::Settings>),
     mut writer: MessageWriter<Try>,
@@ -68,18 +88,10 @@ pub fn update_keybits(
     dt: Res<Time>,
     mut look: ResMut<crate::systems::camera::Look>,
     mut settling: ResMut<Settling>,
-    (mut used, mut carried): (Local<Option<AbilityType>>, Local<Option<Carried>>),
+    (mut used, mut carried, mut beside): (Local<Option<AbilityType>>, Local<Option<Carried>>, Local<u8>),
     sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
+    (lock, shuts, stamina): (Res<Lock>, Shuts, Query<(&Endurance, &AirTime), With<Actor>>),
 ) {
-    // The menu and the console's world clock, whose arrows scrub the
-    // clock, are modal: while one is open every gameplay key reads as
-    // released, so the character stops and nothing fires. A panel is not;
-    // an open one has the numpad, so the jump on it fires only with none
-    // open.
-    let modal = menu.open
-        || (console.visible && console.current_menu == crate::plugins::console::MenuPath::WorldClock)
-        // The plan of a hub has the arrows for its cursor
-        || focus.has(crate::systems::focus::Panel::Planning);
     let Ok((ent, mut keybits0, target, held, attrs, activating, &status)) = query.single_mut() else { return };
     let attrs = attrs.copied().unwrap_or_default();
     let bar = held.copied().unwrap_or_default().0;
@@ -89,49 +101,61 @@ pub fn update_keybits(
     keybits0.accumulator += delta_ns;
 
     settling.left = settling.left.saturating_sub(dt.delta());
-    let mut keybits = KeyBits::default();
-    if !modal {
-        // The player's kit: each key's ability, used on the hostile it
-        // faces, an empty key doing nothing. A skill picked in the skills
-        // tab is placed by the keys instead (`skills_panel::place`).
-        let kit = bar.into_iter().map(|ability| ability.filter(|_| panel.placing().is_none()));
-        for (key, ability) in crate::systems::action_bar::KEYS.into_iter().zip(kit) {
-            let Some(ability) = ability else { continue };
-            // Asked here only to show it: the server's gate is the one
-            // that refuses, so the press is sent whatever this one says
-            let refused = presses.refusal(ability);
-            if keys.pressed(key, crate::systems::skill_text::describe_now(ability, &attrs, &tuning, refused)) {
-                if let Some(reason) = refused {
-                    presses.refuse(ability, reason);
-                } else {
-                    if tuning.activation(ability) > 0.0 {
-                        settling.begin();
-                    }
-                    // Behind a skill under way the press queues, and
-                    // begins nothing its key holds
-                    if under_way.is_none() {
-                        *used = Some(ability);
-                    }
+    // It faces the foe it is locked on whatever it does with its keys, and
+    // whatever is open over the world
+    let mut keybits = KeyBits { faces: lock.faces, ..default() };
+    let mut keys = keys.world();
+    // The player's kit: each key's ability, used on the hostile it
+    // faces, an empty key doing nothing.
+    for (key, ability) in crate::systems::action_bar::KEYS.into_iter().zip(bar) {
+        let Some(ability) = ability else { continue };
+        // Asked here only to show it: the server's gate is the one
+        // that refuses, so the press is sent whatever this one says
+        let refused = presses.refusal(ability);
+        if keys.pressed(key, crate::systems::skill_text::describe_now(ability, &attrs, &tuning, refused)) {
+            if let Some(reason) = refused {
+                presses.refuse(ability, reason);
+            } else {
+                if tuning.activation(ability) > 0.0 {
+                    settling.begin();
                 }
-                writer.write(Try { event: Event::UseAbility { ent, ability, target: target.entity }});
+                // Behind a skill under way the press queues, and
+                // begins nothing its key holds
+                if under_way.is_none() {
+                    *used = Some(ability);
+                }
             }
+            writer.write(Try { event: Event::UseAbility { ent, ability, target: target.entity, at: presses.now() }});
         }
+    }
 
-        keybits.set_pressed([KB_JUMP], focus.is_empty() && keys.pressed(KEYCODE_JUMP, "Jump; in the air, open the glider or let it go"));
-        if keys.held(KEYCODE_LOOK, "Hold to look around: the arrows look instead of moving") {
-            let right = keys.held(KEYCODE_RIGHT, "Look right") as i32 - keys.held(KEYCODE_LEFT, "Look left") as i32;
-            let up = keys.held(KEYCODE_UP, "Look up") as i32 - keys.held(KEYCODE_DOWN, "Look down") as i32;
-            *look = look.moved(Vec2::new(right as f32, up as f32), dt.delta_secs());
-        } else {
-            *look = default();
-            let walks = settling.left.is_zero();
-            keybits.set_pressed([KB_FORWARD], keys.held(KEYCODE_UP, "Move forward") && walks);
-            keybits.set_pressed([KB_BACK], keys.held(KEYCODE_DOWN, "Move back, facing ahead") && walks);
-            keybits.set_pressed([KB_LEFT], keys.held(KEYCODE_LEFT, "Turn left"));
-            keybits.set_pressed([KB_RIGHT], keys.held(KEYCODE_RIGHT, "Turn right"));
-        }
+    keybits.set_pressed([KB_JUMP], keys.pressed(KEYCODE_JUMP, "Jump; in the air, open the glider or let it go"));
+    if keys.held(KEYCODE_LOOK, "Hold to look around: the arrows look instead of moving") {
+        let right = keys.held(KEYCODE_RIGHT, "Look right") as i32 - keys.held(KEYCODE_LEFT, "Look left") as i32;
+        let up = keys.held(KEYCODE_UP, "Look up") as i32 - keys.held(KEYCODE_DOWN, "Look down") as i32;
+        *look = look.moved(Vec2::new(right as f32, up as f32), dt.delta_secs());
     } else {
         *look = default();
+        let walks = settling.left.is_zero();
+        keybits.set_pressed([KB_FORWARD], keys.held(KEYCODE_UP, "Move forward") && walks);
+        keybits.set_pressed([KB_BACK], keys.held(KEYCODE_DOWN, "Move back, facing ahead") && walks);
+        let locked = lock.foe.is_some();
+        let left = keys.held(KEYCODE_LEFT, if locked { "Step left round the foe you are locked on" } else { "Turn left" });
+        let right = keys.held(KEYCODE_RIGHT, if locked { "Step right round the foe you are locked on" } else { "Turn right" });
+        keybits.set_pressed([KB_SIDE_LEFT], locked && left && walks);
+        keybits.set_pressed([KB_SIDE_RIGHT], locked && right && walks);
+        keybits.set_pressed([KB_LEFT], !locked && left);
+        keybits.set_pressed([KB_RIGHT], !locked && right);
+    }
+    // Asked here of what the server will ask again: a dash it will not
+    // pay for is none of its player's
+    let dashes = stamina.single().is_ok_and(|(endurance, air)| {
+        endurance.state >= settings.get(Setting::DashCost) as f32 && dash(air.step, None, Heading::NORTH, &status, &settings) != air.step
+    });
+    if keys.pressed(KEYCODE_DASH, "Dash the way the arrows go, or back with none held") && dashes && !activating.is_some_and(Activating::parries) {
+        // A skill's settling holds no walk the dash is to go by
+        settling.left = std::time::Duration::ZERO;
+        keybits.set_pressed([KB_DASH], true);
     }
     // Letting go of the key of the skill under way ends its hold, read
     // whatever is open so a hold never outlasts its key. The skill is the
@@ -152,16 +176,96 @@ pub fn update_keybits(
 
     // A new input opens when the keys change or what the player moves under
     // does, behind a press that settles, as a slide begins, since the one
-    // open began before it, or after INPUT_ROLL_MS so the server confirms at
-    // least that often.
+    // open began before it, after INPUT_ROLL_MS so the server confirms at
+    // least that often,
     let now = Carried::by(ent, &status, &settings);
     let under = (carried.replace(now) != Some(now)).then_some(status);
-    let opens = std::mem::take(&mut settling.opens) || !sliding.is_empty() || under.is_some();
+    // and as a foe comes to stand beside it or leaves, since which of the two
+    // sees that first tells where it can walk
+    let next_to = buffers.get(&ent).and_then(|buffer| buffer.at).map_or(0, |at| shuts.about(ent, at).beside(at.tile));
+    let opens = std::mem::take(&mut settling.opens) || !sliding.is_empty() || under.is_some() || std::mem::replace(&mut *beside, next_to) != next_to;
     if opens || !keybits0.same_input(&keybits) || keybits0.accumulator >= INPUT_ROLL_MS * 1_000_000 {
         *keybits0 = keybits;
         let Some(buffer) = buffers.get_mut(&ent) else { return };
         open_input(buffer, ent, keybits, under, &mut writer);
     }
+}
+
+/// The tiles a foe's body shuts to an actor (`bodies::Held`), as the client
+/// has them now.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Shuts<'w, 's> {
+    held: Res<'w, Held>,
+    map: Res<'w, Map>,
+    sides: Query<'w, 's, &'static Side>,
+}
+
+impl Shuts<'_, '_> {
+    /// Those about `ent` at `at`
+    fn about(&self, ent: Entity, at: Position) -> Shut {
+        self.sides.get(ent).map_or(Shut::NONE, |&side| self.held.about(at.tile, side, &self.map))
+    }
+}
+
+/// Strikes the player's own blows and raises its parry as their keys are
+/// worked. Each is told to the client itself as it is to the server, as an
+/// `Activate` from the moment of the press: the rules of both are the
+/// player's own and the same on either side (`Cycle::swing`), so the
+/// body moves with the key, and the server's word of the same moment, a trip
+/// later, starts nothing over (`combat::Heard`). A swing kept up strikes each
+/// blow from the moment the last landed.
+#[allow(clippy::too_many_arguments)]
+pub fn strike(
+    mut keys: crate::systems::help::Keys,
+    mut presses: crate::systems::action_bar::Presses,
+    mut player: Query<(Entity, &Activating, &mut Cycle, Option<&ActorAttributes>), With<Actor>>,
+    tuning: Res<common_bevy::tuning::Tuning>,
+    mut asked: MessageWriter<Try>,
+    mut told: MessageWriter<Do>,
+    mut early: Local<Option<Moment>>,
+) {
+    let Ok((ent, activating, mut cycle, attrs)) = player.single_mut() else { return };
+    let mut keys = keys.world();
+    let attrs = attrs.copied().unwrap_or_default();
+    let now = presses.now();
+    let mut begins = |ability: AbilityType, asks: AbilityType, at: Moment| {
+        let activation = Activation { ability, target: None, began: at, length: lasting(tuning.activation(ability)) };
+        asked.write(Try { event: Event::UseAbility { ent, ability: asks, target: None, at } });
+        told.write(Do { event: Event::Activate { ent, activation } });
+        activation.ends()
+    };
+
+    let parries = keys.pressed(KEYCODE_PARRY, skill_text::describe(AbilityType::Parry, &attrs, &tuning));
+    let blow = activating.0.filter(|activation| activation.ability.kind() == SkillKind::Blow);
+    if parries && (activating.0.is_none() || blow.is_some()) {
+        match presses.refusal(AbilityType::Parry).filter(|&reason| reason != AbilityFailReason::Activating) {
+            Some(reason) => presses.refuse(AbilityType::Parry, reason),
+            None => {
+                cycle.restart();
+                *early = None;
+                begins(AbilityType::Parry, AbilityType::Parry, now);
+                return;
+            }
+        }
+    }
+
+    let does = skill_text::describe(AbilityType::Cut, &attrs, &tuning);
+    if keys.pressed(KEYCODE_SWING, does.clone()) {
+        *early = Some(now + EARLY);
+    }
+    let kept_up = keys.held(KEYCODE_SWING, does);
+    if !kept_up && early.is_none_or(|until| now > until) {
+        return;
+    }
+    // From the moment it may, where that was in this frame or the last
+    let from = cycle.rested(&AbilityType::SWING, &tuning);
+    if activating.0.is_some() || now < from || presses.refusal(AbilityType::Cut).is_some() {
+        return;
+    }
+    let at = if from.until(now) < std::time::Duration::from_millis(50) { from } else { now };
+    let (place, ability) = cycle.swing(at, &tuning);
+    cycle.strike(place, begins(ability, AbilityType::Cut, at));
+    *early = None;
 }
 
 /// What a status has an actor move under: what the physics reads of it.
@@ -202,16 +306,19 @@ fn send(queued: &mut Queued, writer: &mut MessageWriter<Try>) {
     let Event::Input { dt, .. } = &mut queued.input else { panic!("not input") };
     if *dt > 0 {
         writer.write(Try { event });
-        queued.sent.push(std::mem::take(dt));
+        queued.sent.push(Piece { dt: std::mem::take(dt), shut: queued.shut });
     }
 }
 
 /// Attributes the fixed tick to the open input and sends it once
 /// `INPUT_SEND_MS` have gathered. Sub-millisecond time carries over, so the
-/// client's clock and the server's agree over any span.
+/// client's clock and the server's agree over any span. Each piece runs on the
+/// tiles shut to its player as it begins, as the server reads them as it
+/// comes.
 pub fn tick(
     time: Res<Time>,
     mut buffers: ResMut<InputQueues>,
+    shuts: Shuts,
     mut writer: MessageWriter<Try>,
 ) {
     let delta_us = time.delta().as_micros() as u32;
@@ -223,10 +330,14 @@ pub fn tick(
         buffer.residual_us %= 1000;
         if dt == 0 { continue; }
 
+        let shut = buffer.at.map_or(Shut::NONE, |at| shuts.about(ent, at));
         let Some(front) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
         let Event::Input { dt: unsent, .. } = &mut front.input else { panic!("not input") };
+        if *unsent == 0 {
+            front.shut = shut;
+        }
         *unsent += dt;
         if *unsent >= INPUT_SEND_MS {
             send(front, &mut writer);
@@ -301,18 +412,99 @@ mod tests {
         map
     }
 
+    /// What a system takes twice over is told only as it is first run, in a
+    /// panic: each that works the player's keys is set up here.
+    #[test]
+    fn no_system_of_the_keys_takes_a_thing_twice() {
+        fn sets_up<M>(system: impl IntoSystem<(), (), M>) {
+            IntoSystem::into_system(system).initialize(&mut World::new());
+        }
+        sets_up(update_keybits);
+        sets_up(strike);
+        sets_up(super::tick);
+        sets_up(do_confirm);
+        sets_up(crate::systems::focus::track);
+        sets_up(crate::systems::help::show);
+        sets_up(crate::systems::lock::update);
+        sets_up(crate::systems::mount::request);
+        sets_up(crate::systems::gathering::request);
+        sets_up(crate::systems::building::request);
+        sets_up(crate::systems::building::update_claim);
+        sets_up(crate::systems::chart::request);
+        sets_up(crate::systems::planning::request);
+        sets_up(crate::systems::settlers::request);
+        sets_up(crate::systems::settlers::load);
+        sets_up(crate::systems::drop_panel::handle_keys);
+        sets_up(crate::systems::bag_panel::handle_numpad);
+        sets_up(crate::systems::equipment_panel::handle_numpad);
+        sets_up(crate::systems::character_panel::toggle_panel);
+        sets_up(crate::systems::character_panel_respec::handle_numpad);
+        sets_up(crate::systems::skills_panel::handle_numpad);
+        sets_up(crate::systems::skills_panel::place);
+        sets_up(crate::systems::closeup::turn);
+        sets_up(crate::systems::aim::offer);
+        sets_up(crate::systems::warn::update);
+        sets_up(crate::systems::targeting::update_targets);
+        sets_up(crate::systems::movement::predict_local_player);
+        sets_up(crate::systems::movement::simulate_remote);
+        sets_up(crate::systems::combat_ui::update_activation_bars);
+        sets_up(crate::systems::combat_ui::update_guard);
+    }
+
+    /// 0 jumps over the bare world, and is a panel's or the console's while
+    /// one is open; and with the arrows taken nothing moves the character,
+    /// though one locked on a foe faces it still.
+    #[test]
+    fn a_key_taken_by_what_is_open_moves_no_character() {
+        use crate::systems::focus::{Focus, Panel, Takes};
+        let moves = |open: Option<(Panel, Takes)>, key: KeyCode, locked: bool| {
+            let mut world = World::new();
+            world.insert_resource(rough());
+            world.init_resource::<ButtonInput<KeyCode>>();
+            world.init_resource::<crate::systems::help::Help>();
+            world.init_resource::<bevy::diagnostic::FrameCount>();
+            world.init_resource::<Time>();
+            world.init_resource::<common_bevy::tuning::Tuning>();
+            world.init_resource::<Settings>();
+            world.init_resource::<crate::resources::Server>();
+            world.init_resource::<Focus>();
+            world.init_resource::<InputQueues>();
+            world.init_resource::<crate::systems::camera::Look>();
+            world.init_resource::<Settling>();
+            world.init_resource::<Held>();
+            world.init_resource::<Messages<Try>>();
+            world.insert_resource(Lock { foe: locked.then_some(Entity::PLACEHOLDER), faces: locked.then_some(Heading::NORTH.turned(5)) });
+            if let Some((panel, takes)) = open {
+                world.resource_mut::<Focus>().set(panel, Some(takes));
+            }
+            world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+            let player = world.spawn((Actor, KeyBits::default(), Target::default(), Status::default())).id();
+            world.run_system_once(update_keybits).unwrap();
+            let keys = world.get::<KeyBits>(player).unwrap();
+            assert_eq!(keys.faces.is_some(), locked);
+            keys.key_bits != 0
+        };
+        assert!(moves(None, KEYCODE_JUMP, false), "nothing is open");
+        for panel in [Panel::Console, Panel::Character, Panel::Loot] {
+            assert!(!moves(Some((panel, Takes::Numpad)), KEYCODE_JUMP, false), "{panel:?} has it");
+            assert!(moves(Some((panel, Takes::Numpad)), KEYCODE_UP, false), "and leaves the arrows");
+        }
+        assert!(!moves(Some((Panel::Planning, Takes::Played)), KEYCODE_UP, false));
+        assert!(moves(None, KEYCODE_JUMP, true));
+        assert!(!moves(Some((Panel::Menu, Takes::Screen)), KEYCODE_JUMP, true));
+    }
+
     /// The server runs a player's messages as they come and its client runs
-    /// what it sent over again: walking, turning, jumping and gliding over
-    /// rough ground, the two have the player at one place, to the bit, at
+    /// what it sent over again: walking, turning, jumping, gliding and going
+    /// round a foe it faces, over rough ground, the two have the player at one place, to the bit, at
     /// every tick.
     #[test]
     fn a_player_is_replayed_to_where_the_server_has_it() {
         let (map, settings) = (rough(), Settings::default());
         let run = |at: MovementOutput, keys: KeyBits, dt: u16| advance(MovementInput {
             position: at.position,
-            heading: at.heading,
-            moving: keys.moving(),
-            back: keys.back(),
+            heading: keys.faced(at.heading, 1.0),
+            course: keys.course(),
             turn: keys.turn(),
             since_step_ms: at.since_step_ms,
             airtime: at.airtime,
@@ -322,14 +514,17 @@ mod tests {
             collides: true,
             nose: 0.0,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(None, None),
+            shut: Shut::NONE,
             settings,
         }, dt, &map);
-        let mut glided = 0;
+        let (mut glided, mut dashed) = (0, 0);
         for walk in 0..24u32 {
             let mut world = World::new();
             world.init_resource::<Messages<Try>>();
             world.init_resource::<Time>();
             world.init_resource::<InputQueues>();
+            world.init_resource::<Held>();
+            world.insert_resource(rough());
             let ent = world.spawn_empty().id();
             world.resource_mut::<InputQueues>().extend_one((ent, InputQueue {
                 queue: [Queued { under: Some(default()), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
@@ -338,11 +533,15 @@ mod tests {
             let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded };
             let mut open = 1;
             for tick in 0..250u32 {
-                // New keys every so often, a jump and a press in the air among them
-                if tick % 23 == walk % 23 {
-                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK][((tick / 23 + walk) % 5) as usize];
+                // New keys every so often, a jump, a press in the air and a
+                // dash among them; and for a while in each walk a foe is faced,
+                // which goes round it by leaps
+                let (keyed, faced) = (tick % 23 == walk % 23, (tick / 60) % 2 == 1);
+                if keyed || faced && tick % 7 == 0 || tick % 120 == 0 {
+                    let faces = faced.then(|| common_bevy::components::heading::Heading::from_slot((tick * 5 / 7 % 24) as u8));
+                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK, KB_FORWARD | KB_SIDE_LEFT, KB_SIDE_RIGHT | KB_DASH, KB_DASH][((tick / 23 + walk) % 8) as usize];
                     world.run_system_once(move |mut buffers: ResMut<InputQueues>, mut writer: MessageWriter<Try>| {
-                        open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { key_bits: keys, accumulator: 0 }, None, &mut writer);
+                        open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { faces, ..keys.into() }, None, &mut writer);
                     }).unwrap();
                 }
                 world.resource_mut::<Time>().advance_by(std::time::Duration::from_micros(15_625));
@@ -352,6 +551,9 @@ mod tests {
                     if seq != open && key_bits.is_pressed(KB_JUMP) {
                         server.airtime = press(server.airtime, None, &mut Status::default(), &settings);
                     }
+                    if seq != open && key_bits.is_pressed(KB_DASH) {
+                        server.airtime = dash(server.airtime, key_bits.course(), key_bits.faced(server.heading, 1.0), &Status::default(), &settings);
+                    }
                     open = seq;
                     server = run(server, key_bits, dt);
                 }
@@ -360,8 +562,9 @@ mod tests {
                 let Event::Input { key_bits, dt: unsent, .. } = queue.front().unwrap().input else { unreachable!() };
                 assert_eq!(client, run(server, key_bits, unsent), "walk {walk}, tick {tick}");
                 glided += (client.airtime == Air::Gliding) as u32;
+                dashed += matches!(client.airtime, Air::Dashing { .. }) as u32;
             }
         }
-        assert!(glided > 100, "it glided {glided} ticks");
+        assert!(glided > 100 && dashed > 100, "it glided {glided} ticks and dashed {dashed}");
     }
 }

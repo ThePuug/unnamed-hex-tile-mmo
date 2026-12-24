@@ -203,6 +203,13 @@ pub struct Server {
     pub last_ping_time: u128,
     /// The trip to the server, half the round trip the transport measures
     pub latency: u128,
+    /// How far past `latency` the clock leads, in milliseconds, held by how
+    /// early the server says pings arrive ([`Server::arrived`])
+    pub margin: f64,
+    /// How early a ping arrives, and how far an arrival strays from that,
+    /// both smoothed
+    pub early: f64,
+    pub spread: f64,
     /// The world's calendar, from `Init` and from every `Calendar` the
     /// server sends as an admin changes it: read through [`Server::wall`]
     /// by the date, the sky and the weather alone, never by timing. The
@@ -219,6 +226,9 @@ impl Default for Server {
             client_time_at_init: 0,
             last_ping_time: 0,
             latency: 50,
+            margin: 40.0,
+            early: 40.0,
+            spread: 10.0,
             calendar: common_bevy::systems::Calendar::running(common_bevy::systems::wall_now()),
         }
     }
@@ -241,12 +251,37 @@ impl Server {
         self.calendar.at(game)
     }
 
-    /// The server's game clock at `client_now`, as nearly as the client
-    /// knows it: what the server last sent, run on by the client's own
-    /// elapsed time since. Every activation and recharge is counted on it.
+    /// The game clock as this client lives it, at `client_now`: the
+    /// server's, run on by the client's own elapsed time since it last
+    /// sent it, and ahead of it by [`Server::lead`]. What the client does
+    /// at a moment then reaches the server before the server's clock gets
+    /// there: a press is judged at the moment it was made, a step taken out
+    /// of a blow as it lands is taken by then, and no client's word is taken
+    /// for a moment already past. A blow, which warns by most of a second,
+    /// shows that much later. Every activation and recharge is counted on
+    /// it.
     pub fn current_time(&self, client_now: u128) -> u128 {
         let time_since_init = client_now.saturating_sub(self.client_time_at_init);
-        self.server_time_at_init.saturating_add(time_since_init)
+        self.server_time_at_init.saturating_add(time_since_init).saturating_add(self.lead())
+    }
+
+    /// How far the clock leads the server's: a trip there, and the margin
+    /// past it that arrivals hold ([`Server::arrived`]).
+    pub fn lead(&self) -> u128 {
+        (self.latency as f64 + self.margin).max(0.0) as u128
+    }
+
+    /// Takes an arrival: a ping reached the server `early` milliseconds
+    /// before its moment, fewer than none where it came after. The margin
+    /// moves a quarter of the way toward where arrivals stand four times
+    /// their spread early, what a retransmission timer allows a trip
+    /// (RFC 6298), so a press made on time is late only in a spike, and no
+    /// less than a frame of the server's, which reads what came once in one.
+    pub fn arrived(&mut self, early: i32) {
+        let early = early as f64;
+        self.spread = self.spread * 0.75 + (early - self.early).abs() * 0.25;
+        self.early = self.early * 0.75 + early * 0.25;
+        self.margin += ((4.0 * self.spread).clamp(20.0, 200.0) - early) / 4.0;
     }
 
     /// [`Server::current_time`] as a [`Moment`], the form activations and
@@ -546,10 +581,36 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_starts_a_trip_past_what_the_server_sent() {
+    fn the_clock_starts_a_trip_past_what_the_server_sent_and_leads_it() {
         let mut server = Server::default();
         server.sync(Moment::from_millis(10_000), 4_000);
-        assert_eq!(server.current_time(4_000), 10_000 + server.latency);
+        assert_eq!(server.current_time(4_000), 10_000 + server.latency + server.lead());
+    }
+
+    /// Pings over a link whose trips run through `trips` in turn, the
+    /// transport's measure of it `latency`: how early each of the last round
+    /// came, and the lead they came to.
+    fn pings(latency: u128, trips: &[i32]) -> (Vec<i32>, u128) {
+        let mut server = Server { latency, ..Server::default() };
+        let mut last = Vec::new();
+        for _ in 0..100 {
+            last = trips.iter().map(|trip| {
+                let early = server.lead() as i32 - trip;
+                server.arrived(early);
+                early
+            }).collect();
+        }
+        (last, server.lead())
+    }
+
+    #[test]
+    fn the_lead_brings_what_is_done_at_a_moment_there_before_it() {
+        let (steady, near) = pings(50, &[60, 62, 58, 60]);
+        let (jittery, far) = pings(50, &[20, 100, 40, 80]);
+        assert!(steady.iter().chain(&jittery).all(|&early| early > 0), "{steady:?} {jittery:?}");
+        assert!(far > near, "a link that strays leads further");
+        let (_, misjudged) = pings(10, &[60, 62, 58, 60]);
+        assert!(misjudged.abs_diff(near) <= 2, "a trip the transport misjudges is made up: {misjudged} {near}");
     }
 
     #[test]
@@ -558,6 +619,6 @@ mod tests {
         server.sync(Moment::from_millis(10_000), 0);
         // The server stalls and its clock falls 1_750 behind the client's
         server.sync(Moment::from_millis(10_000 + 20_000 - 1_750), 20_000);
-        assert_eq!(server.current_time(20_000), 10_000 + 20_000 - 1_750 + server.latency);
+        assert_eq!(server.current_time(20_000), 10_000 + 20_000 - 1_750 + server.latency + server.lead());
     }
 }

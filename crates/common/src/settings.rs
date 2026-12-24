@@ -197,6 +197,34 @@ settings! {
         id: 48, subject: Subject::Travel, advanced: false, hot: true, name: "Horse Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
         says: "How fast a horse or a beast goes as its jump winds up, against its run",
     },
+    /// How fast a player steps to a side of what it faces, against its run.
+    SidePace = Row {
+        id: 49, subject: Subject::Travel, advanced: false, hot: true, name: "Sidestep Speed", unit: Unit::Percent, default: 45, range: (10, 100),
+        says: "How fast a player goes sideways, facing ahead, against its run",
+    },
+    /// How fast one that backs away turns, as a share of the turn it has
+    /// otherwise: a hairpin is made backing out of it.
+    BackTurn = Row {
+        id: 55, subject: Subject::Travel, advanced: false, hot: true, name: "Backing Turn", unit: Unit::Percent, default: 200, range: (100, 500),
+        says: "How fast one backing away turns, against its own turn",
+    },
+    /// How long a dash carries a player.
+    DashTime = Row {
+        id: 50, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Time", unit: MILLIS, default: 250, range: (50, 1000),
+        says: "How long a dash lasts",
+    },
+    /// How fast a dash carries a player, whichever way it goes, as a share
+    /// of its run. The most is what a walk may cross in one sub-step
+    /// (`movement::PHYSICS_TIMESTEP_MS`).
+    DashPace = Row {
+        id: 51, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Speed", unit: Unit::Percent, default: 300, range: (100, 500),
+        says: "How fast a dash goes, against its player's run",
+    },
+    /// The endurance a dash spends.
+    DashCost = Row {
+        id: 52, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Cost", unit: Unit::Of("endurance"), default: 20, range: (0, 100),
+        says: "The endurance a dash spends",
+    },
     /// A walker's pace through a tile one slot short of full, as a share
     /// of its own: the slowest it goes before the last refuses it.
     ThicketPace = Row {
@@ -371,6 +399,18 @@ settings! {
     CameraFall = Row {
         id: 40, subject: Subject::Camera, advanced: false, hot: true, name: "Cliff for Far", unit: Unit::Of("degrees"), default: 10, range: (3, 30),
         says: "How steeply the land must fall away for the far shot: less is sooner",
+    },
+    /// How long the boom is while its player is locked on a foe, in its body's
+    /// own heights: far enough back to have both in the frame.
+    CameraFight = Row {
+        id: 53, subject: Subject::Camera, advanced: false, hot: true, name: "Fight Distance", unit: Unit::Percent, default: 1000, range: (200, 2000),
+        says: "How far off it stands while locked on a foe, against the body's height",
+    },
+    /// How steeply it looks down then: over the player's head, at the foe
+    /// before it.
+    CameraFightAngle = Row {
+        id: 54, subject: Subject::Camera, advanced: false, hot: true, name: "Fight Angle", unit: Unit::Of("degrees"), default: 38, range: (5, 70),
+        says: "How steeply it looks down while locked on a foe",
     },
     /// How far ahead the ground a glider looks down to lies, in world
     /// units, so the camera looks lower the higher it is.

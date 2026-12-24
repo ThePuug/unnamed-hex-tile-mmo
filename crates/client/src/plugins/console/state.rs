@@ -174,6 +174,16 @@ pub const DENS: [(&str, common_bevy::components::entity_type::actor::ActorIdenti
 };
 
 impl MenuPath {
+    /// Whether digits are typed in this menu, 0 with them, and every key is
+    /// its own.
+    pub fn is_typed(&self) -> bool {
+        #[cfg(feature = "admin")]
+        if *self == MenuPath::GotoInput {
+            return true;
+        }
+        *self == MenuPath::WorldClock
+    }
+
     pub fn display_name(&self) -> &str {
         match self {
             MenuPath::Root => "Main Menu",

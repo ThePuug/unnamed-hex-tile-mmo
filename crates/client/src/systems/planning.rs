@@ -26,7 +26,7 @@ use common_bevy::{
 use crate::systems::{
     character_panel::{PANE, SHUT},
     equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
-    focus::{NumpadFocus, Panel},
+    focus::Panel,
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
     settlers::{aims, hiring, offers, Offer},
 };
@@ -186,8 +186,6 @@ pub fn absent(layout: &Layout, planner: Option<u8>, order: Order) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<NumpadFocus>,
     mut planning: ResMut<Planning>,
     player: Query<(Entity, &Position), With<Actor>>,
     predicted: crate::systems::movement::Predicted,
@@ -201,12 +199,9 @@ pub fn request(
         }
         return;
     };
-    if menu.open {
-        return;
-    }
     let here = predicted.position().unwrap_or(*position).reached(&map);
     let here = (here.q, here.r);
-    if keys.pressed(KEYCODE_PLAN, "Plan the hub you stand in, seen from above, or put the plan away") {
+    if keys.world().pressed(KEYCODE_PLAN, "Plan the hub you stand in, seen from above, or put the plan away") {
         planning.open = !planning.open;
         if planning.open {
             (planning.cursor, planning.player, planning.ordered, planning.answer) = (here, here, None, None);
@@ -219,9 +214,10 @@ pub fn request(
     if planning.open && planning.layout.is_none() && !planning.unanswered && time.elapsed().saturating_sub(planning.asked) > std::time::Duration::from_secs(2) {
         planning.unanswered = true;
     }
-    if !planning.open || !focus.has(Panel::Planning) {
+    if !planning.open {
         return;
     }
+    let mut keys = keys.of(Panel::Planning);
     if planning.player != here {
         planning.player = here;
     }
@@ -245,18 +241,18 @@ pub fn request(
     // Enter shuts its box and shows what it would change
     if let Some(target) = planning.counting {
         use crate::systems::drop_panel::KEYCODE_CANCEL;
-        if keys.take(KEYCODE_CANCEL, "Leave the occupancy as it is") {
+        if keys.pressed(KEYCODE_CANCEL, "Leave the occupancy as it is") {
             planning.counting = None;
             return;
         }
-        let more = keys.take(KEYCODE_NEXT, "Plan for one more") as u32;
-        let fewer = keys.take(KEYCODE_BEFORE, "Plan for one fewer") as u32;
+        let more = keys.pressed(KEYCODE_NEXT, "Plan for one more") as u32;
+        let fewer = keys.pressed(KEYCODE_BEFORE, "Plan for one fewer") as u32;
         let now = (target + more).saturating_sub(fewer).clamp(1, common_bevy::plan::MOST);
         // Written only as it changes: a write has the panel drawn anew
         if now != target {
             planning.counting = Some(now);
         }
-        if keys.take(KEYCODE_TAKE_ALL, "Show what this occupancy would change") {
+        if keys.pressed(KEYCODE_TAKE_ALL, "Show what this occupancy would change") {
             (planning.counting, planning.occupancy, planning.answer) = (None, (now != layout.wants).then_some(now), None);
             if let Some(count) = planning.occupancy {
                 planning.ordered = Some(Order::Residents(count));
@@ -267,7 +263,7 @@ pub fn request(
     }
     let before = (planning.cursor, planning.chosen, planning.planner);
     for (key, (q, r)) in STEPS {
-        if keys.take(key, "Move the cursor over the hub") {
+        if keys.pressed(key, "Move the cursor over the hub") {
             planning.cursor = (planning.cursor.0 + q, planning.cursor.1 + r);
         }
     }
@@ -275,8 +271,8 @@ pub fn request(
     let tabs = tabs(&layout);
     let at = planning.planner.and_then(|zone| tabs.iter().position(|&tab| tab == zone));
     // From the last tab the next key goes nowhere, nor the key before from the first
-    let at = at.unwrap_or(0) + keys.take(KEYCODE_NEXT, "Turn to the next planner's tab") as usize;
-    let at = at.saturating_sub(keys.take(KEYCODE_BEFORE, "Turn to the planner's tab before") as usize);
+    let at = at.unwrap_or(0) + keys.pressed(KEYCODE_NEXT, "Turn to the next planner's tab") as usize;
+    let at = at.saturating_sub(keys.pressed(KEYCODE_BEFORE, "Turn to the planner's tab before") as usize);
     let shown = tabs.get(at.min(tabs.len().saturating_sub(1))).copied();
     if planning.planner != shown {
         (planning.planner, planning.chosen, planning.answer) = (shown, usize::MAX, None);
@@ -287,7 +283,7 @@ pub fn request(
     // A digit chooses the option it numbers
     let (mut chosen, mut pressed) = (planning.chosen, false);
     for (row, key) in ENTRY_KEYS.iter().enumerate().take(rows.len()) {
-        if !keyless(rows[row].0.order) && keys.take(*key, "Choose this option") {
+        if !keyless(rows[row].0.order) && keys.pressed(*key, "Choose this option") {
             (chosen, pressed) = (row, true);
         }
     }
@@ -303,7 +299,7 @@ pub fn request(
     // The occupancy is set in its own box, from what the hub is planned for
     // now, each time its key is pressed; the option then asks for what was set
     if matches!(order, Order::Residents(_)) {
-        if !waits && (pressed || planning.occupancy.is_none() && keys.take(KEYCODE_TAKE_ALL, "Set the occupancy")) {
+        if !waits && (pressed || planning.occupancy.is_none() && keys.pressed(KEYCODE_TAKE_ALL, "Set the occupancy")) {
             (planning.counting, planning.occupancy, planning.answer) = (Some(layout.wants), None, None);
         }
         let (None, Some(count)) = (planning.counting, planning.occupancy) else { return };
@@ -318,7 +314,7 @@ pub fn request(
             writer.write(Try { event: Event::Plan { ent, order, carry: false } });
         }
     }
-    if !waits && ready(&planning, order) && keys.take(KEYCODE_TAKE_ALL, "Have the option chosen done") {
+    if !waits && ready(&planning, order) && keys.pressed(KEYCODE_TAKE_ALL, "Have the option chosen done") {
         (planning.ordered, planning.answer) = (Some(order), None);
         writer.write(Try { event: Event::Plan { ent, order, carry: true } });
     }

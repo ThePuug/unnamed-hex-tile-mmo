@@ -36,7 +36,7 @@ pub fn is_in_facing_cone(
 
 /// Degrees between `heading` and the bearing from `from` to `to`, the
 /// shorter way round: 0 dead ahead to 180 dead behind.
-fn off_heading(heading: Heading, from: Loc, to: Loc) -> f32 {
+pub fn off_heading(heading: Heading, from: Loc, to: Loc) -> f32 {
     let delta = (angle_between_locs(from, to) - heading.degrees()).abs();
     if delta > 180.0 { 360.0 - delta } else { delta }
 }
@@ -54,6 +54,12 @@ pub fn faces(heading: Option<&Heading>, from: &Loc, to: &Loc) -> bool {
 /// is always in it.
 pub fn faces_within(heading: Option<&Heading>, from: &Loc, to: &Loc, arc: f32) -> bool {
     heading.is_none_or(|heading| **from == **to || off_heading(*heading, *from, *to) <= arc)
+}
+
+/// Whether `sweep`, a blow's, from `from` facing `heading` covers `at`: within
+/// its reach, height counted as every reach counts it, and its arc.
+pub fn covers(sweep: crate::message::Sweep, from: Loc, heading: Option<&Heading>, at: Loc) -> bool {
+    from.distance(&at) <= sweep.reach && faces_within(heading, &from, &at, sweep.half)
 }
 
 /// Whether a strike from `from` lands on a target at `at` facing `heading`
@@ -115,6 +121,9 @@ pub const TARGET_RADIUS: u32 = 30;
 /// then the one nearest dead ahead: two on one tile never trade places by
 /// the order they are found in. Never the caster itself.
 ///
+/// What is `hidden` where it stands, behind a body of its own side
+/// (`bodies::hider`), is passed over for the next.
+///
 /// The cone is the arc the caster strikes within, so whatever it may
 /// strike it may target. `wanted` says who may be targeted at all: an
 /// actor on a hostile side for an attack, one on the caster's own side for
@@ -127,24 +136,27 @@ pub fn select_target(
     nntree: &NNTree,
     wanted: impl Fn(Entity) -> bool,
     keep: Option<Entity>,
+    hidden: impl Fn(Loc) -> bool,
 ) -> Option<Entity> {
-    nntree.within_tiles(caster_loc, TARGET_RADIUS as i64)
+    let mut seen: Vec<_> = nntree.within_tiles(caster_loc, TARGET_RADIUS as i64)
         // By entity, not location: several may stand on one tile
         .filter(|nn| nn.ent != caster_ent && wanted(nn.ent))
         .filter(|nn| is_in_facing_cone(caster_heading, caster_loc, nn.loc))
         .map(|nn| (
             nn.ent,
+            nn.loc,
             caster_loc.flat_distance(&nn.loc) as u32,
             Some(nn.ent) != keep,
             off_heading(caster_heading, caster_loc, nn.loc),
         ))
-        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(a.3.total_cmp(&b.3)))
-        .map(|(ent, ..)| ent)
+        .collect();
+    seen.sort_by(|a, b| a.2.cmp(&b.2).then(a.3.cmp(&b.3)).then(a.4.total_cmp(&b.4)));
+    seen.into_iter().find(|&(_, at, ..)| !hidden(at)).map(|(ent, ..)| ent)
 }
 
 /// Points `target` at the actor `ent` faces from `loc` along `heading`
 /// whose side it `wants` beside its own: a hostile side for a `Target`,
-/// its own for an `AllyTarget`. With none in its arc the current target
+/// its own for an `AllyTarget`, and that is not `hidden` where it stands. With none in its arc the current target
 /// clears and the last one stays, for a frame that keeps showing it. An
 /// entity with no side targets nothing.
 pub fn update_targets_impl(
@@ -155,12 +167,13 @@ pub fn update_targets_impl(
     nntree: &NNTree,
     side_of: impl Fn(Entity) -> Option<Side>,
     wants: impl Fn(Side, Side) -> bool,
+    hidden: impl Fn(Loc) -> bool,
 ) {
     let keep = target.current();
     let picked = side_of(ent).and_then(|own| {
         select_target(ent, loc, heading, nntree, |other| {
             side_of(other).is_some_and(|side| wants(own, side))
-        }, keep)
+        }, keep, hidden)
     });
     target.select(picked);
 }
@@ -339,11 +352,11 @@ mod tests {
         let first = spawn_actor(&mut world, &mut nntree, shared);
         let second = spawn_actor(&mut world, &mut nntree, shared);
         for kept in [first, second] {
-            let picked = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), Some(kept));
+            let picked = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), Some(kept), |_| false);
             assert_eq!(picked, Some(kept), "its target now holds against an equal");
         }
         let nearer = spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: 1, r: 0, z: 0 }));
-        let picked = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), Some(first));
+        let picked = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), Some(first), |_| false);
         assert_eq!(picked, Some(nearer), "but not against one nearer");
     }
 
@@ -361,7 +374,7 @@ mod tests {
         // Spawn target directly ahead (east) - NPC
         let target = spawn_actor(&mut world, &mut nntree, Loc::new(Qrz { q: 1, r: 0, z: 0 }));
 
-        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None);
+        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None, |_| false);
 
         assert_eq!(result, Some(target), "Should select the target directly ahead");
     }
@@ -376,7 +389,7 @@ mod tests {
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
         world.entity_mut(caster).insert(PlayerControlled);
 
-        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None);
+        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None, |_| false);
 
         assert_eq!(result, None, "Should return None when no targets exist");
     }
@@ -394,7 +407,7 @@ mod tests {
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
         world.entity_mut(caster).insert(PlayerControlled);
 
-        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None);
+        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None, |_| false);
 
         assert_eq!(result, None, "Should not select target behind caster");
     }
@@ -414,7 +427,7 @@ mod tests {
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
         world.entity_mut(caster).insert(PlayerControlled);
 
-        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None);
+        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None, |_| false);
 
         assert_eq!(result, Some(nearest), "Should select the nearest target");
     }
@@ -434,7 +447,7 @@ mod tests {
         let caster = spawn_actor(&mut world, &mut nntree, caster_loc);
         world.entity_mut(caster).insert(PlayerControlled);
 
-        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None);
+        let result = select_target(caster, caster_loc, heading, &nntree, hostile(&world, caster), None, |_| false);
 
         assert_eq!(
             result, Some(directly_ahead),
@@ -470,6 +483,7 @@ mod tests {
             &nntree,
             ally(&world, caster),
             None,
+            |_| false,
         );
 
         assert_eq!(

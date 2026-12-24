@@ -66,6 +66,13 @@ pub struct Stepped {
     pub ent: Entity,
 }
 
+/// `ent` dashed: the skill it had under way is broken off. The server's own,
+/// as [`Stepped`] is.
+#[derive(Event, Debug, Clone, Copy)]
+pub struct Dashed {
+    pub ent: Entity,
+}
+
 /// Keeps an actor's swing clock to its engagement. The clock runs while it
 /// is engaged: in combat, or with a living hostile within the range a fight
 /// is taken up at (`behaviour::ACQUISITION_RANGE`), first contact or not.

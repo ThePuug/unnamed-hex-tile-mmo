@@ -274,7 +274,8 @@ impl Abilities<'_, '_> {
     /// in place of what it had queued; asked for again, it is taken back.
     pub(super) fn queue(&mut self, ent: Entity, ability: AbilityType, target: Option<Entity>) {
         let Ok(mut effort) = self.efforts.get_mut(ent) else { return };
-        let again = effort.queued.is_some_and(|(queued, _)| queued == ability);
+        // A blow asked for again is the same swing kept up
+        let again = !ability.mobile() && effort.queued.is_some_and(|(queued, _)| queued == ability);
         effort.queued = (!again).then_some((ability, target));
         let queued = effort.queued.map(|(queued, _)| queued);
         self.tell_queued(ent, queued);
@@ -295,8 +296,12 @@ impl Abilities<'_, '_> {
     /// `ent` stepped of its own (`crate::Stepped`): what it had queued is
     /// let go and its chain ends; the skill it is activating is abandoned
     /// ([`Abilities::abandon`]), or, for a build that moves through its
-    /// activations, counted as used on the move.
+    /// activations, counted as used on the move. A blow and a parry are
+    /// made on the move, and a step does nothing to them.
     pub fn step(&mut self, ent: Entity) {
+        if self.activation_of(ent).is_some_and(|activation| activation.ability.mobile()) {
+            return;
+        }
         let now = self.game_now();
         let settled = self.activation_of(ent).is_none_or(|activation| activation.settled(now));
         if !settled {
@@ -316,6 +321,12 @@ impl Abilities<'_, '_> {
         if !through {
             self.abandon(ent);
         }
+    }
+
+    /// `ent` dashed (`crate::Dashed`): the skill it has under way ends with
+    /// nothing done
+    pub fn dash(&mut self, ent: Entity) {
+        self.end(ent, Outcome::Cancelled);
     }
 
     /// The part of `damage` from `source`'s `ability` that `target` holds

@@ -14,6 +14,21 @@ use bevy::{prelude::Resource, reflect::{GetPath, Reflect}};
 
 use crate::message::AbilityType;
 
+/// The numbers of one blow ([`Tuning::blow`]).
+#[derive(Clone, Copy, Debug, Reflect)]
+pub struct Blow {
+    /// Seconds from its start until it lands, which is the warning its foe has
+    pub activation: f32,
+    /// Seconds its user rests behind it, from its landing until the next of
+    /// its cycle begins (`Cycle::rested`): the opening it leaves its foe
+    pub rest: f32,
+    /// Share of base potency it strikes for
+    pub damage: f32,
+    /// Tiles it reaches, and degrees either side of its user's heading
+    pub reach: f32,
+    pub half: f32,
+}
+
 #[derive(Clone, Copy, Debug, Reflect, Resource)]
 pub struct Tuning {
     // --- Absolute: potency, and what each attribute's reach gives
@@ -452,6 +467,38 @@ pub struct Tuning {
     /// an activation lands for
     pub cadence_auto: f32,
     pub cadence_auto_step: f32,
+
+    // --- Blows, a player's swing and a creature's own, and what answers
+    // them. Authored for the hand, never searched ---
+    pub cut: Blow,
+    pub backcut: Blow,
+    pub cleave: Blow,
+    pub bite: Blow,
+    pub flurry: Blow,
+    pub rush: Blow,
+    /// Seconds behind a blow of a player's swing within which the next follows
+    /// it, and past which the swing starts over
+    pub chain_secs: f32,
+    /// Tiles a Flurry springs its user clear, for the rush behind it
+    pub flurry_clear: f32,
+    /// The endurance a parry costs, whatever comes of it
+    pub parry_cost: f32,
+    /// Seconds from its press a parry stops what lands
+    pub parry_secs: f32,
+    /// Seconds past those its user is left open where it stopped nothing
+    pub parry_open_secs: f32,
+    /// Points a parry takes of the guard of the striker it stopped
+    pub parry_guard: f32,
+    /// The guard a creature holds whole
+    pub guard_pool: f32,
+    /// Share of its guard one gathers a second, once none has struck it for
+    /// `guard_rest_secs`
+    pub guard_regen: f32,
+    pub guard_rest_secs: f32,
+    /// Seconds one whose guard is broken stands open, and the share harder
+    /// every blow lands on it then
+    pub guard_open_secs: f32,
+    pub guard_open_share: f32,
 }
 
 impl Tuning {
@@ -721,10 +768,40 @@ impl Tuning {
         cadence_chain_step: 0.1,
         cadence_auto: 1.0,
         cadence_auto_step: 0.25,
+        cut: Blow { activation: 0.35, rest: 0.0, damage: 0.9, reach: 2.0, half: 60.0 },
+        backcut: Blow { activation: 0.35, rest: 0.0, damage: 0.9, reach: 2.0, half: 60.0 },
+        cleave: Blow { activation: 0.6, rest: 0.4, damage: 2.0, reach: 2.0, half: 90.0 },
+        bite: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 1.0, half: 30.0 },
+        flurry: Blow { activation: 1.3, rest: 1.0, damage: 3.5, reach: 1.0, half: 100.0 },
+        rush: Blow { activation: 1.2, rest: 2.5, damage: 4.5, reach: 4.0, half: 15.0 },
+        chain_secs: 0.5,
+        flurry_clear: 3.0,
+        parry_cost: 10.0,
+        parry_secs: 0.4,
+        parry_open_secs: 0.4,
+        parry_guard: 40.0,
+        guard_pool: 100.0,
+        guard_regen: 0.1,
+        guard_rest_secs: 4.0,
+        guard_open_secs: 3.0,
+        guard_open_share: 0.5,
     };
 
+    /// The numbers of the blow `ability` is, None for what is none
+    pub fn blow(&self, ability: AbilityType) -> Option<&Blow> {
+        Some(match ability {
+            AbilityType::Cut => &self.cut,
+            AbilityType::Backcut => &self.backcut,
+            AbilityType::Cleave => &self.cleave,
+            AbilityType::Bite => &self.bite,
+            AbilityType::Flurry => &self.flurry,
+            AbilityType::Rush => &self.rush,
+            _ => return None,
+        })
+    }
+
     /// The endurance `ability` costs, in points of the pool
-    /// (`endurance_pool`) and level; an auto-attack is
+    /// (`endurance_pool`) and level; an auto-attack and a blow are
     /// free. Authored, never searched: a balance search raises prices until
     /// skills stop mattering.
     pub fn cost(&self, ability: AbilityType) -> f32 {
@@ -761,6 +838,9 @@ impl Tuning {
             AbilityType::Push => self.push_cost,
             AbilityType::SharpenedBlades => self.blades_cost,
             AbilityType::Ward => self.ward_cost,
+            AbilityType::Parry => self.parry_cost,
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+            | AbilityType::Rush => 0.0,
         }
     }
 
@@ -800,6 +880,9 @@ impl Tuning {
             AbilityType::Push => self.push_activation,
             AbilityType::SharpenedBlades => self.blades_activation,
             AbilityType::Ward => self.ward_activation,
+            AbilityType::Parry => self.parry_secs + self.parry_open_secs,
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+            | AbilityType::Rush => self.blow(ability).map_or(0.0, |blow| blow.activation),
         }
     }
 
@@ -840,6 +923,9 @@ impl Tuning {
             AbilityType::Push => self.push_recharge,
             AbilityType::SharpenedBlades => self.blades_recharge,
             AbilityType::Ward => self.ward_recharge,
+            AbilityType::Parry => 0.0,
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+            | AbilityType::Rush => 0.0,
         }
     }
 
@@ -865,7 +951,9 @@ impl Tuning {
             | AbilityType::Clash | AbilityType::Sidestep | AbilityType::Yank | AbilityType::Pounce
             | AbilityType::Bloodlust | AbilityType::Brace | AbilityType::Surge | AbilityType::Vigil | AbilityType::Lurk
             | AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
-            | AbilityType::SharpenedBlades | AbilityType::Ward => 0.0,
+            | AbilityType::SharpenedBlades | AbilityType::Ward | AbilityType::Parry => 0.0,
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+            | AbilityType::Rush => self.blow(ability).map_or(0.0, |blow| blow.damage),
         }
     }
 
@@ -928,6 +1016,9 @@ impl Tuning {
             AbilityType::Push => self.push_load,
             AbilityType::SharpenedBlades => self.blades_load,
             AbilityType::Ward => self.ward_load,
+            AbilityType::Parry => 0.0,
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
+            | AbilityType::Rush => 0.0,
         }
     }
 
@@ -989,10 +1080,24 @@ mod tests {
         let tuning = Tuning::DEFAULT;
         use AbilityType::*;
         assert_eq!((tuning.recharge(AutoAttack), tuning.cost(AutoAttack), tuning.activation(AutoAttack)), (0.0, 0.0, 0.0), "an auto-attack runs on its own clock, free");
-        for ability in AbilityType::ALL.into_iter().filter(|&ability| ability != AutoAttack) {
+        for ability in AbilityType::ALL.into_iter().filter(|ability| ability.pooled()) {
             assert!(tuning.recharge(ability) > 0.0, "{ability:?} recharges");
             assert!(tuning.cost(ability) > 0.0, "{ability:?} costs endurance");
             assert!(tuning.activation(ability) >= 0.0);
+        }
+    }
+
+    #[test]
+    fn the_harder_a_creatures_blow_the_longer_it_warns() {
+        let tuning = Tuning::DEFAULT;
+        use AbilityType::*;
+        for ability in AbilityType::ALL.into_iter().filter(|ability| ability.kind() == crate::message::SkillKind::Blow) {
+            assert!(tuning.activation(ability) > 0.0 && tuning.damage(ability) > 0.0 && tuning.cost(ability) == 0.0, "{ability:?}");
+        }
+        // The least a creature's blow may warn: what a quick eye takes to see
+        // it, and what a parry must be pressed within
+        for ability in [Bite, Flurry, Rush] {
+            assert!(tuning.activation(ability) > 0.25 + tuning.parry_secs, "{ability:?}");
         }
     }
 

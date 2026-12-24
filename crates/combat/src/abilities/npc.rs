@@ -3,7 +3,9 @@
 //! decision that beats waiting, as a player's key press would. The skill
 //! it has under way stays a decision: weighed each time as landing where
 //! things now stand, it is held while that does not beat waiting, and
-//! abandoned for a skill that beats it by the mind's momentum.
+//! abandoned for a skill that beats it by the mind's momentum. A creature
+//! with blows of its own has no such channel: it strikes them in their one
+//! order (`activation::Cycle`), each as its foe comes into its sweep.
 //!
 //! [`perception`]: crate::behaviour::perception
 
@@ -48,6 +50,12 @@ impl Abilities<'_, '_> {
                 Ok((_, mut sight)) => sight.look(&self.dice, ent, &skill, now, target.zip(foe)),
                 Err(_) => foe,
             };
+            // One with blows of its own strikes them in their order, and
+            // weighs nothing
+            if let Some(blow) = self.blow_due(ent, foe, target) {
+                asks.extend(blow.map(|blow| (ent, blow, target)));
+                continue;
+            }
             let mind = self.mind_set.mind(Some(archetype));
             let Some(mut view) = self.view(ent, ability, &skill, foe, target) else { continue };
             let Ok(mut rolls) = self.rolls.get_mut(ent) else { continue };
@@ -105,6 +113,24 @@ impl Abilities<'_, '_> {
         }
     }
 
+    /// The next blow of `ent`'s cycle, where it strikes it now at `foe`, its
+    /// target as it sees it: rested behind the last, activating nothing, with
+    /// room in its pack's attack capacity, and that one in the blow's sweep.
+    /// None for one with no blows of its own.
+    fn blow_due(&self, ent: Entity, foe: Option<Foe>, target: Option<Entity>) -> Option<Option<AbilityType>> {
+        let pattern = self.pattern(ent);
+        let now = self.game_now();
+        let cycle = self.cycles.get(ent).copied().unwrap_or_default();
+        let (_, blow) = cycle.next(&pattern, now, None)?;
+        let (&at, _, heading, ..) = self.actors.get(ent).ok()?;
+        let sweep = blow.sweep(&self.tuning)?;
+        let due = now >= cycle.rested(&pattern, &self.tuning)
+            && self.activation_of(ent).is_none()
+            && foe.is_some_and(|foe| targeting::covers(sweep, at, heading, foe.at))
+            && !self.capacity_taken(ent, target);
+        Some(due.then_some(blow))
+    }
+
     /// How `target` stands as `ent` would see it now
     fn foe_of(&self, ent: Entity, target: Option<Entity>) -> Option<Foe> {
         let tuning = *self.tuning;
@@ -124,7 +150,7 @@ impl Abilities<'_, '_> {
         // The swing clock runs on the server's own time, the game clock
         // an offset from it
         let elapsed = Moment::ZERO + self.time.elapsed();
-        let swing = self.swings.get(target).ok().and_then(|swing| swing.due)
+        let swing = self.swings.get(target).ok().filter(|_| !self.loadouts.contains(target)).and_then(|swing| swing.due)
             .map(|due| self.game_now() + elapsed.until(due) - due.until(elapsed));
         Some(Foe {
             at: target_loc,

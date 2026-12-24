@@ -225,7 +225,7 @@ pub fn spawn_member(
         crate::behaviour::Bar::of(archetype),
         crate::behaviour::perception::Sight::default(),
         crate::behaviour::moves::Move::default(),
-        common_bevy::components::AttackRange::default(),
+        common_bevy::components::AttackRange(archetype.reach()),
         Heading::default(),
         common_bevy::components::Turn::default(),
         Position::at_tile(npc_location),

@@ -2,14 +2,15 @@
 //! about: the skill each is activating (`Activating`) and each skill
 //! recharging (`Recharges`), both counted on the server's clock
 //! (`resources::Server::now`). The server starts and ends every one; the
-//! client only counts.
+//! client only counts, but for its own player's blows and its parry, which it
+//! starts as they are pressed (`input::strike`).
 
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::activation::{Activating, Activation, Recharge, Recharges},
-    message::{AbilityType, Do, Event as GameEvent},
+    components::activation::{Activating, Activation, Cycle, Recharge, Recharges},
+    message::{AbilityType, Do, Event as GameEvent, Outcome},
     moment::Moment,
 };
 
@@ -38,6 +39,7 @@ pub fn track(
     mut reader: MessageReader<Do>,
     mut activating: Query<&mut Activating>,
     mut recharges: Query<&mut Recharges>,
+    mut cycles: Query<&mut Cycle>,
     mut heard: Local<Heard>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
@@ -48,8 +50,16 @@ pub fn track(
                 if let Ok(mut activating) = activating.get_mut(ent) {
                     activating.0 = Some(activation);
                 }
+                // What the server has the player strike is what its next follows
+                let place = AbilityType::SWING.iter().position(|&blow| blow == activation.ability);
+                if let Some((place, mut cycle)) = place.zip(cycles.get_mut(ent).ok()) {
+                    cycle.strike(place as u8, activation.ends());
+                }
             }
-            GameEvent::Resolved { ent, ability, dot: false, .. } => {
+            GameEvent::Resolved { ent, ability, outcome, dot: false, .. } => {
+                if let Some(mut cycle) = cycles.get_mut(ent).ok().filter(|_| matches!(outcome, Outcome::Interrupted | Outcome::Cancelled)) {
+                    cycle.restart();
+                }
                 if let Ok(mut activating) = activating.get_mut(ent) {
                     if activating.0.is_some_and(|activation| activation.ability == ability) {
                         activating.0 = None;

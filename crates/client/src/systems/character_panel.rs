@@ -188,7 +188,7 @@ impl CharacterPanelState {
     }
 }
 
-pub const KEYCODE_CHARACTER_PANEL: KeyCode = KeyCode::KeyC;
+pub const KEYCODE_CHARACTER_PANEL: KeyCode = KeyCode::KeyI;
 
 /// A pair's stats beside its sliders: a column to each attribute, its
 /// three readings down it
@@ -562,18 +562,13 @@ pub fn setup(
         });
 }
 
-/// Opens and shuts the panel on C; the menu holds it as it holds every
-/// gameplay key.
+/// Opens and shuts the panel on its key.
 pub fn toggle_panel(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
     mut state: ResMut<CharacterPanelState>,
     mut query: Query<&mut Visibility, With<CharacterPanel>>,
 ) {
-    if menu.open {
-        return;
-    }
-    if keys.pressed(KEYCODE_CHARACTER_PANEL, "Open or close the character panel") {
+    if keys.world().pressed(KEYCODE_CHARACTER_PANEL, "Open or close the character panel") {
         if let Ok(mut visibility) = query.single_mut() {
             if state.visible {
                 close(&mut state, &mut visibility);

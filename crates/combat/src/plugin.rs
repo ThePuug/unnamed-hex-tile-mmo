@@ -29,12 +29,21 @@ impl Plugin for CombatPlugin {
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Hurt>();
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Deferred>();
 
+        app.register_required_components::<common_bevy::components::ActorAttributes, common_bevy::components::activation::Cycle>();
+        app.register_required_components::<common_bevy::components::ActorAttributes, common_bevy::systems::bodies::Shut>();
+        app.init_resource::<common_bevy::systems::bodies::Held>();
+
         app.add_observer(combat::abilities::stepped);
+        app.add_observer(combat::abilities::dashed);
+
+        // Before anything steps, targets or strikes this frame
+        app.add_systems(PreUpdate, common_bevy::systems::bodies::hold);
 
         app.add_systems(FixedUpdate, (
             common_bevy::components::status::tick_status,
             common_bevy::systems::combat::resources::regenerate_resources,
-            combat::state::update_combat_state,
+            common_bevy::systems::combat::resources::gather_guard,
+            (combat::state::take_up, combat::state::update_combat_state).chain(),
             combat::landing::tick_wounds,
             combat::track_engagement,
         ));
@@ -60,6 +69,9 @@ impl Plugin for BehaviourPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<combat::dice::Dice>();
         app.register_required_components::<behaviour::chase::Chase, combat::dice::Rolls>();
+        app.register_required_components_with::<behaviour::chase::Chase, common_bevy::components::resources::Guard>(|| {
+            common_bevy::components::resources::Guard::full(common_bevy::tuning::Tuning::DEFAULT.guard_pool)
+        });
         app.add_systems(
             FixedUpdate,
             (

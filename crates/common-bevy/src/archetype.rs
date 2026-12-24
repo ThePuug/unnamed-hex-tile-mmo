@@ -67,7 +67,7 @@ impl EnemyArchetype {
         use Approach::*;
         use Resilience::*;
         match self {
-            Self::Berserker  => Profile { name: "Wild Dog",      ability: Frenzy, rest: &[Rend],     approach: Direct,    resilience: Primal,   build: Attribute::Technique, habitat: Habitat::Open },
+            Self::Berserker  => Profile { name: "Wild Dog",      ability: Bite, rest: &[Bite, Flurry, Rush], approach: Direct,    resilience: Primal,   build: Attribute::Technique, habitat: Habitat::Open },
             Self::Juggernaut => Profile { name: "Juggernaut",    ability: Yank, rest: &[Maul],          approach: Binding,   resilience: Vital,    build: Attribute::Vitality, habitat: Habitat::Rock },
             Self::Flanker      => Profile { name: "Forest Sprite", ability: Backstab, rest: &[Sidestep], approach: Subversive,  resilience: Mental,   build: Attribute::Talent, habitat: Habitat::Woods },
             Self::Defender   => Profile { name: "Defender",      ability: Clash, rest: &[Reprisal],     approach: Vigilant,  resilience: Hardened, build: Attribute::Resolve, habitat: Habitat::Range },
@@ -96,7 +96,18 @@ impl EnemyArchetype {
 }
 
 impl EnemyArchetype {
-    /// The skills an NPC of it holds
+    /// How near it comes to its foe to strike, in tiles: beside it for one
+    /// with blows of its own, which reach no further
+    pub fn reach(self) -> i32 {
+        match self.profile().ability.kind() {
+            crate::message::SkillKind::Blow => 1,
+            _ => crate::components::AttackRange::default().0,
+        }
+    }
+
+    /// The skills an NPC of it holds: blows of its own, which it strikes in
+    /// this order round and round (`activation::Cycle`), or skills a player's
+    /// bar may hold too, which its mind chooses among
     pub fn bar(self) -> Vec<AbilityType> {
         let profile = self.profile();
         std::iter::once(profile.ability).chain(profile.rest.iter().copied()).collect()
@@ -154,6 +165,10 @@ mod tests {
             assert_eq!((low.total_level(), high.total_level()), (3, 30));
             let profile = archetype.profile();
             assert_eq!(archetype.bar()[0], profile.ability);
+            if profile.ability.kind() == crate::message::SkillKind::Blow {
+                assert!(archetype.bar().iter().all(|ability| ability.kind() == crate::message::SkillKind::Blow), "{archetype:?} fights by its blows alone");
+                continue;
+            }
             let bar = crate::components::loadout::Loadout(std::array::from_fn(|key| archetype.bar().get(key).copied()));
             assert!(bar.fits(&crate::tuning::Tuning::DEFAULT, &high), "{archetype:?} carries its bar");
         }

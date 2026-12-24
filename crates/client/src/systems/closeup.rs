@@ -25,11 +25,12 @@ use common_bevy::{
 };
 
 use crate::{
-    plugins::{settings::SettingsPanel, shell::{creator::Creator, Stage}},
+    plugins::shell::{creator::Creator, Stage},
     systems::{
         actor, animator,
         character_panel::{CharacterPanelState, PanelTab},
         equipment_panel::CloseupView,
+        focus::Panel,
     },
 };
 
@@ -279,12 +280,18 @@ pub fn turn(
     mut keys: crate::systems::help::Keys,
     state: Res<CharacterPanelState>,
     stage: Res<State<Stage>>,
-    settings: Res<SettingsPanel>,
+    creator: Res<Creator>,
     time: Res<Time>,
     mut turn: ResMut<Turn>,
     mut figure: Query<&mut Transform, With<Figure>>,
 ) {
-    if on_screen(&state, *stage.get()) && !settings.open {
+    if on_screen(&state, *stage.get()) {
+        // Outside the world the figure is the screen's own
+        let mut keys = match stage.get() {
+            Stage::Playing => keys.world(),
+            _ if creator.is_open() => keys.of(Panel::Creator),
+            _ => keys.of(Panel::Menu),
+        };
         if keys.pressed(KeyCode::ArrowLeft, "Turn the figure left") {
             turn.target += TURN;
         }

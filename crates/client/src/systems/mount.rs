@@ -81,19 +81,15 @@ impl Mount {
 }
 
 /// Asks the server to get the player on its horse or off it when / is
-/// pressed; the menu holds it as it holds every gameplay key.
+/// pressed.
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
     player: Query<(Entity, Option<&Status>), (With<Actor>, With<PlayerControlled>)>,
     mut writer: MessageWriter<Try>,
 ) {
-    if menu.open {
-        return;
-    }
     // A view has no character, and no horse
     let Ok((ent, status)) = player.single() else { return };
-    if !keys.pressed(KEYCODE_MOUNT, "Get on your horse, or off it") {
+    if !keys.world().pressed(KEYCODE_MOUNT, "Get on your horse, or off it") {
         return;
     }
     let on = !status.is_some_and(|s| s.mounted);
@@ -277,7 +273,7 @@ mod tests {
             let rig = world.spawn_empty().id();
             let player = world.spawn((Actor, riding, aloft, Turn::default(), falling, Animates(rig))).id();
             let mut queue: std::collections::VecDeque<Queued> = presses.iter().enumerate().rev()
-                .map(|(seq, &key_bits)| Queued::next(Event::Input { ent: player, key_bits: KeyBits { key_bits, accumulator: 0 }, dt: 30, seq: seq as u8 }))
+                .map(|(seq, &key_bits)| Queued::next(Event::Input { ent: player, key_bits: KeyBits::from(key_bits), dt: 30, seq: seq as u8 }))
                 .collect();
             queue.back_mut().unwrap().under = Some(riding);
             world.resource_mut::<InputQueues>().extend_one((player, InputQueue { queue, ..default() }));

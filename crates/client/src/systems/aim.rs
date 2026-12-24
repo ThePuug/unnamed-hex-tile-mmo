@@ -185,16 +185,16 @@ pub fn setup_offer(mut commands: Commands) {
 }
 
 /// Stands the cap of the key that acts on the thing marked over it, while
-/// no panel and no menu is over the world.
+/// nothing is open over the world.
 pub fn offer(
     (offered, marked): (Res<Offered>, Res<Marked>),
-    (focus, menu): (Res<crate::systems::focus::NumpadFocus>, Res<crate::plugins::shell::menu::GameMenu>),
+    focus: Res<crate::systems::focus::Focus>,
     mut caps: Query<(&OfferCap, &mut Node, &mut Visibility)>,
     actors: Query<(&Transform, Option<&EntityType>, Option<&Status>)>,
     camera: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
     scale: Res<UiScale>,
 ) {
-    let at = offered.0.filter(|_| focus.is_empty() && !menu.open).and_then(|(acts, over)| {
+    let at = offered.0.filter(|_| focus.is_empty()).and_then(|(acts, over)| {
         let stands = match acts {
             Acts::Hail(who) => actors.get(who).ok().map(|(stands, typ, status)| combat_ui::over(stands, typ, status))?,
             _ => marked.0?.foot + Vec3::Y * over,

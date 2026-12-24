@@ -99,12 +99,11 @@ pub struct DeathMarker {
     pub death_time: Moment,
 }
 
-/// A remote entity is simulated from its last movement intent: whether it
-/// travels, whether opposite its heading, and the fixed time not yet
-/// attributed to it.
+/// A remote entity is simulated from its last movement intent: which way it
+/// goes against its heading, None for one that stands, and the fixed time
+/// not yet attributed to it.
 #[derive(Component, Debug)]
 pub struct RemoteMotion {
-    pub moving: bool,
-    pub back: bool,
+    pub course: Option<common_bevy::components::heading::Course>,
     pub residual_us: u32,
 }

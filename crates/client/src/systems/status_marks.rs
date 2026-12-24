@@ -40,7 +40,8 @@ pub struct Mark {
 pub fn marks(status: &Status) -> Vec<Mark> {
     let stance = status.held_stance()
         .and_then(|stance| Some(Mark { kind: Kind::Stance(stance), left: status.stance(stance)?.remaining }));
-    let block = status.blocking().map(|block| Mark { kind: Kind::Block(block.ability), left: block.remaining });
+    // A parry is up for less than a mark takes to read
+    let block = status.blocking().filter(|block| block.ability != AbilityType::Parry).map(|block| Mark { kind: Kind::Block(block.ability), left: block.remaining });
     let hold = |kind, slot: Option<Timed>| slot.filter(|timed| timed.remaining > 0.0).map(|timed| Mark { kind, left: timed.remaining });
     stance.into_iter()
         .chain(block)

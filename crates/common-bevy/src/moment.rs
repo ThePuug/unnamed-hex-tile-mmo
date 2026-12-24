@@ -59,6 +59,13 @@ impl SubAssign<Duration> for Moment {
     }
 }
 
+/// `secs` as the clock counts it: whole milliseconds. What a length is added
+/// to then falls on a moment the clock reads, the same one on the server and
+/// on a client that worked it out for itself.
+pub fn lasting(secs: f32) -> Duration {
+    Duration::from_millis((secs.max(0.0) * 1000.0).round() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

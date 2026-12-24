@@ -8,18 +8,19 @@ mod ui;
 
 use bevy::prelude::*;
 
-pub use state::{DevConsole, MenuPath};
+pub use state::DevConsole;
 
 /// The dev console: menus the numpad walks, drawn over the game, in
 /// admin builds only. It is not the admin console, the program of its
-/// own (`crates/console`) the server's settings are changed from. Every build holds its state (`DevConsole`), which
-/// the keys and panels read to stand aside while it is open.
+/// own (`crates/console`) the server's settings are changed from. Every build
+/// holds its state (`DevConsole`), which the order of what is open is settled
+/// from (`focus::track`).
 ///
-/// NumpadDivide opens and closes it, except over an open panel
-/// (`focus::NumpadFocus`), which has the numpad. A digit picks the row it numbers. Numpad0
-/// goes back a menu, or closes the console from the main menu; where the
-/// digits type instead — the world clock's hour and the goto coordinates —
-/// Escape goes back.
+/// NumpadDivide opens and closes it, except over an open panel, which has
+/// the numpad; open, it is before all but a line being typed. A digit picks the row it
+/// numbers. Numpad0 or Escape goes back a menu, or closes the console from
+/// the main menu; where the digits type instead — the world clock's hour
+/// and the goto coordinates — Escape alone does.
 ///
 /// The main menu groups by what is acted on. World (1): the world's
 /// clock, for every player — moved to an hour typed as HHMM, scrubbed by

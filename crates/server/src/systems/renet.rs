@@ -293,6 +293,7 @@ pub fn do_presence(
                     ent,
                     typ,
                     qrz,
+                    None,
                     Some(&look),
                     name.as_ref(),
                     Some(attrs),
@@ -301,6 +302,8 @@ pub fn do_presence(
                     Some(&heading),
                     Some(&health),
                     Some(&endurance),
+                    // A guard is a creature's
+                    None,
                     Some(&combat_state),
                     Some(&equipment),
                     None,
@@ -526,9 +529,10 @@ pub fn write_try(
                 continue;
             }
             match event {
-                Event::Ping => {
+                Event::Ping { at } => {
                     let dt = runtime.now(&time);
-                    conn.send(client_id, Channel::Ordered, &Do { event: Event::Pong { dt }});
+                    let early = dt.until(at).as_millis() as i32 - at.until(dt).as_millis() as i32;
+                    conn.send(client_id, Channel::Ordered, &Do { event: Event::Pong { dt, early }});
                 }
                 Event::Play => commands.trigger(Presence::Enter { client_id }),
                 Event::Arrive => commands.trigger(Presence::Arrive { client_id }),
@@ -706,7 +710,7 @@ mod tests {
         assert_eq!(route(&Event::Activate { ent, activation }), Some(Route::Seen(ent)));
         assert_eq!(route(&Event::Resolved { ent, ability: AbilityType::Frenzy, target: None, damage: 0.0, outcome: Outcome::Missed, dot: false }), Some(Route::Seen(ent)));
         assert_eq!(route(&Event::Recharge { ent, ability: AbilityType::Frenzy, began: Moment::ZERO, length: default() }), Some(Route::Owner(ent)));
-        assert_eq!(route(&Event::UseAbility { ent, ability: AbilityType::Frenzy, target: None }), None, "a skill is asked for, never told as asked");
+        assert_eq!(route(&Event::UseAbility { ent, ability: AbilityType::Frenzy, target: None, at: Moment::ZERO }), None, "a skill is asked for, never told as asked");
         assert_eq!(route(&Event::Despawn { ent, died: true }), Some(Route::Seen(ent)));
         assert_eq!(route(&Event::Displace { ent, destination: Qrz::default(), duration_ms: 0, around: None }), Some(Route::Seen(ent)), "a player's own client draws its slide");
     }
@@ -719,8 +723,8 @@ mod tests {
 
     #[test]
     fn a_message_that_is_no_try_is_refused() {
-        let asked = bincode::serde::encode_to_vec(Try { event: Event::Ping }, bincode::config::legacy()).unwrap();
-        assert!(matches!(read(&asked), Ok(Try { event: Event::Ping })));
+        let asked = bincode::serde::encode_to_vec(Try { event: Event::Ping { at: Moment::ZERO } }, bincode::config::legacy()).unwrap();
+        assert!(matches!(read(&asked), Ok(Try { event: Event::Ping { .. } })));
         assert!(read(&[0xFF; 4]).is_err(), "an event that does not exist");
         assert!(read(&asked[..asked.len() - 1]).is_err(), "one cut short");
         assert!(read(&[]).is_err());

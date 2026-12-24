@@ -10,12 +10,13 @@ use bevy::prelude::*;
 use qrz::Convert;
 use common_bevy::{
     components::{
-        heading::Heading, keybits::*, movement_intent_state::MovementIntentState,
+        activation::Activating, heading::{Course, Heading}, keybits::*, movement_intent_state::MovementIntentState,
         position::Position, resources::{Endurance, Health, RespawnTimer}, status::Status, *,
     },
     message::{Event, *},
     resources::{map::Map, InputQueues},
-    systems::movement::{advance, press, MovementInput, MOVEMENT_SPEED},
+    settings::Setting,
+    systems::{bodies::{Held, Shut}, movement::{advance, dash, press, MovementInput, MOVEMENT_SPEED}},
 };
 use common::network::Identity;
 use crate::{network::ServerNet, *};
@@ -231,20 +232,23 @@ pub fn try_input(
 /// (`combat::Stepped`), which cancels the skill it is activating once its
 /// user has settled; a turn or a jump in place never is. A press that gets
 /// a rider off its horse is sent as the whole of its status, behind the
-/// input before it, so its client replays each on what it rode or walked.
+/// input before it, so its client replays each on what it rode or walked. A
+/// press that dashes is paid for as it is taken, and is nothing where its
+/// player has not the endurance for it, or has a parry under way.
 pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>)>,
+    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>)>,
     map: Res<Map>,
+    held: Res<Held>,
     settings: Res<common_bevy::settings::Settings>,
 ) {
     for message in reader.read() {
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
         let Some(buffer) = buffers.get_mut(&ent) else { continue };
-        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ)) = query.get_mut(ent) else { continue };
+        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ, endurance, side, intent, activating)) = query.get_mut(ent) else { continue };
         let Some(common_bevy::resources::Queued { input: front, .. }) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
@@ -278,11 +282,26 @@ pub fn apply(
                 commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
             }
         }
+        let course = key_bits.course();
+        let faced = key_bits.faced(turn.heading, status.turn_pace(&settings));
+        if opens && key_bits.is_pressed(KB_DASH) {
+            let cost = settings.get(Setting::DashCost) as f32;
+            let dashed = dash(airtime.state, course, faced, &status, &settings);
+            let open = activating.is_some_and(Activating::parries);
+            if let Some(mut endurance) = endurance.filter(|endurance| !open && dashed != airtime.state && endurance.state >= cost) {
+                endurance.state -= cost;
+                commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Endurance(*endurance) } });
+                airtime.state = dashed;
+                commands.trigger(combat::Dashed { ent });
+            }
+        }
+        if let Some(mut intent) = intent {
+            intent.course = course;
+        }
         let out = advance(MovementInput {
             position: *position,
-            heading: turn.heading,
-            moving: key_bits.moving(),
-            back: key_bits.back(),
+            heading: faced,
+            course,
             turn: key_bits.turn(),
             since_step_ms: turn.since_step_ms,
             airtime: airtime.state,
@@ -292,11 +311,12 @@ pub fn apply(
             collides: true,
             nose: common_bevy::components::entity_type::actor::ActorIdentity::nose_of(typ, Some(&status)),
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
+            shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
             settings: *settings,
         }, dt, &map);
         // Where it is over the ground: a tile higher or lower is no step.
         let over = |at: &Position| (at.tile.q, at.tile.r, at.offset.xz());
-        let walked = key_bits.moving() && over(&out.position) != over(&position);
+        let walked = course.is_some() && over(&out.position) != over(&position);
         if walked {
             commands.trigger(combat::Stepped { ent });
         }
@@ -337,13 +357,14 @@ pub fn broadcast_movement_intent(
         let crossed: Vec3 = map.convert(position.tile - state.last_tick.tile);
         let step = (crossed + position.offset - state.last_tick.offset).xz();
         let moving = step.length_squared() > 1e-8 || trail.is_some_and(|trail| trail.takes_off(airtime.state));
-        // A walk keeps a non-negative component along its direction, a slide
-        // included, so the sign against the heading says which way it went.
-        let back = moving && step.dot(heading.to_world_dir()) < 0.0;
+        // A player goes the way its keys have it. An NPC goes ahead or back,
+        // and a walk keeps a non-negative component along its direction, a
+        // slide included, so the sign against the heading says which.
+        let ahead = if step.dot(heading.to_world_dir()) < 0.0 { Course::BACK } else { Course::AHEAD };
+        let course = moving.then(|| state.course.unwrap_or(ahead));
         state.last_tick = *position;
 
-        let changed = moving != state.sent_moving
-            || back != state.sent_back
+        let changed = course != state.sent_course
             || *heading != state.sent_heading
             || !airtime.state.same_kind(state.sent_air)
             || burdened != state.sent_burdened
@@ -351,8 +372,7 @@ pub fn broadcast_movement_intent(
         if !changed {
             continue;
         }
-        state.sent_moving = moving;
-        state.sent_back = back;
+        state.sent_course = course;
         state.sent_heading = *heading;
         state.sent_air = airtime.state;
         state.sent_burdened = burdened;
@@ -362,8 +382,7 @@ pub fn broadcast_movement_intent(
             ent,
             position: *position,
             heading: *heading,
-            moving,
-            back,
+            course,
             airtime: airtime.state,
             burdened,
         }});
@@ -494,6 +513,7 @@ mod tests {
         app.init_resource::<Steps>();
         app.init_resource::<combat::RunTime>();
         app.init_resource::<common_bevy::settings::Settings>();
+        app.init_resource::<Held>();
         app.init_resource::<Time>();
         app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
         app.add_observer(|_: On<combat::Stepped>, mut steps: ResMut<Steps>| steps.0 += 1);
@@ -503,7 +523,7 @@ mod tests {
         let ent = app.world_mut().spawn((
             Heading::default(), Turn::default(), Position::default(), AirTime::default(), Activating(Some(activation)),
         )).id();
-        let key_bits = KeyBits { key_bits: keys, accumulator: 0 };
+        let key_bits = KeyBits::from(keys);
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
             queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits, dt: 0, seq: 1 })].into(), ..default() }));
         app.world_mut().write_message(Do { event: Event::Input { ent, key_bits, dt, seq: 1 } });
@@ -524,6 +544,43 @@ mod tests {
     /// messages add time to that input with the bit still on them: the
     /// glider a rider opens gets it off its horse, and its clients are told
     /// once.
+    /// A dash is paid for once, by the press that opens its input, and one
+    /// its player cannot pay for, or pressed with a parry under way, moves it
+    /// nowhere.
+    #[test]
+    fn a_dash_is_paid_for_or_it_is_none() {
+        let settings = common_bevy::settings::Settings::default();
+        let cost = settings.get(Setting::DashCost) as f32;
+        let parry = common_bevy::components::activation::Activation {
+            ability: common_bevy::message::AbilityType::Parry, target: None, began: common_bevy::moment::Moment::ZERO, length: Duration::from_secs(1),
+        };
+        let dashes = |pool: f32, activating: Activating| {
+            let mut app = App::new();
+            app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
+            app.add_message::<Do>();
+            app.init_resource::<InputQueues>();
+            app.insert_resource(settings);
+            app.init_resource::<Held>();
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for (q, r) in (-8..=8).flat_map(|q| (-8..=8).map(move |r| (q, r))) {
+                map.insert(qrz::Qrz { q, r, z: 0 }, common_bevy::components::entity_type::EntityType::Decorator(default()));
+            }
+            app.insert_resource(map);
+            app.add_systems(Update, apply);
+            let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::at_tile(qrz::Qrz::Z), AirTime::default(), Endurance { state: pool, max: 100.0 }, activating)).id();
+            app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
+                queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
+            for dt in [0, 50, 50] {
+                app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: KeyBits::from(KB_DASH), dt, seq: 2 } });
+                app.update();
+            }
+            (app.world().get::<Endurance>(ent).unwrap().state, app.world().get::<Position>(ent).unwrap().offset != Vec3::ZERO || app.world().get::<Position>(ent).unwrap().tile != qrz::Qrz::Z)
+        };
+        assert_eq!(dashes(cost, Activating::default()), (0.0, true));
+        assert_eq!(dashes(cost - 1.0, Activating::default()), (cost - 1.0, false));
+        assert_eq!(dashes(100.0, Activating(Some(parry))), (100.0, false));
+    }
+
     #[test]
     fn a_press_acts_once_for_its_input() {
         let mut app = App::new();
@@ -532,6 +589,7 @@ mod tests {
         app.init_resource::<InputQueues>();
         app.init_resource::<combat::RunTime>();
         app.init_resource::<common_bevy::settings::Settings>();
+        app.init_resource::<Held>();
         app.init_resource::<Time>();
         app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
         app.add_systems(Update, apply);
@@ -541,7 +599,7 @@ mod tests {
         let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { mounted: true, burden: true, ..default() })).id();
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
             queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
-        let pressed = KeyBits { key_bits: KB_JUMP, accumulator: 0 };
+        let pressed = KeyBits::from(KB_JUMP);
         for dt in [0, 50, 50] {
             app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt, seq: 2 } });
             app.update();
@@ -557,7 +615,7 @@ mod tests {
     }
 
     fn moving() -> KeyBits {
-        KeyBits { key_bits: KB_FORWARD, accumulator: 0 }
+        KeyBits::from(KB_FORWARD)
     }
 
     /// `secs` into the real clock.

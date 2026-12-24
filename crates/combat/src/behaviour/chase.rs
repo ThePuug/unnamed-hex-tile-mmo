@@ -14,7 +14,7 @@ use common_bevy::{
     plugins::nntree::*,
     resources::map::Map,
     settings::Settings,
-    systems::{movement::Climb, physics::Walk, targeting::unseen},
+    systems::{bodies::Held, movement::Climb, physics::Walk, targeting::unseen},
 };
 use common_bevy::message::AbilityType;
 use qrz::{Convert, Qrz};
@@ -181,7 +181,7 @@ pub fn chase(
         &Side,
         Option<&Status>,
         (Option<&mut Move>, Option<&EntityType>, Option<&Bar>, Option<&Sight>, &AttackRange, Option<&common_bevy::components::activation::Recharges>, &mut Trail),
-        Option<&common_bevy::components::activation::Activating>,
+        (Option<&common_bevy::components::activation::Activating>, Option<&common_bevy::components::activation::Cycle>),
     )>, Query<(Entity, &Heading, Option<&AirTime>)>)>,
     q_target: Query<(&Loc, &Health, &Side, Option<&ActorAttributes>, Option<&Status>, Option<&AttackRange>)>,
     q_home: Query<&Loc, Without<Chase>>,
@@ -192,7 +192,7 @@ pub fn chase(
     minds: Res<Minds>,
     mut rolls: Query<&mut crate::dice::Rolls>,
     mut decisions: Option<ResMut<super::Decisions>>,
-    (runtime, settings): (Option<Res<crate::RunTime>>, Res<common_bevy::settings::Settings>),
+    (runtime, settings, holding): (Option<Res<crate::RunTime>>, Res<common_bevy::settings::Settings>, Option<Res<Held>>),
 ) {
     let now = runtime.map_or(Moment::ZERO + dt.elapsed(), |runtime| runtime.now(&dt));
     // Which way each actor faces, and whether it is off the ground, read
@@ -204,7 +204,7 @@ pub fn chase(
         Some((_, true)) => map.stood(*at).map_or(at, |floor| Loc::new(floor + Qrz::Z)),
         _ => at,
     };
-    for (npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges, mut trail), activating) in actors.p0().iter_mut() {
+    for (npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges, mut trail), (activating, cycle)) in actors.p0().iter_mut() {
         // Held, or committed to a skill: it neither walks nor turns, but
         // for one whose build moves through its activations
         let committed = activating.is_some_and(|activating| activating.0.is_some());
@@ -295,7 +295,12 @@ pub fn chase(
             returns(&mut commands, npc, true);
             continue;
         }
-        let held = held.filter(|_| !shut);
+        // A foe's body on the way to the one it chases is the one it chases
+        // from there on: whoever stands before a friend takes its foes
+        let held = held.filter(|_| !shut).map(|foe| {
+            let at = q_target.get(foe).ok().map(|(&at, ..)| at);
+            at.zip(holding.as_ref()).and_then(|(at, holding)| holding.hider(*loc, at, *own_side)).unwrap_or(foe)
+        });
         if target.entity != held {
             target.entity = held;
             target.last_target = held.or(target.last_target);
@@ -341,6 +346,21 @@ pub fn chase(
                 Err(_) => continue,
             },
         };
+
+        // One that strikes in a cycle stands winded behind the last of it,
+        // and for a blow that reaches further than it comes to strike it
+        // stands off where it is in its reach, and faces its foe
+        let blows = bar.map(Bar::blows).unwrap_or_default();
+        let cycle = cycle.copied().unwrap_or_default();
+        if cycle.winded(&blows, now, &tuning) {
+            continue;
+        }
+        let stands_off = cycle.next(&blows, now, None).and_then(|(_, blow)| blow.sweep(&tuning))
+            .is_some_and(|sweep| sweep.reach > reach && loc.distance(&target_loc) <= sweep.reach);
+        if stands_off {
+            body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
+            continue;
+        }
 
         // Its movement channel chooses its step; the step is walked here
         let archetype = match kind {
@@ -390,7 +410,7 @@ pub fn chase(
             Lead::Open | Lead::Shut => None,
         };
         let tiles: Vec<Qrz> = std::iter::once(floor)
-            .chain(map.steps(floor, Climb::WALK).filter(|&step| Some(step) != along).chain(along).filter(|&step| uncrowded(&nntree, step)))
+            .chain(map.steps(floor, Climb::WALK).filter(|&step| Some(step) != along).chain(along).filter(|&step| uncrowded(&nntree, step) && !body.shut().holds(step)))
             .collect();
         // Its target's back is worth a step only to a strike that lands
         // from there alone, ready to be struck, and only from where it

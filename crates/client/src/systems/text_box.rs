@@ -1,7 +1,9 @@
 //! The text box: what is said and what the fight does, each a log under a
-//! tab of its own, and the line the player types what it says on. Tab shows
-//! the other log and Enter opens the line, over the log of what is said;
-//! the menu routes it its keys (`shell::menu::route_keys`). A line said
+//! tab of its own, and the line the player types what it says on. Backquote shows
+//! the other log and Enter opens the line, over the log of what is said and
+//! in front of whatever is open: until Enter says it or Escape leaves it,
+//! every key is the line's. The menu routes it its keys
+//! (`shell::menu::route_keys`). A line said
 //! while the other log shows lights its tab and turns to nothing.
 
 use bevy::{
@@ -18,7 +20,7 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    systems::{help::Keys, keycap::keycap, target_frame::{called, NAME_FONT}, typing::Stroke},
+    systems::{help::Reader, keycap::keycap, target_frame::{called, NAME_FONT}, typing::Stroke},
 };
 
 // The font's signs, by the names it gives them.
@@ -96,11 +98,10 @@ impl TextBox {
         self.unread &= log != Log::Said;
     }
 
-    /// Reads the keys that show a log and open the line, while nothing over
-    /// the world has them. The line opens for a character to speak, and not
+    /// Reads the keys that show a log and open the line, the world's. The line opens for a character to speak, and not
     /// where the client has none, as while it views another's.
-    pub fn open(text_box: &mut ResMut<TextBox>, keys: &mut Keys, speaker: Option<Entity>) {
-        if keys.pressed(KeyCode::Tab, "Show the other log") {
+    pub fn open(text_box: &mut ResMut<TextBox>, keys: &mut Reader, speaker: Option<Entity>) {
+        if keys.pressed(KeyCode::Backquote, "Show the other log") {
             let other = text_box.log.other();
             text_box.show(other);
         }
@@ -113,9 +114,9 @@ impl TextBox {
     /// Works the line for a frame: `strokes` typed on it, Enter says it and
     /// Escape leaves it. One that is no line and no command stays, to be put
     /// right. What is said is the `speaker`'s, and with none the line shuts.
-    pub fn work(text_box: &mut ResMut<TextBox>, keys: &mut Keys, strokes: &[Stroke], speaker: Option<Entity>, writer: &mut MessageWriter<Try>) {
+    pub fn work(text_box: &mut ResMut<TextBox>, keys: &mut Reader, strokes: &[Stroke], speaker: Option<Entity>, writer: &mut MessageWriter<Try>) {
         let Some(typed) = &text_box.typed else { return };
-        let Some(ent) = speaker.filter(|_| !keys.take(KeyCode::Escape, "Say nothing")) else {
+        let Some(ent) = speaker.filter(|_| !keys.pressed(KeyCode::Escape, "Say nothing")) else {
             text_box.typed = None;
             return;
         };
@@ -124,7 +125,7 @@ impl TextBox {
             strokes.iter().for_each(|&stroke| type_on(&mut line, stroke));
             text_box.typed = Some(line);
         }
-        if keys.pressed(KeyCode::Enter, "Say it") {
+        if keys.pressed(KeyCode::Enter, "Say it") | keys.pressed(KeyCode::NumpadEnter, "Say it") {
             let asked = text_box.typed.as_deref().map(asked);
             match asked {
                 Some(Asked::Say(line)) => {
@@ -228,7 +229,7 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
                     ))
                     .with_child((TabSign(log), Text::new(log.sign()), text(16.0, FAINT)));
                 }
-                keycap(tabs, crate::cap!(KeyCode::Tab));
+                keycap(tabs, crate::cap!(KeyCode::Backquote));
             });
             for log in Log::ALL {
                 text_box.spawn((

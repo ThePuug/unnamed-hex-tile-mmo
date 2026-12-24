@@ -23,9 +23,9 @@ impl Loadout {
     ]);
 
     /// Every skill a bar may hold, in the order [`AbilityType::ALL`] lists
-    /// them: all but the auto-attack, which is no skill
+    /// them ([`AbilityType::pooled`])
     pub fn pool() -> impl Iterator<Item = AbilityType> {
-        AbilityType::ALL.into_iter().filter(|&ability| ability != AbilityType::AutoAttack)
+        AbilityType::ALL.into_iter().filter(|ability| ability.pooled())
     }
 
     /// Whether `ability` is on it
@@ -46,7 +46,7 @@ impl Loadout {
     /// Whether every key holds a skill of the pool or none, and no skill
     /// twice
     pub fn sound(&self) -> bool {
-        let pooled = self.skills().all(|ability| ability != AbilityType::AutoAttack);
+        let pooled = self.skills().all(AbilityType::pooled);
         let distinct = self.0.iter().enumerate().all(|(i, held)| held.is_none() || !self.0[..i].contains(held));
         pooled && distinct
     }

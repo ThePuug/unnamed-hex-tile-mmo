@@ -27,7 +27,7 @@ use qrz::Qrz;
 
 use crate::systems::{
     equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
-    focus::{NumpadFocus, Panel},
+    focus::{Focus, Panel},
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE},
 };
 
@@ -253,18 +253,18 @@ const TOOK: &str = "\u{f00c}";
 const REFUSED: &str = "\u{f05e}";
 
 /// Shows the claim waiting for its second press beside the key that takes
-/// it, while no panel has that key, and for a while what came of the last
+/// it, while nothing open takes that key, and for a while what came of the last
 /// claim sent.
 pub fn update_claim(
     mut commands: Commands,
     mut claims: ResMut<Claims>,
     time: Res<Time<Real>>,
-    focus: Res<NumpadFocus>,
+    focus: Res<Focus>,
     line: Query<Entity, With<ClaimLine>>,
     mut drawn: Local<Option<Shown>>,
     asset_server: Res<AssetServer>,
 ) {
-    let shown = claims.bypass_change_detection().shown(time.elapsed()).filter(|shown| focus.is_empty() || !matches!(shown, Shown::Asks(_)));
+    let shown = claims.bypass_change_detection().shown(time.elapsed()).filter(|shown| focus.reaches(None, crate::systems::gathering::KEYCODE_TAKE_ALL) || !matches!(shown, Shown::Asks(_)));
     if *drawn == shown {
         return;
     }
@@ -342,8 +342,6 @@ pub fn drawn(bag: &Inventory, worn: &Equipment) -> Vec<Choice> {
 /// chosen.
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    menu: Res<crate::plugins::shell::menu::GameMenu>,
-    focus: Res<NumpadFocus>,
     map: Res<Map>,
     mut panel: ResMut<BuildPanel>,
     player: Query<(Entity, &Position, &Heading, &Inventory, &Equipment), With<Actor>>,
@@ -358,10 +356,7 @@ pub fn request(
         panel.open = false;
         return;
     };
-    if menu.open {
-        return;
-    }
-    if keys.pressed(KEYCODE_BUILD, "Open the build panel on the tile you face, or shut it") {
+    if keys.world().pressed(KEYCODE_BUILD, "Open the build panel on the tile you face, or shut it") {
         panel.open = !panel.open;
     }
     if !panel.open {
@@ -415,16 +410,14 @@ pub fn request(
     if panel.choices != offered {
         panel.choices = offered;
     }
-    if !focus.has(Panel::Build) {
-        return;
-    }
+    let mut keys = keys.of(Panel::Build);
     if let Some((choice, stood)) = panel.placing {
         if keys.back("Let the row chosen go") {
             panel.placing = None;
             return;
         }
         // A thing raised from further off, the server steps the player beside it, as it does one to what it gathers
-        let accepted = stood.is_some() && keys.take(KEYCODE_PLACE, "Do the row chosen: build the thing where its ghost stands, take down, or draw");
+        let accepted = stood.is_some() && keys.pressed(KEYCODE_PLACE, "Do the row chosen: build the thing where its ghost stands, take down, or draw");
         if let (true, Some(at)) = (accepted, stood) {
             let event = match choice {
                 Choice::Build(construct) => Event::Build { ent, construct: Some(construct) },
@@ -446,7 +439,7 @@ pub fn request(
         return;
     }
     for (row, key) in ENTRY_KEYS.iter().enumerate().take(panel.choices.len()) {
-        if keys.take(*key, "Choose this row") {
+        if keys.pressed(*key, "Choose this row") {
             panel.placing = Some((panel.choices[row], None));
         }
     }

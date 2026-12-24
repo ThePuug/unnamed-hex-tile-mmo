@@ -31,7 +31,7 @@ use crate::systems::{
     closeup::{Frame, Said},
     equipment_panel::{CloseupView, CURSOR_ROW, UNWORN},
     gathering::KEYCODE_CLOSE,
-    help::Keys,
+    help::Reader,
     keycap::{keycap, Cap},
     typing::Stroke,
 };
@@ -262,7 +262,7 @@ impl Row {
     }
 
     /// `look` as this frame's keys have it, with the row the cursor's.
-    fn worked(self, look: Look, keys: &mut Keys) -> Look {
+    fn worked(self, look: Look, keys: &mut Reader) -> Look {
         let [back, on] = self.does();
         let by = keys.pressed(ON, on) as isize - keys.pressed(BACK, back) as isize;
         if by == 0 { look } else { self.moved(look, by) }
@@ -425,7 +425,7 @@ impl Creator {
     /// answers, which fits a look by the rule this one was made by. A
     /// name asked for with it may be another's, so it stays open until
     /// the server answers ([`answer`]). Whether one was confirmed.
-    pub fn work(creator: &mut ResMut<Creator>, keys: &mut Keys, strokes: &[Stroke], said: &mut ResMut<Said>, writer: &mut MessageWriter<Try>) -> bool {
+    pub fn work(creator: &mut ResMut<Creator>, keys: &mut Reader, strokes: &[Stroke], said: &mut ResMut<Said>, writer: &mut MessageWriter<Try>) -> bool {
         let Some(mut draft) = creator.draft else { return false };
         if creator.asked {
             if keys.pressed(KEYCODE_CLOSE, "Wait no longer to hear whether the name is another's") {
@@ -440,7 +440,7 @@ impl Creator {
                 creator.called = called;
             }
         }
-        let enter = |keys: &mut Keys, does: &'static str| keys.pressed(KeyCode::Enter, does) | keys.pressed(KeyCode::NumpadEnter, does);
+        let enter = |keys: &mut Reader, does: &'static str| keys.pressed(KeyCode::Enter, does) | keys.pressed(KeyCode::NumpadEnter, does);
         if draft.confirming {
             if keys.pressed(KEYCODE_CLOSE, "Go on choosing") {
                 creator.draft = Some(Draft { confirming: false, ..draft });

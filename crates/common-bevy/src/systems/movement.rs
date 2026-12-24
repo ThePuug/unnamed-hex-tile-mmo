@@ -23,7 +23,7 @@ use qrz::{Convert, Qrz};
 use crate::{
     components::{
         entity_type::{actor::{ActorIdentity, Crouch}, EntityType},
-        heading::Heading,
+        heading::{Course, Heading},
         position::Position,
         Air,
     },
@@ -31,6 +31,7 @@ use crate::{
     outline::{Outline, Side},
     resources::map::Map,
     settings::{Setting, Settings},
+    systems::bodies::{Shut, CLEAR_OF},
 };
 
 /// Gravity: how fast a fall gathers speed, in world units per millisecond
@@ -132,14 +133,14 @@ pub fn glide_fall(settings: &Settings) -> f32 {
 /// carries it opens, for the actor `typ` names: a jump begun from the
 /// ground, and in the air a glider opened, a jump's ascent ending there, or
 /// let go for a fall. One that has begun its jump and not left the ground
-/// has nothing to open yet. The fall begins at the age gravity has gathered
+/// has nothing to open yet, and a dash is gone through with. The fall begins at the age gravity has gathered
 /// the glide's sink by, so the drop carries on from the speed it had. A
 /// rider that opens a glider gets off its horse to: `status` is left as the
 /// press leaves the actor, for this input and every one after it.
 pub fn press(air: Air, typ: Option<&EntityType>, status: &mut Status, settings: &Settings) -> Air {
     match air {
         Air::Grounded => jump(ActorIdentity::crouch_of(typ, Some(&*status), settings), JUMP_DURATION_MS),
-        Air::Crouching { .. } => air,
+        Air::Crouching { .. } | Air::Dashing { .. } => air,
         Air::Rising(_) | Air::Falling(_) => {
             status.mounted = false;
             Air::Gliding
@@ -152,6 +153,30 @@ pub fn press(air: Air, typ: Option<&EntityType>, status: &mut Status, settings: 
 /// a rise of `rises` milliseconds behind it.
 pub fn jump(crouch: Crouch, rises: i16) -> Air {
     if crouch.ms > 0 { Air::Crouching { left: crouch.ms, pace: crouch.pace, rises } } else { Air::Rising(rises) }
+}
+
+/// What a press of the dash key makes of `air`, once, as the input that
+/// carries it opens: a dash the way its `course` goes from `heading`, back
+/// for one that travels no way, since what it dashes from it faces. Only
+/// from the ground, and not on a horse.
+pub fn dash(air: Air, course: Option<Course>, heading: Heading, status: &Status, settings: &Settings) -> Air {
+    match air {
+        Air::Grounded if !status.mounted => {
+            let way = course.unwrap_or(Course::BACK).along(heading);
+            Air::Dashing { left: settings.lasts(Setting::DashTime).as_millis() as i16, way }
+        }
+        _ => air,
+    }
+}
+
+/// The share of its speed a body goes at along `course`: whole ahead, less
+/// to a side (`Setting::SidePace`), halfway between the two, and least
+/// giving ground ([`BACK_PACE`]).
+fn course_pace(course: Course, settings: &Settings) -> f32 {
+    if course.aback() {
+        return BACK_PACE;
+    }
+    1.0 - (1.0 - settings.share(Setting::SidePace)) * 2.0 * course.aside()
 }
 
 /// Longest sub-step in milliseconds: how far one walk goes, and so how many
@@ -412,11 +437,10 @@ pub fn wading(floor: Qrz, draft: f32, settings: &Settings, map: &Map) -> f32 {
 #[derive(Clone, Copy, Debug)]
 pub struct MovementInput {
     pub position: Position,
-    /// The facing, and the direction a forward move travels along.
+    /// The facing, which its course is against.
     pub heading: Heading,
-    pub moving: bool,
-    /// The move travels opposite the heading, at [`BACK_PACE`].
-    pub back: bool,
+    /// Which way it goes, None for one that stands
+    pub course: Option<Course>,
     /// Bearings the heading steps per repeat: -1 counter-clockwise, 0, 1
     /// clockwise.
     pub turn: i8,
@@ -450,6 +474,8 @@ pub struct MovementInput {
     /// shallower it wades, deeper it swims on the surface. Infinite for a
     /// body that never floats.
     pub draft: f32,
+    /// The tiles a foe's body shuts to it
+    pub shut: Shut,
     /// The settings in force, the same on the server and every client:
     /// the paces an admin may change (`common::settings::Subject::Travel`)
     pub settings: Settings,
@@ -477,15 +503,17 @@ fn levels(here_floor: Option<Qrz>, next_floor: Option<Qrz>, draft: f32, map: &Ma
 /// ([`standing_level`]): a step up an edge that is no walk is refused from
 /// below the height the walker would stand at there, which only one that
 /// has left the ground reaches; a step down is never refused, and is a
-/// fall. What fills a tile asks for more ([`closed_under`]). Water never
+/// fall. What fills a tile asks for more ([`closed_under`]), and so does a
+/// foe's body that has it `shut` (`bodies::CLEAR_OF`). Water never
 /// refuses a step: it is waded or swum.
-fn entered_from(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, draft: f32, wild: bool, map: &Map) -> f32 {
+fn entered_from(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, draft: f32, wild: bool, shut: &Shut, map: &Map) -> f32 {
     let next_floor = map.stood(next);
     let cliff = levels(here_floor, next_floor, draft, map)
         .filter(|&(here, there)| !walked(here, there) && there > here)
         .map_or(f32::NEG_INFINITY, |(_, there)| (there + 1 - tile.z) as f32 * map.rise());
     let filled = next_floor.filter(|&floor| is_full(map, floor)).map_or(f32::NEG_INFINITY, |floor| closed_under(tile, here_floor, floor, wild, map));
-    cliff.max(filled)
+    let held = next_floor.filter(|_| shut.holds(next)).map_or(f32::NEG_INFINITY, |floor| (floor.z + 1 - tile.z) as f32 * map.rise() + CLEAR_OF);
+    cliff.max(filled).max(held)
 }
 
 /// How high over the level of `tile` feet come from `from` must stand to
@@ -514,7 +542,7 @@ fn closed_under(tile: Qrz, from: Option<Qrz>, floor: Qrz, wild: bool, map: &Map)
 /// feet `y` over the level of `tile`, the tile its walk is measured from:
 /// lower than the step asks ([`entered_from`]).
 pub fn is_tile_blocked(tile: Qrz, here_floor: Option<Qrz>, next: Qrz, y: f32, draft: f32, map: &Map) -> bool {
-    y < entered_from(tile, here_floor, next, draft, false, map)
+    y < entered_from(tile, here_floor, next, draft, false, &Shut::NONE, map)
 }
 
 /// How far short of a refused face a walk stops, in world units: a hair, so
@@ -546,6 +574,8 @@ struct Walker<'a> {
     /// Where its nose is from its position, while it goes the way it faces
     nose: Option<Vec2>,
     draft: f32,
+    /// The tiles a foe's body shuts to it
+    shut: Shut,
     settings: &'a Settings,
     map: &'a Map,
     /// What stood about the last tile it was asked of
@@ -575,7 +605,7 @@ impl Walker<'_> {
     /// How far its feet have risen `ms` milliseconds into the sub-step.
     fn risen(&self, ms: f32) -> f32 {
         match self.air {
-            Air::Grounded | Air::Crouching { .. } => 0.0,
+            Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } => 0.0,
             Air::Rising(left) => JUMP_PULL * ms * (left as f32 - ms / 2.0),
             Air::Falling(age) => -fall(age as f32, ms),
             Air::Gliding => -glide_sink(self.settings) * ms,
@@ -611,7 +641,7 @@ impl Walker<'_> {
         let gap = self.y + self.risen(ms) - height;
         // How fast the two close, and how that gathers speed.
         let (rate, pull) = match self.air {
-            Air::Grounded | Air::Crouching { .. } => return f32::INFINITY,
+            Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } => return f32::INFINITY,
             Air::Rising(left) => (climb - JUMP_PULL * (left as f32 - ms), JUMP_PULL),
             Air::Falling(age) => (climb + GRAVITY * (age as f32 + ms), GRAVITY),
             Air::Gliding => (climb + glide_sink(self.settings), 0.0),
@@ -626,8 +656,8 @@ impl Walker<'_> {
         }
     }
 
-    /// The air it goes into where the ground ends under it: a fall, or the
-    /// jump it was wound up for.
+    /// The air it goes into where the ground ends under it: a fall, which
+    /// ends a dash, or the jump it was wound up for.
     fn leaving(&self) -> Air {
         match self.air {
             Air::Crouching { rises, .. } => Air::Rising(rises),
@@ -643,6 +673,8 @@ impl Walker<'_> {
             Air::Rising(left) if left <= ms => Air::Falling(0),
             Air::Rising(left) => Air::Rising(left - ms),
             Air::Falling(age) => Air::Falling(age.saturating_add(ms)),
+            Air::Dashing { left, .. } if left <= ms => Air::Grounded,
+            Air::Dashing { left, way } => Air::Dashing { left: left - ms, way },
             air => air,
         }
     }
@@ -824,7 +856,7 @@ impl Walker<'_> {
             }
             let (q, r) = outline.side(over).facing;
             let next = here + Qrz { q, r, z: 0 };
-            if feet < entered_from(self.tile, floor, next, self.draft, !self.collides, self.map) {
+            if feet < entered_from(self.tile, floor, next, self.draft, !self.collides, &self.shut, self.map) {
                 return reach - gone;
             }
             (here, floor) = (next, self.map.stood(next));
@@ -1123,7 +1155,7 @@ impl<'a> Faces<'a> {
 
     /// How high feet must stand to step over face `k` ([`entered_from`]).
     fn asked(&self, k: usize) -> f32 {
-        let read = || entered_from(self.walker.tile, self.floor, self.next(k), self.walker.draft, !self.walker.collides, self.walker.map);
+        let read = || entered_from(self.walker.tile, self.floor, self.next(k), self.walker.draft, !self.walker.collides, &self.walker.shut, self.walker.map);
         let asked = self.asked[k].get().unwrap_or_else(read);
         self.asked[k].set(Some(asked));
         asked
@@ -1436,6 +1468,7 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         collides: input.collides,
         nose: None,
         draft: input.draft,
+        shut: input.shut,
         settings: &input.settings,
         map,
         about: default(),
@@ -1444,7 +1477,12 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
     while dt0 > 0 {
         let mut dt = dt0.min(PHYSICS_TIMESTEP_MS);
         let gliding = walker.air == Air::Gliding;
-        let interval = turn_interval_ms(input.turn_pace * if gliding { input.settings.share(Setting::GlideTurn) } else { 1.0 });
+        let turns = match input.course {
+            _ if gliding => input.settings.share(Setting::GlideTurn),
+            Some(course) if course.aback() => input.settings.share(Setting::BackTurn),
+            _ => 1.0,
+        };
+        let interval = turn_interval_ms(input.turn_pace * turns);
         if let (true, Some(interval)) = (input.turn != 0, interval) {
             if since_step_ms >= interval {
                 heading = heading.turned(input.turn as i32);
@@ -1453,8 +1491,8 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             dt = dt.min((interval - since_step_ms) as i16);
         }
         // The ascent starts on the millisecond the crouch ends, and the
-        // descent on the one the ascent does.
-        if let Air::Rising(left) | Air::Crouching { left, .. } = walker.air {
+        // descent on the one the ascent does; a dash ends on its last.
+        if let Air::Rising(left) | Air::Crouching { left, .. } | Air::Dashing { left, .. } = walker.air {
             dt = dt.min(left.max(1));
         }
         let from = offset.xz();
@@ -1474,13 +1512,16 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             }
         }
 
-        // A glide carries its bearer ahead, whatever it holds.
-        let gliding = walker.air == Air::Gliding;
-        let (dir, pace) = match (gliding, input.back) {
-            (true, _) => (heading, input.settings.share(Setting::GlidePace)),
-            (false, true) => (heading.reversed(), input.pace * BACK_PACE),
-            (false, false) => (heading, input.pace),
+        // A glide carries its bearer ahead, whatever it holds, and a dash
+        // the way it set out.
+        let carried = match walker.air {
+            Air::Gliding => Some((heading, input.settings.share(Setting::GlidePace))),
+            Air::Dashing { way, .. } => Some((way, input.pace * input.settings.share(Setting::DashPace))),
+            _ => None,
         };
+        let course = input.course.unwrap_or(Course::AHEAD);
+        let (dir, pace) = carried.unwrap_or_else(|| (course.along(heading), input.pace * course_pace(course, &input.settings)));
+        let onward = dir == heading;
         let kept = match walker.air {
             Air::Crouching { pace, .. } => pace as f32 / 100.0,
             _ => 1.0,
@@ -1496,10 +1537,10 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             (dir, speed) = (-ahead, input.movement_speed * input.pace * BACK_PACE);
             dt = dt.min((within / speed).ceil().clamp(1.0, dt as f32) as i16);
         }
-        if backs || input.back && !gliding {
+        if backs || !onward {
             walker.nose = None;
         }
-        let step = |dt: i16| match (input.moving || gliding || backs) && speed > 0.0 {
+        let step = |dt: i16| match (input.course.is_some() || carried.is_some() || backs) && speed > 0.0 {
             true => walker.walk(from, dir, speed, dt, here, floor),
             false => {
                 let under = walker.footing(from, here, floor, walker.y).0;
@@ -1572,8 +1613,7 @@ mod tests {
         MovementInput {
             position: Position::at_tile(Qrz { q: 0, r: 0, z: 1 }),
             heading,
-            moving,
-            back: false,
+            course: moving.then_some(Course::AHEAD),
             turn: 0,
             since_step_ms: TURN_RESTED_MS,
             airtime: Air::Grounded,
@@ -1583,6 +1623,7 @@ mod tests {
             collides: true,
             nose: 0.0,
             draft: f32::INFINITY,
+            shut: Shut::NONE,
             settings: Settings::default(),
         }
     }
@@ -1855,6 +1896,25 @@ mod tests {
         assert!(whole.heading.turn_toward(Heading::NORTH).1 > long.heading.turn_toward(Heading::NORTH).1, "at whole pace it turns further");
     }
 
+    /// One backing away comes round faster than one running or standing, and
+    /// to the same place however the time is sliced.
+    #[test]
+    fn one_backing_away_turns_faster() {
+        let map = create_test_map();
+        flat_ground(&map, 6);
+        let holds = |course: Option<Course>| MovementInput { turn: 1, course, ..walking(Heading::NORTH, true) };
+        let turns = |course: Option<Course>| calculate_movement(holds(course), 700, &map).heading.turn_toward(Heading::NORTH).1;
+        assert!(turns(Some(Course::BACK)) > turns(Some(Course::AHEAD)));
+        assert!(turns(Course::of(-1, 1)) > turns(Course::of(0, 1)), "to a side as well");
+        assert_eq!(turns(None), turns(Some(Course::AHEAD)), "standing it turns as it runs");
+        let whole = calculate_movement(holds(Some(Course::BACK)), 300, &map);
+        let mut sliced = holds(Some(Course::BACK));
+        for _ in 0..60 {
+            sliced = carried(sliced, &calculate_movement(sliced, 5, &map));
+        }
+        assert_eq!((sliced.heading, sliced.since_step_ms), (whole.heading, whole.since_step_ms));
+    }
+
     /// A root holds the heading as it holds the walk, and the clock keeps
     /// counting, so the first turn once it lifts steps at once.
     #[test]
@@ -1900,10 +1960,106 @@ mod tests {
         flat_ground(&map, 3);
         let east = Heading::from_degrees(90.0);
         let forward = calculate_movement(walking(east, true), 100, &map);
-        let back = calculate_movement(MovementInput { back: true, ..walking(east, true) }, 100, &map);
+        let back = calculate_movement(MovementInput { course: Some(Course::BACK), ..walking(east, true) }, 100, &map);
         assert!(forward.position.offset.xz().dot(back.position.offset.xz()) < 0.0, "{:?} vs {:?}", forward.position.offset, back.position.offset);
         assert!(back.position.offset.xz().length() < forward.position.offset.xz().length(), "backing away is slower than running");
         assert_eq!(back.heading, east);
+    }
+
+    #[test]
+    fn a_step_to_a_side_keeps_the_heading_and_is_slower_than_ahead() {
+        let map = create_test_map();
+        flat_ground(&map, 8);
+        let north = Heading::NORTH;
+        let went = |ahead: i8, right: i8| {
+            let out = calculate_movement(MovementInput { course: Course::of(ahead, right), ..walking(north, true) }, 400, &map);
+            assert_eq!(out.heading, north);
+            out.position.offset.xz()
+        };
+        let (ahead, right, left, back) = (went(1, 0), went(0, 1), went(0, -1), went(-1, 0));
+        assert!(right.x > 0.0 && right.y.abs() < 1e-4 && (right.x + left.x).abs() < 1e-4, "{right:?} {left:?}");
+        assert!(ahead.length() > went(1, 1).length() && went(1, 1).length() > right.length() && right.length() > back.length());
+        assert!(went(-1, 1).y > 0.0 && went(-1, 1).x > 0.0, "and back to a side both ways at once");
+    }
+
+    /// One dashing the way `course` goes, facing north
+    fn dashing(course: Option<Course>) -> MovementInput {
+        let input = walking(Heading::NORTH, false);
+        MovementInput { airtime: dash(Air::Grounded, course, input.heading, &Status::default(), &input.settings), ..input }
+    }
+
+    #[test]
+    fn a_dash_goes_its_way_whatever_the_keys_and_ends_by_itself() {
+        let map = create_test_map();
+        flat_ground(&map, 12);
+        let settings = Settings::default();
+        let time = settings.lasts(Setting::DashTime).as_millis() as i16;
+        let right = calculate_movement(dashing(Course::of(0, 1)), time, &map);
+        let far = MOVEMENT_SPEED * settings.share(Setting::DashPace) * time as f32;
+        assert!((right.position.offset.x - far).abs() < 1e-3 && right.position.offset.z.abs() < 1e-3, "{:?}", right.position);
+        assert_eq!((right.heading, right.airtime), (Heading::NORTH, Air::Grounded));
+        let against = calculate_movement(MovementInput { course: Course::of(0, -1), ..dashing(Course::of(0, 1)) }, time, &map);
+        assert_eq!(against.position, right.position, "the keys turn it nowhere");
+        assert!(calculate_movement(dashing(None), time, &map).position.offset.z > 0.0, "with no way to go it gives ground");
+        let mounted = Status { mounted: true, ..default() };
+        assert_eq!(dash(Air::Grounded, None, Heading::NORTH, &mounted, &settings), Air::Grounded);
+        assert_eq!(dash(Air::Falling(3), None, Heading::NORTH, &Status::default(), &settings), Air::Falling(3), "nor off the ground");
+    }
+
+    #[test]
+    fn a_dash_is_the_same_however_it_is_sliced() {
+        let map = create_test_map();
+        flat_ground(&map, 12);
+        let whole = calculate_movement(MovementInput { course: Some(Course::AHEAD), ..dashing(Course::of(1, 1)) }, 500, &map);
+        for slice in [1, 7, 16, 50] {
+            let mut input = MovementInput { course: Some(Course::AHEAD), ..dashing(Course::of(1, 1)) };
+            let mut left = 500;
+            while left > 0 {
+                let out = calculate_movement(input, slice.min(left), &map);
+                input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                left -= slice;
+            }
+            assert!(input.position.offset.distance(whole.position.offset) < 1e-2, "in {slice}s: {:?} {:?}", input.position, whole.position);
+            assert_eq!(input.airtime, whole.airtime);
+        }
+    }
+
+    /// A foe's body shuts its tile to a walk, a dash and a jump alike: one
+    /// goes round it by its sides. One already in there leaves it, and a
+    /// friend, to whom nothing is shut, walks through.
+    #[test]
+    fn a_shut_tile_is_gone_round_and_never_through() {
+        let map = create_test_map();
+        flat_ground(&map, 14);
+        let north = Heading::NORTH;
+        let foe = Qrz { q: 0, r: -2, z: 1 };
+        let shut = Shut::of(Qrz { q: 0, r: 0, z: 1 }, [foe]);
+        let runs = |input: MovementInput| {
+            let mut input = input;
+            let mut over = Vec::new();
+            for _ in 0..100 {
+                let out = calculate_movement(input, 10, &map);
+                input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                let at: Qrz = map.convert(input.position.offset);
+                over.push((at.q, at.r));
+            }
+            over
+        };
+        let within = |over: &[(i32, i32)]| over.contains(&(foe.q, foe.r));
+        let jumping = MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..walking(north, true) };
+        for (input, what) in [(walking(north, true), "a walk"), (jumping, "a jump"), (dashing(Some(Course::AHEAD)), "a dash")] {
+            assert!(!within(&runs(MovementInput { shut, ..input })), "{what} into it");
+            assert!(within(&runs(MovementInput { course: Some(Course::AHEAD), ..input })), "{what} with it open");
+        }
+        let aslant = runs(MovementInput { shut, ..walking(north.turned(1), true) });
+        assert!(!within(&aslant) && aslant.last().unwrap().1 < foe.r, "round it and on: {:?}", aslant.last());
+
+        let inside = Shut::of(Qrz { q: 0, r: 0, z: 1 }, [Qrz { q: 0, r: 0, z: 1 }]);
+        let left = calculate_movement(MovementInput { shut: inside, ..walking(north, true) }, 400, &map);
+        assert!((left.position.offset.z + 400.0 * MOVEMENT_SPEED).abs() < 1e-3, "out of one it stands in: {:?}", left.position);
+
+        let gliding = MovementInput { shut, airtime: Air::Gliding, position: Position { offset: Vec3::Y * 6.0, ..Position::at_tile(Qrz { q: 0, r: 0, z: 1 }) }, ..walking(north, true) };
+        assert!(within(&runs(gliding)), "a glide goes over it");
     }
 
     #[test]
@@ -2416,7 +2572,7 @@ mod tests {
     fn the_deeper_the_water_the_slower_until_it_swims() {
         let reach = |w: Option<i32>| {
             let (map, input) = lake(w.unwrap_or(0), if w.is_some() { 6 } else { -7 });
-            calculate_movement(MovementInput { moving: true, ..input }, 400, &map).position.offset.xz().length()
+            calculate_movement(MovementInput { course: Some(Course::AHEAD), ..input }, 400, &map).position.offset.xz().length()
         };
         let (dry, wading, swum, deeper) = (reach(None), reach(Some(1)), reach(Some(3)), reach(Some(6)));
         assert!(dry > wading && wading > swum, "dry {dry}, wading {wading}, swimming {swum}");
@@ -2470,7 +2626,7 @@ mod tests {
         }
         let east = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
         let floating = calculate_movement(input, 16, &map);
-        let out = run(MovementInput { heading: east, moving: true, airtime: Air::Grounded, ..carried(input, &floating) }, 1200, 16, &map);
+        let out = run(MovementInput { heading: east, course: Some(Course::AHEAD), airtime: Air::Grounded, ..carried(input, &floating) }, 1200, 16, &map);
         let here: Qrz = out.position.tile + map.convert(out.position.offset);
         assert!(here.q >= 2, "never swam under it: {here:?}");
         assert!(swimming(out.position, DRAFT, &map));
@@ -2494,7 +2650,7 @@ mod tests {
             let near = east.to_world_dir() * 0.55;
             let input = MovementInput { position: Position::new(input.position.tile, Vec3::new(near.x, 0.0, near.y)), ..input };
             let input = MovementInput { airtime: Air::Grounded, ..carried(input, &calculate_movement(input, 16, &map)) };
-            let input = MovementInput { heading: east, moving: true, airtime: if jump { Air::Rising(JUMP_DURATION_MS) } else { Air::Grounded }, ..input };
+            let input = MovementInput { heading: east, course: Some(Course::AHEAD), airtime: if jump { Air::Rising(JUMP_DURATION_MS) } else { Air::Grounded }, ..input };
             let out = run(input, 400, 16, &map);
             let here: Qrz = out.position.tile + map.convert(out.position.offset);
             here.q
@@ -2516,7 +2672,7 @@ mod tests {
             }
         }
         let west = Heading::from_hex(Qrz { q: -1, r: 0, z: 0 });
-        let input = MovementInput { heading: west, moving: true, position: Position::at_tile(Qrz { q: 2, r: 0, z: 1 }), ..input };
+        let input = MovementInput { heading: west, course: Some(Course::AHEAD), position: Position::at_tile(Qrz { q: 2, r: 0, z: 1 }), ..input };
         let whole = run(input, 1000, 1000, &map);
         assert!(swimming(whole.position, DRAFT, &map), "never swam: {:?}", whole.position);
         for slice in [8, 10, 20, 25, 40, 50, 125] {
@@ -2852,14 +3008,14 @@ mod tests {
     fn coming_down_on_something_lands_on_its_top_and_walking_off_falls() {
         let (map, centre, top) = pillar();
         let mut input = MovementInput { airtime: Air::Falling(0), ..walking_from(centre) };
-        input.moving = false;
+        input.course = None;
         input.position.offset.y = top + 2.0;
         let stood = run(input, 2000, 16, &map);
         assert_eq!(stood.airtime, Air::Grounded);
         assert!((stood.position.offset.y - top).abs() < 1e-3, "stood at {} on a top at {top}", stood.position.offset.y);
         assert_eq!(stood.position.offset.xz(), centre, "it was put aside");
 
-        let off = MovementInput { moving: true, ..stood };
+        let off = MovementInput { course: Some(Course::AHEAD), ..stood };
         let whole = run(off, 400, 400, &map);
         assert!(matches!(whole.airtime, Air::Falling(_)), "never left the top: {:?}", whole.airtime);
         for slice in [8, 10, 16, 25, 40, 50, 80] {
@@ -2905,7 +3061,7 @@ mod tests {
                 }
             }
             assert!(input.position.offset.xz().length() > 10.0, "start {n} never left the crag: {:?}", input.position.offset);
-            let stood = run(MovementInput { moving: false, airtime: Air::Falling(0), ..input }, 1600, 16, &map);
+            let stood = run(MovementInput { course: None, airtime: Air::Falling(0), ..input }, 1600, 16, &map);
             assert_eq!((stood.airtime, stood.position.offset.y), (Air::Grounded, 0.0), "start {n}");
         }
     }

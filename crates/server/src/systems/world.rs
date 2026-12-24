@@ -30,6 +30,7 @@ pub struct Synced {
     heading: Option<&'static Heading>,
     health: Option<&'static Health>,
     endurance: Option<&'static Endurance>,
+    guard: Option<&'static Guard>,
     combat_state: Option<&'static CombatState>,
     equipment: Option<&'static Equipment>,
     status: Option<&'static status::Status>,
@@ -52,6 +53,7 @@ impl SyncedItem<'_, '_> {
             self.heading,
             self.health,
             self.endurance,
+            self.guard,
             self.combat_state,
             self.equipment,
             // A client gives an actor a status of its own, with nothing on it
@@ -79,6 +81,7 @@ pub fn generate_actor_spawn_events(
     heading: Option<&Heading>,
     health: Option<&Health>,
     endurance: Option<&Endurance>,
+    guard: Option<&Guard>,
     combat_state: Option<&CombatState>,
     equipment: Option<&Equipment>,
     status: Option<&status::Status>,
@@ -120,6 +123,9 @@ pub fn generate_actor_spawn_events(
         events.push(Do { event: Event::Incremental { ent, component: Component::Endurance(*e) }});
     }
 
+    if let Some(g) = guard {
+        events.push(Do { event: Event::Incremental { ent, component: Component::Guard(*g) }});
+    }
 
     if let Some(cs) = combat_state {
         events.push(Do { event: Event::Incremental { ent, component: Component::CombatState(*cs) }});
@@ -259,7 +265,7 @@ mod tests {
             length: std::time::Duration::from_secs(1),
         };
         let met = |activation| generate_actor_spawn_events(
-            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None, None,
+            ent, EntityType::default(), Qrz::default(), None, None, None, None, None, None, None, None, None, None, None,
             Some(&status::Status::default()), activation, Some(common::gathering::Activity::Sleep),
         );
 

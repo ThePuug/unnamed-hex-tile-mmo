@@ -1,9 +1,7 @@
 //! The choices the shell offers, and the one system that routes the keys
 //! among them. The connecting and character screens list theirs at all
 //! times; in the world, Esc opens the menu over it. Esc closes whatever is
-//! on top: the settings panel, the credits or the creator over the menu, the
-//! menu over the line being typed, that over the panels, each of which reads
-//! it for itself (`help::Keys::back`), and they over the world.
+//! in front (`focus`): each reads it for itself.
 //!
 //! Every screen is worked from the keyboard alone: Up and Down pick,
 //! Enter chooses.
@@ -16,10 +14,9 @@ use super::{creator::Creator, credits::CreditsPanel, Stage};
 use crate::{
     network::Route,
     plugins::{
-        console::DevConsole,
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
     },
-    systems::{closeup::Said, focus::NumpadFocus, text_box::TextBox, typing::Typed},
+    systems::{closeup::Said, focus::Panel, text_box::TextBox, typing::Typed},
 };
 
 /// A choice a screen lists.
@@ -83,13 +80,12 @@ impl GameMenu {
     }
 }
 
-/// Routes this frame's keys to whichever of the menu, the settings panel,
-/// the credits and the creator is on top. The console's own keys come first: while it shows, it
-/// has them.
+/// Has this frame's keys work whichever of the settings panel, the credits,
+/// the creator, the line being typed and the menu is in front, and with none
+/// open, open the menu or the line.
 #[allow(clippy::too_many_arguments)]
 pub fn route_keys(
     mut keys: crate::systems::help::Keys,
-    console: Res<DevConsole>,
     stage: Res<State<Stage>>,
     mut next: ResMut<NextState<Stage>>,
     mut route: ResMut<Route>,
@@ -98,27 +94,23 @@ pub fn route_keys(
     mut credits: ResMut<CreditsPanel>,
     mut video: ResMut<VideoSettings>,
     mut audio: ResMut<AudioSettings>,
-    focus: Res<NumpadFocus>,
     (mut writer, mut exit): (MessageWriter<Try>, MessageWriter<AppExit>),
     mut entered: ResMut<super::Entered>,
     (mut creator, mut said): (ResMut<Creator>, ResMut<Said>),
     (mut typed, mut text_box, player): (Typed, ResMut<TextBox>, Query<Entity, (With<Actor>, With<PlayerControlled>)>),
 ) {
     let speaker = player.single().ok();
-    let strokes = typed.strokes(&keys);
-    keys.set_typing(creator.is_typing() || text_box.is_typing());
+    let strokes = typed.strokes(&keys.of(if creator.is_open() { Panel::Creator } else { Panel::Line }));
     if stage.is_changed() {
         menu.close();
     }
-    if console.visible {
-        return;
-    }
     if panel.open {
-        settings::navigate(&mut panel, &mut video, &mut audio, &mut keys);
+        settings::navigate(&mut panel, &mut video, &mut audio, &mut keys.of(Panel::Settings));
         return;
     }
     if credits.open {
         const BACK: &str = "Close the credits";
+        let mut keys = keys.of(Panel::Credits);
         if keys.pressed(KeyCode::Escape, BACK) | entered_choice(&mut keys, BACK) {
             credits.open = false;
         }
@@ -126,29 +118,28 @@ pub fn route_keys(
     }
     if creator.is_open() {
         // A look taken, the next thing is to play
-        if Creator::work(&mut creator, &mut keys, &strokes, &mut said, &mut writer) {
+        if Creator::work(&mut creator, &mut keys.of(Panel::Creator), &strokes, &mut said, &mut writer) {
             menu.row = 0;
         }
         return;
     }
     let stage = *stage.get();
     if stage == Stage::Playing && text_box.is_typing() {
-        TextBox::work(&mut text_box, &mut keys, &strokes, speaker, &mut writer);
-        keys.set_typing(text_box.is_typing());
+        TextBox::work(&mut text_box, &mut keys.of(Panel::Line), &strokes, speaker, &mut writer);
         return;
     }
     if stage == Stage::Playing && !menu.open {
+        let mut keys = keys.world();
         TextBox::open(&mut text_box, &mut keys, speaker);
-        keys.set_typing(text_box.is_typing());
-        // With a panel open it is that panel's to read
-        if focus.is_empty() && keys.take(KeyCode::Escape, "Open the menu") {
+        if keys.pressed(KeyCode::Escape, "Open the menu") {
             menu.open = true;
         }
         return;
     }
+    let mut keys = keys.of(Panel::Menu);
     if menu.confirming {
         const PICK: &str = "Choose between leaving and staying";
-        if keys.take(KeyCode::Escape, "Stay in the world") {
+        if keys.pressed(KeyCode::Escape, "Stay in the world") {
             menu.confirming = false;
         } else if keys.pressed(KeyCode::ArrowUp, PICK) || keys.pressed(KeyCode::ArrowDown, PICK) {
             menu.cancel_picked = !menu.cancel_picked;
@@ -166,7 +157,7 @@ pub fn route_keys(
         return;
     }
     let rows = offered.len();
-    if stage == Stage::Playing && keys.take(KeyCode::Escape, "Close the menu") {
+    if stage == Stage::Playing && keys.pressed(KeyCode::Escape, "Close the menu") {
         menu.close();
     } else if keys.pressed(KeyCode::ArrowUp, "Choose the row above") {
         menu.row = (menu.row + rows - 1) % rows;
@@ -201,7 +192,7 @@ pub fn route_keys(
 }
 
 /// Whether Enter, either of them, went down to do what `does` says.
-fn entered_choice(keys: &mut crate::systems::help::Keys, does: &'static str) -> bool {
+fn entered_choice(keys: &mut crate::systems::help::Reader, does: &'static str) -> bool {
     keys.pressed(KeyCode::Enter, does) | keys.pressed(KeyCode::NumpadEnter, does)
 }
 
@@ -324,15 +315,21 @@ mod tests {
     /// An app in the world that routes its keys.
     fn playing() -> App {
         use bevy::{input::keyboard::KeyboardInput, state::app::StatesPlugin};
+        use crate::{
+            plugins::console::DevConsole,
+            systems::{building::BuildPanel, character_panel::CharacterPanelState, chart::Reading, drop_panel::DropChoice, gathering::LootWindow, planning::Planning, settlers::{Hailed, Loading}},
+        };
 
         let mut app = App::new();
         app.add_plugins(StatesPlugin).insert_state(Stage::Playing);
         app.init_resource::<ButtonInput<KeyCode>>().init_resource::<crate::systems::help::Help>().init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<DevConsole>().init_resource::<Route>().init_resource::<GameMenu>().init_resource::<SettingsPanel>().init_resource::<CreditsPanel>();
-        app.init_resource::<VideoSettings>().init_resource::<AudioSettings>().init_resource::<NumpadFocus>().init_resource::<super::super::Entered>();
+        app.init_resource::<VideoSettings>().init_resource::<AudioSettings>().init_resource::<crate::systems::focus::Focus>().init_resource::<super::super::Entered>();
         app.init_resource::<Creator>().init_resource::<Said>().init_resource::<TextBox>();
         app.add_message::<Try>().add_message::<KeyboardInput>();
-        app.add_systems(Update, route_keys);
+        app.init_resource::<CharacterPanelState>().init_resource::<LootWindow>().init_resource::<DropChoice>().init_resource::<BuildPanel>();
+        app.init_resource::<Hailed>().init_resource::<Loading>().init_resource::<Reading>().init_resource::<Planning>();
+        app.add_systems(PreUpdate, crate::systems::focus::track).add_systems(Update, route_keys);
         app
     }
 
@@ -343,7 +340,7 @@ mod tests {
         let mut app = playing();
         app.update();
         let escape = |app: &mut App, open: bool| {
-            app.world_mut().resource_mut::<NumpadFocus>().set(crate::systems::focus::Panel::Build, open);
+            app.world_mut().resource_mut::<crate::systems::building::BuildPanel>().open = open;
             app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
             app.update();
             let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
@@ -357,7 +354,8 @@ mod tests {
     }
 
     /// What is typed in the world is said by the player's character, though
-    /// the camera is an `Actor` too.
+    /// the camera is an `Actor` too; and with a panel open the numpad types on
+    /// the line, and Escape leaves the line alone.
     #[test]
     fn a_line_typed_is_said_by_the_player() {
         use bevy::input::{keyboard::{Key, KeyboardInput}, ButtonState};
@@ -379,8 +377,14 @@ mod tests {
         press(&mut app, KeyCode::Enter, None);
         press(&mut app, KeyCode::KeyC, Some("c"));
         press(&mut app, KeyCode::KeyM, Some("m"));
+        app.world_mut().resource_mut::<crate::systems::building::BuildPanel>().open = true;
+        press(&mut app, KeyCode::Numpad1, Some("1"));
         press(&mut app, KeyCode::Enter, None);
         let said: Vec<_> = app.world_mut().resource_mut::<Messages<Try>>().drain().map(|asked| asked.event).collect();
-        assert!(matches!(&said[..], [Event::Say { ent, line }] if *ent == player && line.as_str() == "cm"), "{said:?}");
+        assert!(matches!(&said[..], [Event::Say { ent, line }] if *ent == player && line.as_str() == "cm1"), "{said:?}");
+        press(&mut app, KeyCode::Enter, None);
+        assert!(app.world().resource::<TextBox>().is_typing());
+        press(&mut app, KeyCode::Escape, None);
+        assert!(!app.world().resource::<TextBox>().is_typing() && !app.world().resource::<GameMenu>().open);
     }
 }

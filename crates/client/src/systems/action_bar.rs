@@ -334,6 +334,11 @@ pub struct Presses<'w, 's> {
 }
 
 impl Presses<'_, '_> {
+    /// Now, on the game clock a press is stamped in
+    pub fn now(&self) -> Moment {
+        self.gate.now()
+    }
+
     /// Why the gate would refuse the player's `ability` now, None where it
     /// would not
     pub fn refusal(&self, ability: AbilityType) -> Option<AbilityFailReason> {
@@ -643,7 +648,7 @@ mod icon_tests {
     #[test]
     fn every_skill_on_a_bar_has_its_icon() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        for ability in AbilityType::ALL {
+        for ability in Loadout::pool().chain([AbilityType::AutoAttack]) {
             let path = assets.join(icon_path(ability));
             assert!(path.exists(), "{ability:?} has no icon at {}", path.display());
         }

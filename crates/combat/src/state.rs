@@ -1,17 +1,18 @@
-//! Whether an actor is in combat: entered by a blow given or taken, left
+//! Whether an actor is in combat: entered as a foe takes it for its target
+//! or by a blow given or taken, left
 //! once none has fallen for a while and no foe is near.
 
 use std::time::Duration;
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::{behaviour::Side, resources::{CombatState, Health}, Loc},
+    components::{behaviour::Side, resources::{CombatState, Health}, status::Status, target::Target, Loc},
     message::{Component, Do, Event},
     moment::Moment,
     plugins::nntree::NNTree,
 };
 
-use crate::behaviour::hostiles_near;
+use crate::behaviour::{chase::Chase, hostiles_near};
 
 /// How near a foe keeps an actor in combat, in tiles: past every reach.
 pub const COMBAT_EXIT_RADIUS: u32 = 30;
@@ -42,7 +43,29 @@ pub fn update_combat_state(
     }
 }
 
-/// Holds an actor in combat from now, for a blow it gave or took.
+/// Holds in combat every NPC with a foe and the foe it has: a fight begins as
+/// one is taken as a target, and not with the first blow, so a line of
+/// bodies stands in the way of a charge that is still to land one
+/// (`bodies::holds`). A rider is in none until a blow lands, or every den it
+/// rode by would have it off its horse.
+pub fn take_up(
+    npcs: Query<(Entity, &Target), With<Chase>>,
+    mut states: Query<(&mut CombatState, &Health, Option<&Status>)>,
+    mut writer: MessageWriter<Do>,
+    time: Res<Time>,
+) {
+    for (npc, target) in &npcs {
+        let Some(foe) = target.entity.filter(|&foe| states.get(foe).is_ok_and(|(_, health, _)| health.state > 0.0)) else { continue };
+        for ent in [npc, foe] {
+            if let Some((mut state, ..)) = states.get_mut(ent).ok().filter(|(.., status)| !status.is_some_and(|status| status.mounted)) {
+                enter_combat(ent, &mut state, &time, &mut writer);
+            }
+        }
+    }
+}
+
+/// Holds an actor in combat from now, for a blow it gave or took, or a foe
+/// that has it as its target.
 pub fn enter_combat(ent: Entity, state: &mut CombatState, time: &Time, writer: &mut MessageWriter<Do>) {
     state.last_action = Moment::ZERO + time.elapsed();
     if !state.in_combat {

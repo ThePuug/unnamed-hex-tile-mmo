@@ -32,6 +32,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
             Component::Health(_) => "Inc:Health",
             Component::Endurance(_) => "Inc:Endurance",
             Component::CombatState(_) => "Inc:Combat",
+            Component::Guard(_) => "Inc:Guard",
             Component::PlayerControlled(_) => "Inc:PlayerControlled",
             Component::Side(_) => "Inc:Side",
             Component::Status(_) => "Inc:Status",
@@ -361,7 +362,7 @@ pub fn send_try(
         let mut event = message.event.clone();
         match event {
             // These are about no entity
-            Event::Play | Event::Arrive | Event::Leave | Event::Ping | Event::SetLook { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {}
+            Event::Play | Event::Arrive | Event::Leave | Event::Ping { .. } | Event::SetLook { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {}
             Event::Input { .. }
             | Event::UseAbility { .. }
             | Event::View { .. }
@@ -411,33 +412,36 @@ pub fn send_try(
     }
 }
 
-/// Re-sets the clock from the server's game world time a Pong carries
+/// Re-sets the clock from the server's game world time a Pong carries, and
+/// its lead by how early the Ping came
 pub fn handle_pong(
     mut reader: MessageReader<Do>,
     mut server: ResMut<crate::resources::Server>,
     time: Res<Time>,
 ) {
     for message in reader.read() {
-        let Do { event: Event::Pong { dt } } = message else { continue };
+        let Do { event: Event::Pong { dt, early } } = message else { continue };
+        server.arrived(*early);
         server.sync(*dt, time.elapsed().as_millis());
     }
 }
 
-/// Send periodic pings to keep latency estimate up-to-date
-/// Sends a ping every 5 seconds to measure network conditions
+/// Asks the server's time every second, stamped with the client's own
+/// reading of it, which the answer says how early came
 pub fn periodic_ping(
     mut server: ResMut<crate::resources::Server>,
     mut try_writer: MessageWriter<Try>,
     time: Res<Time>,
 ) {
-    const PING_INTERVAL_MS: u128 = 5000; // Ping every 5 seconds
+    const PING_INTERVAL_MS: u128 = 1000;
 
     let client_now = time.elapsed().as_millis();
 
     // Check if it's time to send another ping
     if client_now.saturating_sub(server.last_ping_time) >= PING_INTERVAL_MS {
         server.last_ping_time = client_now;
-        try_writer.write(Try { event: Event::Ping });
+        let at = server.now(client_now);
+        try_writer.write(Try { event: Event::Ping { at } });
     }
 }
 
