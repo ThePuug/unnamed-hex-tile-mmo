@@ -6,7 +6,8 @@
 // floating body's lowest point, so water this deep holds it clear of the
 // bed. How high each body stands over its root, read from its mesh. And
 // which go on four legs, read from the feet of its rig, and how each of
-// those is laid out along its trunk. And how wide each is.
+// those is laid out along its trunk. And how wide each is. All of them at
+// the size it stands.
 include!(concat!(env!("OUT_DIR"), "/bodies.rs"));
 
 /// How high the body `stem` stands, or None where there is no such body.
@@ -43,7 +44,7 @@ pub const NOSE: f32 = 0.8;
 /// position is [`NOSE`] behind its nose, and what is behind that trails it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
-    /// How far ahead of its root its nose is modelled
+    /// How far ahead of its root its nose is
     pub reach: f32,
     /// How far behind its position its hips are, which its trunk is drawn
     /// round by

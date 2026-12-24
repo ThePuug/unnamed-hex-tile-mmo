@@ -345,18 +345,19 @@ impl Clips {
                 clips.nodes.insert(clip, graph.add_clip(handle.clone(), 1.0, graph.root));
             }
         }
-        let Some(declared) = gltf.nodes.iter()
-            .filter_map(|h| nodes.get(h)?.extras.as_ref())
-            .find_map(|extras| serde_json::from_str::<Extras>(&extras.value).ok())
+        let Some((declared, size)) = gltf.nodes.iter()
+            .filter_map(|h| nodes.get(h))
+            .find_map(|node| Some((serde_json::from_str::<Extras>(&node.extras.as_ref()?.value).ok()?, node.transform.scale.y)))
         else {
             return (graph, clips);
         };
-        clips.declare(&declared);
+        clips.declare(&declared, size);
         (graph, clips)
     }
 
-    /// Takes what the asset declares of each clip.
-    fn declare(&mut self, declared: &Extras) {
+    /// Takes what the asset declares of each clip, its lengths on a body its
+    /// root stands `size` times as large.
+    fn declare(&mut self, declared: &Extras, size: f32) {
         let clips = self;
         for clip in Clip::JUMPS {
             let moments = declared.animgen.get(clip.name()).and_then(|d| Some(Moments { leave: d.leave?, freeze: d.freeze?, land: d.land? }));
@@ -376,7 +377,7 @@ impl Clips {
             let Some(d) = declared.animgen.get(clip.name()) else { continue };
             if let (Some(length), Some(seconds)) = (d.stride, d.seconds) {
                 if length > 0.0 && seconds > 0.0 {
-                    clips.strides.insert(clip, Stride { length, seconds, flights: d.flights.clone().unwrap_or_default() });
+                    clips.strides.insert(clip, Stride { length: length * size, seconds, flights: d.flights.clone().unwrap_or_default() });
                 }
             }
         }
@@ -1123,7 +1124,7 @@ mod tests {
             r#"{"animgen":{"attack":{"stride":0.0,"seconds":1.25,"strike":0.55},"counter":{"stride":0.0,"seconds":1.5}}}"#,
         ).expect("the extras parse");
         let mut clips = Clips::default();
-        clips.declare(&declared);
+        clips.declare(&declared, 1.0);
         assert_eq!(clips.strike(Clip::Attack), Some(0.55));
         assert_eq!(clips.strike(Clip::Counter), None);
         assert_eq!(clips.strike(Clip::Frenzy), None);

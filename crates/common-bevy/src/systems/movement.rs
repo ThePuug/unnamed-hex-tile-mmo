@@ -4202,7 +4202,7 @@ mod tests {
     fn the_long_and_low_slink() {
         for (stem, _) in common::body::FRAMES {
             let frame = common::body::frame(stem).unwrap();
-            assert_eq!(clings(Some(&frame)), *stem == "salamander", "{stem} stands {} high, its legs {} apart", frame.height, frame.hips);
+            assert_eq!(clings(Some(&frame)), ["axolotl", "sailback", "salamander"].contains(stem), "{stem} stands {} high, its legs {} apart", frame.height, frame.hips);
             assert_eq!(clings(Some(&frame)), crate::components::behind::is_long(frame.rear), "{stem}");
         }
     }

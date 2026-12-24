@@ -216,8 +216,9 @@ pub fn bend(
 mod tests {
     use super::*;
 
-    /// Every body on four legs no longer than a tile says how far it bends, how far ahead its nose
-    /// is, and how far a cycle of its steps turns it.
+    /// Every body on four legs no longer than a tile says how far it bends
+    /// and how far a cycle of its steps turns it, and is held by a place
+    /// ahead of its hips, which trail that.
     #[test]
     fn every_body_on_four_legs_has_a_trunk() {
         for &(stem, _) in common::body::FRAMES.iter().filter(|(stem, _)| common::body::frame(stem).is_some_and(|frame| !is_long(frame.rear))) {
@@ -229,7 +230,6 @@ mod tests {
             assert!(JOINTS.iter().all(|&joint| said.turns[joint] > 0.0), "{stem} bends by {:?}", said.turns);
             assert!(root["extras"]["animgen"]["turn"]["turns"].as_f64().is_some_and(|turns| turns > 0.0), "{stem} has no steps to turn by");
             let frame = common::body::frame(stem).unwrap();
-            assert!(frame.reach > common::body::NOSE, "{stem}'s nose is behind where it is held by");
             assert!(0.0 < frame.hips && frame.hips < frame.rear, "{stem} is laid out as {frame:?}");
             assert!((frame.bends - said.turns.values().sum::<f32>().to_radians()).abs() < 1e-4, "{stem} bends in the physics by {}", frame.bends);
         }

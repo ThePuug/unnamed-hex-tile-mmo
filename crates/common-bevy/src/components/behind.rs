@@ -184,7 +184,7 @@ mod tests {
     fn only_a_body_longer_than_a_tile_is_long() {
         assert!(is_long(LONG));
         for (stem, _) in common::body::FRAMES {
-            assert_eq!(is_long(common::body::frame(stem).unwrap().rear), *stem == "salamander", "{stem}");
+            assert_eq!(is_long(common::body::frame(stem).unwrap().rear), ["axolotl", "sailback", "salamander"].contains(stem), "{stem}");
         }
     }
 

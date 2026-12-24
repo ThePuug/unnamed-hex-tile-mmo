@@ -328,8 +328,15 @@ fn bodies() -> Vec<(String, serde_json::Value)> {
     bodies
 }
 
+/// How many times as large as it is modelled the body `stem` stands: the
+/// scale of its rig's root, which every length in its file is read times.
+fn size(stem: &str, json: &serde_json::Value) -> f64 {
+    let root = json["nodes"].as_array().and_then(|nodes| nodes.iter().find(|node| node["name"] == stem)).unwrap_or_else(|| panic!("{stem}: no root of its name"));
+    root["scale"][1].as_f64().unwrap_or(1.0)
+}
+
 /// Every body's height, by the stem of its rig: how far the highest point
-/// of its mesh stands over its root, as it is modelled.
+/// of its mesh stands over its root.
 fn heights(bodies: &[(String, serde_json::Value)]) -> String {
     let entries: Vec<String> = bodies
         .iter()
@@ -339,7 +346,8 @@ fn heights(bodies: &[(String, serde_json::Value)]) -> String {
                 .iter()
                 .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
                 .filter_map(|primitive| json["accessors"][primitive["attributes"]["POSITION"].as_u64()? as usize]["max"][1].as_f64())
-                .fold(0.0, f64::max) as f32;
+                .fold(0.0, f64::max);
+            let height = (height * size(stem, json)) as f32;
             assert!(height > 0.0, "{stem}: its mesh says nothing of how high it stands");
             format!("({stem:?}, {height:?})")
         })
@@ -349,8 +357,8 @@ fn heights(bodies: &[(String, serde_json::Value)]) -> String {
 
 /// How each body that goes on four legs, those with a forefoot, is laid out
 /// along its trunk, by the stem of its rig: how far its mesh reaches ahead
-/// of its root, how far behind that its hips and its rear end are, as it is
-/// modelled, and how far its joints say they turn between them, in radians.
+/// of its root, how far behind that its hips and its rear end are, and how
+/// far its joints say they turn between them, in radians.
 fn frames(bodies: &[(String, serde_json::Value)]) -> String {
     let entries: Vec<String> = bodies
         .iter()
@@ -362,8 +370,8 @@ fn frames(bodies: &[(String, serde_json::Value)]) -> String {
                 .iter()
                 .flat_map(|mesh| mesh["primitives"].as_array().expect("a mesh's primitives"))
                 .filter_map(move |primitive| json["accessors"][primitive["attributes"]["POSITION"].as_u64()? as usize][end][2].as_f64());
-            let (ahead, behind) = (-ends("min").fold(0.0, f64::min) as f32, ends("max").fold(0.0, f64::max) as f32);
-            let hips = node("pelvis").and_then(|node| node["translation"][2].as_f64()).unwrap_or_else(|| panic!("{stem}: no pelvis")) as f32;
+            let hips = node("pelvis").and_then(|node| node["translation"][2].as_f64()).unwrap_or_else(|| panic!("{stem}: no pelvis"));
+            let [ahead, hips, behind] = [-ends("min").fold(0.0, f64::min), hips, ends("max").fold(0.0, f64::max)].map(|far| (far * size(stem, json)) as f32);
             let turns = node(stem).and_then(|root| root["extras"]["turns"].as_object()).unwrap_or_else(|| panic!("{stem}: its file does not say how far it bends"));
             let bends = turns.values().filter_map(|turn| turn.as_f64()).sum::<f64>().to_radians() as f32;
             Some(format!("({stem:?}, [{ahead:?}, {hips:?}, {behind:?}, {bends:?}])"))
@@ -372,7 +380,7 @@ fn frames(bodies: &[(String, serde_json::Value)]) -> String {
     format!("pub static FRAMES: &[(&str, [f32; 4])] = &[{}];\n", entries.join(", "))
 }
 
-/// Half the width of every body, by the stem of its rig, as it is modelled:
+/// Half the width of every body, by the stem of its rig, as its mesh has it:
 /// on four legs its trunk's, over its knees, and on two its legs', since it
 /// is modelled with its arms out.
 fn half_widths(bodies: &[(String, serde_json::Value)]) -> String {
@@ -382,7 +390,7 @@ fn half_widths(bodies: &[(String, serde_json::Value)]) -> String {
             let mesh = vertices(&format!("{ACTORS}/{stem}-basic.glb"), json);
             let knees = 0.35 * mesh.iter().map(|at| at[1]).fold(0.0, f32::max);
             let four = json["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|node| node["name"] == "footF.L"));
-            let half = mesh.iter().filter(|at| (at[1] > knees) == four).map(|at| at[0].abs()).fold(0.0, f32::max);
+            let half = mesh.iter().filter(|at| (at[1] > knees) == four).map(|at| at[0].abs()).fold(0.0, f32::max) * size(stem, json) as f32;
             format!("({stem:?}, {half:?})")
         })
         .collect();
@@ -403,7 +411,7 @@ fn waterlines(bodies: &[(String, serde_json::Value)]) -> String {
                 .collect();
             let &first = lines.first()?;
             assert!(lines.iter().all(|&line| line == first), "{stem}: its swim and its tread float it at different waterlines");
-            Some((stem, first))
+            Some((stem, first * size(stem, json) as f32))
         })
         .collect();
     let entries: Vec<String> = lines.iter().map(|(stem, line)| format!("({stem:?}, {line:?})")).collect();

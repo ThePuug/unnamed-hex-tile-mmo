@@ -80,7 +80,7 @@ struct Declared {
 #[derive(Clone, Debug)]
 struct Bone {
     joint: Entity,
-    /// Where its joint rests, from the rig's root
+    /// Where its joint rests, from the rig's root, at the size it stands
     rest: Vec3,
     /// How far it turns off the one it hangs from, to either side, and how
     /// far its front leans down and up, in radians
@@ -144,7 +144,7 @@ pub fn find(
 
         let bone = |joint: Entity| {
             let name = named(joint);
-            let rest = std::iter::once(joint).chain(parents.iter_ancestors(joint).take_while(|&e| e != root))
+            let rest = rest.scale * std::iter::once(joint).chain(parents.iter_ancestors(joint).take_while(|&e| e != root))
                 .filter_map(|e| node(named(e)))
                 .fold(Vec3::ZERO, |at, node| node.transform.transform_point(at));
             let [turns, down, up] = said.bends.get(name).copied().unwrap_or([said.turns.get(name).copied().unwrap_or_default(), UNSAID, UNSAID]).map(f32::to_radians);

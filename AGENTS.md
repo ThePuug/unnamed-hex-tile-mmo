@@ -772,6 +772,15 @@ the server and in the client's replay alike, and its body goes on through
 the same inputs: a side that skips them leaves it in the air for the other
 to correct.
 
+**Sizes.** A body kin of another is the size of that one in its file, on its
+joints and in its clips, so what is cut for the one fits the other. How
+much larger it is drawn is the scale of its file's root, and what it wears
+hangs from its joints and grows with it. So a length read off a body's file, of
+its mesh, its joints or what its clips declare, is read times that scale:
+`common/build.rs` does it for what the game measures (`common::body`),
+`Clips::declare` for the strides and `spine::find` for where the joints
+rest. One read without it is another body's.
+
 **Worn pieces.** Which pieces and sets exist is the assets' to say:
 `common::kit::PIECES` and `SETS`, baked from `models/kit.json`, and
 `Piece` is a place in that table, never an enum the code keeps. An item
