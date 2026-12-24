@@ -90,7 +90,7 @@ impl Takes {
         match self {
             Takes::Numpad => numpad(),
             Takes::Bar => numpad() || bar(),
-            Takes::Played => numpad() || bar() || lock::KEYS.contains(&key) || input::plays(key),
+            Takes::Played => numpad() || bar() || key == lock::KEYCODE_LOCK || input::plays(key),
             Takes::Screen => key != KEYCODE_CONSOLE,
             Takes::Every => true,
         }

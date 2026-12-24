@@ -1,5 +1,5 @@
 //! The text box: what is said and what the fight does, each a log under a
-//! tab of its own, and the line the player types what it says on. Backquote shows
+//! tab of its own, and the line the player types what it says on. Tab shows
 //! the other log and Enter opens the line, over the log of what is said and
 //! in front of whatever is open: until Enter says it or Escape leaves it,
 //! every key is the line's. The menu routes it its keys
@@ -101,7 +101,7 @@ impl TextBox {
     /// Reads the keys that show a log and open the line, the world's. The line opens for a character to speak, and not
     /// where the client has none, as while it views another's.
     pub fn open(text_box: &mut ResMut<TextBox>, keys: &mut Reader, speaker: Option<Entity>) {
-        if keys.pressed(KeyCode::Backquote, "Show the other log") {
+        if keys.pressed(KeyCode::Tab, "Show the other log") {
             let other = text_box.log.other();
             text_box.show(other);
         }
@@ -229,7 +229,7 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
                     ))
                     .with_child((TabSign(log), Text::new(log.sign()), text(16.0, FAINT)));
                 }
-                keycap(tabs, crate::cap!(KeyCode::Backquote));
+                keycap(tabs, crate::cap!(KeyCode::Tab));
             });
             for log in Log::ALL {
                 text_box.spawn((

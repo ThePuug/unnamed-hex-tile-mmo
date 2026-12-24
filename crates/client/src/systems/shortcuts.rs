@@ -21,7 +21,7 @@ use crate::{
         chart::{in_hand, Reading, KEYCODE_MAP},
         help::{Keys, KEYCODE_HELP},
         input::{KEYCODE_DASH, KEYCODE_PARRY, KEYCODE_SWING},
-        lock::{Lock, KEYCODE_CHANGE, KEYCODE_LOCK},
+        lock::{Lock, KEYCODE_LOCK},
         keycap::{keycap, Cap},
         mount::KEYCODE_MOUNT,
         planning::{Planning, KEYCODE_PLAN},
@@ -36,7 +36,6 @@ pub enum Shortcut {
     Parry,
     Dash,
     Lock,
-    Change,
     Character,
     Build,
     Map,
@@ -48,12 +47,11 @@ pub enum Shortcut {
 
 /// The row, left to right: each with the cap of its key and its sign in
 /// the glyph font.
-const ROW: [(Shortcut, Cap, &str); 12] = [
+const ROW: [(Shortcut, Cap, &str); 11] = [
     (Shortcut::Swing, Cap::of(KEYCODE_SWING), "\u{f04e5}"),
     (Shortcut::Parry, Cap::of(KEYCODE_PARRY), "\u{f132}"),
     (Shortcut::Dash, Cap::of(KEYCODE_DASH), "\u{f046e}"),
     (Shortcut::Lock, Cap::of(KEYCODE_LOCK), "\u{f05b}"),
-    (Shortcut::Change, Cap::of(KEYCODE_CHANGE), "\u{f0ec}"),
     (Shortcut::Character, Cap::of(KEYCODE_CHARACTER_PANEL), "\u{f007}"),
     (Shortcut::Build, Cap::of(KEYCODE_BUILD), "\u{f08ea}"),
     (Shortcut::Map, Cap::of(KEYCODE_MAP), "\u{f279}"),
@@ -159,7 +157,6 @@ pub fn update(
             Shortcut::Parry => Shade::of(false, pays(tuning.parry_cost)),
             Shortcut::Dash => Shade::of(false, pays(settings.get(Setting::DashCost) as f32)),
             Shortcut::Lock => Shade::of(lock.foe.is_some(), target.is_some_and(|target| target.entity.is_some())),
-            Shortcut::Change => Shade::of(false, lock.foe.is_some()),
             Shortcut::Character => Shade::of(character.visible, true),
             Shortcut::Build => Shade::of(build.open, true),
             Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),
