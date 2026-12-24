@@ -174,7 +174,8 @@ flat-top hex grid. All crates under `crates/`:
 | `metrics-cli` | `metrics`: records what the game's processes publish to their multicast groups (`common::metrics`) and reads it back — snapshots, stats over a window, pages |
 | `music` | Music composed from a seed and rendered through a SoundFont — the pieces and their vocabulary; the client composes from it as it plays, `assets/crates/musicgen` checks and proofs it, and its `AGENTS.md` binds the pieces |
 | `music-player` | A window playing fresh variations of the chosen pieces as they are composed, a rest between |
-| `audio` | Seeded draws, BS.1770 loudness and true peak, WAV and OGG writers — what `music` and the assets repo's sound generators stand on |
+| `audio` | Seeded draws, BS.1770 loudness and true peak, WAV and OGG writers — what `music`, `voice` and the assets repo's sound generators stand on |
+| `voice` | What an NPC says: a line of English into words of its people's tongue and those into sound, synthesized as asked for; `cargo run --bin voice -- "<line>" --people catkin --mood weary` writes one to `proofs/voice/`. The client does not play it yet |
 | `login` | How a client finds the server and is let in: where a socket is seen from outside its router (STUN), what each side says to the login service, and the service itself (`firebase/`) |
 | `user-data` | Where the studio's programs keep a user's data: one folder rule and nothing else, so the music player builds without `common`'s asset-baking build script |
 

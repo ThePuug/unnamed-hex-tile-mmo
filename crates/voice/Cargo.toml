@@ -1,0 +1,8 @@
+[package]
+name = "voice"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+audio = { path = "../audio" }
+clap = { version = "4", features = ["derive"] }
