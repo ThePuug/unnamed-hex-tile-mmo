@@ -58,9 +58,12 @@ pub struct NNTree(RTree<NearestNeighbor, DefaultParams>);
 impl NNTree {
     /// Every entry within `tiles` of `loc` as the tree measures, Hexhattan.
     /// The tree takes its radius squared (`distance_2`), so it is squared
-    /// once here and no caller hands it a squared one.
+    /// once here and no caller hands it a squared one. It passes over what
+    /// lies too far by the straight line between axial coordinates, which
+    /// where q and r part ways is up to √2 times the hex distance: so it is
+    /// searched that much wider, and what it finds is measured.
     pub fn within_tiles(&self, loc: Loc, tiles: i64) -> impl Iterator<Item = &NearestNeighbor> + '_ {
-        self.locate_within_distance(loc, tiles * tiles)
+        self.locate_within_distance(loc, 2 * tiles * tiles).filter(move |nn| nn.within_tiles(&loc, tiles))
     }
 
     /// Create an empty NNTree for testing purposes
@@ -132,5 +135,34 @@ impl Point for Loc {
 
     fn nth_mut(&mut self, _index: usize) -> &mut Self::Scalar {
         unimplemented!("nth_mut not supported for Loc - rstar doesn't need it for queries")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use qrz::Qrz;
+
+    use super::*;
+
+    /// Whatever stands within so many tiles is found, whichever way it lies,
+    /// and nothing further off is.
+    #[test]
+    fn what_is_within_a_radius_is_found_on_every_bearing() {
+        let here = Qrz { q: 40, r: -7, z: 3 };
+        let mut tree = NNTree::new_for_test();
+        let mut stood = Vec::new();
+        for radius in 0..=9 {
+            for tile in here.ring(radius) {
+                for z in [-1, 0, 2] {
+                    let loc = Loc::new(Qrz { z: here.z + z, ..tile });
+                    tree.insert(NearestNeighbor::new(Entity::from_raw_u32(stood.len() as u32 + 1).unwrap(), loc));
+                    stood.push(radius as i64 + z.abs() as i64);
+                }
+            }
+        }
+        for tiles in 0..=9 {
+            let found = tree.within_tiles(Loc::new(here), tiles).count();
+            assert_eq!(found, stood.iter().filter(|&&off| off <= tiles).count(), "within {tiles}");
+        }
     }
 }
