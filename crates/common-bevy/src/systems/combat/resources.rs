@@ -108,18 +108,22 @@ fn beside(map: &crate::resources::map::Map, home: qrz::Qrz) -> Option<qrz::Qrz> 
 
 /// Despawns every actor at no health for the clients, once: a player's body
 /// stays with a `RespawnTimer`, an NPC's goes (`actor::cleanup_despawned`
-/// of combat), and its effects end with it (`Status::ended`). The server's.
+/// of combat), and its effects end with it (`Status::ended`), as does what held
+/// it off the ground (`Air::let_go`). The server's.
 pub fn check_death(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
     time: Res<Time>,
-    mut query: Query<(Entity, Has<crate::components::behaviour::PlayerControlled>, &mut Health, Option<&mut crate::components::status::Status>), Without<RespawnTimer>>,
+    mut query: Query<(Entity, Has<crate::components::behaviour::PlayerControlled>, &mut Health, Option<&mut crate::components::status::Status>, Option<&mut crate::components::AirTime>), Without<RespawnTimer>>,
 ) {
-    for (ent, is_player, mut health, status) in &mut query {
+    for (ent, is_player, mut health, status, air) in &mut query {
         if health.state <= 0.0 {
             health.state = 0.0;
             if let Some(mut status) = status {
                 *status = status.ended();
+            }
+            if let Some(mut air) = air {
+                air.state = air.state.let_go();
             }
 
             if is_player {

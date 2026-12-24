@@ -93,7 +93,7 @@ pub struct ActivationName;
 
 /// An actor fallen, lying as it fell since `death_time` on the client's
 /// clock: the local player until it stands again, any other until it is
-/// despawned (`actor_dead_visibility`).
+/// despawned (`systems::fallen`).
 #[derive(Component)]
 pub struct DeathMarker {
     pub death_time: Moment,

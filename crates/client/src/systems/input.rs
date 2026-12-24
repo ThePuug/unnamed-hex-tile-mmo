@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use qrz::Convert;
 
-use crate::{components::Displacing, systems::lock::Lock, *};
+use crate::{components::{DeathMarker, Displacing}, systems::lock::Lock, *};
 use common_bevy::{
     components::{
         activation::{Activating, Activation, Cycle},
@@ -90,11 +90,13 @@ pub fn update_keybits(
     mut settling: ResMut<Settling>,
     (mut used, mut carried, mut beside): (Local<Option<AbilityType>>, Local<Option<Carried>>, Local<u8>),
     sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
-    (lock, shuts, stamina): (Res<Lock>, Shuts, Query<(&Endurance, &AirTime), With<Actor>>),
+    (lock, shuts, stamina, fallen): (Res<Lock>, Shuts, Query<(&Endurance, &AirTime), With<Actor>>, Query<(), With<DeathMarker>>),
 ) {
     let Ok((ent, mut keybits0, target, held, attrs, activating, &status)) = query.single_mut() else { return };
     let attrs = attrs.copied().unwrap_or_default();
-    let bar = held.copied().unwrap_or_default().0;
+    // The dead have no skill and no key but to look about, as on the server
+    let fallen = fallen.contains(ent);
+    let bar = if fallen { Default::default() } else { held.copied().unwrap_or_default().0 };
     let under_way = activating.and_then(|activating| activating.0).map(|activation| activation.ability);
 
     let delta_ns = dt.delta().as_nanos();
@@ -157,6 +159,9 @@ pub fn update_keybits(
         settling.left = std::time::Duration::ZERO;
         keybits.set_pressed([KB_DASH], true);
     }
+    if fallen {
+        keybits = KeyBits::default();
+    }
     // Letting go of the key of the skill under way ends its hold, read
     // whatever is open so a hold never outlasts its key. The skill is the
     // one the server says is activating, or the one just asked for whose
@@ -213,12 +218,12 @@ impl Shuts<'_, '_> {
 /// player's own and the same on either side (`Cycle::swing`), so the
 /// body moves with the key, and the server's word of the same moment, a trip
 /// later, starts nothing over (`combat::Heard`). A swing kept up strikes each
-/// blow from the moment the last landed.
+/// blow from the moment the last landed. The dead strike none.
 #[allow(clippy::too_many_arguments)]
 pub fn strike(
     mut keys: crate::systems::help::Keys,
     mut presses: crate::systems::action_bar::Presses,
-    mut player: Query<(Entity, &Activating, &mut Cycle, Option<&ActorAttributes>), With<Actor>>,
+    mut player: Query<(Entity, &Activating, &mut Cycle, Option<&ActorAttributes>), (With<Actor>, Without<DeathMarker>)>,
     tuning: Res<common_bevy::tuning::Tuning>,
     mut asked: MessageWriter<Try>,
     mut told: MessageWriter<Do>,

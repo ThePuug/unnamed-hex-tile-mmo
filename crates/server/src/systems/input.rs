@@ -227,8 +227,8 @@ pub fn try_input(
 /// Applies accepted inputs to physics in arrival order. The queue holds one
 /// entry, the open input (INV-002); a message with the next sequence closes
 /// it, confirming the position and turn state it left the entity at, and
-/// replaces it in place. A dead player's inputs keep the sequence moving but
-/// do not move it. An input that walks a player is told as its step
+/// replaces it in place. A dead player's keys do nothing, and its body still
+/// comes down. An input that walks a player is told as its step
 /// (`combat::Stepped`), which cancels the skill it is activating once its
 /// user has settled; a turn or a jump in place never is. A press that gets
 /// a rider off its horse is sent as the whole of its status, behind the
@@ -239,7 +239,7 @@ pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Option<&RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>)>,
+    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Has<RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>)>,
     map: Res<Map>,
     held: Res<Held>,
     settings: Res<common_bevy::settings::Settings>,
@@ -266,13 +266,9 @@ pub fn apply(
             continue;
         }
 
-        if dead.is_some() {
-            continue;
-        }
-
         let mut status = kept.as_deref().copied().unwrap_or_default();
-        // A held player's keys do nothing; the client predicts it the same way
-        let key_bits = if Status::holds(Some(&status)) { KeyBits::default() } else { key_bits };
+        // A held or a dead player's keys do nothing; the client predicts it the same way
+        let key_bits = if dead || Status::holds(Some(&status)) { KeyBits::default() } else { key_bits };
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
@@ -542,6 +538,44 @@ mod tests {
         assert_eq!(stepped_by(KB_RIGHT, 200), 0, "nor through a turn");
         assert_eq!(stepped_by(KB_FORWARD, 200), 1, "a step is");
         assert_eq!(stepped_by(KB_FORWARD, 0), 0, "keys held for no time move nothing");
+    }
+
+    /// The dead walk, turn and jump nowhere, whatever they press, and one
+    /// struck down in the air comes down.
+    #[test]
+    fn a_dead_players_keys_do_nothing_and_its_body_still_falls() {
+        use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
+        let ends = |dead: bool, aloft: f32, state: Air| {
+            let mut app = App::new();
+            app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
+            app.add_message::<Do>();
+            app.init_resource::<InputQueues>().init_resource::<Held>().init_resource::<common_bevy::settings::Settings>();
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for (q, r) in (-9..=9).flat_map(|q| (-9..=9).map(move |r| (q, r))) {
+                map.insert(qrz::Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+            }
+            app.insert_resource(map);
+            app.add_systems(Update, apply);
+            let mut position = Position::at_tile(qrz::Qrz { q: 0, r: 0, z: 1 });
+            position.offset.y += aloft;
+            let ent = app.world_mut().spawn((Heading::default(), Turn::default(), position, AirTime { state, step: state })).id();
+            if dead {
+                app.world_mut().entity_mut(ent).insert(RespawnTimer::new(common_bevy::moment::Moment::ZERO));
+            }
+            let input = |bits: u8, dt: u16, seq: u8| Event::Input { ent, key_bits: KeyBits::from(bits), dt, seq };
+            app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
+                queue: [common_bevy::resources::Queued::next(input(0, 0, 1))].into(), ..default() }));
+            app.world_mut().write_message(Do { event: input(KB_FORWARD | KB_RIGHT | KB_JUMP, 1000, 2) });
+            app.update();
+            let (at, turn, air) = app.world_mut().query::<(&Position, &Turn, &AirTime)>().get(app.world(), ent).map(|(at, turn, air)| (*at, *turn, air.state)).unwrap();
+            (at.offset.y - Position::at_tile(at.tile).offset.y, at.offset.xz().length() > 0.01 || at.tile.q != 0 || at.tile.r != 0, turn.heading != Heading::default(), air)
+        };
+        let (_, walked, turned, _) = ends(false, 0.0, Air::Grounded);
+        assert!(walked && turned, "alive, it goes where it is told");
+        let (_, walked, turned, air) = ends(true, 0.0, Air::Grounded);
+        assert!(!walked && !turned && air == Air::Grounded, "dead, nowhere, and it leaves no ground");
+        let (over, walked, _, air) = ends(true, 2.0, Air::Falling(0));
+        assert!(over.abs() < 0.05 && !walked && air == Air::Grounded, "and out of the air it comes down: {over} over the ground, {air:?}");
     }
 
     /// A press acts as its input opens and never again, however many

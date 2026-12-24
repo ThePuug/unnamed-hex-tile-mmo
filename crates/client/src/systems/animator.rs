@@ -69,14 +69,17 @@ pub enum Clip {
     Mounted,
     /// Hanging under a glider.
     Glide,
+    /// Struck down: a one-shot from its stance to where it lies, held there.
+    Death,
 }
 
 impl Clip {
-    pub const ALL: [Clip; 28] = [
+    pub const ALL: [Clip; 29] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
         Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge, Clip::Swipe,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
+        Clip::Death,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
@@ -123,6 +126,7 @@ impl Clip {
             Clip::Grazing => "graze",
             Clip::Mounted => "mounted",
             Clip::Glide => "glide",
+            Clip::Death => "death",
         }
     }
 
@@ -378,6 +382,12 @@ impl Clips {
         }
     }
 
+    /// Clips of a body whose file names `held`, for a test.
+    #[cfg(test)]
+    pub fn holding(held: &[Clip]) -> Clips {
+        Clips { nodes: held.iter().enumerate().map(|(k, &clip)| (clip, AnimationNodeIndex::new(k + 1))).collect(), ..default() }
+    }
+
     pub fn node(&self, clip: Clip) -> Option<AnimationNodeIndex> {
         self.nodes.get(&clip).copied()
     }
@@ -625,12 +635,12 @@ fn play_landed(player: &mut AnimationPlayer, transitions: &mut AnimationTransiti
 /// behind a leap's slide waits for it to end (`Held`). An activation told
 /// again starts nothing (`Heard`). A blow that springs its user clear
 /// ([`Clip::clear`]) plays that clip as the slide begins, and none where
-/// the ground gave it no slide.
+/// the ground gave it no slide. The dead swing nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn play_abilities(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
-    actors: Query<(&Animates, Has<Displacing>)>,
+    actors: Query<(&Animates, Has<Displacing>), Without<DeathMarker>>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
     mut heard: Local<crate::systems::combat::Heard>,
     mut winding: Local<WindUps>,
@@ -739,14 +749,14 @@ fn grazes(ent: Entity, now: Duration) -> bool {
 
 pub fn update(
     mut commands: Commands,
-    mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>, (Has<behind::Behind>, Option<&RemoteMotion>))>,
+    mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>, (Has<behind::Behind>, Option<&RemoteMotion>, Has<DeathMarker>))>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
     trunks: Query<&crate::systems::trunk::Trunk>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
     time: Res<Time>,
 ) {
-    for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status, (long, motion)) in &mut query {
+    for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status, (long, motion, fallen)) in &mut query {
         // Entity is moving if VisualPosition is actively interpolating
         let travel = vis_pos.to - vis_pos.from;
         let is_moving = !vis_pos.is_complete() && travel.length_squared() > 0.001;
@@ -774,6 +784,21 @@ pub fn update(
         let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(driven) else { continue };
         let Some(idle) = clips.node(Clip::Idle) else { continue };
         let main = transitions.get_main_animation();
+
+        // Struck down, it does nothing else: its death plays to where it lies,
+        // and the end of that holds. Stood again, it is up at once.
+        let death = clips.node(Clip::Death);
+        if fallen {
+            if let Some(node) = death.filter(|_| main != death) {
+                transitions.play(&mut player, node, BLEND).set_speed(1.0);
+                commands.entity(entity).remove::<(Jumping, Held)>();
+            }
+            continue;
+        }
+        if death.is_some() && main == death {
+            transitions.play(&mut player, idle, Duration::ZERO).set_speed(1.).repeat();
+            continue;
+        }
 
         // The jump: started as the actor crouches for it, held at its
         // freeze while the physics carries the actor, let reach for the

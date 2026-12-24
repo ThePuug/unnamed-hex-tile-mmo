@@ -15,6 +15,7 @@ use common_bevy::{
         *
     },
     message::{ Event, * },
+    moment::Moment,
     plugins::nntree::NearestNeighbor,
     resources::map::Map,
     systems::movement::{room, support_y_from},
@@ -108,24 +109,26 @@ const SIDEWAYS: i32 = 3;
 /// drawn off its place where that is nearer rock than it is wide
 /// ([`Clear`]), its middle, its nose and its rear all clear of it; not at
 /// work, whose tool meets what it works from its place, nor longer than a
-/// tile, which lies where it has been (`systems::spine`).
+/// tile, which lies where it has been (`systems::spine`). One that has fallen
+/// sinks into the ground before it is gone (`systems::fallen`).
 #[allow(clippy::type_complexity)]
 pub fn update(
     mut query: Query<(
         &Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>, Option<&KeyBits>, Option<&RemoteMotion>,
-        (Option<&mut Clear>, Option<&Lies>, Option<&AirTime>, Has<crate::systems::gathering::Gathering>, Has<Behind>),
-    ), (With<Loc>, Without<DeathMarker>)>,
+        (Option<&mut Clear>, Option<&Lies>, Option<&AirTime>, Has<crate::systems::gathering::Gathering>, Has<Behind>, Option<&DeathMarker>, Has<Viewed>),
+    ), With<Loc>>,
     (map, origin): (Res<Map>, Res<crate::resources::RenderOrigin>),
     time: Res<Time>,
     sea: crate::plugins::water::Sea,
     settings: Res<common_bevy::settings::Settings>,
 ) {
-    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion, (clear, lies, air, works, long)) in &mut query {
+    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion, (clear, lies, air, works, long, fallen, viewed)) in &mut query {
         // The visual, not the position: the same value the camera reads,
         // whichever runs first. Afloat on the sea it rides the swell, as
         // the camera does.
         let place = vis.current();
-        let final_pos = place + Vec3::Y * sea.floats(place, typ, status);
+        let sunk = fallen.map_or(0.0, |marker| crate::systems::fallen::depth(marker, viewed, Moment::ZERO + time.elapsed()));
+        let final_pos = place + Vec3::Y * (sea.floats(place, typ, status) - sunk);
         let final_pos = final_pos + clear.map_or(Vec3::ZERO, |mut clear| {
             let mounted = status.is_some_and(|status| status.mounted);
             let identity = match typ {

@@ -724,7 +724,7 @@ one foot or the other, `attack`, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
-bar, and
+bar, `death`, from its stance to where it lies, and
 the ones a skill plays of its own, `frenzy`, `lunge`, `swipe`, `parry` and `disengage`
 for a Leap, whichever way it goes, and for a Graze as it springs clear — and
 `client::systems::animator::Clips` finds each by name from
@@ -758,6 +758,19 @@ flight slower by the time that saves, so a cycle lasts as authored while
 the physics carries the actor on through the air. A gait with no flight spins its
 feet to match the ground. Moving back against its facing, an actor plays
 its `back` gait forward where it has one, else its gait ahead reversed.
+
+**The fallen.** One that dies is gone from the server at once, a player
+kept waiting for its respawn, and what is left of it is the client's: a
+body with `DeathMarker`, in the world to be seen and in nothing else
+(`client::systems::fallen`). It is targeted by no one, and lets go of all it
+was doing, which the server does too (`Air::let_go`, `Status::ended`). It
+is still in the physics and still placed by `actor::update`, so one struck
+down in the air comes down, and `animator` plays its `death` and holds the
+end, whatever else is told of it. It sinks and is gone but for the client's
+own. What has no `death` is gone at once. A dead player's keys are none, on
+the server and in the client's replay alike, and its body goes on through
+the same inputs: a side that skips them leaves it in the air for the other
+to correct.
 
 **Worn pieces.** Which pieces and sets exist is the assets' to say:
 `common::kit::PIECES` and `SETS`, baked from `models/kit.json`, and

@@ -33,7 +33,7 @@ use crate::{
         water::WaterPlugin,
     },
     resources::*,
-    systems::{actor, actor_dead_visibility, animator, camera, combat, equipment, gathering, hiding, input, mount, movement, renet, struck, targeting, world}
+    systems::{actor, animator, camera, combat, equipment, fallen, gathering, hiding, input, mount, movement, renet, struck, targeting, world}
 };
 #[cfg(feature = "admin")]
 use crate::plugins::recorder;
@@ -176,9 +176,7 @@ fn main() {
         movement::apply_intent,
         movement::apply_displace,
         actor::update,
-        actor_dead_visibility::update_dead_visibility,
-        actor_dead_visibility::cleanup_dead_entities,
-        actor_dead_visibility::respawn,
+        (fallen::fall, fallen::go, fallen::respawn, fallen::show),
         animator::play_abilities,
         animator::play_held,
         animator::update,

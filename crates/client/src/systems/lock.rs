@@ -97,11 +97,11 @@ fn beside(others: impl Iterator<Item = (Entity, f32, i32)>, from: f32, side: f32
 /// nothing of it: the lock is the player's to change, though it goes to none
 /// that a body hides.
 /// It holds on foot alone: a horse and a glider go the way they face, and come
-/// round to it as they can.
+/// round to it as they can. The dead hold none.
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     mut keys: Keys,
-    player: Query<(Entity, &Loc, &Heading, &Target, &Side, Option<&Status>, &AirTime), With<Actor>>,
+    player: Query<(Entity, &Loc, &Heading, &Target, &Side, Option<&Status>, &AirTime), (With<Actor>, Without<crate::components::DeathMarker>)>,
     foes: Query<(Lain, &Side, &Health, Option<&CombatState>)>,
     held: Res<Held>,
     nntree: Res<NNTree>,

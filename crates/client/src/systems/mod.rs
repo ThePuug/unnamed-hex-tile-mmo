@@ -1,6 +1,5 @@
 pub mod action_bar;
 pub mod actor;
-pub mod actor_dead_visibility;
 pub mod animator;
 pub mod bag_panel;
 pub mod building;
@@ -21,6 +20,7 @@ pub mod cries;
 pub mod drop_panel;
 pub mod equipment;
 pub mod equipment_panel;
+pub mod fallen;
 pub mod aim;
 pub mod focus;
 pub mod gathering;

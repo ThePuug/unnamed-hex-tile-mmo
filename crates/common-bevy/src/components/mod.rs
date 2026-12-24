@@ -125,6 +125,16 @@ impl Air {
         matches!(self, Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { over: false, .. })
     }
 
+    /// The same of one that holds itself up no more, struck down: under no
+    /// glider, winding up no jump and dashing nowhere.
+    pub fn let_go(self) -> Air {
+        match self {
+            Air::Gliding => Air::Falling(0),
+            Air::Crouching { .. } | Air::Dashing { .. } => Air::Grounded,
+            air => air,
+        }
+    }
+
     /// Whether `other` is the same kind of state, whatever its clock reads.
     pub fn same_kind(self, other: Air) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)

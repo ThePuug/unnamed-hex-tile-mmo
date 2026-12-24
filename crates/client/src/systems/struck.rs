@@ -140,7 +140,7 @@ pub fn on_resolved(
                 struck.try_insert(Struck(now));
             }
         }
-        // A body stays for its death pose, so the dead one struck has its Transform
+        // A body lies where it fell, so the dead one struck has its Transform
         let Ok(body) = bodies.get(from) else { continue };
         let color = if dot && outcome == Outcome::Landed { DOT_COLOR } else { outcome_color(outcome) };
         float(&mut commands, text, color, body, now);

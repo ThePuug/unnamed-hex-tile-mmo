@@ -191,8 +191,8 @@ pub fn write_do(
                 if let Some(local_ent) = local {
                     commands.entity(local_ent).try_insert(crate::components::DeathMarker { death_time: Moment::ZERO + time.elapsed() });
                 } else {
-                    // For NPCs/other players: remove from EntityMap and delay despawn
-                    // Entity stays alive for 3s in a death pose so damage numbers can render
+                    // Any other is no actor of the server's from here on:
+                    // one that died is left to lie (`systems::fallen`)
                     let Some((local_ent, _)) = l2r.remove_by_right(&ent) else {
                         continue
                     };

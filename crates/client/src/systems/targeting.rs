@@ -15,15 +15,15 @@ use common_bevy::{
     systems::{bodies::Held, targeting::update_targets_impl},
 };
 
-use crate::systems::lock::Lock;
+use crate::{components::DeathMarker, systems::lock::Lock};
 
 /// Selects every actor's hostile `Target` each frame, so a target that
 /// moves out of reach or arc is dropped at once, not only when the actor
 /// itself turns or moves. The player's is the foe it has locked, while it has
-/// one (`lock::Lock`).
+/// one (`lock::Lock`). The dead target no one, and no one targets them.
 pub fn update_targets(
     mut query: Query<(Entity, &Loc, &Heading, &mut Target, Has<Actor>)>,
-    sides: Query<&Side>,
+    sides: Query<&Side, Without<DeathMarker>>,
     nntree: Res<NNTree>,
     held: Res<Held>,
     lock: Res<Lock>,
@@ -51,7 +51,7 @@ pub fn update_targets(
 /// the component and never select for themselves.
 pub fn update_ally_targets(
     mut query: Query<(Entity, &Loc, &Heading, &mut AllyTarget)>,
-    sides: Query<&Side>,
+    sides: Query<&Side, Without<DeathMarker>>,
     nntree: Res<NNTree>,
 ) {
     for (ent, loc, heading, mut ally_target) in &mut query {
