@@ -28,6 +28,10 @@ use qrz::Qrz;
 
 use crate::{resources::RenderOrigin, systems::{actor::actor_name, animator::Rig, equipment::{rig, Worn}}};
 
+/// The most tiles its front is drawn behind its `Loc`: what it runs over in the
+/// server's tick, and the corner of another.
+const LATE: usize = 2;
+
 /// How far a bone turns, in radians, and how far the body goes, for each unit
 /// its front goes: past what the curve it lies on asks of it, so it is on that
 /// wherever its front goes and however fast. What the curve itself comes to be
@@ -189,13 +193,19 @@ pub fn lay(
         let Ok(&actor) = transforms.get(ent) else { continue };
         let draft = ActorIdentity::draft_of(typ, status);
         let climb = Climb::BOUND.by(ActorIdentity::frame_of(typ, status).as_ref(), 0.0);
-        // What is drawn is ahead of its `Loc` or behind it by a moment
+        // What is drawn comes to its `Loc` over the server's tick after it is
+        // told of, and may be on one it has left since, or ahead of it
         let on: Qrz = origin.tile_at(&map, actor.translation);
         let mut behind = behind.clone();
-        if on.flat_distance(&loc) == 1 {
+        let left = behind.left().iter().take(LATE).position(|tile| tile.flat_distance(&on) == 0);
+        let back: Vec<Loc> = behind.left().iter().copied().take(left.map_or(0, |left| left + 1)).collect();
+        for tile in back {
+            behind.follow(tile, &map);
+        }
+        if left.is_none() && on.flat_distance(&loc) == 1 {
             behind.follow(Loc::new(on), &map);
         }
-        let at = if on.flat_distance(&loc) <= 1 { on } else { *loc };
+        let at = if left.is_some() || on.flat_distance(&loc) <= 1 { on } else { *loc };
         // Over a gap it is stretched across it lies at the level it went over
         // that at, as over ground
         let over = air.filter(|air| matches!(air.step, Air::Striding { over: true, .. })).map(|_| at);

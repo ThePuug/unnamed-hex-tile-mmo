@@ -59,7 +59,7 @@ pub fn fall(
             *status = status.ended();
         }
         if let Some(mut motion) = motion {
-            motion.course = None;
+            (motion.course, motion.told) = (None, None);
         }
         if let Some(mut air) = air {
             *air = AirTime { state: air.state.let_go(), step: air.step.let_go() };
@@ -207,7 +207,7 @@ mod tests {
             DeathMarker { death_time: Moment::ZERO },
             Activating(Some(under_way)),
             CombatState { in_combat: true, last_action: Moment::ZERO },
-            RemoteMotion { course: Some(Course::AHEAD), residual_us: 0 },
+            RemoteMotion { course: Some(Course::AHEAD), ..default() },
             AirTime { state: Air::Gliding, step: Air::Gliding },
         )).id();
 

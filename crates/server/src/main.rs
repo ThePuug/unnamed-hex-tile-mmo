@@ -103,7 +103,6 @@ fn main() {
 
     app.add_systems(FixedPostUpdate, (
         input::broadcast_movement_intent,
-        actor::broadcast_heading_changes,
     ));
 
     // A client is told what its character wears before it can enter
@@ -173,7 +172,7 @@ fn main() {
     ));
 
 
-    app.insert_resource(Time::<Fixed>::from_seconds(0.125));
+    app.insert_resource(Time::<Fixed>::from_duration(Duration::from_millis(common_bevy::systems::movement::SERVER_TICK_MS as u64)));
     app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
 
     app.init_resource::<Lobby>();

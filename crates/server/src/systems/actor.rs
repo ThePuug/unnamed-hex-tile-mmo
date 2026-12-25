@@ -8,7 +8,6 @@ use common_bevy::{
     components::{
         behaviour::PlayerControlled,
         entity_type::{ decorator::*, *},
-        heading::Heading,
         position::Position,
         *
     },
@@ -447,22 +446,6 @@ pub fn try_teleport(
         info!("teleport: {ent} to {qrz:?}");
         writer.write(Do { event: Event::Incremental { ent, component: Component::Loc(*loc) } });
         writer.write(Do { event: Event::Teleport { ent, qrz } });
-    }
-}
-
-/// Asks for every heading changed this tick to be sent, so clients turn
-/// what they draw with it.
-pub fn broadcast_heading_changes(
-    mut writer: MessageWriter<Try>,
-    query: Query<(Entity, &Heading), Changed<Heading>>,
-) {
-    for (ent, &heading) in &query {
-        writer.write(Try {
-            event: Event::Incremental {
-                ent,
-                component: Component::Heading(heading),
-            },
-        });
     }
 }
 

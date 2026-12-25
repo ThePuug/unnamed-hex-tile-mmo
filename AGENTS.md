@@ -529,9 +529,13 @@ through `common_bevy::systems::movement::advance`, which moves the position
 onto its tile as it ends, and the physics takes a sine or a power only
 through `common::exact`. A replay of other pieces rounds apart, and off an
 edge a millisecond apart. Remote entities run the same physics in
-`movement::simulate_remote` from their last `MovementIntent`, and from
-the moment they are met, standing, until the first: the physics is what
-puts an actor on the ground.
+`movement::simulate_remote`, from the moment they are met, standing: the
+physics is what puts an actor on the ground. A `MovementIntent` says where a
+tick of the server's left one, so it is brought there over the tick after
+(`components::Told`) and goes on from there. Put there at once it leaps by a
+tick's walk as it sets off, and is drawn back by one as it stops, having run
+on until it was told. So what is drawn of any other is a tick behind the
+server, its `Loc` ahead of it by as much.
 
 **Keys.** Who has a key is one order, front to back, of everything open
 over the world (`client::systems::focus`): the line being typed, which has
@@ -1260,8 +1264,8 @@ actor's `Transform` instead sees this frame's or last frame's depending on
 the executor, and the player shakes in a close frame.
 
 Remote-entity interpolation is not its own system: `movement::apply_intent`
-seeds the simulation, `movement::simulate_remote` advances `Position` and
-points `VisualPosition` at it, `actor::update` renders it.
+says where one comes to, `movement::simulate_remote` advances `Position` there
+and points `VisualPosition` at it, `actor::update` renders it.
 
 ## Anti-patterns
 

@@ -99,13 +99,41 @@ pub struct DeathMarker {
     pub death_time: Moment,
 }
 
-/// A remote entity is simulated from its last movement intent: which way it
-/// goes against its heading, None for one that stands, and the fixed time
-/// not yet attributed to it.
-#[derive(Component, Debug)]
+/// How a remote entity goes on: which way against its heading, None for one
+/// that stands, what it was told since, and the fixed time not yet attributed
+/// to it.
+#[derive(Component, Debug, Default)]
 pub struct RemoteMotion {
     pub course: Option<common_bevy::components::heading::Course>,
+    pub told: Option<Told>,
     pub residual_us: u32,
+}
+
+/// Where a movement intent has a remote entity, which it comes to over the
+/// server's tick after: the intent tells what the last one did, and an entity
+/// put there at once would leap as it sets off and be drawn back as it stops.
+/// Until then it goes on as it went, and is drawn off that by as much more
+/// each moment as has it there in the end.
+#[derive(Clone, Copy, Debug)]
+pub struct Told {
+    pub position: common_bevy::components::position::Position,
+    pub course: Option<common_bevy::components::heading::Course>,
+    pub airtime: common_bevy::components::Air,
+    /// Milliseconds until it is there
+    pub left_ms: u16,
+    /// How far it was drawn off where it went as it was told, and how far off
+    /// where it would have gone by itself it comes to be: none until its next step
+    /// works that out
+    pub from: Vec3,
+    pub to: Option<Vec3>,
+}
+
+impl Told {
+    /// How far it is drawn now off where it goes by itself
+    pub fn off(&self) -> Vec3 {
+        let left = self.left_ms as f32 / common_bevy::systems::movement::SERVER_TICK_MS as f32;
+        self.from * left + self.to.unwrap_or(Vec3::ZERO) * (1.0 - left)
+    }
 }
 
 /// The bearing an actor's trunk lies along where it is drawn, in radians

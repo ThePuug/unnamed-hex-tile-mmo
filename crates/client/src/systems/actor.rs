@@ -240,7 +240,7 @@ pub fn do_spawn(
                         VisualPosition::at(spawn_world),
                         // Simulated from the first frame, so one met
                         // standing falls onto the ground it is drawn on
-                        RemoteMotion { course: None, residual_us: 0 },
+                        RemoteMotion::default(),
                     ))
                     .insert((
                         attrs_val,

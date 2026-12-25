@@ -318,6 +318,10 @@ fn course_pace(course: Course, settings: &Settings) -> f32 {
 /// faces it may meet ([`FACES_PER_WALK`]).
 pub const PHYSICS_TIMESTEP_MS: i16 = 125;
 
+/// How often the server moves what it moves, in milliseconds. A client is told
+/// after each where that left an entity, and has it come there over the next.
+pub const SERVER_TICK_MS: u16 = 125;
+
 /// Base movement speed in world units per millisecond
 pub const MOVEMENT_SPEED: f32 = 0.0075;
 

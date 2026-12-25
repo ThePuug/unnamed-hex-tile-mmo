@@ -1,14 +1,15 @@
 //! Movement on the client: the local player predicted from its open inputs,
-//! every other entity simulated from its last intent, and the tile updates,
-//! intents and displacements that re-anchor them. All of it drives
-//! `VisualPosition`; `Position` is what physics says and `Transform` is
-//! read from the visual alone.
+//! every other entity brought to where its last intent has it and on from
+//! there, and the tile updates, intents and displacements that re-anchor
+//! them. All of it drives `VisualPosition`; `Position` is what physics says
+//! and `Transform` is read from the visual alone.
 
 use std::time::Duration;
 
 use bevy::prelude::*;
+use qrz::Convert;
 
-use crate::components::{Displacing, Lies, RemoteMotion};
+use crate::components::{Displacing, Lies, RemoteMotion, Told};
 use crate::resources::RenderOrigin;
 use common_bevy::{
     components::{
@@ -25,7 +26,7 @@ use common_bevy::{
     resources::{map::Map, InputQueues, Piece, Queued},
     settings::Settings,
     systems::bodies::Shut,
-    systems::movement::{advance, calculate_movement, dash, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, TURN_REPEAT_MS},
+    systems::movement::{advance, calculate_movement, dash, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -42,8 +43,9 @@ pub struct Corrections {
 const VISUAL_TICKS: f32 = 2.0;
 
 /// A simulated remote entity further than this many tile spacings from its
-/// authoritative tile is snapped to it.
-const DRIFT_LIMIT_TILES: f32 = 1.5;
+/// authoritative tile is snapped to it: further than the fastest goes in the
+/// server's tick, which is how late it comes to the tile.
+const DRIFT_LIMIT_TILES: f32 = 3.0;
 
 /// Seconds a remote entity that has drifted off its tile takes to come back
 /// to the tile's centre.
@@ -185,9 +187,16 @@ pub fn replay(
     }, dt, map))
 }
 
+/// How far `to` lies from `from`.
+fn apart(from: &Position, to: &Position, map: &Map) -> Vec3 {
+    let tiles: Vec3 = map.convert(to.tile - from.tile);
+    tiles + to.offset - from.offset
+}
+
 /// Advances every remote entity by the fixed tick with the physics the
-/// server runs, from the state its last intent gave, and points the visual
-/// at the result. A displacing entity is driven by its slide instead.
+/// server runs, and points the visual at the result: to where its last intent
+/// has it, over a tick of the server's ([`Told`]), and on from there as that
+/// has it go. A displacing entity is driven by its slide instead.
 pub fn simulate_remote(
     time: Res<Time>,
     fixed_time: Res<Time<Fixed>>,
@@ -212,8 +221,9 @@ pub fn simulate_remote(
         motion.residual_us += delta_us;
         let dt = (motion.residual_us / 1000) as u16;
         motion.residual_us %= 1000;
-        if dt > 0 {
-            let out = calculate_movement(MovementInput {
+        let mut left = dt;
+        while left > 0 {
+            let input = MovementInput {
                 position: *position,
                 heading: *heading,
                 course: motion.course,
@@ -229,13 +239,27 @@ pub fn simulate_remote(
                 draft: ActorIdentity::draft_of(typ, status),
                 shut: shut.copied().unwrap_or_default(),
                 settings: *settings,
-            }, dt as i16, &map);
+            };
+            if let Some(told) = motion.told.as_mut().filter(|told| told.to.is_none()) {
+                let itself = calculate_movement(input, told.left_ms as i16, &map).position;
+                told.to = Some(apart(&itself, &told.position, &map));
+            }
+            let ms = motion.told.map_or(left, |told| left.min(told.left_ms));
+            let out = calculate_movement(input, ms as i16, &map);
             position.offset = out.position.offset;
             lies.0 = Some(out.trunk);
             airtime.state = out.airtime;
-            airtime.step = out.airtime;
+            left -= ms;
+            if let Some(told) = motion.told.as_mut() {
+                told.left_ms -= ms;
+            }
+            if let Some(told) = motion.told.take_if(|told| told.left_ms == 0) {
+                (*position, motion.course, airtime.state) = (told.position, told.course, told.airtime);
+            }
+            airtime.step = airtime.state;
         }
-        visual.interpolate_toward(origin.render(&map, &position), tick * VISUAL_TICKS);
+        let off = motion.told.map_or(Vec3::ZERO, |told| told.off());
+        visual.interpolate_toward(origin.render(&map, &position) + off, tick * VISUAL_TICKS);
     }
 }
 
@@ -252,12 +276,15 @@ pub fn advance_interpolation(
     }
 }
 
-/// Takes a remote entity's simulation state from an intent. The local
-/// player is predicted from input and skips its own.
+/// Has each remote entity an intent tells of come to where that has it
+/// ([`Told`]), from wherever it is drawn: one told again before it was there
+/// is taken as having been. One that slides goes there once its slide is over.
+/// The local player is predicted from input and skips its own.
 pub fn apply_intent(
     mut reader: MessageReader<Do>,
     mut query: Query<(&mut Position, &mut Heading, &mut AirTime, &mut RemoteMotion, &mut Status)>,
     buffers: Res<InputQueues>,
+    map: Res<Map>,
 ) {
     for message in reader.read() {
         let Do { event: Event::MovementIntent { ent, position, heading, course, airtime, burdened } } = message else { continue };
@@ -265,10 +292,16 @@ pub fn apply_intent(
         if buffers.get(&ent).is_some() { continue; }
         let Ok((mut position0, mut heading0, mut airtime0, mut motion, mut status)) = query.get_mut(ent) else { continue; };
         if status.burden != *burdened { status.burden = *burdened; }
-        *position0 = *position;
         if *heading0 != *heading { *heading0 = *heading; }
-        airtime0.state = *airtime;
-        motion.course = *course;
+        let mut from = Vec3::ZERO;
+        if let Some(told) = motion.told.take() {
+            from = apart(&told.position, &position0, &map) + told.off();
+            (*position0, motion.course, airtime0.state) = (told.position, told.course, told.airtime);
+        }
+        // On the tile it has reached, as the server has it by then
+        let mut position = *position;
+        position.rebase(position.reached(&map), &map);
+        motion.told = Some(Told { position, course: *course, airtime: *airtime, left_ms: SERVER_TICK_MS, from, to: None });
     }
 }
 
@@ -341,7 +374,7 @@ fn slid_over(from: qrz::Qrz, floors: &[qrz::Qrz], draft: f32, map: &Map, origin:
 /// `Teleport` jumps ([`do_teleport`]).
 pub fn do_loc(
     mut reader: MessageReader<Do>,
-    mut query: Query<(&mut Loc, &mut Position, &mut VisualPosition, Option<&Displacing>, Option<&mut Behind>)>,
+    mut query: Query<(&mut Loc, &mut Position, &mut VisualPosition, Option<&Displacing>, Option<&mut Behind>, Option<&mut RemoteMotion>)>,
     buffers: Res<InputQueues>,
     map: Res<Map>,
     origin: Res<RenderOrigin>,
@@ -351,7 +384,7 @@ pub fn do_loc(
     for message in reader.read() {
         let Do { event: Event::Incremental { ent, component: Component::Loc(loc) } } = message else { continue };
         let (ent, loc) = (*ent, *loc);
-        let Ok((mut loc0, mut position, mut visual, displacing, behind)) = query.get_mut(ent) else { continue; };
+        let Ok((mut loc0, mut position, mut visual, displacing, behind, motion)) = query.get_mut(ent) else { continue; };
         // The tile's centre as drawn.
         let centre: Vec3 = origin.render_tile(&map, *loc);
         let is_local = buffers.get(&ent).is_some();
@@ -359,12 +392,14 @@ pub fn do_loc(
         if let Some(displacing) = displacing {
             if loc.flat_distance(&displacing.destination) == 0 {
                 *position = Position::at_tile(*loc);
+                motion.into_iter().for_each(|mut motion| motion.told = None);
             }
         } else if !is_local {
             let mut rebased = *position;
             rebased.rebase(*loc, &map);
             if rebased.offset.xz().length() > drift_limit {
                 *position = Position::at_tile(*loc);
+                motion.into_iter().for_each(|mut motion| motion.told = None);
                 visual.interpolate_toward(centre, LOC_SETTLE_SECS);
             } else {
                 *position = rebased;
@@ -384,15 +419,16 @@ pub fn do_loc(
 /// two agree in either order.
 pub fn do_teleport(
     mut reader: MessageReader<Do>,
-    mut query: Query<(&mut Loc, &mut Position, &mut VisualPosition)>,
+    mut query: Query<(&mut Loc, &mut Position, &mut VisualPosition, Option<&mut RemoteMotion>)>,
     map: Res<Map>,
     origin: Res<RenderOrigin>,
 ) {
     for message in reader.read() {
         let Do { event: Event::Teleport { ent, qrz } } = message else { continue };
-        let Ok((mut loc, mut position, mut visual)) = query.get_mut(*ent) else { continue };
+        let Ok((mut loc, mut position, mut visual, motion)) = query.get_mut(*ent) else { continue };
         *loc = Loc::new(*qrz);
         *position = Position::at_tile(*qrz);
+        motion.into_iter().for_each(|mut motion| motion.told = None);
         visual.snap_to(origin.render_tile(&map, *qrz));
     }
 }
@@ -447,6 +483,80 @@ mod tests {
             assert!((at.y - support_y_from(origin.tile(), at.xz(), under, f32::INFINITY, &map)).abs() < 0.05, "off the ground at {at}");
         }
         assert_eq!(visual.current().xz(), origin.render_tile(&map, floor(9)).xz());
+    }
+
+    /// A remote entity that sets off, comes round and stops, told of each tick
+    /// of the server's as that ends and a frame early or late, is drawn going no
+    /// way but its own and at its own pace, and comes to stand where it does.
+    #[test]
+    fn what_a_remote_entity_is_told_it_comes_to_and_never_leaps_to() {
+        use bevy::time::TimeUpdateStrategy;
+        const FRAME: Duration = Duration::from_millis(8);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_message::<Do>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.init_resource::<RenderOrigin>().init_resource::<InputQueues>().init_resource::<Settings>();
+        let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+        for (q, r) in (-20..=20).flat_map(|q| (-20..=20).map(move |r| (q, r))) {
+            map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
+        }
+        // The server's walk: it stands, runs, comes round a bearing a tick as it
+        // runs and stands again; what is told of it, and where it ends
+        let start = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
+        let (mut at, mut heading, mut sent) = (start, Heading::NORTH, (Heading::NORTH, None));
+        let mut told: std::collections::VecDeque<(Duration, Event)> = default();
+        for tick in 1..=30u32 {
+            let course = (4..24).contains(&tick).then_some(common_bevy::components::heading::Course::AHEAD);
+            heading = heading.turned((10..16).contains(&tick) as i32);
+            at = advance(MovementInput { position: at, heading, course, trunk: heading.radians(), ..standing() }, SERVER_TICK_MS, &map).position;
+            if sent != (heading, course) {
+                let uneven = FRAME * (tick * 7 % 3);
+                told.push_back((Duration::from_millis(SERVER_TICK_MS as u64) * tick + uneven, Event::MovementIntent { ent: Entity::PLACEHOLDER, position: at, heading, course, airtime: Air::Grounded, burdened: false }));
+                sent = (heading, course);
+            }
+        }
+        let ends = RenderOrigin::default().render(&map, &at);
+        let drawn = VisualPosition::at(RenderOrigin::default().render(&map, &start));
+        app.insert_resource(map);
+        app.add_systems(PreUpdate, advance_interpolation).add_systems(FixedUpdate, simulate_remote).add_systems(Update, apply_intent);
+        let ent = app.world_mut().spawn((start, Heading::NORTH, Lies(None), AirTime::default(), drawn, RemoteMotion::default(), Status::default())).id();
+        let whole = MOVEMENT_SPEED * FRAME.as_millis() as f32;
+        let mut last = drawn.current();
+        for n in 0..600 {
+            while told.front().is_some_and(|&(when, _)| when <= FRAME * n) {
+                let mut event = told.pop_front().unwrap().1;
+                *event.ent_mut().unwrap() = ent;
+                app.world_mut().write_message(Do { event });
+            }
+            app.update();
+            let here = app.world().get::<VisualPosition>(ent).unwrap().current();
+            let gone = (here - last).xz();
+            let ahead = gone.dot(app.world().get::<Heading>(ent).unwrap().to_world_dir());
+            assert!(ahead > -0.1 * whole && gone.length() < 1.5 * whole, "at {:?} it goes {gone}, {ahead} of it ahead, and {whole} at its pace", FRAME * n);
+            last = here;
+        }
+        assert!(told.is_empty() && last.distance(ends) < 0.01, "it stands at {last} and the server has it at {ends}");
+    }
+
+    /// One on two legs that stands at the origin, on open ground
+    fn standing() -> MovementInput {
+        MovementInput {
+            position: Position::default(),
+            heading: Heading::NORTH,
+            course: None,
+            turn: 0,
+            since_step_ms: TURN_REPEAT_MS,
+            airtime: Air::Grounded,
+            movement_speed: MOVEMENT_SPEED,
+            pace: 1.0,
+            turn_pace: 1.0,
+            collides: false,
+            frame: None,
+            trunk: 0.0,
+            draft: f32::INFINITY,
+            shut: Shut::NONE,
+            settings: Settings::default(),
+        }
     }
 
     /// Each queued input is replayed on what the one before it left: a
