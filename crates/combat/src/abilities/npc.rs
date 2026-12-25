@@ -21,6 +21,7 @@ use super::{strike, Abilities};
 use crate::leap::{away, toward};
 use common_bevy::archetype::EnemyArchetype;
 use crate::behaviour::{
+    self,
     perception::Skill,
     skills::{self, Foe, View},
 };
@@ -115,28 +116,28 @@ impl Abilities<'_, '_> {
 
     /// The next blow of `ent`'s cycle, where it strikes it now at `foe`, its
     /// target as it sees it: rested behind the last, activating nothing, with
-    /// room in its pack's attack capacity, and that one in the blow's sweep. A
-    /// burst, and any blow of a body longer than a tile, comes in its turn with
-    /// that one beside any part of it, whether or not it will land there: such
-    /// a body cannot turn on the spot, and would never strike one behind it.
-    /// On a face over that one it strikes none until it is down over it. None
+    /// room in its pack's attack capacity, and that one in the blow's sweep, or
+    /// for a burst, which is struck at no one, anyone. On a face over that one
+    /// a body longer than a tile strikes none until it is down over it. None
     /// for one with no blows of its own.
     fn blow_due(&self, ent: Entity, foe: Option<Foe>, target: Option<Entity>) -> Option<Option<AbilityType>> {
         let pattern = self.pattern(ent);
         let now = self.game_now();
         let cycle = self.cycles.get(ent).copied().unwrap_or_default();
         let (_, blow) = cycle.next(&pattern, now, None)?;
-        let (&at, _, heading, ..) = self.actors.get(ent).ok()?;
+        let (&at, _, heading, side, ..) = self.actors.get(ent).ok()?;
         let body: Vec<Loc> = self.lain.get(ent).map_or(vec![at], |body| body.tiles().collect());
         let ground = targeting::Ground::of(blow, body.iter().copied(), heading, &self.tuning)?;
         let long = self.lain.get(ent).is_ok_and(|body| body.is_long());
-        let beside = |foe: Loc| (blow.bursts() || long) && body.iter().any(|tile| tile.distance(&foe) <= 1);
+        let catches = || side.is_some_and(|&side| behaviour::catches(&self.nntree, ent, &ground, side, |other| {
+            Some((*self.actors.get(other).ok()?.3?, self.health.get(other).ok()?.state))
+        }));
         let comes_down = long && foe.is_some_and(|foe| at.flat_distance(&foe.at) == 0)
             && self.positions.get(ent).is_ok_and(|&position| left_to_hang(position, &self.map).is_some());
         let due = now >= cycle.rested(&pattern, &self.tuning)
             && !comes_down
             && self.activation_of(ent).is_none()
-            && foe.is_some_and(|foe| ground.covers(foe.at) || beside(foe.at))
+            && foe.is_some_and(|foe| ground.covers(foe.at) || blow.bursts() && catches())
             && !self.capacity_taken(ent, target);
         Some(due.then_some(blow))
     }

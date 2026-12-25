@@ -17,7 +17,7 @@ use common_bevy::{
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
-    systems::{bodies::Shut, movement::{self, rise, rise_time, Climb}, physics::{self, Walk}, targeting::is_in_facing_cone},
+    systems::{bodies::Shut, movement::{self, rise, rise_time, Climb}, physics::{self, Walk}, targeting::{is_in_facing_cone, Ground}},
 };
 
 /// The skills an NPC weighs using: its archetype's
@@ -81,6 +81,21 @@ pub fn hostiles_near<'a>(
         .filter(move |&other| lookup(other).is_some_and(|(other_side, health)| side.is_hostile_to(other_side) && health > 0.0))
 }
 
+/// Whether a living hostile to `side` stands on `ground`, a burst's of
+/// `ent`'s: each other's side and health as `lookup` finds them, None for one
+/// with neither. A burst is struck at no one, so whoever it is will do.
+pub fn catches(
+    nntree: &NNTree,
+    ent: bevy::prelude::Entity,
+    ground: &Ground,
+    side: common_bevy::components::behaviour::Side,
+    lookup: impl Fn(bevy::prelude::Entity) -> Option<(common_bevy::components::behaviour::Side, f32)>,
+) -> bool {
+    nntree.tiles_within(ground.from(), ground.within() as i64 + 1)
+        .filter(|nn| nn.ent != ent && ground.covers(nn.loc))
+        .any(|nn| lookup(nn.ent).is_some_and(|(theirs, health)| side.is_hostile_to(theirs) && health > 0.0))
+}
+
 /// How far an NPC follows a target from its den, in tiles, before it gives
 /// up and goes home.
 pub const LEASH_DISTANCE: i32 = 60;
@@ -107,6 +122,18 @@ pub struct Body {
 /// How many bearings off the line of its body one longer than a tile turns
 /// its head, standing: as far as from one tile to the next.
 const NECK: u8 = HEADING_SLOTS / 6;
+
+/// The way one longer than a tile faces that lies on `lies`, its front first,
+/// and has turned its head to the tile `to` as far as its [`NECK`] turns. None
+/// for one over that very tile, which is before it whichever way it faces.
+pub fn looks(lies: &[Loc], to: Qrz) -> Option<Heading> {
+    let goal = Heading::between(**lies.first()?, to)?;
+    let line = lies.get(1).and_then(|&last| Heading::between(*last, *lies[0]));
+    Some(line.map_or(goal, |line| {
+        let (way, steps) = line.turn_toward(goal);
+        line.turned(way as i32 * steps.min(NECK) as i32)
+    }))
+}
 
 impl BodyItem<'_, '_> {
     /// The tiles a foe's body shuts to it
@@ -183,9 +210,10 @@ impl BodyItem<'_, '_> {
     /// before it goes, since a turn taken walking is wider than a tile and
     /// may lead round one for good, and stops at the foot of until it jumps
     /// ([`Self::jump`]). A body longer than a tile backs onto the one it came
-    /// from.
+    /// from. It lies on each it goes over, so one that is to lie as its way has
+    /// it never `strays` over the corner of another as it turns.
     #[allow(clippy::too_many_arguments)]
-    pub fn step_toward(&mut self, start: Qrz, next: Qrz, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
+    pub fn step_toward(&mut self, start: Qrz, next: Qrz, strays: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let Some(along) = Heading::between(start, next) else {
             return;
         };
@@ -202,23 +230,25 @@ impl BodyItem<'_, '_> {
         if backs {
             // Facing as it came, and onto no foe with its end
             let walk = if self.behind.and_then(Behind::ends_on).is_some_and(|end| self.shut().holds(*end)) { Walk::Still } else { Walk::Backward };
-            return self.go(next, goal.reversed(), walk, movement_speed, pace, dt, map, settings);
+            return self.go(next, goal.reversed(), walk, strays, movement_speed, pace, dt, map, settings);
         }
         let arc = if next != over || Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
         let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
-        self.go(next, goal, walk, movement_speed, pace, dt, map, settings);
+        self.go(next, goal, walk, strays, movement_speed, pace, dt, map, settings);
     }
 
     /// Steers it ([`Self::steer`]) on its way to the tile `next`, but only
     /// turns it where the walk would take it off an edge onto any other, or
-    /// down a face there.
+    /// down a face there; or, but where it `strays`, over the corner of any other
+    /// while it has yet to come round.
     #[allow(clippy::too_many_arguments)]
-    fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
+    fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, strays: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let stood = (*self.position, *self.turn, self.airtime.state);
         self.steer(goal, walk, movement_speed, pace, dt, map, settings);
         let (from, to) = (stood.0.reached(map), self.position.reached(map));
         let down = self.behind.is_some() && from.flat_distance(&to) != 0 && map.stood(from).zip(map.stood(to)).is_some_and(|(from, to)| !Climb::WALK.takes(map, from, to));
-        if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map) || down) && to.flat_distance(&next) != 0 {
+        let cuts = !strays && from.flat_distance(&to) != 0 && self.turn.heading != goal;
+        if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map) || down || cuts) && to.flat_distance(&next) != 0 {
             (*self.position, *self.turn, self.airtime.state) = stood;
             self.steer(goal, Walk::Still, movement_speed, pace, dt, map, settings);
         }
@@ -343,7 +373,7 @@ impl BodyItem<'_, '_> {
             facing if is_in_facing_cone(facing, *loc, Loc::new(watched)) => facing,
             facing => Heading::between(**loc, watched).unwrap_or(facing),
         };
-        self.go(next, goal, Walk::Backward, movement_speed, pace, dt, map, settings);
+        self.go(next, goal, Walk::Backward, true, movement_speed, pace, dt, map, settings);
     }
 
     /// Turns it `dt` milliseconds toward the tile `to` at its `pace`,
@@ -351,12 +381,8 @@ impl BodyItem<'_, '_> {
     /// of its body than its [`NECK`] turns.
     #[allow(clippy::too_many_arguments)]
     pub fn face(&mut self, loc: &Loc, to: Qrz, pace: f32, dt: i16, map: &Map, settings: &Settings) {
-        let line = self.behind.and_then(|behind| behind.left().first()).and_then(|&last| Heading::between(*last, **loc));
-        let within = |goal: Heading| line.map_or(goal, |line| {
-            let (way, steps) = line.turn_toward(goal);
-            line.turned(way as i32 * steps.min(NECK) as i32)
-        });
-        if let Some(goal) = Heading::between(**loc, to).map(within) {
+        let lies: Vec<Loc> = std::iter::once(*loc).chain(self.behind.and_then(|behind| behind.left().first().copied())).collect();
+        if let Some(goal) = looks(&lies, to) {
             self.steer(goal, Walk::Still, 0.0, pace, dt, map, settings);
         }
     }

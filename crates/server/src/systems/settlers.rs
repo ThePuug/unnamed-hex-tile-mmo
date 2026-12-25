@@ -1254,7 +1254,7 @@ pub fn settle(
                     }
                     match way.first().copied() {
                         Some(next) if floor.flat_distance(&next) <= path::LOOK as i32 && now.since(since) <= STUCK => {
-                            body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
+                            body.step_toward(floor, next, true, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
                             Errand::Going { goal: Goal::Road(to), way, since }
                         }
                         _ => Errand::Idle { think: now + THINK },
@@ -1418,7 +1418,7 @@ pub fn settle(
                         settler.errand = Errand::Idle { think: now };
                     }
                     Some(next) => {
-                        body.step_toward(floor, next, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
+                        body.step_toward(floor, next, true, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
                         settler.errand = Errand::Going { goal, way, since };
                     }
                 }

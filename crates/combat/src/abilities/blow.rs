@@ -247,61 +247,124 @@ mod tests {
         }
     }
 
-    /// A body longer than a tile that snaps and then swipes, coming at a player
-    /// from any side, does the one and the other in turn for as long as the
-    /// player stands by any part of it, neither walking nor turning as it winds
-    /// one up: whether that player is at its nose, steps back from it after the
-    /// first bite, or goes round to its tail and is out of its jaws' way.
-    #[test]
-    fn a_long_body_fights_its_cycle_over_and_over_wherever_beside_it_its_foe_stands() {
-        use common_bevy::components::{activation::Activating, behind::Behind, AttackRange};
-        for from in [(-8, 0), (0, -8), (6, 2)] {
-            for (tail, back) in [(false, false), (false, true), (true, false)] {
-                let (mut app, one, at) = staged(from, |_, _| 0);
-                let beast = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
-                let (loc, heading) = (*app.world().get::<Loc>(beast).unwrap(), Heading::default());
-                let lies = Behind::laid(loc, heading, 6.0, app.world().resource::<Map>());
-                app.world_mut().entity_mut(beast).insert((crate::behaviour::Bar(vec![AbilityType::Snap, AbilityType::Swipe]), AttackRange(1), heading, lies));
-                let mut began: Vec<(AbilityType, Outcome)> = Vec::new();
-                let mut stood = at;
-                let mut wound: Option<(Loc, Heading)> = None;
-                for _ in 0..(40.0 / STEP.as_secs_f32()) as usize {
-                    app.update();
-                    app.world_mut().get_mut::<Health>(one).unwrap().state = 1000.0;
-                    // Once it has struck, one that goes round stands beside its
-                    // tail from there on
-                    if tail && began.len() == 1 && stood == at {
-                        let body: Vec<Loc> = common_bevy::systems::bodies::lain(*app.world().get::<Loc>(beast).unwrap(), app.world().get::<Behind>(beast)).collect();
-                        let last = *body.last().unwrap();
-                        stood = last.ring(1).into_iter().map(Loc::new).find(|tile| body.iter().filter(|part| part.flat_distance(tile) <= 1).count() == 1).unwrap();
-                        app.world_mut().entity_mut(one).insert((stood, Position::at_tile(*stood)));
+    /// A salamander on its way to a player that stands at the origin, on ground
+    /// whose levels are `level`: the player, where it stands, and the beast, its
+    /// body straight behind it from `from`, going at the server's own tick
+    fn beset(from: (i32, i32), level: impl Fn(i32, i32) -> i32) -> (App, Entity, Loc, Entity) {
+        use common_bevy::{animal::Animal, components::{behind::Behind, entity_type::actor::{ActorImpl, Approach, Origin, Resilience}, AttackRange}};
+        let (mut app, one, at) = staged(from, level);
+        app.insert_resource(Time::<Fixed>::from_seconds(0.125));
+        let beast = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
+        let (loc, heading) = (*app.world().get::<Loc>(beast).unwrap(), Heading::between(Qrz { q: from.0, r: from.1, z: 0 }, Qrz::default()).unwrap());
+        let heading = Heading::from_hex(heading.hex_dir());
+        let body = ActorIdentity::Animal(Animal::Salamander);
+        let lies = Behind::laid(loc, heading, body.length().unwrap(), app.world().resource::<Map>());
+        let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, body));
+        let turn = Turn { heading, trunk: heading.radians(), ..Turn::default() };
+        app.world_mut().entity_mut(beast).insert((typ, crate::behaviour::Bar(vec![AbilityType::Snap, AbilityType::Swipe]), AttackRange(1), heading, turn, lies));
+        (app, one, at, beast)
+    }
+
+    /// Every tile it lies on, its front's first
+    fn lies(app: &App, ent: Entity) -> Vec<Loc> {
+        common_bevy::systems::bodies::lain(*app.world().get::<Loc>(ent).unwrap(), app.world().get::<common_bevy::components::behind::Behind>(ent)).collect()
+    }
+
+    /// The blows `beast` strikes in `secs`, each with where it stood as it
+    /// began, whom it landed on and nobody else, while `then` moves whom it
+    /// will: told after each blow how many have been struck. No blow kills, and
+    /// it stands and faces where it did until each lands.
+    fn blows_of(app: &mut App, beast: Entity, secs: f32, mut then: impl FnMut(&mut App, usize)) -> Vec<(AbilityType, Loc, Vec<Entity>)> {
+        use common_bevy::components::activation::Activating;
+        let mut struck: Vec<(AbilityType, Loc, Vec<Entity>)> = Vec::new();
+        let mut wound: Option<(Loc, Heading)> = None;
+        for _ in 0..(secs / STEP.as_secs_f32()) as usize {
+            app.update();
+            let mut players = app.world_mut().query_filtered::<&mut Health, With<Loadout>>();
+            players.iter_mut(app.world_mut()).for_each(|mut health| health.state = 1000.0);
+            let pose = (*app.world().get::<Loc>(beast).unwrap(), *app.world().get::<Heading>(beast).unwrap());
+            match app.world().get::<Activating>(beast).unwrap().0 {
+                Some(_) => assert_eq!(*wound.get_or_insert(pose), pose, "it stands and faces where it did until the blow lands"),
+                None => wound = None,
+            }
+            let said: Vec<Event> = app.world_mut().resource_mut::<Messages<Do>>().drain().map(|message| message.event).collect();
+            let before = struck.len();
+            for event in said {
+                if let Event::Resolved { ent, ability, target, outcome, dot: false, .. } = event {
+                    if ent != beast { continue }
+                    if struck.len() == before {
+                        struck.push((ability, pose.0, Vec::new()));
                     }
-                    // One that steps back is a tile past where it strikes from
-                    if back && began.len() == 1 && stood == at {
-                        let front = *app.world().get::<Loc>(beast).unwrap();
-                        let away = Heading::between(*front, *at).unwrap().hex_dir();
-                        stood = Loc::new(*at + away);
-                        app.world_mut().entity_mut(one).insert((stood, Position::at_tile(*stood)));
-                    }
-                    let poses = (*app.world().get::<Loc>(beast).unwrap(), *app.world().get::<Heading>(beast).unwrap());
-                    if app.world().get::<Activating>(beast).unwrap().0.is_some() {
-                        assert_eq!(*wound.get_or_insert(poses), poses, "it stands and faces where it did until the blow lands");
-                    } else {
-                        wound = None;
-                    }
-                    for Do { event } in app.world_mut().resource_mut::<Messages<Do>>().drain() {
-                        if let Event::Resolved { ent, ability, outcome, dot: false, .. } = event {
-                            began.extend((ent == beast).then_some((ability, outcome)));
-                        }
-                    }
-                }
-                assert!(began.len() >= 6, "from {from:?}, tail {tail}, back {back}: {began:?}");
-                assert!(began.iter().enumerate().all(|(i, &(blow, _))| blow == [AbilityType::Snap, AbilityType::Swipe][i % 2]), "{began:?}");
-                let landed = |blow: AbilityType| began.iter().skip(2).filter(|&&(of, _)| of == blow).map(|&(_, outcome)| outcome == Outcome::Landed).collect::<Vec<bool>>();
-                if tail {
-                    assert!(landed(AbilityType::Snap).iter().all(|landed| !landed), "behind it, it snaps at the air: {began:?}");
+                    struck.last_mut().unwrap().2.extend(target.filter(|_| outcome == Outcome::Landed));
                 }
             }
+            if struck.len() > before {
+                then(app, struck.len());
+            }
+        }
+        struck
+    }
+
+    fn put(app: &mut App, ent: Entity, tile: Loc) {
+        app.world_mut().entity_mut(ent).insert((tile, Position::at_tile(*tile)));
+    }
+
+    /// Whichever tile beside a salamander a player goes to and stands on, on
+    /// level ground or a slope, its next bite and its next swipe both land
+    /// there, in their turn, and on: it comes round for each. No tile by it is
+    /// safe.
+    #[test]
+    fn a_long_body_brings_every_blow_to_bear_wherever_beside_it_its_foe_stands() {
+        let level: [fn(i32, i32) -> i32; 2] = [|_, _| 0, |q, r| (2 * r + q + 90) / 4];
+        for n in 0..12 {
+            for (from, level) in [((-8, 0), level[0]), ((2, 6), level[1])] {
+                let (mut app, one, _, beast) = beset(from, level);
+                let struck = blows_of(&mut app, beast, 26.0, |app, struck| {
+                    if struck != 2 { return }
+                    let body = lies(app, beast);
+                    let mut beside: Vec<Loc> = Vec::new();
+                    for tile in body.iter().flat_map(|part| part.ring(1)).filter(|tile| body.iter().all(|part| part.flat_distance(tile) > 0)) {
+                        let tile = Loc::new(app.world().resource::<Map>().stood(tile).unwrap() + Qrz::Z);
+                        if !beside.contains(&tile) { beside.push(tile) }
+                    }
+                    put(app, one, beside[n % beside.len()]);
+                });
+                assert!(struck.len() >= 5, "tile {n}: {struck:?}");
+                assert!(struck.iter().enumerate().all(|(i, (blow, _, on))| *blow == [AbilityType::Snap, AbilityType::Swipe][i % 2] && on.contains(&one)), "tile {n}: {struck:?}");
+            }
+        }
+    }
+
+    /// With no room to bring its tail round, up a dead end a tile wide, the
+    /// swipe's turn passes and it bites again.
+    #[test]
+    fn a_blow_a_long_body_cannot_bring_to_bear_is_passed_over() {
+        let (mut app, one, _, beast) = beset((-8, 0), |q, r| if r == 0 && q <= 0 { 0 } else { 9 });
+        let struck = blows_of(&mut app, beast, 24.0, |_, _| {});
+        assert!(struck.len() >= 3 && struck.iter().all(|(blow, _, on)| *blow == AbilityType::Snap && on == &[one]), "{struck:?}");
+    }
+
+    /// A swipe comes for whoever is on its ground: with one beside its tail it
+    /// keeps its jaws to the one it chases, and stands where it is.
+    #[test]
+    fn a_long_body_swipes_where_it_stands_with_anyone_by_its_tail() {
+        let (mut app, one, _, beast) = beset((-8, 0), |_, _| 0);
+        let (tuning, far) = (Tuning::DEFAULT, Loc::new(Qrz { q: 0, r: 20, z: 1 }));
+        let two = app.world_mut().spawn((
+            far, Side::PLAYERS, Fighter::new(&tuning, default(), Moment::ZERO), Loadout::DEFAULT, Heading::default(), Turn::default(), Position::at_tile(*far), AirTime::default(),
+        )).id();
+        app.world_mut().entity_mut(two).insert(NearestNeighbor::new(two, far));
+        let struck = blows_of(&mut app, beast, 20.0, |app, struck| {
+            if struck == 1 {
+                let body = lies(app, beast);
+                let tail = body[2].ring(1).into_iter().map(Loc::new).find(|tile| body.iter().all(|part| part.flat_distance(tile) > 0) && body[1].flat_distance(tile) == 1).unwrap();
+                put(app, two, tail);
+            }
+        });
+        assert!(struck.len() >= 6, "{struck:?}");
+        for (i, (blow, at, on)) in struck.iter().enumerate() {
+            let (expects, whom) = [(AbilityType::Snap, one), (AbilityType::Swipe, two)][i % 2];
+            assert!((*blow, on.as_slice(), *at) == (expects, &[whom][..], struck[0].1), "{struck:?}");
         }
     }
 
@@ -309,15 +372,9 @@ mod tests {
     /// once it hangs there, and every snap lands.
     #[test]
     fn a_long_body_bites_down_a_hole_once_it_hangs_there() {
-        use common_bevy::{animal::Animal, components::{behind::Behind, entity_type::actor::{ActorImpl, Approach, Origin, Resilience}, AttackRange}, systems::movement::left_to_hang};
+        use common_bevy::systems::movement::left_to_hang;
         for deep in [2, 3, 4] {
-            let (mut app, one, at) = staged((-8, 0), move |q, r| if (q, r) == (0, 0) { 0 } else { deep });
-            let beast = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
-            let (loc, heading) = (*app.world().get::<Loc>(beast).unwrap(), Heading::from_hex(Qrz { q: 1, r: 0, z: 0 }));
-            let body = ActorIdentity::Animal(Animal::Salamander);
-            let lies = Behind::laid(loc, heading, body.length().unwrap(), app.world().resource::<Map>());
-            let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, body));
-            app.world_mut().entity_mut(beast).insert((typ, crate::behaviour::Bar(vec![AbilityType::Snap, AbilityType::Swipe]), AttackRange(1), heading, lies));
+            let (mut app, one, at, beast) = beset((-8, 0), move |q, r| if (q, r) == (0, 0) { 0 } else { deep });
             let mut snaps: Vec<Outcome> = Vec::new();
             for _ in 0..(24.0 / STEP.as_secs_f32()) as usize {
                 app.update();

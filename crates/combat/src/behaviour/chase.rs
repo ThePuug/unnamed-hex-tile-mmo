@@ -10,17 +10,17 @@ use common_bevy::{
         behaviour::Side, status::Status, ActorAttributes, AttackRange, target::Target,
     },
     message::{Event, Do, Component as MessageComponent},
-    moment::Moment,
+    moment::{lasting, Moment},
     path::goes_on,
     plugins::nntree::*,
     resources::map::Map,
     settings::Settings,
-    systems::{bodies::{lain, nearest, Held}, movement::{self, Climb}, physics::Walk, targeting::unseen},
+    systems::{bodies::{lain, nearest, Held}, movement::{self, Climb}, physics::Walk, targeting::{unseen, Ground}},
 };
 use common_bevy::message::AbilityType;
 use qrz::{Convert, Qrz};
 
-use super::{mind::Minds, moves::{self, Candidate, Move}, perception::Sight, skills, trail::{Lead, Trail}, Bar, Body, BodyItem};
+use super::{mind::Minds, moves::{self, Candidate, Move}, perception::Sight, skills, trail::{Goal, Lead, Trail}, Bar, Body, BodyItem};
 use crate::engagement::{AssignedHex, EngagementMember};
 use crate::leap::LEAP_MS;
 use common_bevy::tuning::Tuning;
@@ -48,8 +48,11 @@ const HOME: i32 = 2;
 /// Where the straight way to its target is shut it takes the shortest it
 /// can climb ([`Trail`], [`Climb::BOUND`]): up a ledge no player tops, over
 /// a blockade, round what is left. One longer than a tile goes on foot, by
-/// what it turns (`path::goes_on`), and stands while its target is in reach
-/// of any part of it.
+/// what it turns (`path::goes_on`), and cannot turn where it stands: so it
+/// goes to where the blow whose turn it is would land from how it lies
+/// ([`lands`]), its jaws before its target or its hips beside it, round
+/// whatever body is in the way, and stands there until it has struck. Where it
+/// has not come to lie so in `Tuning::seek_secs` that blow's turn passes.
 ///
 /// Further than `leash_distance` from its engagement's place, or with no
 /// way to its target, it lets it go and walks home (`Status::returning`),
@@ -164,6 +167,13 @@ fn step(map: &Map, nntree: &NNTree, from: Qrz, goal: Qrz) -> Option<Qrz> {
         .min_by_key(|neighbor| neighbor.distance(&goal))
 }
 
+/// Whether `blow`, struck by a body longer than a tile that lies on `lies`, its
+/// front first, would land on one at `at` once it has turned its head to that
+/// one as far as it turns.
+fn lands(blow: AbilityType, lies: &[Loc], at: Loc, tuning: &Tuning) -> bool {
+    Ground::of(blow, lies.iter().copied(), super::looks(lies, *at).as_ref(), tuning).is_some_and(|ground| ground.covers(at))
+}
+
 /// Seconds to cover `tiles` at `per_second`, never less than nothing
 fn seconds(tiles: i32, per_second: f32) -> f32 {
     tiles.max(0) as f32 / per_second.max(f32::EPSILON)
@@ -184,7 +194,7 @@ pub fn chase(
         &Side,
         Option<&Status>,
         (Option<&mut Move>, Option<&EntityType>, Option<&Bar>, Option<&Sight>, &AttackRange, Option<&common_bevy::components::activation::Recharges>, &mut Trail),
-        (Option<&common_bevy::components::activation::Activating>, Option<&common_bevy::components::activation::Cycle>),
+        (Option<&common_bevy::components::activation::Activating>, Option<&mut common_bevy::components::activation::Cycle>),
     )>, Query<(Entity, &Heading, Option<&AirTime>)>)>,
     q_target: Query<(&Loc, &Health, &Side, Option<&ActorAttributes>, Option<&Status>, Option<&AttackRange>)>,
     q_home: Query<&Loc, Without<Chase>>,
@@ -207,11 +217,16 @@ pub fn chase(
         Some((_, true)) => map.stood(*at).map_or(at, |floor| Loc::new(floor + Qrz::Z)),
         _ => at,
     };
-    for (npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges, mut trail), (activating, cycle)) in actors.p0().iter_mut() {
+    for (npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (mut under_way, kind, bar, sight, range, recharges, mut trail), (activating, mut turns)) in actors.p0().iter_mut() {
         // Held, or committed to a skill: it neither walks nor turns, but
         // for one whose build moves through its activations
         let committed = activating.is_some_and(|activating| activating.0.is_some());
         let stands = Status::holds(status) || (committed && !attrs.is_some_and(|attrs| attrs.moves_through()));
+        // A blow under way was brought to bear, whether or not a tick of this
+        // came between
+        if committed {
+            trail.seeks = None;
+        }
         let dt_ms = dt.delta().as_millis() as i16;
         let (own, pace) = (attrs.map_or(0.005, |a| a.movement_speed()), Status::pace_of(status, &settings));
         let floor = map.stood(**loc);
@@ -258,14 +273,14 @@ pub fn chase(
                 returns(&mut commands, npc, false);
             } else if let Some(floor) = floor {
                 let place = map.stood(*home).unwrap_or(*home);
-                let next = match trail.lead(&map, floor, &came, place, |at| at.flat_distance(&place) <= HOME, bound, now) {
+                let next = match trail.lead(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
                     Lead::Along(next, _) => Some(next),
                     // With no way home it goes as near as it can
                     Lead::Open | Lead::Shut => step(&map, &nntree, floor, *home),
                 };
                 if let Some(next) = next {
                     trail.steps(&map, floor, next);
-                    body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
+                    body.step_toward(floor, next, true, own, pace, dt_ms, &map, &settings);
                     take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
             }
@@ -297,9 +312,11 @@ pub fn chase(
         let reach = range.0;
         let reached = |trail: &mut Trail, floor: Qrz, foe: Entity, at: Loc| {
             let at = come_at(foe, at);
-            trail.lead(&map, floor, &came, map.stood(*at).unwrap_or(*at - Qrz::Z), |from| Loc::new(from + Qrz::Z).distance(&at) <= reach, bound, now)
+            trail.lead(&map, floor, &came, map.stood(*at).unwrap_or(*at - Qrz::Z), |from, _| Loc::new(from + Qrz::Z).distance(&at) <= reach, bound, now)
         };
-        let shut = held.zip(floor).filter(|_| had.is_none() || assigned.is_none()).is_some_and(|(foe, floor)| {
+        // Of one longer than a tile that is asked as it takes it, and from
+        // then on as it seeks to strike it
+        let shut = held.zip(floor).filter(|_| had.is_none() || assigned.is_none() && came.is_empty()).is_some_and(|(foe, floor)| {
             q_target.get(foe).is_ok_and(|(&at, ..)| reached(&mut trail, floor, foe, at) == Lead::Shut)
         });
         if shut && had.is_some() && from_home > HOME {
@@ -321,12 +338,13 @@ pub fn chase(
         let behind = chase.roams && from_home > 3 * STROLL as i32;
         amble(&mut commands, npc, held.is_none() && !behind);
         let Some(held) = held else {
+            trail.seeks = None;
             let to = spot(&dice, npc, *home, now);
             let next = floor.and_then(|floor| match chase.roams || !came.is_empty() {
                 false => stroll(&map, &nntree, floor, to),
                 true => {
                     let to = map.stood(Qrz { z: home.z, ..to })?;
-                    match trail.lead(&map, floor, &came, to, |at| at == to, jump, now) {
+                    match trail.lead(&map, floor, &came, to, |at, _| at == to, jump, now) {
                         Lead::Along(next, _) => Some(next),
                         Lead::Open => map.steps(floor, Climb::WALK).find(|next| next.flat_distance(&to) < floor.flat_distance(&to) && goes_on(came.first().copied(), *next) && uncrowded(&nntree, *next)),
                         Lead::Shut => None,
@@ -336,7 +354,7 @@ pub fn chase(
             match floor.zip(next) {
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
-                    body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
+                    body.step_toward(floor, next, true, own, pace, dt_ms, &map, &settings);
                     take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
                 // Standing, it still comes down from a step it was on
@@ -364,7 +382,7 @@ pub fn chase(
         // stands off where it is in its reach, and faces its foe. A burst is
         // struck at no one, and it comes on for that as for any other
         let blows = bar.map(Bar::blows).unwrap_or_default();
-        let cycle = cycle.copied().unwrap_or_default();
+        let cycle = turns.as_deref().copied().unwrap_or_default();
         if cycle.winded(&blows, now, &tuning) {
             continue;
         }
@@ -385,12 +403,40 @@ pub fn chase(
             continue;
         }
 
-        // One longer than a tile strikes with more than its front: while any
-        // part of it is by its foe it stays
-        let lies = nearest(lain(*loc, body.behind), target_loc);
-        if !came.is_empty() && lies.distance(&target_loc) <= reach {
-            body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
-            continue;
+        // One longer than a tile strikes from where its next blow lands, a
+        // burst on whoever is on its ground. By its foe and with no way to lie
+        // so it stands, until that blow's turn has passed
+        let mut lead = Lead::Shut;
+        if let Some((place, blow)) = cycle.next(&blows, now, None).filter(|_| !came.is_empty()) {
+            let lies: Vec<Loc> = lain(*loc, body.behind).collect();
+            let anyone = || Ground::of(blow, lies.iter().copied(), Some(&*body.heading), &tuning).is_some_and(|ground| {
+                super::catches(&nntree, npc, &ground, *own_side, |other| q_target.get(other).ok().map(|(_, health, side, ..)| (*side, health.current())))
+            });
+            if lands(blow, &lies, target_loc, &tuning) || blow.bursts() && anyone() {
+                body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
+                continue;
+            }
+            let by = nearest(lies.iter().copied(), target_loc).distance(&target_loc) <= reach;
+            let seeks = trail.seeks.or((by && now >= cycle.rested(&blows, &tuning)).then_some(now));
+            trail.seeks = seeks;
+            if let Some(turns) = turns.as_mut().filter(|_| seeks.is_some_and(|since| now.since(since) >= lasting(tuning.seek_secs))) {
+                turns.pass(place, &blows, now, &tuning);
+                trail.seeks = None;
+                continue;
+            }
+            if let Some(floor) = floor {
+                let foe = come_at(held, target_loc);
+                let goal = Goal { at: map.stood(*foe).unwrap_or(*foe - Qrz::Z), blow: Some(blow) };
+                let there = |at: Qrz, behind: &[Qrz]| {
+                    let lies: Vec<Loc> = std::iter::once(&at).chain(behind).map(|&tile| Loc::new(tile + Qrz::Z)).collect();
+                    lands(blow, &lies, foe, &tuning)
+                };
+                lead = trail.lead(&map, floor, &came, goal, there, bound.round(body.shut()), now);
+            }
+            if lead == Lead::Shut && by {
+                body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
+                continue;
+            }
         }
 
         // Its movement channel chooses its step; the step is walked here
@@ -409,9 +455,11 @@ pub fn chase(
         // What leads it to its place round its target, or where nothing does,
         // to anywhere it strikes from
         let place = assigned.filter(|_| came.is_empty()).and_then(|hex| map.stood(hex.0));
-        let mut lead = place.map_or(Lead::Shut, |place| trail.lead(&map, floor, &came, place, |at| at == place, bound, now));
-        let placed = lead != Lead::Shut;
-        if !placed {
+        if let Some(place) = place {
+            lead = trail.lead(&map, floor, &came, place, |at, _| at == place, bound, now);
+        }
+        let placed = place.is_some() && lead != Lead::Shut;
+        if lead == Lead::Shut {
             lead = reached(&mut trail, floor, held, target_loc);
             if lead == Lead::Shut {
                 *target = Target::default();
@@ -502,7 +550,7 @@ pub fn chase(
         if along != Some(next) && next.flat_distance(&target_loc) > floor.flat_distance(&target_loc) {
             body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &settings);
         } else {
-            body.step_toward(floor, next, own, pace, dt_ms, &map, &settings);
+            body.step_toward(floor, next, came.is_empty(), own, pace, dt_ms, &map, &settings);
             take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
         }
     }
@@ -865,12 +913,13 @@ mod tests {
         lain(*app.world().get::<Loc>(ent).unwrap(), app.world().get::<Behind>(ent)).collect()
     }
 
-    /// One longer than a tile comes to its foe wherever about it that is,
-    /// never turned sharper than it turns, and stands once any part of it is
-    /// by it.
+    /// One longer than a tile comes round its foe, wherever about it that is,
+    /// until its next blow would land there, its jaws' or its tail's, never
+    /// turned sharper than it turns and never through it, and stands so.
     #[test]
-    fn a_long_body_comes_round_to_its_foe_and_stands_by_it() {
-        for foe in Qrz::default().ring(2).into_iter().chain(Qrz::default().ring(6)) {
+    fn a_long_body_comes_round_until_its_blow_lands_and_stands() {
+        let foes = || Qrz::default().ring(1).into_iter().chain(Qrz::default().ring(2)).chain(Qrz::default().ring(6)).filter(|foe| *foe != Qrz { q: -1, r: 0, z: 0 } && *foe != Qrz { q: -2, r: 0, z: 0 });
+        for (foe, blow) in foes().flat_map(|foe| [(foe, AbilityType::Snap), (foe, AbilityType::Swipe)]) {
             let (mut app, home) = ground();
             lay(&mut app, |_, _| (0, common::Cover::NONE));
             app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: 8, r: 0, z: 1 }));
@@ -879,14 +928,18 @@ mod tests {
             let at = Qrz { q: 8, r: 0, z: 0 } + foe;
             stand(&mut app, prey, at);
             app.world_mut().get_mut::<AttackRange>(hunter).unwrap().0 = 1;
-            let by = |app: &App| lies(app, hunter).iter().any(|tile| tile.distance(&Loc::new(at + Qrz::Z)) <= 1);
+            app.world_mut().entity_mut(hunter).insert(Bar(vec![blow]));
+            let by = |app: &App| lands(blow, &lies(app, hunter), Loc::new(at + Qrz::Z), &Tuning::default());
             let mut ticks = 0;
             while !by(&app) {
+                let front = **app.world().get::<Loc>(hunter).unwrap();
+                app.world_mut().entity_mut(hunter).insert(Shut::of(front, [at + Qrz::Z]));
                 live(&mut app, 1, |_| false);
                 let tiles = lies(&app, hunter);
                 assert!(tiles.len() == 4 && tiles.windows(3).all(|three| three[0].flat_distance(&three[2]) == 2), "to {foe:?} it lies double: {tiles:?}");
+                assert!(tiles.iter().all(|tile| tile.flat_distance(&at) > 0), "it goes through {foe:?}: {tiles:?}");
                 ticks += 1;
-                assert!(ticks < 200, "it never came to {foe:?}, and lies on {tiles:?}");
+                assert!(ticks < 200, "its {blow:?} never came to {foe:?}, and it lies on {tiles:?}");
             }
             let stood = *app.world().get::<Loc>(hunter).unwrap();
             live(&mut app, 24, |_| false);

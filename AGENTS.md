@@ -416,8 +416,12 @@ what it keeps past those is for backing. It steps straight on or a sixth of
 a circle to either side (`path::goes_on`) or back onto the tile it last
 left, which carries all of it back: it never turns on the spot, and a search
 for it opens a tile once for each way into it and starts from every tile it
-may back onto. It stands while any part of it is by its foe
-(`chase::chase`), for its blows are of its tail as of its jaws. It is drawn
+may back onto. So it brings each blow of its cycle to bear by going to where
+that lands from how it would lie (`chase::lands`, a `trail::Goal` with a blow),
+round every body shut to it (`Climb::round`), and one it has not brought to bear
+in `Tuning::seek_secs` it passes over. A way is of the tiles it is to lie on, so
+in a fight it cuts no corner of another (`Body::step_toward`), or it comes there
+lying otherwise and the blow misses. It is drawn
 along the line through its tiles (`systems::spine`), every joint on it, faces
 and all, so whoever sees it has it lie the same: off the rock by its own
 height, and round each edge as its joints let it (`spine::Curve`). It is where
@@ -472,7 +476,9 @@ by the rule it lands by: what any blow covers, and from where, is
 `targeting::Ground`'s to say, on the server and the client. An actor strikes its blows in a cycle
 (`activation::Cycle`), a player's swing and a creature's pattern alike, and
 which comes next is the cycle's whatever is asked for; a mind chooses none.
-A creature's goes on past a blow it lost, and only a player's starts over.
+A creature's goes on past a blow it lost or could not bring to bear
+(`Cycle::pass`), and only a player's starts over. It strikes when its foe is on
+the blow's ground, and a burst when anyone is (`behaviour::catches`).
 Its bar is a creature's pattern, in order (`ActorIdentity::bar`), its own or
 its archetype's. The client
 starts its own player's blows and parry itself (`input::strike`), as an

@@ -481,6 +481,9 @@ pub struct Tuning {
     /// Seconds behind a blow of a player's swing within which the next follows
     /// it, and past which the swing starts over
     pub chain_secs: f32,
+    /// Seconds a body longer than a tile seeks, by its foe, to bring a blow to
+    /// bear on it, past which that blow's turn passes
+    pub seek_secs: f32,
     /// Tiles a Flurry springs its user clear, for the rush behind it
     pub flurry_clear: f32,
     /// The endurance a parry costs, whatever comes of it
@@ -779,6 +782,7 @@ impl Tuning {
         snap: Blow { activation: 1.0, rest: 1.0, damage: 4.0, reach: 1.0, half: 45.0 },
         swipe: Blow { activation: 1.6, rest: 2.0, damage: 5.0, reach: 1.9, half: 95.0 },
         chain_secs: 0.5,
+        seek_secs: 4.0,
         flurry_clear: 3.0,
         parry_cost: 10.0,
         parry_secs: 0.4,

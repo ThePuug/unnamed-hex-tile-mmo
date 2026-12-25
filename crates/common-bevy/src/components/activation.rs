@@ -73,7 +73,8 @@ impl Activating {
 /// its bar (`EnemyArchetype::bar`). They come in their one order and begin
 /// again behind the last, and nothing chooses among them, so a foe that has
 /// seen the cycle once knows what comes. A creature's goes on past a blow
-/// broken off, which counts as struck and is rested from; a player's swing
+/// broken off, which counts as struck and is rested from, and past one it
+/// could not bring to bear ([`Cycle::pass`]); a player's swing
 /// broken off starts from the first ([`Cycle::restart`]). The server keeps
 /// every actor's, and a client its own player's.
 #[derive(Clone, Component, Copy, Debug, Default, PartialEq)]
@@ -97,10 +98,7 @@ impl Cycle {
     /// The moment its user may strike the next of `blows`: once the last has
     /// landed and it has rested behind it (`Tuning::blow`)
     pub fn rested(&self, blows: &[AbilityType], tuning: &crate::tuning::Tuning) -> Moment {
-        self.0.map_or(Moment::ZERO, |(place, landed)| {
-            let rest = blows.get(place as usize).and_then(|&blow| tuning.blow(blow)).map_or(0.0, |blow| blow.rest);
-            landed + lasting(rest)
-        })
+        self.0.map_or(Moment::ZERO, |(place, landed)| landed + rest(blows, place, tuning))
     }
 
     /// Whether it has struck the last of `blows` and still rests behind it at
@@ -114,10 +112,21 @@ impl Cycle {
         self.0 = Some((place, lands));
     }
 
+    /// Passes over the blow at `place` of `blows`, unstruck: there is nothing
+    /// to rest from, and the next may come at `now`
+    pub fn pass(&mut self, place: u8, blows: &[AbilityType], now: Moment, tuning: &crate::tuning::Tuning) {
+        self.0 = Some((place, now - rest(blows, place, tuning)));
+    }
+
     /// Breaks the cycle off: the next is the first
     pub fn restart(&mut self) {
         self.0 = None;
     }
+}
+
+/// How long the blow at `place` of `blows` is rested from
+fn rest(blows: &[AbilityType], place: u8, tuning: &crate::tuning::Tuning) -> Duration {
+    lasting(blows.get(place as usize).and_then(|&blow| tuning.blow(blow)).map_or(0.0, |blow| blow.rest))
 }
 
 /// One skill's recharge: the moment it began, on the game clock, and how
@@ -236,6 +245,9 @@ mod tests {
             now = cycle.rested(&pattern, &tuning) + Duration::from_secs(30);
         }
         assert_eq!(struck, [Bite, Bite, Flurry, Rush, Bite, Bite, Flurry, Rush, Bite]);
+        cycle.pass(3, &pattern, now, &tuning);
+        assert_eq!((cycle.next(&pattern, now, None), cycle.winded(&pattern, now, &tuning)), (Some((0, Bite)), false), "past the last unstruck it is not winded");
+        assert!(now >= cycle.rested(&pattern, &tuning), "nor rests");
         cycle.strike(2, now);
         cycle.restart();
         assert_eq!(cycle.next(&pattern, now, None), Some((0, Bite)));

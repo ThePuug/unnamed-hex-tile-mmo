@@ -78,6 +78,8 @@ pub struct Climb {
     pub blockades: bool,
     /// How it gets over a gap
     pub gap: Gap,
+    /// The tiles about it a foe's body shuts, which it steps onto by nothing
+    pub shut: Shut,
 }
 
 /// How a body gets over a gap: tiles that fall away further than a walk from
@@ -99,20 +101,25 @@ pub enum Gap {
 
 impl Climb {
     /// On foot, off the ground nowhere: a settler, a wagon.
-    pub const WALK: Climb = Climb { levels: 1, blockades: false, gap: Gap::None };
+    pub const WALK: Climb = Climb { levels: 1, blockades: false, gap: Gap::None, shut: Shut::NONE };
     /// By a player's jump: a herd on its way.
-    pub const JUMP: Climb = Climb { levels: common::grid::JUMP as i32, blockades: false, gap: Gap::None };
+    pub const JUMP: Climb = Climb { levels: common::grid::JUMP as i32, blockades: false, gap: Gap::None, shut: Shut::NONE };
     /// By all a wild creature has: a chase, and the way home from one.
-    pub const BOUND: Climb = Climb { levels: common::grid::BOUND as i32, blockades: true, gap: Gap::None };
+    pub const BOUND: Climb = Climb { levels: common::grid::BOUND as i32, blockades: true, gap: Gap::None, shut: Shut::NONE };
 
     /// This as the body laid out as `frame` that goes `speed` world units a
     /// millisecond has it: one that [`clings`] by that and never by a jump,
     /// and any other over what gaps its jump carries it.
     pub fn by(self, frame: Option<&Frame>, speed: f32) -> Climb {
         match frame.filter(|frame| clings(Some(frame))) {
-            Some(frame) => Climb { levels: ((frame.hind() / RISE).ceil() as i32 - 1).max(1), blockades: true, gap: Gap::Strides { out: (frame.rear - NOSE) / 2.0, height: frame.height } },
+            Some(frame) => Climb { levels: ((frame.hind() / RISE).ceil() as i32 - 1).max(1), blockades: true, gap: Gap::Strides { out: (frame.rear - NOSE) / 2.0, height: frame.height }, ..self },
             None => Climb { gap: Gap::Leaps { speed, nose: frame.map_or(0.0, |_| NOSE) }, ..self },
         }
+    }
+
+    /// This round the bodies that shut tiles to it, as `shut` has them
+    pub fn round(self, shut: Shut) -> Climb {
+        Climb { shut, ..self }
     }
 
     /// Whether it steps from the floor tile `from` onto `onto`, one beside it
@@ -137,7 +144,7 @@ impl Climb {
             let far = loop {
                 let next = floor(gap.len() as i32 + 1).filter(|&tile| !is_full(map, tile))?;
                 if from.z - level(next) <= 1 {
-                    break next;
+                    break Some(next).filter(|&far| !self.shut.holds(far))?;
                 }
                 gap.push(next);
                 if gap.len() as f32 * spacing() >= self.widest() {
@@ -181,7 +188,7 @@ impl Climb {
     /// stands, so one on a rise may be too high.
     pub fn takes(self, map: &Map, from: Qrz, onto: Qrz) -> bool {
         let up = onto.z - from.z;
-        up.abs() <= self.levels && (!is_full(map, onto) || self.blockades && blockaded(map, onto) && up + BLOCKADE_LEVELS <= self.levels)
+        up.abs() <= self.levels && !self.shut.holds(onto) && (!is_full(map, onto) || self.blockades && blockaded(map, onto) && up + BLOCKADE_LEVELS <= self.levels)
     }
 
     /// How high feet on the floor tile `from` must rise to be over `onto`,
