@@ -859,7 +859,9 @@ tongue's sounds, their weights or its `salt` changes every word it has.
 What a hailed settler says is `systems::talk`'s. A cry in a fight is no
 word (`Voiced::Cry`, `voice::cry`): each tongue has its own ways of each,
 made of its sounds as they stand, and when one is let out is
-`systems::cries`'s. Only what has a look has a voice, so a beast has none.
+`systems::cries`'s. So is when a heavy blow is heaved, which is no voice's but
+one sound for all (`sfx::Play::heave`), asked for before the blow lands. Only
+what has a look lets out either, so a beast is silent.
 
 **Kept by number.** The store keeps a piece, a material, a skill, an
 archetype, an animal, which is numbered with them, and a ledger entry's

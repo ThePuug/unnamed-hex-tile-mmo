@@ -1,50 +1,66 @@
-//! What is cried out in a fight, by whoever has a look and so a voice: at a
-//! great blow struck, at blows taken, told from the events its sounds are
-//! (`plugins::sfx`), and at a fall, from the mark it leaves on a body. A cry
+//! What is let out in a fight by whoever has a look. A great blow struck has
+//! the breath driven out of its striker, a sound the same for all
+//! (`plugins::sfx`), told from the wind-up, since it is under way as the blow
+//! lands. At blows taken one cries out in its own voice, told from the events
+//! a fight's sounds are, and at a fall, from the mark it leaves on a body. Each
 //! says that something happened, so it is seldom: a swing is silent, a blow
-//! taken is cried out at once enough health has gone, and between any two
-//! cries of one's own there is a rest, so none is cut short but by a fall.
+//! taken is cried out at once enough health has gone, and between any two of
+//! one's own there is a rest, so none is cut short but by a fall.
 
 use std::{collections::HashMap, time::Duration};
 
 use bevy::prelude::*;
 use common_bevy::{
-    components::{look::Look, resources::Health},
-    message::{AbilityType, Do, Event, Outcome},
+    components::{activation::Activating, look::Look, resources::Health},
+    message::{Do, Event, Outcome},
     tuning::Tuning,
 };
 use voice::Cry;
 
-use crate::{components::DeathMarker, plugins::voices::Voiced};
+use crate::{components::DeathMarker, plugins::{sfx::Play, voices::Voiced}, resources::Server};
 
-/// The least time from one cry of an actor's to its next, but its last.
+/// The least time from one thing an actor lets out to its next, but its last.
 const REST: Duration = Duration::from_secs(8);
 
 /// The share of its health an actor loses to blows before it cries out at one.
 const SORE: f32 = 0.2;
 
 /// The shortest wind-up of a skill struck with all of one's strength, seconds:
-/// a quick stab is over before a cry is.
+/// a quick stab is over before a breath is.
 const HEAVED: f32 = 0.5;
 
-/// When an actor last cried out, and the share of its health blows have taken
-/// since it did at one.
+/// How long before its blow lands a heave begins: it opens on a little air,
+/// and the throat catches on it this far in, a frame allowed for.
+const OPENS: Duration = Duration::from_millis(60);
+
+/// When an actor last let anything out, and the share of its health blows
+/// have taken since it cried out at one.
 #[derive(Default)]
 pub struct Cried {
     last: Option<Duration>,
     sore: f32,
 }
 
-/// Has each fighter cry out at what this frame tells of it, once: at the
-/// greatest thing where there are several.
+impl Cried {
+    fn rested(&self, now: Duration) -> bool {
+        self.last.is_none_or(|last| now - last >= REST)
+    }
+}
+
+/// Has each fighter let out what this frame tells of it, once: the greatest
+/// thing where there are several.
+#[allow(clippy::too_many_arguments)]
 pub fn cry(
     mut reader: MessageReader<Do>,
     fallen: Query<Entity, Added<DeathMarker>>,
     voiced: Query<(&Look, &Health)>,
+    striking: Query<(Entity, &Activating), (With<Look>, With<Health>)>,
     tuning: Res<Tuning>,
-    time: Res<Time<Real>>,
+    server: Res<Server>,
+    time: Res<Time>,
     mut cried: Local<HashMap<Entity, Cried>>,
     mut voices: MessageWriter<Voiced>,
+    mut plays: MessageWriter<Play>,
 ) {
     // What has healed is forgotten before this frame's blows are read, which
     // its health may have in it already
@@ -54,42 +70,43 @@ pub fn cry(
         true
     });
     let mut out: HashMap<Entity, Cry> = HashMap::new();
-    let mut at = |ent: Entity, cry: Cry| {
-        out.entry(ent).and_modify(|was| *was = cry.max(*was)).or_insert(cry);
-    };
     for Do { event } in reader.read() {
-        let Event::Resolved { ent, ability, target, damage, outcome, dot: false } = *event else { continue };
-        let struck = matches!(outcome, Outcome::Landed | Outcome::Blocked | Outcome::Missed);
-        if struck && ability.strikes() && tuning.activation(ability) >= HEAVED {
-            at(ent, Cry::Heave);
-        }
-        let Some(target) = target.filter(|_| outcome == Outcome::Landed && damage > 0.0) else { continue };
+        let Event::Resolved { target: Some(target), damage, outcome: Outcome::Landed, dot: false, .. } = *event else { continue };
         let Ok((_, health)) = voiced.get(target) else { continue };
         let was = cried.entry(target).or_default();
         was.sore += damage / health.max;
-        if was.sore >= SORE {
-            at(target, Cry::Hurt);
+        if damage > 0.0 && was.sore >= SORE {
+            out.insert(target, Cry::Hurt);
         }
     }
-    fallen.iter().for_each(|ent| at(ent, Cry::Fall));
+    out.extend(fallen.iter().map(|ent| (ent, Cry::Fall)));
     let now = time.elapsed();
     for (ent, cry) in out {
         let Ok((&look, _)) = voiced.get(ent) else { continue };
         let was = cried.entry(ent).or_default();
-        if cry != Cry::Fall && was.last.is_some_and(|last| now - last < REST) {
+        if cry == Cry::Fall || was.rested(now) {
+            *was = Cried { last: Some(now), sore: 0.0 };
+            voices.write(Voiced::Cry { at: Some(ent), look, cry });
+        }
+    }
+    let clock = server.now(now.as_millis());
+    for (ent, activating) in &striking {
+        let heaves = activating.0.is_some_and(|blow| blow.ability.strikes() && tuning.activation(blow.ability) >= HEAVED && blow.left(clock) <= OPENS);
+        if !heaves {
             continue;
         }
-        was.last = Some(now);
-        if cry != Cry::Heave {
-            was.sore = 0.0;
+        let was = cried.entry(ent).or_default();
+        if was.rested(now) {
+            was.last = Some(now);
+            plays.write(Play::heave(ent));
         }
-        voices.write(Voiced::Cry { at: Some(ent), look, cry });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common_bevy::{components::activation::Activation, message::AbilityType, moment::Moment};
 
     const WHOLE: f32 = 100.0;
 
@@ -101,14 +118,15 @@ mod tests {
     impl Fight {
         fn new() -> Self {
             let mut app = App::new();
-            app.add_message::<Do>().add_message::<Voiced>().init_resource::<Time<Real>>().insert_resource(Tuning::DEFAULT).add_systems(Update, cry);
-            let fighters = std::array::from_fn(|_| app.world_mut().spawn((Look::default(), Health { state: WHOLE, max: WHOLE })).id());
+            app.add_message::<Do>().add_message::<Voiced>().add_message::<Play>();
+            app.init_resource::<Time>().init_resource::<Server>().insert_resource(Tuning::DEFAULT).add_systems(Update, cry);
+            let fighters = std::array::from_fn(|_| app.world_mut().spawn((Look::default(), Health { state: WHOLE, max: WHOLE }, Activating::default())).id());
             Fight { app, fighters }
         }
 
         /// What is cried out, and by whom, at `events` told `after` the last.
         fn at(&mut self, after: Duration, events: &[Event]) -> Vec<(Entity, Cry)> {
-            self.app.world_mut().resource_mut::<Time<Real>>().advance_by(after);
+            self.app.world_mut().resource_mut::<Time>().advance_by(after);
             for event in events {
                 self.app.world_mut().write_message(Do { event: event.clone() });
                 if let Event::Resolved { target: Some(target), damage, .. } = *event {
@@ -124,6 +142,26 @@ mod tests {
             cries.sort_by_key(|(ent, _)| self.fighters.iter().position(|one| one == ent));
             cries
         }
+
+        /// How long before `ent`'s `ability` lands each heave is let out, as
+        /// it winds the whole of it up.
+        fn winds_up(&mut self, ent: Entity, ability: AbilityType) -> Vec<Duration> {
+            const FRAME: Duration = Duration::from_millis(16);
+            let now = |app: &App| app.world().resource::<Server>().now(app.world().resource::<Time>().elapsed().as_millis());
+            let blow = Activation { ability, target: None, began: now(&self.app), length: Duration::from_secs_f32(Tuning::DEFAULT.activation(ability)) };
+            self.app.world_mut().get_mut::<Activating>(ent).unwrap().0 = Some(blow);
+            let mut heaves = Vec::new();
+            while now(&self.app) < blow.ends() {
+                assert!(self.at(FRAME, &[]).is_empty(), "it is no cry");
+                let left = blow.left(now(&self.app));
+                heaves.extend(self.app.world_mut().resource_mut::<Messages<Play>>().drain().map(|play| {
+                    assert_eq!(play, Play::heave(ent));
+                    left
+                }));
+            }
+            self.app.world_mut().get_mut::<Activating>(ent).unwrap().0 = None;
+            heaves
+        }
     }
 
     /// `ability` of `ent`'s taking `share` of `target`'s health.
@@ -132,20 +170,32 @@ mod tests {
     }
 
     #[test]
-    fn a_blow_on_several_is_cried_out_once_by_its_striker_and_by_each_it_hurts() {
+    fn a_heavy_blow_is_heaved_once_just_before_it_lands() {
         let mut fight = Fight::new();
-        let [striker, one, other] = fight.fighters;
-        let cries = fight.at(REST, &[one, other].map(|hit| lands(striker, AbilityType::Overpower, hit, SORE)));
-        assert_eq!(cries, [(striker, Cry::Heave), (one, Cry::Hurt), (other, Cry::Hurt)]);
+        let [striker, ..] = fight.fighters;
+        for ability in AbilityType::ALL.into_iter().filter(|ability| ability.strikes() && Tuning::DEFAULT.activation(*ability) >= HEAVED) {
+            fight.at(REST, &[]);
+            let heaves = fight.winds_up(striker, ability);
+            assert!(matches!(heaves[..], [left] if left > Duration::ZERO && left <= OPENS), "{ability:?}: {heaves:?}");
+        }
     }
 
     #[test]
-    fn a_swing_is_silent() {
+    fn a_swing_and_a_quick_stab_are_silent() {
         let mut fight = Fight::new();
         let [striker, one, _] = fight.fighters;
-        for blow in AbilityType::SWING {
+        for blow in AbilityType::SWING.into_iter().chain([AbilityType::Backstab]) {
+            assert!(fight.winds_up(striker, blow).is_empty(), "{blow:?}");
             assert!(fight.at(REST, &[lands(striker, blow, one, SORE / 10.0)]).is_empty(), "{blow:?}");
         }
+    }
+
+    #[test]
+    fn a_blow_on_several_is_cried_out_by_each_it_hurts() {
+        let mut fight = Fight::new();
+        let [striker, one, other] = fight.fighters;
+        let cries = fight.at(REST, &[one, other].map(|hit| lands(striker, AbilityType::Overpower, hit, SORE)));
+        assert_eq!(cries, [(one, Cry::Hurt), (other, Cry::Hurt)]);
     }
 
     #[test]
@@ -170,10 +220,11 @@ mod tests {
     }
 
     #[test]
-    fn one_rests_between_cries_and_keeps_its_hurt_for_after() {
+    fn one_rests_behind_a_heave_and_keeps_its_hurt_for_after() {
         let mut fight = Fight::new();
         let [striker, one, _] = fight.fighters;
-        assert_eq!(fight.at(REST, &[lands(one, AbilityType::Overpower, striker, 0.0)]), [(one, Cry::Heave)]);
+        assert_eq!(fight.winds_up(one, AbilityType::Overpower).len(), 1);
+        assert!(fight.winds_up(one, AbilityType::Overpower).is_empty());
         assert!(fight.at(REST / 2, &[lands(striker, AbilityType::Cut, one, SORE)]).is_empty());
         assert_eq!(fight.at(REST / 2, &[lands(striker, AbilityType::Cut, one, SORE / 10.0)]), [(one, Cry::Hurt)]);
     }
@@ -183,7 +234,7 @@ mod tests {
         let mut fight = Fight::new();
         let [striker, one, _] = fight.fighters;
         assert_eq!(fight.at(REST, &[lands(striker, AbilityType::Cut, one, SORE)]), [(one, Cry::Hurt)]);
-        fight.app.world_mut().entity_mut(one).insert(DeathMarker { death_time: common_bevy::moment::Moment::ZERO });
+        fight.app.world_mut().entity_mut(one).insert(DeathMarker { death_time: Moment::ZERO });
         assert_eq!(fight.at(REST / 10, &[lands(striker, AbilityType::Cut, one, SORE)]), [(one, Cry::Fall)]);
         assert!(fight.at(REST, &[]).is_empty(), "it falls once");
     }
@@ -192,7 +243,8 @@ mod tests {
     fn what_has_no_voice_and_what_is_no_blow_is_silent() {
         let mut fight = Fight::new();
         let [striker, one, _] = fight.fighters;
-        let beast = fight.app.world_mut().spawn(Health { state: WHOLE, max: WHOLE }).id();
+        let beast = fight.app.world_mut().spawn((Health { state: WHOLE, max: WHOLE }, Activating::default())).id();
+        assert!(fight.winds_up(beast, AbilityType::Overpower).is_empty());
         assert_eq!(fight.at(REST, &[lands(beast, AbilityType::Overpower, one, SORE)]), [(one, Cry::Hurt)]);
         let tick = Event::Resolved { ent: striker, ability: AbilityType::Overpower, target: Some(one), damage: SORE * WHOLE, outcome: Outcome::Landed, dot: true };
         assert!(fight.at(REST, &[tick]).is_empty(), "a wound's tick");

@@ -15,7 +15,8 @@
 //! heard the same wherever the view is.
 //!
 //! A fight's sounds are read from the events its HUD reads ([`hear`]): a
-//! skill's activation starting, and how each one resolved.
+//! skill's activation starting, and how each one resolved. When a striker
+//! heaves is `systems::cries`'s, with all else a fighter lets out.
 
 use std::collections::HashMap;
 
@@ -57,9 +58,16 @@ impl Play {
     pub fn refused() -> Self {
         Play { pool: REFUSE, at: None }
     }
+
+    /// The breath a heavy blow drives out of `striker`. It opens on a little
+    /// air, so it is asked for before the blow lands.
+    pub fn heave(striker: Entity) -> Self {
+        Play { pool: HEAVE, at: Some(striker) }
+    }
 }
 
 const WINDUP: &str = "windup";
+const HEAVE: &str = "heave";
 const INTERRUPT: &str = "interrupt";
 const REFUSE: &str = "ui-refuse";
 
@@ -395,7 +403,7 @@ mod tests {
             .filter_map(|e| std::fs::read(e.path()).ok())
             .filter_map(|bytes| tags(&bytes).remove("POOL"))
             .collect();
-        let mut asked = vec![WINDUP, INTERRUPT, REFUSE];
+        let mut asked = vec![WINDUP, HEAVE, INTERRUPT, REFUSE];
         for strike in [Strike::Edge, Strike::Blunt] {
             asked.extend([strike.lands(), strike.blocked(), strike.whiff()]);
         }
