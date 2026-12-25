@@ -54,8 +54,8 @@ use std::{
     time::Duration,
 };
 
-use bevy::prelude::*;
-use combat::behaviour::Body;
+use bevy::{math::Vec3Swizzles, prelude::*};
+use combat::behaviour::{Body, BodyItem};
 use common::{
     building::{self, Answer, Construct, Fixture, Kind, Needs, Order, Planned, Task, Wants},
     Stack, Stackable,
@@ -84,8 +84,9 @@ use common_bevy::{
     systems::When,
     plugins::nntree::NearestNeighbor,
     systems::movement::MOVEMENT_SPEED,
+    resources::map::Map,
 };
-use qrz::Qrz;
+use qrz::{Convert, Qrz};
 
 use crate::systems::{
     building::{occupied, Built, Owner, Site},
@@ -727,6 +728,16 @@ fn outfit() -> Equipment {
     worn
 }
 
+/// Walks a settler `dt` milliseconds on toward the next corner of its `way`
+/// from the floor tile it stands on ([`path::rejoin`]).
+fn walk_on(body: &mut BodyItem, floor: Qrz, way: &mut Vec<Qrz>, dt: i16, map: &Map, settings: &Settings) {
+    let middle: Vec3 = map.convert(floor - body.position.tile);
+    path::rejoin(map, floor, body.position.offset.xz() - middle.xz(), way);
+    if let Some(&next) = way.first() {
+        body.step_toward(floor, next, true, MOVEMENT_SPEED, PACE, dt, map, settings);
+    }
+}
+
 /// Begins `step` of the camp known by `hearth` on `at`: what it takes is
 /// spent from what the camp has, and what is raised there is the hub's
 /// from then. False, with nothing changed, where the tile no longer
@@ -1254,7 +1265,7 @@ pub fn settle(
                     }
                     match way.first().copied() {
                         Some(next) if floor.flat_distance(&next) <= path::LOOK as i32 && now.since(since) <= STUCK => {
-                            body.step_toward(floor, next, true, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
+                            walk_on(&mut body, floor, &mut way, dt, site.ground.map(), &settings);
                             Errand::Going { goal: Goal::Road(to), way, since }
                         }
                         _ => Errand::Idle { think: now + THINK },
@@ -1417,8 +1428,8 @@ pub fn settle(
                         }
                         settler.errand = Errand::Idle { think: now };
                     }
-                    Some(next) => {
-                        body.step_toward(floor, next, true, MOVEMENT_SPEED, PACE, dt, site.ground.map(), &settings);
+                    Some(_) => {
+                        walk_on(&mut body, floor, &mut way, dt, site.ground.map(), &settings);
                         settler.errand = Errand::Going { goal, way, since };
                     }
                 }
@@ -2288,5 +2299,58 @@ mod tests {
         assert_eq!((Step::kept_as(2), Step::kept_as(99)), (Some(Step::Home), None));
         assert!(What::ALL.into_iter().flat_map(|what| (1..=common_bevy::plan::SIZES.len() as u8).map(move |level| common_bevy::plan::Kind { what, level })).filter_map(Step::of).all(|step| !step.needs().is_none()), "whatever a settler raises takes materials");
         assert!(Step::Clear.needs().is_none());
+    }
+
+    /// A settler on its way over real ground, its corners bent where cliffs go
+    /// by, comes to the end of it, standing for no more than its turns, and
+    /// leaves the ground nowhere.
+    #[test]
+    fn a_settler_keeps_going_all_its_way_and_walks_off_nothing() {
+        use bevy::ecs::system::RunSystemOnce;
+        use common_bevy::{systems::movement::SERVER_TICK_MS, chunk::{calculate_visible_chunks, loc_to_chunk}, components::entity_type::{actor::{ActorImpl, Approach, Origin, Resilience}, EntityType}};
+
+        /// What is left of its way, how long it has gone and how long of that it stood
+        #[derive(Component)]
+        struct Way(Vec<Qrz>, u32, u32);
+
+        fn walk(mut walkers: Query<(&mut Way, &Loc, Body)>, map: Res<Map>, settings: Res<Settings>) {
+            let (mut way, loc, mut body) = walkers.single_mut().unwrap();
+            if way.0.first().is_some_and(|next| next.flat_distance(loc) == 0) {
+                way.0.remove(0);
+            }
+            if way.0.is_empty() { return }
+            let stood = body.position.offset;
+            walk_on(&mut body, map.stood(**loc).unwrap(), &mut way.0, SERVER_TICK_MS as i16, &map, &settings);
+            way.1 += 1;
+            way.2 += (body.position.offset == stood) as u32;
+        }
+
+        let islands = crate::resources::islands::Islands::new(::world::WORLD_SEED);
+        let haven = common_bevy::haven::launch();
+        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        for chunk in calculate_visible_chunks(loc_to_chunk(haven), 5) {
+            crate::systems::actor::merge_and_pack(&crate::systems::actor::generate_chunk(chunk, &islands), &map, &Default::default());
+        }
+        let floor = |q: i32, r: i32| map.get_by_qr(q, r).map(|(floor, _)| floor);
+        let home = floor(haven.q, haven.r).unwrap();
+        let ways: Vec<(Qrz, Vec<Qrz>)> = home.ring(24).into_iter().filter_map(|tile| floor(tile.q, tile.r)).filter_map(|goal| Some((goal, path::walk(&map, home, goal, 0)?))).collect();
+        assert!(ways.len() > 20, "there is ground all about the haven");
+        let (mut went, mut stood) = (0, 0);
+        for (goal, way) in ways {
+            let mut app = App::new();
+            app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin).add_message::<Do>().init_resource::<Settings>().insert_resource(map.clone());
+            let at = home + Qrz::Z;
+            let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Settler(Default::default())));
+            let settler = app.world_mut().spawn((typ, Loc::new(at), Position::at_tile(at), Heading::default(), Turn::default(), AirTime::default(), Status::default(), Way(way.clone(), 0, 0))).id();
+            for _ in 0..1000 {
+                app.world_mut().run_system_once(walk).unwrap();
+                app.world_mut().run_system_once(combat::actor::update).unwrap();
+                assert!(app.world().get::<AirTime>(settler).unwrap().state.grounded(), "it walked off an edge by {:?} on its way to {goal:?}", app.world().get::<Loc>(settler));
+            }
+            let left = app.world().get::<Way>(settler).unwrap();
+            assert!(left.0.is_empty(), "it stands at {:?} on its way to {goal:?} by {way:?}", app.world().get::<Loc>(settler));
+            (went, stood) = (went + left.1, stood + left.2);
+        }
+        assert!(4 * stood < went, "it stood for {stood} of the {went} ticks its ways took");
     }
 }

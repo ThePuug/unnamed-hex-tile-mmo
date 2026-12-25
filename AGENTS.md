@@ -939,7 +939,11 @@ walked at the middle of its tile, by the middle of the one it leaves
 where the straight way cuts across a third, and never off an edge onto
 any but its own (`Body::step_toward`): a walk along the grid's line
 keeps a body as far off it as it was, and a tile a cliff bends is
-narrower than its hexagon. A creature steps by what a step is worth to
+narrower than its hexagon. A settler steps to the next corner of its way
+(`path::corners`), many tiles off, and whether it walks straight there is
+`path::straight`'s to say, by the bearings it has and from where it stands: by
+the line between two middles it is held at a cliff it cannot follow. A creature
+steps by what a step is worth to
 it (`moves`) wherever going straight serves (`path::open`), and by a way
 where it does not (`behaviour::trail::Trail`), found once and kept to
 while its goal stays. One that finds none lets its target go, and takes

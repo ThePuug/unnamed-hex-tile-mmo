@@ -7,13 +7,13 @@ pub mod skills;
 pub mod trail;
 pub mod utility;
 
-use bevy::{ecs::query::QueryData, math::Vec3Swizzles};
+use bevy::{ecs::query::QueryData, math::{Vec3, Vec3Swizzles}};
 use common::body::{Frame, NOSE};
 use qrz::{Convert, Qrz};
 
 use common_bevy::{
     components::{behind::{spacing, Behind}, movement_intent_state::MovementIntentState, entity_type::{actor::ActorIdentity, EntityType}, heading::{Course, Heading, HEADING_SLOTS}, position::Position, status::Status, Air, AirTime, Loc, Turn},
-    path::{first_over, stands_on},
+    path::{first_over, stands_on, straight},
     plugins::nntree::NNTree,
     resources::map::Map,
     settings::Settings,
@@ -201,12 +201,13 @@ impl BodyItem<'_, '_> {
         }
     }
 
-    /// Carries it `dt` milliseconds toward `next`, a neighbour of the floor
-    /// tile `start` it stands on or one straight over a gap from it: straight
-    /// at its middle, or where that way
-    /// would cut across another tile, by the middle of its own, since a
-    /// tile's corners stand where a cliff bends them and from its middle
-    /// alone is every way on open. What it has to jump onto it turns to
+    /// Carries it `dt` milliseconds toward `next`: a neighbour of the floor
+    /// tile `start` it stands on, one straight over a gap from it, or further
+    /// off a corner of its way ([`corners`](common_bevy::path::corners)). It
+    /// goes straight at its middle, or where that way would cut across a tile
+    /// beside its own, or off its corner's onto one that is no walk, by the
+    /// middle of its own, since a tile's corners stand where a cliff bends them
+    /// and from its middle alone is every way on open. What it has to jump onto it turns to
     /// before it goes, since a turn taken walking is wider than a tile and
     /// may lead round one for good, and stops at the foot of until it jumps
     /// ([`Self::jump`]). A body longer than a tile backs onto the one it came
@@ -226,13 +227,15 @@ impl BodyItem<'_, '_> {
             let (_, side) = outline.exit(at.xz(), goal.to_world_dir());
             outline.sides()[side].facing == (over.q - start.q, over.r - start.r)
         };
-        let goal = toward(next).filter(leads).or_else(|| toward(start)).unwrap_or(along);
+        let middle: Vec3 = map.convert(Qrz { z: 0, ..start - here });
+        let afoot = next != over && straight(map, start, at.xz() - middle.xz(), next);
+        let goal = toward(next).filter(|goal| afoot || leads(goal)).or_else(|| toward(start)).unwrap_or(along);
         if backs {
             // Facing as it came, and onto no foe with its end
             let walk = if self.behind.and_then(Behind::ends_on).is_some_and(|end| self.shut().holds(*end)) { Walk::Still } else { Walk::Backward };
             return self.go(next, goal.reversed(), walk, strays, movement_speed, pace, dt, map, settings);
         }
-        let arc = if next != over || Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
+        let arc = if next != over && !afoot || Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
         let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
         self.go(next, goal, walk, strays, movement_speed, pace, dt, map, settings);
     }

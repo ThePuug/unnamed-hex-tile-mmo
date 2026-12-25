@@ -17,7 +17,11 @@ use std::{
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use qrz::{Convert, Qrz};
 
-use crate::{components::behind::spacing, resources::map::Map, systems::movement::{blockaded, is_full, Climb, Gap}};
+use crate::{
+    components::{behind::spacing, entity_type::actor::SETTLER_PACE, heading::Heading},
+    resources::map::Map,
+    systems::movement::{blockaded, is_full, Climb, Gap, MOVEMENT_SPEED, SERVER_TICK_MS},
+};
 
 /// How many tiles of its way a walker looks along for one to walk
 /// straight to: far enough to cross open ground without a turn, near
@@ -25,26 +29,39 @@ use crate::{components::behind::spacing, resources::map::Map, systems::movement:
 /// it a tile off the line looked along.
 pub const LOOK: usize = 8;
 
-/// Whether a walker on the floor tile `from` walks straight to the floor
-/// tile `to`: each tile the line between their centres crosses is a step
-/// from the one before, by the rule of [`find`].
-fn straight(map: &Map, from: Qrz, to: Qrz) -> bool {
+/// How far a walker goes from one look at where it is bound to the next: what
+/// a settler covers in the server's tick.
+const STRIDE: f32 = MOVEMENT_SPEED * SETTLER_PACE * SERVER_TICK_MS as f32;
+
+/// Whether a walker on the floor tile `from`, `off` its centre, walks
+/// straight to the floor tile `to`: each tile it crosses on its way is a step
+/// from the one before, by the rule of [`find`]. It goes by the bearing nearest
+/// the way to that tile's centre and looks again each [`STRIDE`], so it keeps
+/// beside the line there and not on it, and beside a cliff that tells.
+pub fn straight(map: &Map, from: Qrz, off: Vec2, to: Qrz) -> bool {
+    // All in the frame of `from`: its tiles as differences from it
     let end: Vec3 = map.convert(Qrz { q: to.q - from.q, r: to.r - from.r, z: 0 });
-    let dir = end.xz().normalize_or_zero();
-    // The line in the frame of `from`: its tiles as differences from it
-    let (mut pos, mut at) = (Vec2::ZERO, from);
-    for _ in 0..=2 * from.flat_distance(&to) {
-        if (at.q, at.r) == (to.q, to.r) {
-            return true;
+    let (mut pos, mut at) = (off, from);
+    for _ in 0..=(1.5 * end.xz().distance(off) / STRIDE) as i32 {
+        let Some(heading) = Heading::toward(Vec3::new(pos.x, 0.0, pos.y), end) else { return true };
+        let (dir, mut left) = (heading.to_world_dir(), STRIDE);
+        loop {
+            if (at.q, at.r) == (to.q, to.r) {
+                return true;
+            }
+            let outline = map.outline(from, at);
+            let (far, side) = outline.exit(pos, dir);
+            if far >= left {
+                pos += dir * left;
+                break;
+            }
+            let (q, r) = outline.side(side).facing;
+            let Some(floor) = map.stood(Qrz { q: at.q + q, r: at.r + r, z: at.z + 1 }) else { return false };
+            if !common::grid::walked(floor.z, at.z) || is_full(map, floor) {
+                return false;
+            }
+            (pos, at, left) = (pos + dir * far, floor, left - far);
         }
-        let outline = map.outline(from, at);
-        let (far, side) = outline.exit(pos, dir);
-        let (q, r) = outline.side(side).facing;
-        let Some(floor) = map.stood(Qrz { q: at.q + q, r: at.r + r, z: at.z + 1 }) else { return false };
-        if !far.is_finite() || !common::grid::walked(floor.z, at.z) || is_full(map, floor) {
-            return false;
-        }
-        (pos, at) = (pos + dir * far, floor);
     }
     false
 }
@@ -60,11 +77,26 @@ pub fn corners(map: &Map, from: Qrz, way: &[Qrz]) -> Vec<Qrz> {
     let (mut at, mut done) = (from, 0);
     while done < way.len() {
         let reach = (done + LOOK).min(way.len());
-        let next = (done + 1..reach).rev().find(|&k| straight(map, at, way[k])).unwrap_or(done);
+        let next = (done + 1..reach).rev().find(|&k| straight(map, at, Vec2::ZERO, way[k])).unwrap_or(done);
         corners.push(way[next]);
         (at, done) = (way[next], next + 1);
     }
     corners
+}
+
+/// Has a walker on the floor tile `from`, `off` its centre, that has strayed
+/// off its line to the next corner of its `way`, as one does that walks while
+/// it still turns, go there by the way from where it is. One that walks
+/// straight there still, from where it stands or from its tile's centre, or
+/// has no such way, keeps its own.
+pub fn rejoin(map: &Map, from: Qrz, off: Vec2, way: &mut Vec<Qrz>) {
+    let Some(&next) = way.first() else { return };
+    if [off, Vec2::ZERO].into_iter().any(|off| straight(map, from, off, next)) {
+        return;
+    }
+    if let Some(back) = walk(map, from, next, 0).filter(|back| !back.is_empty()) {
+        way.splice(..1, back);
+    }
 }
 
 /// The way [`find`] gives, as a walker takes it: its [`corners`], found
@@ -325,7 +357,7 @@ mod tests {
         assert!(turns.len() <= way.len().div_ceil(LOOK) + 1 && turns.last() == way.last(), "{turns:?} of {way:?}");
         let mut at = from;
         for &corner in &turns {
-            assert!(way.contains(&corner) && straight(&open, at, corner) && at.flat_distance(&corner) <= LOOK as i32);
+            assert!(way.contains(&corner) && straight(&open, at, Vec2::ZERO, corner) && at.flat_distance(&corner) <= LOOK as i32);
             at = corner;
         }
         assert!(corners(&open, from, &[]).is_empty());
