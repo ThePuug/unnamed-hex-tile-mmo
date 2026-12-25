@@ -151,8 +151,10 @@ pub struct AirTime {
 
 /// A player's turn state, confirmed with the position: the heading, the
 /// milliseconds since it last stepped, saturating at `movement::TURN_RESTED_MS`,
-/// and the bearing its trunk lies along behind it (`movement::trailed`), in
-/// radians clockwise from north, the heading's own for a body on two legs.
+/// the bearing its trunk lies along behind it (`movement::trailed`), in
+/// radians clockwise from north, the heading's own for a body on two legs,
+/// and the milliseconds the sprint it is at outlasts having no way to go
+/// (`movement::SPRINT_LAPSE_MS`), none for one that does not sprint.
 /// Server authority, mirrored into `Heading` for everything that reads the
 /// facing; the local player replays its open inputs from it into `Heading`.
 #[derive(Clone, Component, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -160,12 +162,13 @@ pub struct Turn {
     pub heading: heading::Heading,
     pub since_step_ms: u16,
     pub trunk: f32,
+    pub sprint_ms: u16,
 }
 
 impl Default for Turn {
     /// Rested: the first press steps at once, at any pace.
     fn default() -> Self {
-        Turn { heading: heading::Heading::default(), since_step_ms: crate::systems::movement::TURN_RESTED_MS, trunk: 0.0 }
+        Turn { heading: heading::Heading::default(), since_step_ms: crate::systems::movement::TURN_RESTED_MS, trunk: 0.0, sprint_ms: 0 }
     }
 }
 

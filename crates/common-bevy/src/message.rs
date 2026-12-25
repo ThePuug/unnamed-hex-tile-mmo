@@ -93,7 +93,7 @@ pub enum Event {
     Pong { dt: Moment, early: i32 },
     /// Server → Client: the state a remote entity is simulated from. Sent
     /// when any of it changes and at every tile crossing while moving.
-    MovementIntent { ent: Entity, position: Position, heading: Heading, course: Option<Course>, airtime: Air, burdened: bool },
+    MovementIntent { ent: Entity, position: Position, heading: Heading, course: Option<Course>, airtime: Air, burdened: bool, sprints: bool },
     /// Server → Client: the entity slides to a standing-height tile under an
     /// ability (lunge, knockback), arriving after `duration_ms`; round the
     /// tile `around` on its ring when given (a flank), else the straight way.

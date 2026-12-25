@@ -1,4 +1,4 @@
-//! The keys that drive movement, one byte, every bit of it a key, sent with every input message:
+//! The keys that drive movement, a bit to each, sent with every input message:
 //! the held keys the server integrates over the client-timed input. The
 //! heading is what the turn keys have produced, on both sides alike, but of a
 //! player locked on a foe: which way that foe stands is its client's to say,
@@ -9,49 +9,53 @@ use super::heading::{Course, Heading};
 use serde::{Deserialize, Serialize};
 
 /// Travel along the heading at the entity's speed.
-pub const KB_FORWARD: u8 = 1 << 0;
+pub const KB_FORWARD: u16 = 1 << 0;
 /// Travel opposite the heading; the heading, and so the facing, holds.
-pub const KB_BACK: u8 = 1 << 1;
+pub const KB_BACK: u16 = 1 << 1;
 /// Turn the heading counter-clockwise, one bearing per repeat interval.
-pub const KB_LEFT: u8 = 1 << 2;
+pub const KB_LEFT: u16 = 1 << 2;
 /// Turn the heading clockwise, one bearing per repeat interval.
-pub const KB_RIGHT: u8 = 1 << 3;
+pub const KB_RIGHT: u16 = 1 << 3;
 /// A press of the jump key, which acts once, as the input carrying it
 /// opens (`movement::press`): a jump from the ground, a glider opened or
 /// let go in the air. Set for the one input the press opens, so a held
 /// key presses once.
-pub const KB_JUMP: u8 = 1 << 4;
+pub const KB_JUMP: u16 = 1 << 4;
 /// Travel to the left of the heading; the heading, and so the facing, holds.
-pub const KB_SIDE_LEFT: u8 = 1 << 5;
+pub const KB_SIDE_LEFT: u16 = 1 << 5;
 /// Travel to the right of the heading.
-pub const KB_SIDE_RIGHT: u8 = 1 << 6;
+pub const KB_SIDE_RIGHT: u16 = 1 << 6;
 /// A press of the dash key, which acts once as the jump's does
 /// (`movement::dash`): a dash the way the input's other keys travel.
-pub const KB_DASH: u8 = 1 << 7;
+pub const KB_DASH: u16 = 1 << 7;
+/// What its player does with another key, a blow or a parry, ends the sprint
+/// it is at (`movement::MovementInput::eases`). Its client says so with the
+/// keys, as both sides then stop sprinting at one moment of its input.
+pub const KB_EASE: u16 = 1 << 8;
 
 #[derive(Clone, Component, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyBits {
-    pub key_bits: u8,
+    pub key_bits: u16,
     /// The heading it holds to whatever the turn keys do, of one locked on a
     /// foe.
     pub faces: Option<Heading>,
     #[serde(skip)] pub accumulator: u128,
 }
 
-impl From<u8> for KeyBits {
+impl From<u16> for KeyBits {
     /// These keys held, and no foe faced
-    fn from(key_bits: u8) -> Self {
+    fn from(key_bits: u16) -> Self {
         Self { key_bits, ..default() }
     }
 }
 
 impl KeyBits {
-    pub fn is_pressed(&self, key: u8) -> bool {
+    pub fn is_pressed(&self, key: u16) -> bool {
         self.key_bits & key != 0
     }
 
     pub fn set_pressed<T>(&mut self, keys: T, pressed: bool)
-    where T : IntoIterator<Item = u8>, {
+    where T : IntoIterator<Item = u16>, {
         for k in keys.into_iter() {
             if pressed { self.key_bits |= k; }
             else { self.key_bits &= !k; }
@@ -61,7 +65,7 @@ impl KeyBits {
     /// Which way against its heading the entity travels, None for one that
     /// does not: two keys that oppose each other cancel.
     pub fn course(&self) -> Option<Course> {
-        let axis = |on: u8, against: u8| self.is_pressed(on) as i8 - self.is_pressed(against) as i8;
+        let axis = |on: u16, against: u16| self.is_pressed(on) as i8 - self.is_pressed(against) as i8;
         Course::of(axis(KB_FORWARD, KB_BACK), axis(KB_SIDE_RIGHT, KB_SIDE_LEFT))
     }
 

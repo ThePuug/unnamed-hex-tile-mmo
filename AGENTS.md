@@ -359,6 +359,13 @@ applied per message toggles a glide as many times as its input has
 messages. A rider that opens one is off its horse by the same press, so
 a press leaves a status as well as an air, and a replay carries both
 from each queued input to the next.
+A dash runs on into a sprint (`Turn::sprint_ms`), which the physics keeps
+while the walk has a way to go and for `SPRINT_LAPSE_MS` without, and ends at
+a glide or an input that eases (`KB_EASE`), a blow's or a parry's, which the
+client says with its keys. It goes with the turn, confirmed with each input,
+and is no status: the server's word of a status comes late, and one of a
+sprint that has ended would end the one begun since. A blow that lands ends it
+on the server (`input::break_sprint`).
 
 **Clear of rock.** Where an actor is drawn is its place but beside rock: a
 body has a radius (`ActorIdentity::radius`), half its trunk's width as its
@@ -467,8 +474,8 @@ the ground and never read from the tree inside the physics. The client keeps
 the tiles shut with each piece of input it sends (`resources::Piece`), or a
 foe that comes to stand where the player has since walked would stop the walk
 there again as it is replayed. The two sides see a foe step at different
-times, so a player against a moving foe may be put right by a `Confirm`, the
-one correction that is no fault. Floors are compared and never levels: on a
+times, so a player against a moving foe may be put right by a `Confirm`: that,
+and a blow that ends its sprint, are corrections that are no fault. Floors are compared and never levels: on a
 slope a body's level is the one its feet round to. A creature's foe is
 whichever body stands before the one it chases (`chase::chase`), so nothing
 keeps a list of threat.

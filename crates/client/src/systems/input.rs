@@ -88,7 +88,8 @@ pub fn update_keybits(
     dt: Res<Time>,
     mut look: ResMut<crate::systems::camera::Look>,
     mut settling: ResMut<Settling>,
-    (mut used, mut carried, mut beside): (Local<Option<AbilityType>>, Local<Option<Carried>>, Local<u8>),
+    (mut used, mut carried, mut beside, mut dashed): (Local<Option<AbilityType>>, Local<Option<Carried>>, Local<u8>, Local<Moment>),
+    mut landed: MessageReader<Do>,
     sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
     (lock, shuts, stamina, fallen): (Res<Lock>, Shuts, Query<(&Endurance, &AirTime), With<Actor>>, Query<(), With<DeathMarker>>),
 ) {
@@ -154,11 +155,19 @@ pub fn update_keybits(
     let dashes = stamina.single().is_ok_and(|(endurance, air)| {
         endurance.state >= settings.get(Setting::DashCost) as f32 && dash(air.step, None, Heading::NORTH, &status, &settings) != air.step
     });
-    if keys.pressed(KEYCODE_DASH, "Dash the way the arrows go, or back with none held") && dashes && !activating.is_some_and(Activating::parries) {
+    if keys.pressed(KEYCODE_DASH, "Dash the way the arrows go and sprint on while they are held, or dash back with none held") && dashes && !activating.is_some_and(Activating::parries) {
         // A skill's settling holds no walk the dash is to go by
         settling.left = std::time::Duration::ZERO;
         keybits.set_pressed([KB_DASH], true);
+        *dashed = presses.now();
     }
+    // A blow or a parry of its own ends its sprint, and so does a blow that
+    // lands on it, which the server has ended it by already. What a dash broke
+    // off is not over here until the server says so
+    let strikes = activating.and_then(|activating| activating.0).is_some_and(|activation| activation.began >= *dashed);
+    let struck = landed.read().filter(|said| matches!(said.event, Event::Resolved { target: Some(target), outcome: Outcome::Landed, dot: false, .. } if target == ent)).count() > 0;
+    let sprints = buffers.get(&ent).is_some_and(|buffer| buffer.sprints);
+    keybits.set_pressed([KB_EASE], sprints && (strikes || struck));
     if fallen {
         keybits = KeyBits::default();
     }
@@ -478,6 +487,7 @@ mod tests {
             world.init_resource::<Settling>();
             world.init_resource::<Held>();
             world.init_resource::<Messages<Try>>();
+            world.init_resource::<Messages<Do>>();
             world.insert_resource(Lock { foe: locked.then_some(Entity::PLACEHOLDER), faces: locked.then_some(Heading::NORTH.turned(5)) });
             if let Some((panel, takes)) = open {
                 world.resource_mut::<Focus>().set(panel, Some(takes));
@@ -521,9 +531,11 @@ mod tests {
             trunk: at.trunk,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(None, None),
             shut: Shut::NONE,
+            sprint_ms: at.sprint_ms,
+            eases: keys.is_pressed(KB_EASE),
             settings,
         }, dt, &map);
-        let (mut glided, mut dashed) = (0, 0);
+        let (mut glided, mut dashed, mut sprinted) = (0, 0, 0);
         for walk in 0..24u32 {
             let mut world = World::new();
             world.init_resource::<Messages<Try>>();
@@ -536,7 +548,7 @@ mod tests {
                 queue: [Queued { under: Some(default()), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
             let turn = Turn { heading: common_bevy::components::heading::Heading::from_slot(walk as u8), ..default() };
             let start = Position::at_tile(map.get_by_qr(walk as i32 % 5 - 2, walk as i32 % 7 - 3).unwrap().0 + Qrz::Z);
-            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk };
+            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
             let mut open = 1;
             for tick in 0..250u32 {
                 // New keys every so often, a jump, a press in the air and a
@@ -545,7 +557,7 @@ mod tests {
                 let (keyed, faced) = (tick % 23 == walk % 23, (tick / 60) % 2 == 1);
                 if keyed || faced && tick % 7 == 0 || tick % 120 == 0 {
                     let faces = faced.then(|| common_bevy::components::heading::Heading::from_slot((tick * 5 / 7 % 24) as u8));
-                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK, KB_FORWARD | KB_SIDE_LEFT, KB_SIDE_RIGHT | KB_DASH, KB_DASH][((tick / 23 + walk) % 8) as usize];
+                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK, KB_FORWARD | KB_SIDE_LEFT, KB_SIDE_RIGHT | KB_DASH, KB_SIDE_RIGHT, KB_FORWARD | KB_EASE, KB_DASH][((tick / 23 + walk) % 10) as usize];
                     world.run_system_once(move |mut buffers: ResMut<InputQueues>, mut writer: MessageWriter<Try>| {
                         open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { faces, ..keys.into() }, None, &mut writer);
                     }).unwrap();
@@ -569,8 +581,9 @@ mod tests {
                 assert_eq!(client, run(server, key_bits, unsent), "walk {walk}, tick {tick}");
                 glided += (client.airtime == Air::Gliding) as u32;
                 dashed += matches!(client.airtime, Air::Dashing { .. }) as u32;
+                sprinted += (client.sprint_ms > 0 && !matches!(client.airtime, Air::Dashing { .. })) as u32;
             }
         }
-        assert!(glided > 100 && dashed > 100, "it glided {glided} ticks and dashed {dashed}");
+        assert!(glided > 100 && dashed > 100 && sprinted > 100, "it glided {glided} ticks, dashed {dashed} and sprinted {sprinted}");
     }
 }

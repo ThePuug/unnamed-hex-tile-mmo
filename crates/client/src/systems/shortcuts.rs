@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use common_bevy::{
     components::{behaviour::PlayerControlled, equipment::Equipment, resources::Endurance, status::Status, target::Target, Actor},
+    resources::InputQueues,
     settings::{Setting, Settings},
     tuning::Tuning,
 };
@@ -141,21 +142,22 @@ pub fn update(
     planning: Res<Planning>,
     sheltered: Res<Sheltered>,
     lock: Res<Lock>,
-    (tuning, settings): (Res<Tuning>, Res<Settings>),
-    player: Query<(Option<&Equipment>, Option<&Status>, Option<&Endurance>, Option<&Target>), (With<Actor>, With<PlayerControlled>)>,
+    (tuning, settings, buffers): (Res<Tuning>, Res<Settings>, Res<InputQueues>),
+    player: Query<(Entity, Option<&Equipment>, Option<&Status>, Option<&Endurance>, Option<&Target>), (With<Actor>, With<PlayerControlled>)>,
     mut row: Single<&mut Visibility, With<Row>>,
     mut signs: Query<(&Shortcut, &mut TextColor)>,
 ) {
     // A view has no character, and its keys act on nothing
     let player = player.single().ok().filter(|_| *stage.get() == Stage::Playing && !menu.open);
     row.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
-    let Some((worn, status, endurance, target)) = player else { return };
+    let Some((ent, worn, status, endurance, target)) = player else { return };
+    let sprints = buffers.get(&ent).is_some_and(|buffer| buffer.sprints);
     let pays = |cost: f32| endurance.is_some_and(|endurance| endurance.state >= cost);
     for (shortcut, mut colour) in &mut signs {
         let shade = match shortcut {
             Shortcut::Swing => Shade::Plain,
             Shortcut::Parry => Shade::of(false, pays(tuning.parry_cost)),
-            Shortcut::Dash => Shade::of(false, pays(settings.get(Setting::DashCost) as f32)),
+            Shortcut::Dash => Shade::of(sprints, pays(settings.get(Setting::DashCost) as f32)),
             Shortcut::Lock => Shade::of(lock.foe.is_some(), target.is_some_and(|target| target.entity.is_some())),
             Shortcut::Character => Shade::of(character.visible, true),
             Shortcut::Build => Shade::of(build.open, true),

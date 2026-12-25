@@ -26,7 +26,7 @@ use common_bevy::{
     resources::{map::Map, InputQueues, Piece, Queued},
     settings::Settings,
     systems::bodies::Shut,
-    systems::movement::{advance, calculate_movement, dash, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, TURN_REPEAT_MS},
+    systems::movement::{advance, calculate_movement, dash, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, SPRINT_LAPSE_MS, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -75,6 +75,7 @@ pub fn predict_local_player(
         lies.0 = Some(out.trunk);
         airtime.step = out.airtime;
         buffer.at = Some(out.position);
+        buffer.sprints = out.sprint_ms > 0;
         let predicted = origin.render(&map, &out.position);
         visual.interpolate_toward(predicted, tick * VISUAL_TICKS);
     }
@@ -96,10 +97,10 @@ pub(crate) fn replayed(
     settings: &Settings,
 ) -> (MovementOutput, Status) {
     let mut status = Status::default();
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
     let end = queue.iter().rev().fold(start, |at, queued| {
         status = queued.under.unwrap_or(status);
-        let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk };
+        let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk, sprint_ms: at.sprint_ms };
         replay(queued, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
     });
     (end, status)
@@ -166,7 +167,7 @@ pub fn replay(
     let course = key_bits.course();
     let turns = status.turn_pace(settings);
     if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, turns), status, settings); }
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
     let unsent = Piece { dt: *unsent, shut: queued.shut };
     queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| advance(MovementInput {
         position: at.position,
@@ -183,6 +184,8 @@ pub fn replay(
         trunk: at.trunk,
         draft: ActorIdentity::draft_of(typ, Some(&*status)),
         shut,
+        sprint_ms: at.sprint_ms,
+        eases: key_bits.is_pressed(KB_EASE) || status.mounted,
         settings: *settings,
     }, dt, map))
 }
@@ -238,6 +241,8 @@ pub fn simulate_remote(
                 trunk: lies.0.unwrap_or(heading.radians()),
                 draft: ActorIdentity::draft_of(typ, status),
                 shut: shut.copied().unwrap_or_default(),
+                sprint_ms: if motion.sprints { SPRINT_LAPSE_MS } else { 0 },
+                eases: false,
                 settings: *settings,
             };
             if let Some(told) = motion.told.as_mut().filter(|told| told.to.is_none()) {
@@ -249,12 +254,13 @@ pub fn simulate_remote(
             position.offset = out.position.offset;
             lies.0 = Some(out.trunk);
             airtime.state = out.airtime;
+            motion.sprints = out.sprint_ms > 0;
             left -= ms;
             if let Some(told) = motion.told.as_mut() {
                 told.left_ms -= ms;
             }
             if let Some(told) = motion.told.take_if(|told| told.left_ms == 0) {
-                (*position, motion.course, airtime.state) = (told.position, told.course, told.airtime);
+                (*position, motion.course, motion.sprints, airtime.state) = (told.position, told.course, told.sprints, told.airtime);
             }
             airtime.step = airtime.state;
         }
@@ -287,7 +293,7 @@ pub fn apply_intent(
     map: Res<Map>,
 ) {
     for message in reader.read() {
-        let Do { event: Event::MovementIntent { ent, position, heading, course, airtime, burdened } } = message else { continue };
+        let Do { event: Event::MovementIntent { ent, position, heading, course, airtime, burdened, sprints } } = message else { continue };
         let ent = *ent;
         if buffers.get(&ent).is_some() { continue; }
         let Ok((mut position0, mut heading0, mut airtime0, mut motion, mut status)) = query.get_mut(ent) else { continue; };
@@ -296,12 +302,12 @@ pub fn apply_intent(
         let mut from = Vec3::ZERO;
         if let Some(told) = motion.told.take() {
             from = apart(&told.position, &position0, &map) + told.off();
-            (*position0, motion.course, airtime0.state) = (told.position, told.course, told.airtime);
+            (*position0, motion.course, motion.sprints, airtime0.state) = (told.position, told.course, told.sprints, told.airtime);
         }
         // On the tile it has reached, as the server has it by then
         let mut position = *position;
         position.rebase(position.reached(&map), &map);
-        motion.told = Some(Told { position, course: *course, airtime: *airtime, left_ms: SERVER_TICK_MS, from, to: None });
+        motion.told = Some(Told { position, course: *course, sprints: *sprints, airtime: *airtime, left_ms: SERVER_TICK_MS, from, to: None });
     }
 }
 
@@ -440,7 +446,7 @@ mod tests {
     use common_bevy::components::entity_type::decorator::Decorator;
     use qrz::Qrz;
 
-    fn input(seq: usize, key_bits: u8, dt: u16) -> Event {
+    fn input(seq: usize, key_bits: u16, dt: u16) -> Event {
         Event::Input { ent: Entity::PLACEHOLDER, key_bits: KeyBits::from(key_bits), dt, seq: seq as u8 }
     }
 
@@ -511,7 +517,7 @@ mod tests {
             at = advance(MovementInput { position: at, heading, course, trunk: heading.radians(), ..standing() }, SERVER_TICK_MS, &map).position;
             if sent != (heading, course) {
                 let uneven = FRAME * (tick * 7 % 3);
-                told.push_back((Duration::from_millis(SERVER_TICK_MS as u64) * tick + uneven, Event::MovementIntent { ent: Entity::PLACEHOLDER, position: at, heading, course, airtime: Air::Grounded, burdened: false }));
+                told.push_back((Duration::from_millis(SERVER_TICK_MS as u64) * tick + uneven, Event::MovementIntent { ent: Entity::PLACEHOLDER, position: at, heading, course, airtime: Air::Grounded, burdened: false, sprints: false }));
                 sent = (heading, course);
             }
         }
@@ -555,6 +561,8 @@ mod tests {
             trunk: 0.0,
             draft: f32::INFINITY,
             shut: Shut::NONE,
+            sprint_ms: 0,
+            eases: false,
             settings: Settings::default(),
         }
     }
@@ -571,7 +579,7 @@ mod tests {
         }
         let mut aloft = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
         aloft.offset.y = 40.0 * RISE;
-        let run = |keys: &[u8], status: Option<&Status>| {
+        let run = |keys: &[u16], status: Option<&Status>| {
             let mut queue: std::collections::VecDeque<Queued> = keys.iter().enumerate().rev().map(|(seq, &key_bits)| Queued::next(input(seq, key_bits, 120))).collect();
             queue.back_mut().unwrap().under = status.copied();
             replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, None, &map, &Settings::default())

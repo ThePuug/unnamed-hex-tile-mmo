@@ -256,7 +256,7 @@ mod tests {
     /// it lets the glider go again before the server has said so.
     #[test]
     fn a_glide_over_before_the_server_hears_of_it_brings_no_horse_back() {
-        let drawn = |presses: &[u8]| {
+        let drawn = |presses: &[u16]| {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<WorldAsset>().init_asset::<Gltf>();
             let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));

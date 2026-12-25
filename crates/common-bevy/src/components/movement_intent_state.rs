@@ -18,4 +18,5 @@ pub struct MovementIntentState {
     /// Compared by kind: a fall's age moves every tick.
     pub sent_air: Air,
     pub sent_burdened: bool,
+    pub sent_sprints: bool,
 }

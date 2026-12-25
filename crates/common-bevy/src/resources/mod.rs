@@ -97,6 +97,8 @@ pub struct InputQueue {
     /// Where every input of it played left its player, as of the last tick:
     /// the client's
     pub at: Option<Position>,
+    /// Whether they left it at a sprint, or in the dash that runs on into one
+    pub sprints: bool,
 }
 
 #[cfg(test)]

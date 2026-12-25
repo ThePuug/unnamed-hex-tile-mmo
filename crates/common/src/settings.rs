@@ -225,6 +225,12 @@ settings! {
         id: 52, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Cost", unit: Unit::Of("endurance"), default: 40, range: (0, 100),
         says: "The endurance a dash spends",
     },
+    /// How fast the sprint a dash runs on into carries a player, whichever
+    /// way it goes, as a share of its pace that way.
+    SprintPace = Row {
+        id: 56, subject: Subject::Travel, advanced: false, hot: true, name: "Sprint Speed", unit: Unit::Percent, default: 140, range: (100, 300),
+        says: "How fast a player goes on from a dash, against its run",
+    },
     /// A walker's pace through a tile one slot short of full, as a share
     /// of its own: the slowest it goes before the last refuses it.
     ThicketPace = Row {

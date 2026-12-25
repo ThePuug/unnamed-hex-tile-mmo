@@ -304,6 +304,11 @@ pub fn dash(air: Air, course: Option<Course>, heading: Heading, status: &Status,
     }
 }
 
+/// How long a sprint outlasts having no way to go, in milliseconds: fingers
+/// that go from one arrow to another leave both up for a moment, and that is
+/// no stop.
+pub const SPRINT_LAPSE_MS: u16 = 150;
+
 /// The share of its speed a body goes at along `course`: whole ahead, less
 /// to a side (`Setting::SidePace`), halfway between the two, and least
 /// giving ground ([`BACK_PACE`]).
@@ -620,6 +625,15 @@ pub struct MovementInput {
     pub draft: f32,
     /// The tiles a foe's body shuts to it
     pub shut: Shut,
+    /// How long the sprint it is at outlasts having no way to go
+    /// ([`Turn::sprint_ms`](crate::components::Turn)). A dash leaves it whole
+    /// ([`SPRINT_LAPSE_MS`]), and it is whole again while it goes on, on the
+    /// ground or through a jump, at `Setting::SprintPace` of its pace
+    pub sprint_ms: u16,
+    /// Whether it does what no one sprints through, a blow or a parry
+    /// (`KB_EASE`) or its horse's running: a sprint ends, and a dash runs on
+    /// into none
+    pub eases: bool,
     /// The settings in force, the same on the server and every client:
     /// the paces an admin may change (`common::settings::Subject::Travel`)
     pub settings: Settings,
@@ -632,6 +646,7 @@ pub struct MovementOutput {
     pub since_step_ms: u16,
     pub airtime: Air,
     pub trunk: f32,
+    pub sprint_ms: u16,
 }
 
 /// The levels a step from over `here_floor` onto `next_floor` passes
@@ -1869,6 +1884,7 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
     let mut offset = input.position.offset;
     let mut heading = input.heading;
     let mut since_step_ms = input.since_step_ms;
+    let mut sprint_ms = input.sprint_ms;
     let clings = input.frame.filter(|frame| clings(Some(frame))).map(|frame| Climb::BOUND.by(Some(&frame), 0.0));
     let frame = input.frame.filter(|_| clings.is_none());
     let mut walker = Walker {
@@ -1891,6 +1907,13 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
     while dt0 > 0 {
         let mut dt = dt0.min(PHYSICS_TIMESTEP_MS);
         let gliding = walker.air == Air::Gliding;
+        let dashing = matches!(walker.air, Air::Dashing { .. });
+        sprint_ms = match input.course {
+            _ if dashing => SPRINT_LAPSE_MS,
+            _ if gliding || input.eases => 0,
+            Some(_) if sprint_ms > 0 => SPRINT_LAPSE_MS,
+            _ => sprint_ms,
+        };
         let turns = match input.course {
             _ if gliding => input.settings.share(Setting::GlideTurn),
             Some(course) if course.aback() => input.settings.share(Setting::BackTurn),
@@ -1969,7 +1992,8 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
             _ => None,
         };
         let course = input.course.unwrap_or(Course::AHEAD);
-        let (dir, pace) = carried.unwrap_or_else(|| (course.along(heading), input.pace * course_pace(course, &input.settings)));
+        let sprint = if sprint_ms > 0 { input.settings.share(Setting::SprintPace) } else { 1.0 };
+        let (dir, pace) = carried.unwrap_or_else(|| (course.along(heading), input.pace * course_pace(course, &input.settings) * sprint));
         let onward = dir == heading;
         let kept = match walker.air {
             Air::Crouching { pace, .. } => pace as f32 / 100.0,
@@ -2081,6 +2105,9 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         let (_, over, trunk) = come(&walked, dt);
         dt0 -= dt;
         since_step_ms = since_step_ms.saturating_add(dt as u16).min(TURN_RESTED_MS);
+        if input.course.is_none() && !dashing {
+            sprint_ms = sprint_ms.saturating_sub(dt as u16);
+        }
         offset.x += walked.moved.x;
         offset.z += walked.moved.y;
 
@@ -2116,6 +2143,7 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         since_step_ms,
         airtime: walker.air,
         trunk: walker.trunk,
+        sprint_ms,
     }
 }
 
@@ -2155,6 +2183,8 @@ mod tests {
             trunk: heading.radians(),
             draft: f32::INFINITY,
             shut: Shut::NONE,
+            sprint_ms: 0,
+            eases: false,
             settings: Settings::default(),
         }
     }
@@ -2350,7 +2380,7 @@ mod tests {
 
     /// `input` carried on by `out`: position, heading and clock.
     fn carried(input: MovementInput, out: &MovementOutput) -> MovementInput {
-        MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, ..input }
+        MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, ..input }
     }
 
     #[test]
@@ -2552,6 +2582,58 @@ mod tests {
             }
             assert!(input.position.offset.distance(whole.position.offset) < 1e-2, "in {slice}s: {:?} {:?}", input.position, whole.position);
             assert_eq!(input.airtime, whole.airtime);
+        }
+    }
+
+    /// A dash with a way held runs on into a sprint, faster than a run
+    /// whichever way it goes and through a jump, which a moment with no way
+    /// to go does not end and a longer one, a blow or a glide does.
+    #[test]
+    fn a_dash_runs_on_into_a_sprint_until_it_stops_or_eases() {
+        let map = create_test_map();
+        flat_ground(&map, 30);
+        let on = |input: MovementInput, ms: i16| MovementInput { airtime: calculate_movement(input, ms, &map).airtime, ..carried(input, &calculate_movement(input, ms, &map)) };
+        let time = Settings::default().lasts(Setting::DashTime).as_millis() as i16;
+        let went = |input: MovementInput| (calculate_movement(input, 200, &map).position.offset - input.position.offset).xz().length();
+        for course in [Course::of(1, 0), Course::of(0, 1), Course::of(1, 1)] {
+            let sprinting = on(MovementInput { course, ..dashing(course) }, time);
+            let running = MovementInput { sprint_ms: 0, ..sprinting };
+            assert!(went(sprinting) > went(running), "{course:?}");
+            assert_eq!(calculate_movement(MovementInput { eases: true, ..sprinting }, 200, &map).sprint_ms, 0, "a blow ends it");
+            assert_eq!(went(MovementInput { eases: true, ..sprinting }), went(running), "at once");
+            let stopped = |ms: i16| MovementInput { course, ..on(MovementInput { course: None, ..sprinting }, ms) };
+            assert!(went(stopped(SPRINT_LAPSE_MS as i16 - 1)) > went(running), "fingers change arrows");
+            assert_eq!(calculate_movement(stopped(SPRINT_LAPSE_MS as i16), 200, &map).sprint_ms, 0, "and it stops");
+            let up = |input: MovementInput| went(MovementInput { airtime: Air::Rising(JUMP_DURATION_MS), ..input });
+            assert!(up(sprinting) > up(running), "a jump carries it");
+            assert_eq!(calculate_movement(MovementInput { airtime: Air::Gliding, ..sprinting }, 1, &map).sprint_ms, 0, "and a glide does not");
+        }
+        assert_eq!(calculate_movement(MovementInput { eases: true, ..dashing(Some(Course::AHEAD)) }, time + 1, &map).sprint_ms, 0, "a blow at its end leaves it none");
+    }
+
+    /// What is left of a sprint does not depend on how its time is split,
+    /// stopping and setting off again.
+    #[test]
+    fn a_sprint_is_the_same_however_it_is_sliced() {
+        let map = create_test_map();
+        flat_ground(&map, 30);
+        let runs = |slice: i16| {
+            let mut input = MovementInput { airtime: Air::Dashing { left: 105, way: Heading::NORTH }, ..walking(Heading::NORTH, false) };
+            for (course, mut left) in [(None, 205), (Some(Course::AHEAD), 190), (None, 160), (Some(Course::AHEAD), 90)] {
+                input.course = course;
+                while left > 0 {
+                    let out = calculate_movement(input, slice.min(left), &map);
+                    input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                    left -= slice;
+                }
+            }
+            input
+        };
+        let whole = runs(i16::MAX);
+        for slice in [1, 7, 16, 50] {
+            let sliced = runs(slice);
+            assert!(sliced.position.offset.distance(whole.position.offset) < 1e-2, "in {slice}s: {:?} {:?}", sliced.position, whole.position);
+            assert_eq!(sliced.sprint_ms, whole.sprint_ms);
         }
     }
 

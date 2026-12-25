@@ -308,7 +308,7 @@ mod tests {
         let riding = Status { mounted: true, ..default() };
         let run = |queue: &VecDeque<Queued>, (position, turn, air): (Position, Turn, Air)| {
             let (out, _) = crate::systems::movement::replayed(queue, position, turn, air, MOVEMENT_SPEED, Some(&typ), &map, &settings);
-            (out.position, Turn { heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk }, out.airtime)
+            (out.position, Turn { heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms }, out.airtime)
         };
         let (mut hung, mut bent) = (0, 0);
         for walk in 0..24usize {

@@ -100,11 +100,12 @@ pub struct DeathMarker {
 }
 
 /// How a remote entity goes on: which way against its heading, None for one
-/// that stands, what it was told since, and the fixed time not yet attributed
-/// to it.
+/// that stands, whether at a sprint, what it was told since, and the fixed time
+/// not yet attributed to it.
 #[derive(Component, Debug, Default)]
 pub struct RemoteMotion {
     pub course: Option<common_bevy::components::heading::Course>,
+    pub sprints: bool,
     pub told: Option<Told>,
     pub residual_us: u32,
 }
@@ -118,6 +119,7 @@ pub struct RemoteMotion {
 pub struct Told {
     pub position: common_bevy::components::position::Position,
     pub course: Option<common_bevy::components::heading::Course>,
+    pub sprints: bool,
     pub airtime: common_bevy::components::Air,
     /// Milliseconds until it is there
     pub left_ms: u16,

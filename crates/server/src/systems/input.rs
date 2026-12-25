@@ -309,6 +309,8 @@ pub fn apply(
             trunk: turn.trunk,
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
+            sprint_ms: turn.sprint_ms,
+            eases: key_bits.is_pressed(KB_EASE) || status.mounted,
             settings: *settings,
         }, dt, &map);
         // Where it is over the ground: a tile higher or lower is no step.
@@ -321,9 +323,23 @@ pub fn apply(
         airtime.state = out.airtime;
         turn.since_step_ms = out.since_step_ms;
         turn.trunk = out.trunk;
+        turn.sprint_ms = out.sprint_ms;
         if turn.heading != out.heading {
             turn.heading = out.heading;
             *heading = out.heading;
+        }
+    }
+}
+
+/// Ends the sprint of a player a blow lands on, and of one whose blow lands,
+/// whose client ends it as the blow begins (`KB_EASE`).
+pub fn break_sprint(mut reader: MessageReader<Do>, mut turns: Query<&mut Turn>) {
+    for message in reader.read() {
+        let Do { event: Event::Resolved { ent, target: Some(target), outcome: Outcome::Landed, dot: false, .. } } = message else { continue };
+        for one in [*ent, *target] {
+            if let Some(mut turn) = turns.get_mut(one).ok().filter(|turn| turn.sprint_ms > 0) {
+                turn.sprint_ms = 0;
+            }
         }
     }
 }
@@ -338,11 +354,12 @@ pub fn apply(
 pub fn broadcast_movement_intent(
     mut commands: Commands,
     mut writer: MessageWriter<Do>,
-    mut query: Query<(Entity, &Loc, &Position, &Heading, &AirTime, Option<&common_bevy::components::status::Status>, Option<&combat::behaviour::trail::Trail>, Option<&mut MovementIntentState>, Has<common_bevy::components::behind::Behind>)>,
+    mut query: Query<(Entity, &Loc, &Position, &Heading, &AirTime, Option<&common_bevy::components::status::Status>, Option<&combat::behaviour::trail::Trail>, Option<&mut MovementIntentState>, Has<common_bevy::components::behind::Behind>, Option<&Turn>)>,
     map: Res<Map>,
 ) {
-    for (ent, loc, position, heading, airtime, status, trail, state, long) in &mut query {
+    for (ent, loc, position, heading, airtime, status, trail, state, long, turn) in &mut query {
         let burdened = status.is_some_and(|status| status.burden);
+        let sprints = turn.is_some_and(|turn| turn.sprint_ms > 0);
         let Some(mut state) = state else {
             commands.entity(ent).insert(MovementIntentState {
                 last_tick: *position,
@@ -368,6 +385,7 @@ pub fn broadcast_movement_intent(
             || *heading != state.sent_heading
             || !airtime.state.same_kind(state.sent_air)
             || burdened != state.sent_burdened
+            || sprints != state.sent_sprints
             || (moving && **loc != state.sent_tile);
         if !changed {
             continue;
@@ -376,6 +394,7 @@ pub fn broadcast_movement_intent(
         state.sent_heading = *heading;
         state.sent_air = airtime.state;
         state.sent_burdened = burdened;
+        state.sent_sprints = sprints;
         state.sent_tile = **loc;
 
         writer.write(Do { event: Event::MovementIntent {
@@ -385,6 +404,7 @@ pub fn broadcast_movement_intent(
             course,
             airtime: airtime.state,
             burdened,
+            sprints,
         }});
     }
 }
@@ -501,7 +521,7 @@ mod tests {
 
     /// The steps `apply` told of, after the open input of a player
     /// activating a skill is extended by `dt` ms of `keys`.
-    fn stepped_by(keys: u8, dt: u16) -> usize {
+    fn stepped_by(keys: u16, dt: u16) -> usize {
         use common_bevy::components::activation::{Activating, Activation};
         #[derive(Default, Resource)]
         struct Steps(usize);
@@ -562,7 +582,7 @@ mod tests {
             if dead {
                 app.world_mut().entity_mut(ent).insert(RespawnTimer::new(common_bevy::moment::Moment::ZERO));
             }
-            let input = |bits: u8, dt: u16, seq: u8| Event::Input { ent, key_bits: KeyBits::from(bits), dt, seq };
+            let input = |bits: u16, dt: u16, seq: u8| Event::Input { ent, key_bits: KeyBits::from(bits), dt, seq };
             app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
                 queue: [common_bevy::resources::Queued::next(input(0, 0, 1))].into(), ..default() }));
             app.world_mut().write_message(Do { event: input(KB_FORWARD | KB_RIGHT | KB_JUMP, 1000, 2) });
@@ -617,6 +637,24 @@ mod tests {
         assert_eq!(dashes(cost, Activating::default()), (0.0, true));
         assert_eq!(dashes(cost - 1.0, Activating::default()), (cost - 1.0, false));
         assert_eq!(dashes(100.0, Activating(Some(parry))), (100.0, false));
+    }
+
+    /// A blow that lands ends the sprint of whoever it lands on and of who
+    /// struck it; one a dash broke off, or a wound's tick, ends none.
+    #[test]
+    fn a_blow_that_lands_ends_a_sprint() {
+        let sprints = |outcome: Outcome, dot: bool| {
+            let mut app = App::new();
+            app.add_message::<Do>();
+            app.add_systems(Update, break_sprint);
+            let [ent, target, other] = std::array::from_fn(|_| app.world_mut().spawn(Turn { sprint_ms: 100, ..default() }).id());
+            app.world_mut().write_message(Do { event: Event::Resolved { ent, ability: common_bevy::message::AbilityType::Cut, target: Some(target), damage: 1.0, outcome, dot } });
+            app.update();
+            [ent, target, other].map(|ent| app.world().get::<Turn>(ent).unwrap().sprint_ms > 0)
+        };
+        assert_eq!(sprints(Outcome::Landed, false), [false, false, true]);
+        assert_eq!(sprints(Outcome::Cancelled, false), [true; 3]);
+        assert_eq!(sprints(Outcome::Landed, true), [true; 3]);
     }
 
     #[test]
