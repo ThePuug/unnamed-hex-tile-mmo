@@ -1,6 +1,6 @@
 //! What the gate asks of a skill before it does anything, of the actor's
-//! standing alone: the server refuses by it, an NPC's mind weighs nothing
-//! it would refuse, and a client shows its answer on the skill bar. What
+//! standing alone: the server refuses by it, and a client shows its answer
+//! on the skill bar. What
 //! the gate asks of the world beside, a living hostile and room to land,
 //! is the server's.
 
@@ -63,8 +63,7 @@ pub struct Standing {
 /// skill recharged and its endurance held (`standing`); for one that is
 /// only a move, no pin; for
 /// one with a reach (`AbilityType::reach`), a target at `foe`'s distance and
-/// inside its arc, None for no target. An NPC's skills channel asks the
-/// same of what it perceives, so it never weighs a skill the gate refuses.
+/// inside its arc, None for no target.
 pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, attrs: &ActorAttributes, reach: i32, foe: Option<(i32, bool)>) -> Result<(), AbilityFailReason> {
     if standing.held {
         return Err(AbilityFailReason::Held);

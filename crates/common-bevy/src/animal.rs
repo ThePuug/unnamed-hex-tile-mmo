@@ -1,9 +1,9 @@
 //! The animals that wander an island in herds: what each is drawn as, whose
 //! way of fighting it has, and how many go together.
 //!
-//! An animal fights as one of the archetypes does, by its bar, its build and
-//! its mind, so a kind added here needs nothing tuned; or, the build and the
-//! mind an archetype's, in a cycle of blows of its own ([`Animal::cycle`]).
+//! An animal fights as one of the archetypes does, by its cycle and its
+//! build, so a kind added here needs nothing tuned; or, the build an
+//! archetype's, in a cycle of blows of its own ([`Animal::cycle`]).
 
 use common::den::Habitat;
 use serde::{Deserialize, Serialize};
@@ -54,9 +54,9 @@ impl Animal {
         }
     }
 
-    /// The archetype it fights as: a pig rips and keeps the wound running, a
-    /// goat springs clear and comes back in for one heavy blow, a puma
-    /// strikes from hiding. A salamander has its build alone.
+    /// The archetype it fights as: a pig rips, rips and charges, a goat butts,
+    /// springs clear and charges back in, a puma strikes from hiding. A
+    /// salamander has its build alone.
     pub const fn fights_as(self) -> EnemyArchetype {
         match self {
             Self::Pig => EnemyArchetype::Berserker,

@@ -76,6 +76,9 @@ impl Kind {
     fn face(self) -> Face {
         match self {
             Kind::Stance(stance) => Face::Icon(skill(stance)),
+            // No bar holds a blow, so it has no icon: a raised guard wears a
+            // block's
+            Kind::Block(AbilityType::Riposte) => Face::Icon(AbilityType::Clash),
             Kind::Block(ability) => Face::Icon(ability),
             Kind::Stunned => Face::Word("Stunned"),
             Kind::Slowed => Face::Word("Slowed"),

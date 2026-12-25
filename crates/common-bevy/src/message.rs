@@ -492,6 +492,23 @@ pub enum AbilityType {
     /// A burst of a salamander's: its tail swung round behind it, from one
     /// flank to the other ([`AbilityType::bursts`])
     Swipe,
+    /// A blow of a creature that bears arms: a cut across what it faces
+    Slash,
+    /// A blow struck from behind a raised guard: while it winds up nothing
+    /// struck at its user from ahead lands
+    Riposte,
+    /// A burst of a large creature's: the ground ahead struck so hard that
+    /// whoever stands on it is slowed
+    Slam,
+    /// A light blow, after which its user goes round its foe to come at it
+    /// from the side
+    Slip,
+    /// A light blow, after which its user springs clear
+    Nick,
+    /// A blow after which its user springs clear and hides
+    Fade,
+    /// One heavy blow at what it faces
+    Smash,
     /// A press at the moment a blow lands: it stops every blow from ahead
     /// for a moment, and leaves its user open for one where it stops none
     Parry,
@@ -523,7 +540,7 @@ pub struct Sweep {
 
 impl AbilityType {
     /// Every ability, the auto-attack first
-    pub const ALL: [AbilityType; 41] = [
+    pub const ALL: [AbilityType; 48] = [
         AbilityType::AutoAttack, AbilityType::Frenzy, AbilityType::Overpower, AbilityType::Punish,
         AbilityType::Counter, AbilityType::Leap, AbilityType::PerfectStride,
         AbilityType::Clash, AbilityType::Sidestep, AbilityType::Yank, AbilityType::Backstab,
@@ -534,7 +551,8 @@ impl AbilityType {
         AbilityType::SharpenedBlades, AbilityType::Ward, AbilityType::Lunge,
         AbilityType::Cut, AbilityType::Backcut, AbilityType::Cleave,
         AbilityType::Bite, AbilityType::Flurry, AbilityType::Rush, AbilityType::Parry,
-        AbilityType::Snap, AbilityType::Swipe,
+        AbilityType::Snap, AbilityType::Swipe, AbilityType::Slash, AbilityType::Riposte, AbilityType::Slam,
+        AbilityType::Slip, AbilityType::Nick, AbilityType::Fade, AbilityType::Smash,
     ];
 
     /// The number a store keeps the skill by. It is given once: a skill
@@ -584,6 +602,13 @@ impl AbilityType {
             AbilityType::Parry => 41,
             AbilityType::Snap => 42,
             AbilityType::Swipe => 43,
+            AbilityType::Slash => 44,
+            AbilityType::Riposte => 45,
+            AbilityType::Slam => 46,
+            AbilityType::Slip => 47,
+            AbilityType::Nick => 48,
+            AbilityType::Fade => 49,
+            AbilityType::Smash => 50,
         }
     }
 
@@ -601,7 +626,8 @@ impl AbilityType {
             Rend | Shiv | Skewer | Reprisal | Maul | Graze => SkillKind::Wound,
             Drag | Empower | Distract | Push | SharpenedBlades | Ward => SkillKind::Rune,
             AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => SkillKind::Strike,
-            Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe => SkillKind::Blow,
+            Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe
+            | Slash | Riposte | Slam | Slip | Nick | Fade | Smash => SkillKind::Blow,
         }
     }
 
@@ -617,7 +643,8 @@ impl AbilityType {
             Counter | Clash | Vigil | Brace | Reprisal | Ward => Some(Approach::Vigilant),
             Yank | Maul | Drag | Push => Some(Approach::Binding),
             Leap | Pounce | Surge | Graze | Lunge => Some(Approach::Fluid),
-            AutoAttack | Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe | Parry => None,
+            AutoAttack | Parry | Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe
+            | Slash | Riposte | Slam | Slip | Nick | Fade | Smash => None,
         }
     }
 
@@ -638,7 +665,7 @@ impl AbilityType {
     /// up on whom it lands on stops it, and what answers it is to be off that
     /// ground, which is marked while it winds up
     pub fn bursts(self) -> bool {
-        self == AbilityType::Swipe
+        matches!(self, AbilityType::Swipe | AbilityType::Slam)
     }
 
     /// What it lands on, for a blow

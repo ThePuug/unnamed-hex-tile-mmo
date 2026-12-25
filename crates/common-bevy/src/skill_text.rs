@@ -179,6 +179,16 @@ pub fn does(ability: AbilityType, attrs: &ActorAttributes, tuning: &Tuning) -> S
         AbilityType::Flurry => format!("bite every foe before it for {}", say.strike()),
         AbilityType::Snap => format!("snap its jaws shut on what it faces for {}", say.strike()),
         AbilityType::Swipe => format!("swing its tail round into every foe behind it for {}", say.strike()),
+        AbilityType::Slash => format!("cut across every foe before it for {}", say.strike()),
+        AbilityType::Riposte => format!("raise its guard, which stops what is struck at it from ahead, and strike out of it for {}", say.strike()),
+        AbilityType::Slam => format!(
+            "strike the ground ahead, hitting every foe on it for {} and slowing it for {}",
+            say.strike(), seconds(tuning.slam_slow_secs),
+        ),
+        AbilityType::Slip => format!("cut every foe before it for {}, and go {} round its target", say.strike(), count(tiles(tuning.slip_steps))),
+        AbilityType::Nick => format!("cut every foe before it for {}, and spring {} clear", say.strike(), count(tiles(tuning.spring_clear))),
+        AbilityType::Fade => format!("cut every foe before it for {}, spring {} clear and hide", say.strike(), count(tiles(tuning.spring_clear))),
+        AbilityType::Smash => format!("strike what it faces with one heavy blow for {}", say.strike()),
         AbilityType::Rush => format!("rush ahead, striking the first foe in its way for {}", say.strike()),
         AbilityType::Parry => format!(
             "stop every blow that lands from ahead within {}, and break its striker's guard. Stop none, and you are open for {}",

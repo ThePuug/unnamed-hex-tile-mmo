@@ -81,7 +81,7 @@ Build with `cargo build`, then run `cargo run --bin console`, start the server f
 - **Spatial difficulty UI** (distance indicator, color-coded enemy levels)
 - Directional targeting system (face enemies to target them)
 - Combat HUD with skill recovery and resource bars
-- Enemy minds that weigh their skills and their steps (Chase, Engage, Hold)
+- Enemies that strike in a fixed cycle, learned and then answered
 - Procedural hex-based terrain with day/night cycles
 - Gathering (trees felled and boulders mined into a weighed bag)
 - Networked client-server architecture

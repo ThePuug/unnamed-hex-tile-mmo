@@ -1,11 +1,7 @@
 pub mod chase;
 pub mod hex_assignment;
-pub mod mind;
-pub mod moves;
 pub mod perception;
-pub mod skills;
 pub mod trail;
-pub mod utility;
 
 use bevy::{ecs::query::QueryData, math::{Vec3, Vec3Swizzles}};
 use common::body::{Frame, NOSE};
@@ -20,34 +16,15 @@ use common_bevy::{
     systems::{bodies::Shut, movement::{self, rise, rise_time, Climb}, physics::{self, Walk}, targeting::{is_in_facing_cone, Ground}},
 };
 
-/// The skills an NPC weighs using: its archetype's
-/// (`EnemyArchetype::bar`) unless it is given others.
+/// The blows an NPC strikes, in this order round and round
+/// (`activation::Cycle`): its kind's (`ActorIdentity::cycle`) unless it is
+/// given others.
 #[derive(bevy::prelude::Component, Clone, Debug)]
 pub struct Bar(pub Vec<common_bevy::message::AbilityType>);
 
 impl Bar {
     pub fn of(kind: common_bevy::components::entity_type::actor::ActorIdentity) -> Self {
-        Self(kind.bar())
-    }
-
-    /// The blows on it, the cycle its NPC strikes: none for one that chooses
-    /// among skills
-    pub fn blows(&self) -> Vec<common_bevy::message::AbilityType> {
-        self.0.iter().copied().filter(|ability| ability.kind() == common_bevy::message::SkillKind::Blow).collect()
-    }
-}
-
-/// What NPCs decided, each a line, kept only where the resource exists:
-/// the balance arena's trace reads it.
-#[derive(bevy::prelude::Resource, Default)]
-pub struct Decisions(pub Vec<String>);
-
-/// The Approach an actor of `kind` shows on its target frame, if it is an
-/// actor
-pub fn approach_of(kind: Option<&common_bevy::components::entity_type::EntityType>) -> Option<common_bevy::components::entity_type::actor::Approach> {
-    match kind {
-        Some(common_bevy::components::entity_type::EntityType::Actor(actor)) => Some(actor.approach),
-        _ => None,
+        Self(kind.cycle().to_vec())
     }
 }
 

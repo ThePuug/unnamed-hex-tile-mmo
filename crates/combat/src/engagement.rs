@@ -33,7 +33,7 @@ use common_bevy::tuning::Tuning;
 /// client has watched it for a while (`engagement_cleanup`).
 #[derive(Component, Debug, Clone)]
 pub struct Engagement {
-    /// How many of its NPCs may be activating a skill at one target at
+    /// How many of its NPCs may be winding up a blow at one target at
     /// once: high by default, lower to make an engagement easier.
     pub attack_capacity: u8,
 }
@@ -224,8 +224,7 @@ pub fn spawn_member(
         crate::behaviour::perception::Skill::default(),
         crate::behaviour::Bar::of(kind),
         crate::behaviour::perception::Sight::default(),
-        crate::behaviour::moves::Move::default(),
-        common_bevy::components::AttackRange(kind.reach()),
+        common_bevy::components::AttackRange::CREATURE,
         Heading::default(),
         common_bevy::components::Turn::default(),
         Position::at_tile(npc_location),

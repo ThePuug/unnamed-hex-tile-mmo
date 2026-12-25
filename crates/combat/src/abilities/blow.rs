@@ -4,33 +4,39 @@
 //! is on its ground, hidden or not, and only leaving it answers it.
 
 use common_bevy::{
-    components::{behaviour::Side, status::Block, Loc},
+    components::{behaviour::Side, status::{Block, Stance, Timed}, tiles, Loc},
     message::{AbilityType, Outcome, Sweep},
+    resources::map::Map,
     systems::targeting::Ground,
 };
 use bevy::{math::Vec3Swizzles, prelude::*};
 use qrz::{Convert, Qrz};
 
 use super::{Abilities, Blow, Cast};
-use crate::landing;
+use crate::{landing, leap::{away, round, slide, toward, Leash}};
 
 /// Milliseconds a rush takes over each tile it covers
 const RUSH_MS: u16 = 60;
 
-/// Milliseconds a spring clear takes over each tile it covers
+/// Milliseconds a spring clear, or a step round a foe, takes over each tile
 const SPRING_MS: u16 = 90;
 
 /// Lands `cast`'s blow on every foe its sweep covers and no body hides, each
 /// an attack of its own, harder by its user's Force and strength
-/// (`Cast::strength`). A Rush then carries its user to the last free tile
-/// before the first it struck, or its whole reach, and a Flurry clear.
+/// (`Cast::strength`). What else the blow does comes behind that: a Slam slows
+/// whom it landed on, a Rush carries its user to the last free tile before the
+/// first it struck, or its whole reach, a Flurry and a Nick carry it clear, a
+/// Slip round its foe, and a Fade clear and out of sight.
 pub fn strike(abilities: &mut Abilities, cast: &Cast) {
     let tuning = *abilities.tuning;
     let (Some(sweep), Some(side)) = (cast.ability.sweep(&tuning), cast.side) else { return };
     let struck = struck(abilities, cast, side);
     let damage = cast.attrs.base_potency(&tuning) * cast.attrs.force(&tuning) * cast.strength * tuning.damage(cast.ability);
     for &(foe, _) in &struck {
-        abilities.attack(cast, foe, Blow { damage, ..Blow::default() });
+        let outcome = abilities.attack(cast, foe, Blow { damage, ..Blow::default() });
+        if cast.ability == AbilityType::Slam && outcome == Outcome::Landed {
+            abilities.slow(foe, tuning.slam_slow, tuning.slam_slow_secs * cast.attrs.grasp(&tuning));
+        }
     }
     if struck.is_empty() {
         abilities.told(cast.ent, cast.ability, None, 0.0, Outcome::Missed);
@@ -40,20 +46,49 @@ pub fn strike(abilities: &mut Abilities, cast: &Cast) {
     }
     match cast.ability {
         AbilityType::Rush => rush(abilities, cast, sweep, side, struck.first().map(|&(_, at)| at)),
-        AbilityType::Flurry => spring(abilities, cast),
+        AbilityType::Flurry | AbilityType::Nick => spring(abilities, cast, side),
+        AbilityType::Slip => slip(abilities, cast, side),
+        AbilityType::Fade => {
+            spring(abilities, cast, side);
+            // The blow it strikes out of hiding is as heavy as it is authored
+            let hidden = Timed { pace: 0.0, remaining: tuning.fade_secs };
+            landing::update(cast.ent, &mut abilities.statuses, &mut abilities.writer, |status| {
+                status.take(Stance::Lurk, hidden);
+            });
+        }
         _ => {}
     }
 }
 
-/// Springs `cast`'s user clear of the foe it struck at, facing it still,
-/// inside its leash: far enough off for the rush its cycle has next, and the
-/// sign that it comes
-fn spring(abilities: &mut Abilities, cast: &Cast) {
+/// Springs `cast`'s user clear of the foe it struck at, facing it still: the
+/// sign of what its cycle has next
+fn spring(abilities: &mut Abilities, cast: &Cast, side: Side) {
     let Some((&from, ..)) = cast.target.and_then(|foe| abilities.actors.get(foe).ok()) else { return };
-    let tiles = common_bevy::components::tiles(abilities.tuning.flurry_clear);
-    if let Some(landing) = crate::leap::away(&abilities.map, *cast.loc, *from, tiles, abilities.leash(cast.ent)) {
-        let ms = SPRING_MS * cast.loc.flat_distance(&landing) as u16;
-        crate::leap::slide(cast.ent, landing, ms, None, &mut abilities.commands, &mut abilities.writer);
+    let steps = tiles(abilities.tuning.spring_clear);
+    carry(abilities, cast, side, steps, SPRING_MS, None, |map, at, leash| away(map, at, *from, 1, leash));
+}
+
+/// Carries `cast`'s user round the foe it struck at, on that one's ring, the
+/// shorter way toward its back
+fn slip(abilities: &mut Abilities, cast: &Cast, side: Side) {
+    let Some((&center, _, Some(&heading), ..)) = cast.target.and_then(|foe| abilities.actors.get(foe).ok()) else { return };
+    let back = *center + heading.reversed().hex_dir() * cast.loc.flat_distance(&center).max(1);
+    let steps = tiles(abilities.tuning.slip_steps);
+    carry(abilities, cast, side, steps, SPRING_MS, Some(*center), |map, at, leash| round(map, at, *center, back, 1, leash));
+}
+
+/// Carries `cast`'s user up to `steps` tiles over the ground, each where
+/// `step` takes it from the last, in `ms` a tile, round `around` where given:
+/// inside its leash and onto no tile a foe's body shuts.
+fn carry(abilities: &mut Abilities, cast: &Cast, side: Side, steps: usize, ms: u16, around: Option<Qrz>, step: impl Fn(&Map, Qrz, Option<Leash>) -> Option<Qrz>) {
+    let leash = abilities.leash(cast.ent);
+    let (mut at, mut gone) = (*cast.loc, 0);
+    while gone < steps {
+        let Some(next) = step(&abilities.map, at, leash).filter(|&next| !abilities.held.shuts(next, side, &abilities.map)) else { break };
+        (at, gone) = (next, gone + 1);
+    }
+    if gone > 0 {
+        slide(cast.ent, at, ms * gone as u16, around, &mut abilities.commands, &mut abilities.writer);
     }
 }
 
@@ -89,8 +124,7 @@ fn struck(abilities: &Abilities, cast: &Cast, side: Side) -> Vec<(Entity, Loc)> 
 
 /// Carries `cast`'s user over the ground at `met`, the nearest it struck, up
 /// to the tile before it, or with none struck its whole reach the way it
-/// faces: a step at a time, inside its leash and onto no tile a foe's body
-/// shuts, so it goes through no one it missed.
+/// faces, so it goes through no one it missed
 fn rush(abilities: &mut Abilities, cast: &Cast, sweep: Sweep, side: Side, met: Option<Loc>) {
     let Some(heading) = cast.heading else { return };
     let to = met.map_or_else(|| {
@@ -99,18 +133,7 @@ fn rush(abilities: &mut Abilities, cast: &Cast, sweep: Sweep, side: Side, met: O
         let ahead: Qrz = abilities.map.convert(Vec3::new(way.x, 0.0, way.y));
         *cast.loc + Qrz { z: 0, ..ahead }
     }, |met| *met);
-    let mut at = *cast.loc;
-    for _ in 0..sweep.reach.round() as i32 {
-        let Some(next) = crate::leap::toward(&abilities.map, at, to, 1, abilities.leash(cast.ent)) else { break };
-        if abilities.held.shuts(next, side, &abilities.map) {
-            break;
-        }
-        at = next;
-    }
-    if at != *cast.loc {
-        let ms = RUSH_MS * cast.loc.flat_distance(&at) as u16;
-        crate::leap::slide(cast.ent, at, ms, None, &mut abilities.commands, &mut abilities.writer);
-    }
+    carry(abilities, cast, side, sweep.reach.round() as usize, RUSH_MS, None, |map, at, leash| toward(map, at, to, 1, leash));
 }
 
 /// A parry goes up as it is pressed, for `Tuning::parry_secs`, and stops
@@ -120,6 +143,15 @@ fn rush(abilities: &mut Abilities, cast: &Cast, sweep: Sweep, side: Side, met: O
 /// it ([`parried`]).
 pub fn raise(abilities: &mut Abilities, ent: Entity) {
     let block = Block { ability: AbilityType::Parry, attacks: u8::MAX, remaining: abilities.tuning.parry_secs, power: 0.0 };
+    landing::update(ent, &mut abilities.statuses, &mut abilities.writer, |status| status.block = Some(block));
+}
+
+/// `ent` raises its guard for a Riposte it winds up over `length`: nothing
+/// struck at it from ahead lands meanwhile (`Abilities::attack`). It goes
+/// down as the activation ends (`Abilities::conclude`), which a setback puts
+/// off by as much again at the most.
+pub fn guard(abilities: &mut Abilities, ent: Entity, length: std::time::Duration) {
+    let block = Block { ability: AbilityType::Riposte, attacks: u8::MAX, remaining: 2.0 * length.as_secs_f32(), power: 0.0 };
     landing::update(ent, &mut abilities.statuses, &mut abilities.writer, |status| status.block = Some(block));
 }
 
@@ -153,18 +185,18 @@ mod tests {
 
     const STEP: std::time::Duration = std::time::Duration::from_millis(16);
 
-    /// A wild dog's fight with a player that stands where it is and does
-    /// nothing, on ground whose levels are `level`, for `secs`: each blow the
-    /// dog began, how far off it stood then, and when. The dog starts on the
-    /// ground at `(-8, 0)`.
-    fn stood_against(secs: f32, level: impl Fn(i32, i32) -> i32) -> Vec<(AbilityType, i32, Moment)> {
-        fought(secs, (-8, 0), level, false).0
+    /// The fight of one of `kind` with a player that stands where it is and
+    /// does nothing, on ground whose levels are `level`, for `secs`: each blow
+    /// it began, how far off it stood then, and when. It starts on the ground
+    /// at `(-8, 0)`.
+    fn stood_against(kind: EnemyArchetype, secs: f32, level: impl Fn(i32, i32) -> i32) -> Vec<(AbilityType, i32, Moment)> {
+        fought(kind, secs, (-8, 0), level, false).0
     }
 
-    /// A fight of a player's, standing at the origin, with a wild dog that starts
-    /// at `from`, on ground whose levels are `level`: the player and where it
-    /// stands
-    fn staged(from: (i32, i32), level: impl Fn(i32, i32) -> i32) -> (App, Entity, Loc) {
+    /// A fight of a player's, standing at the origin, with one of `kind` that
+    /// starts at `from`, on ground whose levels are `level`: the player and
+    /// where it stands
+    fn staged(kind: EnemyArchetype, from: (i32, i32), level: impl Fn(i32, i32) -> i32) -> (App, Entity, Loc) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, NNTreePlugin, crate::BehaviourPlugin, crate::CombatPlugin));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
@@ -183,16 +215,16 @@ mod tests {
             at, Side::PLAYERS, Fighter::new(&tuning, default(), Moment::ZERO), Loadout::DEFAULT, Heading::default(), Turn::default(), Position::at_tile(stands), AirTime::default(),
         )).id();
         app.world_mut().entity_mut(one).insert(NearestNeighbor::new(one, at));
-        app.world_mut().run_system_cached_with(|In((tuning, (q, r), z)): In<(Tuning, (i32, i32), i32)>, mut commands: Commands, time: Res<Time>| {
-            crate::engagement::spawn_engagement(&tuning, Qrz { q, r, z: z + 1 }, ActorIdentity::Npc(EnemyArchetype::Berserker), Side::WILD, 10, 25, 1, |_, _| z, &mut commands, &time);
-        }, (tuning, from, level(from.0, from.1))).unwrap();
+        app.world_mut().run_system_cached_with(|In((kind, tuning, (q, r), z)): In<(EnemyArchetype, Tuning, (i32, i32), i32)>, mut commands: Commands, time: Res<Time>| {
+            crate::engagement::spawn_engagement(&tuning, Qrz { q, r, z: z + 1 }, ActorIdentity::Npc(kind), Side::WILD, 10, 25, 1, |_, _| z, &mut commands, &time);
+        }, (kind, tuning, from, level(from.0, from.1))).unwrap();
         (app, one, at)
     }
 
-    /// [`stood_against`], the player turned to the dog all through, and where it
+    /// [`stood_against`], the player turned to its foe all through, and where it
     /// `parries` with a parry up for every blow; and how each blow ended.
-    fn fought(secs: f32, from: (i32, i32), level: impl Fn(i32, i32) -> i32, parries: bool) -> (Vec<(AbilityType, i32, Moment)>, Vec<(AbilityType, Outcome)>) {
-        let (mut app, one, at) = staged(from, level);
+    fn fought(kind: EnemyArchetype, secs: f32, from: (i32, i32), level: impl Fn(i32, i32) -> i32, parries: bool) -> (Vec<(AbilityType, i32, Moment)>, Vec<(AbilityType, Outcome)>) {
+        let (mut app, one, at) = staged(kind, from, level);
         let (mut began, mut ended) = (Vec::new(), Vec::new());
         let mut parry: Option<Moment> = None;
         for _ in 0..(secs / STEP.as_secs_f32()) as usize {
@@ -234,15 +266,18 @@ mod tests {
         (began, ended)
     }
 
-    /// Whichever way the dog comes from, along the grid's lines or between
-    /// them, on the level and on a slope.
+    /// Whichever way it comes from, along the grid's lines or between them, on
+    /// the level and on a slope. A burst is answered by no parry.
     #[test]
-    fn a_parry_in_time_stops_every_blow_of_the_cycle() {
-        for from in [(-8, 0), (-7, 5), (-3, 9), (1, -8), (5, -9)] {
-            for level in [|_: i32, _: i32| 0, |q: i32, r: i32| (2 * r + q + 90) / 4] {
-                let (began, ended) = fought(12.0, from, level, true);
-                assert!(began.iter().any(|&(blow, ..)| blow == AbilityType::Rush), "from {from:?}: {began:?}");
-                assert!(ended.iter().all(|&(_, outcome)| outcome == Outcome::Blocked), "from {from:?}: {ended:?}");
+    fn a_parry_in_time_stops_every_blow_of_every_cycle_and_no_burst() {
+        for kind in EnemyArchetype::ALL {
+            let last = *kind.profile().cycle.last().unwrap();
+            for from in [(-8, 0), (-7, 5), (-3, 9), (1, -8), (5, -9)] {
+                for level in [|_: i32, _: i32| 0, |q: i32, r: i32| (2 * r + q + 90) / 4] {
+                    let (began, ended) = fought(kind, 12.0, from, level, true);
+                    assert!(began.iter().any(|&(blow, ..)| blow == last), "{kind:?} from {from:?}: {began:?}");
+                    assert!(ended.iter().all(|&(blow, outcome)| (outcome == Outcome::Blocked) != blow.bursts()), "{kind:?} from {from:?}: {ended:?}");
+                }
             }
         }
     }
@@ -252,7 +287,7 @@ mod tests {
     /// body straight behind it from `from`, going at the server's own tick
     fn beset(from: (i32, i32), level: impl Fn(i32, i32) -> i32) -> (App, Entity, Loc, Entity) {
         use common_bevy::{animal::Animal, components::{behind::Behind, entity_type::actor::{ActorImpl, Approach, Origin, Resilience}, AttackRange}};
-        let (mut app, one, at) = staged(from, level);
+        let (mut app, one, at) = staged(EnemyArchetype::Berserker, from, level);
         app.insert_resource(Time::<Fixed>::from_seconds(0.125));
         let beast = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
         let (loc, heading) = (*app.world().get::<Loc>(beast).unwrap(), Heading::between(Qrz { q: from.0, r: from.1, z: 0 }, Qrz::default()).unwrap());
@@ -439,22 +474,32 @@ mod tests {
     fn a_wild_dog_over_a_cliff_comes_round_to_its_foe() {
         // A cliff along q = -1, running out down a slope to the south
         let level = |q: i32, r: i32| if q <= -1 { (8 - (r - 4).max(0)).clamp(0, 8) } else { 0 };
-        assert!(!stood_against(20.0, level).is_empty());
+        for kind in EnemyArchetype::ALL {
+            assert!(!stood_against(kind, 20.0, level).is_empty(), "{kind:?}");
+        }
     }
 
+    /// Its blows come in their one order, each once the last is rested from,
+    /// with its foe in reach, and a rush from where it has sprung clear to.
     #[test]
-    fn a_wild_dog_strikes_its_cycle_over_and_over_and_stands_winded_behind_it() {
-        use AbilityType::{Bite, Flurry, Rush};
+    fn a_creature_strikes_its_cycle_over_and_over_and_stands_winded_behind_it() {
+        for kind in EnemyArchetype::ALL {
+            strikes_its_cycle(kind);
+        }
+    }
+
+    fn strikes_its_cycle(kind: EnemyArchetype) {
+        use AbilityType::Rush;
         let tuning = Tuning::DEFAULT;
-        let began = stood_against(24.0, |_, _| 0);
+        let began = stood_against(kind, 24.0, |_, _| 0);
         let struck: Vec<AbilityType> = began.iter().map(|&(blow, ..)| blow).collect();
-        let cycle = [Bite, Bite, Flurry, Rush];
-        assert!(struck.len() >= 2 * cycle.len(), "{began:?}");
-        assert!(struck.iter().enumerate().all(|(i, blow)| *blow == cycle[i % 4]), "{struck:?}");
+        let cycle = kind.profile().cycle;
+        assert!(struck.len() >= 2 * cycle.len(), "{kind:?}: {began:?}");
+        assert!(struck.iter().enumerate().all(|(i, blow)| *blow == cycle[i % cycle.len()]), "{kind:?}: {struck:?}");
         for (i, &(blow, off, at)) in began.iter().enumerate() {
             match blow {
                 Rush => assert!(off > 1, "it springs clear before it rushes: {off}"),
-                _ => assert_eq!(off, 1, "{blow:?} from beside its foe"),
+                _ => assert!((1..=tuning.blow(blow).unwrap().reach.round() as i32).contains(&off), "{blow:?} from {off} off"),
             }
             if let Some(&(.., next)) = began.get(i + 1) {
                 let blow = tuning.blow(blow).unwrap();

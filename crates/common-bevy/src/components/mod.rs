@@ -617,11 +617,16 @@ impl Swing {
     }
 }
 
-/// Auto-attack range in hex tiles: 2, melee reach, so a blow lands on a
-/// target a step away as well as one beside it. Every actor's is the
-/// default; nothing sets another.
+/// How near an actor comes to its foe to strike, in hex tiles: 2, so a
+/// player's lands on a target a step away as well as one beside it, and
+/// [`AttackRange::CREATURE`] for a wild creature.
 #[derive(Clone, Component, Copy, Debug)]
 pub struct AttackRange(pub i32);
+
+impl AttackRange {
+    /// A wild creature strikes from beside its foe
+    pub const CREATURE: Self = Self(1);
+}
 
 impl Default for AttackRange {
     fn default() -> Self {

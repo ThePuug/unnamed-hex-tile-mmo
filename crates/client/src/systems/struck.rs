@@ -68,6 +68,7 @@ fn worked(ability: AbilityType) -> Option<&'static str> {
         Rend | Shiv | Skewer | Reprisal | Maul | Graze => None,
         Counter | Clash | Leap | Sidestep | Pounce => None,
         Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe => None,
+        Slash | Riposte | Slam | Slip | Nick | Fade | Smash => None,
         PerfectStride | Bloodlust | Brace | Surge | Vigil | Lurk => None,
         Empower | SharpenedBlades | Ward => None,
     }

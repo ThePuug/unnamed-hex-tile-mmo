@@ -94,8 +94,8 @@ pub const KEYS: [KeyCode; 8] = [
 ];
 
 /// What stands on each of the bar's keys for an actor of `typ`: a player's
-/// own bar, `held`, an empty key empty; an NPC's skills in its bar's order
-/// from the first key.
+/// own bar, `held`, an empty key empty; a creature's blows in its cycle's
+/// order from the first key.
 pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>; 8] {
     use common_bevy::components::entity_type::actor::ActorIdentity;
     match typ {
@@ -103,7 +103,7 @@ pub fn loadout(typ: &EntityType, held: Option<&Loadout>) -> [Option<AbilityType>
             ActorIdentity::Player(_) => held.copied().unwrap_or_default().0,
             ActorIdentity::Npc(_) | ActorIdentity::Animal(_) => {
                 let mut bar = [None; 8];
-                for (slot, ability) in bar.iter_mut().zip(actor.identity.bar()) {
+                for (slot, &ability) in bar.iter_mut().zip(actor.identity.cycle()) {
                     *slot = Some(ability);
                 }
                 bar
@@ -630,11 +630,10 @@ mod loadout_tests {
     }
 
     #[test]
-    fn an_npc_shows_its_own_skills_and_no_other() {
+    fn a_creature_shows_its_cycle_in_order() {
         for archetype in EnemyArchetype::ALL {
-            let bar = loadout(&npc(archetype), None);
-            assert!(archetype.bar().iter().all(|&skill| bar.contains(&Some(skill))), "{archetype:?}: every skill of its stands on the bar");
-            assert_eq!(bar.iter().flatten().count(), archetype.bar().len(), "{archetype:?} shows only its own");
+            let shown: Vec<AbilityType> = loadout(&npc(archetype), None).into_iter().flatten().collect();
+            assert_eq!(shown, archetype.profile().cycle, "{archetype:?}");
         }
     }
 }

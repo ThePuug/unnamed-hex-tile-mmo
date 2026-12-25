@@ -1,62 +1,37 @@
-//! What an NPC knows of the fight, and how late it knows it.
+//! Where an NPC knows its foe to stand, and how late it knows it.
 //!
-//! An NPC sees what a player in its place is shown and nothing more, and
-//! each change reaches its decisions a reaction delay after it happens,
-//! drawn afresh for each change from its [`Skill`]. Its own state it knows
-//! at once, as a player knows their own bars. A foe's activation it sees
-//! it judges landing a little off when it does, as a player times a note
-//! by eye. A change's delay and an activation's misjudgement are [`Dice`]
-//! rolls for the change itself, so an activation is judged alike each time
-//! it is asked, and no draw needs keeping.
+//! Each change reaches it a reaction delay after it happens, drawn afresh for
+//! each from its [`Skill`]: a foe quick enough round it is faced, and struck
+//! at, where it stood. A change's delay is a [`Dice`] roll for the change
+//! itself, so no draw needs keeping.
 
 use std::{collections::VecDeque, hash::Hash, time::Duration};
 
 use bevy::prelude::*;
-use common_bevy::{components::activation::Activation, moment::Moment};
+use common_bevy::{components::Loc, moment::Moment};
 
-use super::skills::Foe;
 use crate::dice::Dice;
 
-/// How well an NPC carries out its decisions: how late each change
-/// reaches it, how far its judgement strays, a random spread on every
-/// score as a share of it, and how far either way it misjudges when an
-/// activation lands.
+/// How soon an NPC sees what its foe does: the least and the most a change
+/// takes to reach it.
 #[derive(Clone, Component, Copy, Debug)]
 pub struct Skill {
     pub fastest: Duration,
     pub slowest: Duration,
-    pub error: f32,
-    pub misjudge: Duration,
 }
 
 impl Skill {
-    /// A quick human's reactions and a steady hand
-    pub const SHARP: Skill = Skill {
-        fastest: Duration::from_millis(170),
-        slowest: Duration::from_millis(270),
-        error: 0.05,
-        misjudge: Duration::from_millis(50),
-    };
+    /// A quick human's reactions
+    pub const SHARP: Skill = Skill { fastest: Duration::from_millis(170), slowest: Duration::from_millis(270) };
 
-    /// A steady player's reactions, often a little off
-    pub const STEADY: Skill = Skill {
-        fastest: Duration::from_millis(300),
-        slowest: Duration::from_millis(450),
-        error: 0.15,
-        misjudge: Duration::from_millis(120),
-    };
+    /// A steady player's
+    pub const STEADY: Skill = Skill { fastest: Duration::from_millis(300), slowest: Duration::from_millis(450) };
 
-    /// A slow, careless one
-    pub const SLOPPY: Skill = Skill {
-        fastest: Duration::from_millis(500),
-        slowest: Duration::from_millis(800),
-        error: 0.3,
-        misjudge: Duration::from_millis(250),
-    };
+    /// A slow one's
+    pub const SLOPPY: Skill = Skill { fastest: Duration::from_millis(500), slowest: Duration::from_millis(800) };
 
     /// The skill `text` names: `sharp`, `steady` or `sloppy`, or
-    /// `fastest-slowest/error/misjudge`, milliseconds, a share and
-    /// milliseconds
+    /// `fastest-slowest` in milliseconds
     pub fn named(text: &str) -> Result<Skill, String> {
         match text {
             "sharp" => return Ok(Self::SHARP),
@@ -64,12 +39,10 @@ impl Skill {
             "sloppy" => return Ok(Self::SLOPPY),
             _ => {}
         }
-        let wrong = || format!("a skill is sharp, steady, sloppy or fastest-slowest/error/misjudge, not {text}");
-        let (delays, rest) = text.split_once('/').ok_or_else(wrong)?;
-        let (error, misjudge) = rest.split_once('/').ok_or_else(wrong)?;
-        let (fastest, slowest) = delays.split_once('-').ok_or_else(wrong)?;
+        let wrong = || format!("a skill is sharp, steady, sloppy or fastest-slowest, not {text}");
+        let (fastest, slowest) = text.split_once('-').ok_or_else(wrong)?;
         let millis = |ms: &str| ms.parse::<u64>().map(Duration::from_millis).map_err(|_| wrong());
-        Ok(Skill { fastest: millis(fastest)?, slowest: millis(slowest)?, error: error.parse().map_err(|_| wrong())?, misjudge: millis(misjudge)? })
+        Ok(Skill { fastest: millis(fastest)?, slowest: millis(slowest)? })
     }
 
     /// The delay the change `key` reaches it after
@@ -77,12 +50,6 @@ impl Skill {
         self.fastest + (self.slowest.saturating_sub(self.fastest)).mul_f32(dice.roll(("delay", key)).share())
     }
 
-    /// When the NPC `ent` judges `activation`, its foe's, lands: off by up
-    /// to its `misjudge` either way
-    pub fn judged(&self, dice: &Dice, ent: Entity, activation: &Activation) -> Moment {
-        let off = self.misjudge.mul_f32(dice.roll(("misjudge", ent, activation.ability, activation.began)).share() * 2.0);
-        activation.ends() + off - self.misjudge
-    }
 }
 
 impl Default for Skill {
@@ -91,38 +58,38 @@ impl Default for Skill {
     }
 }
 
-/// What an NPC has seen of its target: each change as it stood when it
-/// happened, newest last, back to the one it perceives.
+/// Where an NPC has seen its target stand: each tile as it came to it, newest
+/// last, back to the one it perceives.
 #[derive(Clone, Component, Debug, Default)]
 pub struct Sight {
-    seen: VecDeque<(Moment, Entity, Foe)>,
+    seen: VecDeque<(Moment, Entity, Loc)>,
 }
 
 impl Sight {
-    /// Takes in how its target `target` stands at `now`, and returns how
+    /// Takes in where its target `target` stands at `now`, and returns where
     /// the NPC `ent` perceives it: the newest change whose delay has run.
     /// A new target is unseen until its first change reaches it.
-    pub fn look(&mut self, dice: &Dice, ent: Entity, skill: &Skill, now: Moment, target: Option<(Entity, Foe)>) -> Option<Foe> {
-        let Some((target, foe)) = target else {
+    pub fn look(&mut self, dice: &Dice, ent: Entity, skill: &Skill, now: Moment, target: Option<(Entity, Loc)>) -> Option<Loc> {
+        let Some((target, at)) = target else {
             self.seen.clear();
             return None;
         };
         if self.seen.back().is_some_and(|&(_, seen, _)| seen != target) {
             self.seen.clear();
         }
-        if self.seen.back().is_none_or(|&(_, _, last)| last != foe) {
-            self.seen.push_back((now, target, foe));
+        if self.seen.back().is_none_or(|&(_, _, last)| last != at) {
+            self.seen.push_back((now, target, at));
         }
-        let reached = |&(at, _, _): &(Moment, Entity, Foe)| at + skill.delay(dice, (ent, at)) <= now;
+        let reached = |&(since, _, _): &(Moment, Entity, Loc)| since + skill.delay(dice, (ent, since)) <= now;
         let newest = self.seen.iter().rposition(reached)?;
         self.seen.drain(..newest);
-        self.seen.front().map(|&(_, _, foe)| foe)
+        self.seen.front().map(|&(_, _, at)| at)
     }
 
-    /// How it last perceived `target`, as [`Sight::look`] returned it;
+    /// Where it last perceived `target`, as [`Sight::look`] returned it;
     /// nothing while `target` is unseen
-    pub fn seen(&self, target: Entity) -> Option<Foe> {
-        self.seen.front().filter(|&&(_, seen, _)| seen == target).map(|&(_, _, foe)| foe)
+    pub fn seen(&self, target: Entity) -> Option<Loc> {
+        self.seen.front().filter(|&&(_, seen, _)| seen == target).map(|&(_, _, at)| at)
     }
 }
 
@@ -132,8 +99,8 @@ mod tests {
 
     const DICE: Dice = Dice::seeded(0);
 
-    fn foe(distance: i32) -> Foe {
-        Foe { distance, ..Foe::default() }
+    fn stood(q: i32) -> Loc {
+        Loc::new(qrz::Qrz { q, r: 0, z: 1 })
     }
 
     fn ms(millis: u64) -> Duration {
@@ -146,9 +113,9 @@ mod tests {
 
     #[test]
     fn a_skill_is_named_or_spelled_out() {
-        assert_eq!(Skill::named("steady").unwrap().error, Skill::STEADY.error);
-        let spelled = Skill::named("200-300/0.1/80").unwrap();
-        assert_eq!((spelled.fastest, spelled.slowest, spelled.error, spelled.misjudge), (ms(200), ms(300), 0.1, ms(80)));
+        assert_eq!(Skill::named("steady").unwrap().fastest, Skill::STEADY.fastest);
+        let spelled = Skill::named("200-300").unwrap();
+        assert_eq!((spelled.fastest, spelled.slowest), (ms(200), ms(300)));
         assert!(Skill::named("quick").is_err());
     }
 
@@ -162,28 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn a_landing_is_misjudged_within_its_skill_either_way() {
-        let ent = Entity::from_raw_u32(1).unwrap();
-        let skill = Skill::STEADY;
-        let judged: Vec<i64> = (0..500u64).map(|key| {
-            let activation = Activation { ability: common_bevy::message::AbilityType::Overpower, target: Some(ent), began: at(key * 10), length: ms(1500) };
-            let (judged, lands) = (skill.judged(&DICE, ent, &activation), activation.ends());
-            judged.since(lands).as_millis() as i64 - lands.since(judged).as_millis() as i64
-        }).collect();
-        let reach = skill.misjudge.as_millis() as i64;
-        assert!(judged.iter().all(|off| off.abs() <= reach));
-        assert!(judged.iter().any(|&off| off < 0) && judged.iter().any(|&off| off > 0), "early and late both");
-    }
-
-    #[test]
     fn a_change_reaches_it_only_after_its_delay_and_the_newest_one_reached_wins() {
         let (ent, target) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
         let skill = Skill::SHARP;
         let mut sight = Sight::default();
-        assert_eq!(sight.look(&DICE, ent, &skill, at(0), Some((target, foe(5)))), None, "nothing has reached it yet");
-        assert_eq!(sight.look(&DICE, ent, &skill, at(300), Some((target, foe(4)))), Some(foe(5)), "the first change has, the second not");
-        assert_eq!(sight.look(&DICE, ent, &skill, at(600), Some((target, foe(4)))), Some(foe(4)));
+        assert_eq!(sight.look(&DICE, ent, &skill, at(0), Some((target, stood(5)))), None, "nothing has reached it yet");
+        assert_eq!(sight.look(&DICE, ent, &skill, at(300), Some((target, stood(4)))), Some(stood(5)), "the first change has, the second not");
+        assert_eq!(sight.look(&DICE, ent, &skill, at(600), Some((target, stood(4)))), Some(stood(4)));
         let other = Entity::from_raw_u32(3).unwrap();
-        assert_eq!(sight.look(&DICE, ent, &skill, at(610), Some((other, foe(1)))), None, "a new target starts unseen");
+        assert_eq!(sight.look(&DICE, ent, &skill, at(610), Some((other, stood(1)))), None, "a new target starts unseen");
     }
 }

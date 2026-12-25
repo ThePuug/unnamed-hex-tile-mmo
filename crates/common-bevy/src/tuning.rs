@@ -478,14 +478,29 @@ pub struct Tuning {
     pub rush: Blow,
     pub snap: Blow,
     pub swipe: Blow,
+    pub slash: Blow,
+    pub riposte: Blow,
+    pub slam: Blow,
+    pub slip: Blow,
+    pub nick: Blow,
+    pub fade: Blow,
+    pub smash: Blow,
     /// Seconds behind a blow of a player's swing within which the next follows
     /// it, and past which the swing starts over
     pub chain_secs: f32,
     /// Seconds a body longer than a tile seeks, by its foe, to bring a blow to
     /// bear on it, past which that blow's turn passes
     pub seek_secs: f32,
-    /// Tiles a Flurry springs its user clear, for the rush behind it
-    pub flurry_clear: f32,
+    /// Tiles a blow that springs its user clear carries it: a Flurry, a Nick,
+    /// a Fade
+    pub spring_clear: f32,
+    /// Tiles round its foe a Slip carries its user
+    pub slip_steps: f32,
+    /// Seconds a Fade hides its user, where nothing it strikes ends that first
+    pub fade_secs: f32,
+    /// The pace a Slam leaves whom it lands on, and the seconds it does
+    pub slam_slow: f32,
+    pub slam_slow_secs: f32,
     /// The endurance a parry costs, whatever comes of it
     pub parry_cost: f32,
     /// Seconds from its press a parry stops what lands
@@ -781,9 +796,20 @@ impl Tuning {
         rush: Blow { activation: 1.2, rest: 2.5, damage: 4.5, reach: 4.0, half: 15.0 },
         snap: Blow { activation: 1.0, rest: 1.0, damage: 4.0, reach: 1.0, half: 45.0 },
         swipe: Blow { activation: 1.6, rest: 2.0, damage: 5.0, reach: 1.9, half: 95.0 },
+        slash: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 1.0, half: 60.0 },
+        riposte: Blow { activation: 1.4, rest: 2.2, damage: 4.5, reach: 1.0, half: 60.0 },
+        slam: Blow { activation: 1.5, rest: 0.8, damage: 4.0, reach: 2.0, half: 60.0 },
+        slip: Blow { activation: 0.9, rest: 0.5, damage: 2.0, reach: 1.0, half: 60.0 },
+        nick: Blow { activation: 0.8, rest: 0.8, damage: 2.0, reach: 1.0, half: 60.0 },
+        fade: Blow { activation: 1.0, rest: 1.5, damage: 2.5, reach: 1.0, half: 75.0 },
+        smash: Blow { activation: 1.3, rest: 2.4, damage: 5.0, reach: 1.0, half: 45.0 },
         chain_secs: 0.5,
         seek_secs: 4.0,
-        flurry_clear: 3.0,
+        spring_clear: 3.0,
+        slip_steps: 2.0,
+        fade_secs: 6.0,
+        slam_slow: 0.5,
+        slam_slow_secs: 2.5,
         parry_cost: 10.0,
         parry_secs: 0.4,
         parry_open_secs: 0.4,
@@ -806,6 +832,13 @@ impl Tuning {
             AbilityType::Rush => &self.rush,
             AbilityType::Snap => &self.snap,
             AbilityType::Swipe => &self.swipe,
+            AbilityType::Slash => &self.slash,
+            AbilityType::Riposte => &self.riposte,
+            AbilityType::Slam => &self.slam,
+            AbilityType::Slip => &self.slip,
+            AbilityType::Nick => &self.nick,
+            AbilityType::Fade => &self.fade,
+            AbilityType::Smash => &self.smash,
             _ => return None,
         })
     }
@@ -850,7 +883,8 @@ impl Tuning {
             AbilityType::Ward => self.ward_cost,
             AbilityType::Parry => self.parry_cost,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => 0.0,
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe | AbilityType::Slash | AbilityType::Riposte
+            | AbilityType::Slam | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade | AbilityType::Smash => 0.0,
         }
     }
 
@@ -892,7 +926,8 @@ impl Tuning {
             AbilityType::Ward => self.ward_activation,
             AbilityType::Parry => self.parry_secs + self.parry_open_secs,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => self.blow(ability).map_or(0.0, |blow| blow.activation),
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe | AbilityType::Slash | AbilityType::Riposte
+            | AbilityType::Slam | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade | AbilityType::Smash => self.blow(ability).map_or(0.0, |blow| blow.activation),
         }
     }
 
@@ -935,7 +970,8 @@ impl Tuning {
             AbilityType::Ward => self.ward_recharge,
             AbilityType::Parry => 0.0,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => 0.0,
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe | AbilityType::Slash | AbilityType::Riposte
+            | AbilityType::Slam | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade | AbilityType::Smash => 0.0,
         }
     }
 
@@ -963,7 +999,8 @@ impl Tuning {
             | AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
             | AbilityType::SharpenedBlades | AbilityType::Ward | AbilityType::Parry => 0.0,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => self.blow(ability).map_or(0.0, |blow| blow.damage),
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe | AbilityType::Slash | AbilityType::Riposte
+            | AbilityType::Slam | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade | AbilityType::Smash => self.blow(ability).map_or(0.0, |blow| blow.damage),
         }
     }
 
@@ -1028,7 +1065,8 @@ impl Tuning {
             AbilityType::Ward => self.ward_load,
             AbilityType::Parry => 0.0,
             AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Flurry
-            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe => 0.0,
+            | AbilityType::Rush | AbilityType::Snap | AbilityType::Swipe | AbilityType::Slash | AbilityType::Riposte
+            | AbilityType::Slam | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade | AbilityType::Smash => 0.0,
         }
     }
 
@@ -1106,7 +1144,7 @@ mod tests {
         }
         // The least a creature's blow may warn: what a quick eye takes to see
         // it, and what a parry must be pressed within
-        for ability in [Bite, Flurry, Rush] {
+        for ability in [Bite, Flurry, Rush, Snap, Swipe, Slash, Riposte, Slam, Slip, Nick, Fade, Smash] {
             assert!(tuning.activation(ability) > 0.25 + tuning.parry_secs, "{ability:?}");
         }
     }

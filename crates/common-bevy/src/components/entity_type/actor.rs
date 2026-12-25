@@ -42,8 +42,7 @@ impl Crouch {
 }
 
 impl ActorIdentity {
-    /// The archetype a wild creature fights as: its bar, its build and its
-    /// mind. None for a player, a settler, or a nest, which has no way of
+    /// The archetype a wild creature fights as: its cycle and its build. None for a player, a settler, or a nest, which has no way of
     /// fighting.
     pub fn fights_as(&self) -> Option<EnemyArchetype> {
         match self {
@@ -53,22 +52,13 @@ impl ActorIdentity {
         }
     }
 
-    /// What a wild creature holds: the blows it strikes in this order round and
-    /// round (`activation::Cycle`), its own or its archetype's, or the skills
-    /// its mind chooses among. Nothing, for what is none.
-    pub fn bar(&self) -> Vec<crate::message::AbilityType> {
+    /// The blows a wild creature strikes, in this order round and round
+    /// (`activation::Cycle`): its own or its archetype's. Nothing, for what
+    /// is none.
+    pub fn cycle(&self) -> &'static [crate::message::AbilityType] {
         match self {
-            ActorIdentity::Animal(animal) if animal.cycle().is_some() => animal.cycle().unwrap_or_default().to_vec(),
-            _ => self.fights_as().map_or(Vec::new(), EnemyArchetype::bar),
-        }
-    }
-
-    /// How near a wild creature comes to its foe to strike, in tiles: beside it
-    /// for one with blows of its own.
-    pub fn reach(&self) -> i32 {
-        match self.bar().first() {
-            Some(first) if first.kind() == crate::message::SkillKind::Blow => 1,
-            _ => crate::components::AttackRange::default().0,
+            ActorIdentity::Animal(animal) if animal.cycle().is_some() => animal.cycle().unwrap_or_default(),
+            _ => self.fights_as().map_or(&[], |archetype| archetype.profile().cycle),
         }
     }
 

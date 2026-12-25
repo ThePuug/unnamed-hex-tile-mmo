@@ -53,10 +53,11 @@ pub enum Clip {
     Frenzy,
     Parry,
     Disengage,
-    /// A rush at what stands ahead.
-    Lunge,
-    /// A tail swung round.
-    Swipe,
+    /// The heavy blow of a body, where its attack is the simple one: every one
+    /// that fights has both.
+    Heavy,
+    /// The ground struck: only a body that bursts it has it.
+    Slam,
     Chop,
     Mine,
     Pickup,
@@ -77,13 +78,13 @@ impl Clip {
     pub const ALL: [Clip; 29] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
         Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
-        Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge, Clip::Swipe,
+        Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Heavy, Clip::Slam,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
         Clip::Death,
     ];
 
     /// The one-shots an ability plays, each held until it ends.
-    const ONE_SHOTS: [Clip; 7] = [Clip::Attack, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Lunge, Clip::Swipe];
+    const ONE_SHOTS: [Clip; 7] = [Clip::Attack, Clip::Heavy, Clip::Slam, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
 
     /// The jumps, each a whole one with moments of its own.
     const JUMPS: [Clip; 4] = [Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight];
@@ -116,8 +117,8 @@ impl Clip {
             Clip::Frenzy => "frenzy",
             Clip::Parry => "parry",
             Clip::Disengage => "disengage",
-            Clip::Lunge => "lunge",
-            Clip::Swipe => "swipe",
+            Clip::Heavy => "heavy",
+            Clip::Slam => "slam",
             Clip::Chop => "chop",
             Clip::Mine => "mine",
             Clip::Pickup => "pickup",
@@ -163,28 +164,30 @@ impl Clip {
             AbilityType::Sidestep | AbilityType::Pounce => Some(Clip::Disengage),
             AbilityType::Yank => Some(Clip::Counter),
             // A swing goes out, comes back and goes out again
-            AbilityType::Cut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Snap => Some(Clip::Attack),
+            AbilityType::Cut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Snap | AbilityType::Slash
+            | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade => Some(Clip::Attack),
+            AbilityType::Rush | AbilityType::Swipe | AbilityType::Smash | AbilityType::Riposte => Some(Clip::Heavy),
+            AbilityType::Slam => Some(Clip::Slam),
             AbilityType::Backcut => Some(Clip::Counter),
             AbilityType::Flurry => Some(Clip::Frenzy),
-            AbilityType::Rush => Some(Clip::Lunge),
-            AbilityType::Swipe => Some(Clip::Swipe),
             AbilityType::Parry => Some(Clip::Parry),
         }
     }
 
     /// The one-shot a skill plays over the slide that carries its user
-    /// clear as its blow lands, after the swing ([`Clip::of`]): a Graze
-    /// the disengage, as a Leap clear plays.
+    /// clear as its blow lands, after the swing ([`Clip::of`]): the
+    /// disengage, as a Leap clear plays. A Flurry's own clip springs clear.
     pub fn clear(ability: AbilityType) -> Option<Clip> {
-        (ability == AbilityType::Graze).then_some(Clip::Disengage)
+        matches!(ability, AbilityType::Graze | AbilityType::Nick | AbilityType::Fade).then_some(Clip::Disengage)
     }
 
     /// What an actor whose asset lacks this one-shot plays instead: a
-    /// Frenzy, a rush's lunge and a swipe fall back to the attack, a sweep that blocks to the counter.
+    /// Frenzy and a heavy blow fall back to the attack, a slam to the heavy blow, a sweep that blocks to the counter.
     /// A Leap has none, drawn by its displacement alone.
     fn stand_in(self) -> Option<Clip> {
         match self {
-            Clip::Frenzy | Clip::Lunge | Clip::Swipe => Some(Clip::Attack),
+            Clip::Frenzy | Clip::Heavy => Some(Clip::Attack),
+            Clip::Slam => Some(Clip::Heavy),
             Clip::Parry => Some(Clip::Counter),
             _ => None,
         }
@@ -396,7 +399,7 @@ impl Clips {
     /// The node an ability's `clip` plays at, the clip itself where the
     /// asset has it and its stand-in where not, with the clip it is.
     fn playing(&self, clip: Clip) -> Option<(Clip, AnimationNodeIndex)> {
-        [Some(clip), clip.stand_in()].into_iter().flatten().find_map(|clip| Some((clip, self.node(clip)?)))
+        std::iter::successors(Some(clip), |clip| clip.stand_in()).find_map(|clip| Some((clip, self.node(clip)?)))
     }
 
     /// Whether `node` plays `clip`.
@@ -1102,6 +1105,36 @@ mod tests {
         }
     }
 
+    /// What the file of a body names its animations.
+    fn names_in(body: &str) -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/actors/{body}-basic.glb"));
+        let file = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        // Behind the file's header, the length of its JSON, a word saying it
+        // is that, and the JSON
+        let length = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&file[20..20 + length]).unwrap();
+        json["animations"].as_array().unwrap().iter().map(|clip| clip["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// A clip that goes by another name in the asset is played by none, and
+    /// its stand-in hides that: every blow of a cycle has its own.
+    #[test]
+    fn every_creature_has_the_clip_of_every_blow_it_strikes() {
+        use common_bevy::{animal::Animal, archetype::EnemyArchetype};
+        let creatures = EnemyArchetype::ALL.map(ActorIdentity::Npc).into_iter().chain(Animal::ALL.map(ActorIdentity::Animal));
+        for creature in creatures {
+            let names = names_in(creature.body().unwrap());
+            for clip in [Clip::Attack, Clip::Heavy] {
+                assert!(names.iter().any(|name| name == clip.name()), "{creature:?} has no {}: {names:?}", clip.name());
+            }
+            // Only the dogs worry at a foe with bite after bite
+            for &blow in creature.cycle().iter().filter(|&&blow| blow != AbilityType::Flurry) {
+                let clip = Clip::of(blow).unwrap();
+                assert!(names.iter().any(|name| name == clip.name()), "{creature:?} plays no {} for its {blow:?}: {names:?}", clip.name());
+            }
+        }
+    }
+
     #[test]
     fn a_one_shot_is_what_some_skill_plays() {
         for clip in Clip::ONE_SHOTS {
@@ -1111,11 +1144,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_graze_springs_clear_behind_its_swing() {
-        for ability in AbilityType::ALL {
-            assert_eq!(Clip::clear(ability), (ability == AbilityType::Graze).then_some(Clip::Disengage), "{ability:?}");
-        }
-        assert_eq!(Clip::of(AbilityType::Graze), Some(Clip::Attack), "its blow first");
+    fn whatever_springs_its_user_clear_swings_first() {
+        let springs: Vec<AbilityType> = AbilityType::ALL.into_iter().filter(|&ability| Clip::clear(ability).is_some()).collect();
+        assert!(springs.contains(&AbilityType::Graze) && springs.contains(&AbilityType::Nick), "{springs:?}");
+        assert!(springs.iter().all(|&ability| Clip::of(ability) == Some(Clip::Attack)), "{springs:?}");
     }
 
     #[test]

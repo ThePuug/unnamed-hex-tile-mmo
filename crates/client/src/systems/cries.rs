@@ -12,7 +12,7 @@ use std::{collections::HashMap, time::Duration};
 use bevy::prelude::*;
 use common_bevy::{
     components::{activation::Activating, look::Look, resources::Health},
-    message::{Do, Event, Outcome},
+    message::{AbilityType, Do, Event, Outcome, SkillKind},
     tuning::Tuning,
 };
 use voice::Cry;
@@ -28,6 +28,20 @@ const SORE: f32 = 0.2;
 /// The shortest wind-up of a skill struck with all of one's strength, seconds:
 /// a quick stab is over before a breath is.
 const HEAVED: f32 = 0.5;
+
+/// The same of a creature's own blow, every one of which winds up longer than
+/// that.
+const GREAT: f32 = 1.0;
+
+/// Whether `ability` is struck with all of one's strength: a skill or a
+/// creature's blow, never one of a player's swing.
+fn heaved(ability: AbilityType, tuning: &Tuning) -> bool {
+    let winds_up = tuning.activation(ability);
+    match ability.kind() {
+        SkillKind::Blow => !AbilityType::SWING.contains(&ability) && winds_up >= GREAT,
+        _ => ability.strikes() && winds_up >= HEAVED,
+    }
+}
 
 /// How long before its blow lands a heave begins: it opens on a little air,
 /// and the throat catches on it this far in, a frame allowed for.
@@ -91,7 +105,7 @@ pub fn cry(
     }
     let clock = server.now(now.as_millis());
     for (ent, activating) in &striking {
-        let heaves = activating.0.is_some_and(|blow| blow.ability.strikes() && tuning.activation(blow.ability) >= HEAVED && blow.left(clock) <= OPENS);
+        let heaves = activating.0.is_some_and(|blow| heaved(blow.ability, &tuning) && blow.left(clock) <= OPENS);
         if !heaves {
             continue;
         }
@@ -106,7 +120,7 @@ pub fn cry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common_bevy::{components::activation::Activation, message::AbilityType, moment::Moment};
+    use common_bevy::{components::activation::Activation, moment::Moment};
 
     const WHOLE: f32 = 100.0;
 
@@ -173,7 +187,7 @@ mod tests {
     fn a_heavy_blow_is_heaved_once_just_before_it_lands() {
         let mut fight = Fight::new();
         let [striker, ..] = fight.fighters;
-        for ability in AbilityType::ALL.into_iter().filter(|ability| ability.strikes() && Tuning::DEFAULT.activation(*ability) >= HEAVED) {
+        for ability in AbilityType::ALL.into_iter().filter(|&ability| heaved(ability, &Tuning::DEFAULT)) {
             fight.at(REST, &[]);
             let heaves = fight.winds_up(striker, ability);
             assert!(matches!(heaves[..], [left] if left > Duration::ZERO && left <= OPENS), "{ability:?}: {heaves:?}");
@@ -184,7 +198,7 @@ mod tests {
     fn a_swing_and_a_quick_stab_are_silent() {
         let mut fight = Fight::new();
         let [striker, one, _] = fight.fighters;
-        for blow in AbilityType::SWING.into_iter().chain([AbilityType::Backstab]) {
+        for blow in AbilityType::SWING.into_iter().chain([AbilityType::Backstab, AbilityType::Slash]) {
             assert!(fight.winds_up(striker, blow).is_empty(), "{blow:?}");
             assert!(fight.at(REST, &[lands(striker, blow, one, SORE / 10.0)]).is_empty(), "{blow:?}");
         }

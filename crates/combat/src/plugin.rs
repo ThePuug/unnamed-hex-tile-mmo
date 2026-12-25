@@ -22,7 +22,6 @@ impl Plugin for CombatPlugin {
         app.init_resource::<combat::dice::Dice>();
         app.init_resource::<common_bevy::tuning::Tuning>();
         app.init_resource::<common_bevy::settings::Settings>();
-        app.insert_resource(behaviour::mind::Minds::tuned());
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::dice::Rolls>();
 
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Wounds>();
@@ -61,8 +60,8 @@ impl Plugin for CombatPlugin {
     }
 }
 
-/// How NPCs fight: each chases, holds its place in its engagement and
-/// chooses its moves, as the live server and the balance arena both run it.
+/// How NPCs move in a fight: each chases, and holds its place in its
+/// engagement, as the live server and the balance arena both run it.
 pub struct BehaviourPlugin;
 
 impl Plugin for BehaviourPlugin {

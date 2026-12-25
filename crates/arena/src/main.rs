@@ -6,9 +6,9 @@
 //! the rules the live server runs, stepped on a manual clock so it goes as
 //! fast as the CPU allows. No networking, terrain or players.
 //!
-//! Keys: `level` (10), `size` NPCs per side (1), `skill` its NPCs fight
-//! with (`sharp`, `steady`, `sloppy`, or `fastest-slowest/error/misjudge`
-//! in milliseconds, a share and milliseconds; sharp), `b_level`, `b_size` and `b_skill` to
+//! Keys: `level` (10), `size` NPCs per side (1), `skill` how soon its NPCs
+//! see what their foes do (`sharp`, `steady`, `sloppy`, or `fastest-slowest`
+//! in milliseconds; sharp), `b_level`, `b_size` and `b_skill` to
 //! set the second archetype's side apart (the same by default), `runs` per
 //! matchup (20), `cap` seconds after which a fight with both sides standing
 //! is lost on both (120), `only` a comma
@@ -16,26 +16,22 @@
 //! archetype against itself instead of the others, `ordered=1` to fight every
 //! ordered pair, mirrors included, `trace` to print every
 //! fight (1), with a timeline every 5s (2), or every half second for its
-//! first 12s (3), with every NPC decision beside it, the three best and
-//! each consideration's response (4). `ledger=1` prints each side's ledger
+//! first 12s (3). `ledger=1` prints each side's ledger
 //! under its pairing's row (below). `seed` sets where every fight's rolls
 //! come from (random, and printed): a scenario run again with its seed
 //! fights the same fights. Any `Tuning` knob may be set by name too
-//! (`frenzy_damage=2`), so a value is tried without a rebuild; `bar` a comma
-//! list of the skills every fighter weighs in place of its archetype's own
-//! (`bar=clash,rend`); `build` and `b_build` nine comma steps, axis,
-//! spectrum and shift of each pair in turn, that each side's fighters hold in
-//! place of their archetype's build, at their level (`build=-6,4,4,-3,4,4,-3,4,4`); and any mind
-//! setting as `mind.<all|archetype>.<setting>` (`combat::behaviour::mind`), so a
-//! search tunes each archetype's fighter the same way.
+//! (`spring_clear=2`, `smash.damage=4`), so a value is tried without a
+//! rebuild; `bar` a comma list of the blows every fighter strikes in place of
+//! its archetype's own cycle (`bar=bite,smash`); and `build` and `b_build` nine
+//! comma steps, axis, spectrum and shift of each pair in turn, that each side's
+//! fighters hold in place of their archetype's build, at their level
+//! (`build=-6,4,4,-3,4,4,-3,4,4`).
 //!
 //! `arena serve` runs one scenario per line of stdin, each line the keys
 //! above, and ends each report with a line `end`. `arena tune ...` searches
-//! the game's numbers and the NPCs' minds in-process ([`tune`]). `arena
-//! curves` prints every archetype's decisions and mind as JSON, the data
-//! of the spec site's figure of the minds ([`curves`]). `arena skills`
-//! prints every skill as the game says it, the data of its figure of the
-//! kit ([`kit`]).
+//! the game's numbers in-process ([`tune`]). `arena skills`
+//! prints every skill as the game says it, and every archetype's cycle, the
+//! data of the spec site's figure of the kit ([`kit`]).
 //!
 //! Every pairing fights `runs` times, the two swapping ends each run, each
 //! team starting on its end's tile or a neighbour and each fighter facing
@@ -45,36 +41,29 @@
 //! gives each pairing's win split, median fight length, the winners' health
 //! left, a's edge (the share of its health a has left at the end less b's,
 //! in points, averaged over the runs: how far a won or lost by; a fight run
-//! to the cap adds nothing, as it is never won on health), and where
-//! each side's damage came from: auto-attacks, skills, or reflections.
+//! to the cap adds nothing, as it is never won on health), and the damage
+//! each side dealt a fight.
 //!
 //! A side's ledger says why, per fight: each ability's uses, the damage it
 //! landed, and how many of its uses landed, were blocked, missed or were
-//! interrupted; then the share of the fight it spent activating, held, lost
+//! interrupted; then the share of the fight it spent winding up, held, lost
 //! to a slow, with its target beyond its reach and standing past its
-//! target's forward faces, its mean endurance, and the share it stood
-//! priced out: a skill of its bar recharged and costing more than it held,
-//! which the gate would refuse for endurance alone.
+//! target's forward faces, and its mean endurance.
 //!
 //! The report ends with its distance ([`Distance`]): how far the matrix
 //! stands from a simple, functional fight, as a sum of named parts, each 0
 //! at the target. `parity` is the mean over pairings of the edge's size;
 //! `length` the mean of the seconds a pairing's median fight falls outside
 //! 30 to 45; `capped` the share of fights run to the cap, in points;
-//! `skills` the mean over every side of the points by which skills' share
-//! of its damage, all but its auto-attacks, falls short of 50; `dead` 10
-//! for each skill on an archetype's own bar it uses less than once a fight
-//! across its pairings, or a strike landing under a quarter of its uses, a
-//! stance judged only over the pairings whose foe can bring about what it
-//! takes hold against (`skills::arises`);
-//! `answers` the points by which the share of skill strikes blocked, missed
+//! `dead` 10 for each blow of an archetype's own cycle it strikes less than
+//! once a fight across its pairings, or that lands under a quarter of its
+//! uses; `answers` the points by which the share of blows blocked, missed
 //! or interrupted falls outside 10 to 40.
 
-mod curves;
 mod kit;
 mod tune;
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::{HashMap, HashSet}, time::Duration};
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use qrz::Qrz;
@@ -83,15 +72,15 @@ use common_bevy::{
     components::{
         behaviour::Side,
         entity_type::{decorator::Decorator, EntityType},
-        activation::{Activating, Recharges},
+        activation::Activating,
         heading::Heading,
         resources::{Endurance, Health, SpawnPoint},
         ActorAttributes,
-        status::{Stance, Status},
+        status::Status,
         target::Target,
         AttackRange, Loc,
     },
-    message::{AbilityType, Do, Event, Outcome as Ended, SkillKind},
+    message::{AbilityType, Do, Event, Outcome as Ended},
     plugins::nntree::NNTreePlugin,
     resources::map::Map,
     systems::targeting,
@@ -101,7 +90,7 @@ use common_bevy::{
 
 use combat::{
     actor,
-    behaviour::{mind::Minds, perception::Skill, skills::arises, Bar, Decisions},
+    behaviour::{perception::Skill, Bar},
     dice::Dice,
     engagement::{engaging_at, spawn_engagement, STAGE_GAP},
     BehaviourPlugin, CombatPlugin,
@@ -141,20 +130,17 @@ struct Settings {
     runs: u32,
     cap: Duration,
     only: Vec<EnemyArchetype>,
-    /// Only the pairings this archetype fights in
-    focus: Option<EnemyArchetype>,
     trace: u8,
     ledger: bool,
     /// Where every fight's rolls come from: a pairing's run fights the same
     /// fight under any scenario that shares it
     seed: u64,
     tuning: Tuning,
-    minds: Minds,
 }
 
 impl Settings {
     fn parse(args: &[String]) -> Self {
-        let mut settings = Settings { level: 10, size: 1, b_level: None, b_size: None, skill: Skill::SHARP, b_skill: None, build: None, b_build: None, bar: None, mirror: false, ordered: false, runs: 20, cap: Duration::from_secs(120), only: EnemyArchetype::ALL.to_vec(), focus: None, trace: 0, ledger: false, seed: rand::random(), tuning: Tuning::default(), minds: Minds::tuned() };
+        let mut settings = Settings { level: 10, size: 1, b_level: None, b_size: None, skill: Skill::SHARP, b_skill: None, build: None, b_build: None, bar: None, mirror: false, ordered: false, runs: 20, cap: Duration::from_secs(120), only: EnemyArchetype::ALL.to_vec(), trace: 0, ledger: false, seed: rand::random(), tuning: Tuning::default() };
         for arg in args {
             let (key, value) = arg.split_once('=').unwrap_or_else(|| panic!("arena takes key=value, not {arg}"));
             match key {
@@ -172,10 +158,9 @@ impl Settings {
                 "runs" => settings.runs = value.parse().expect("runs is a whole number"),
                 "cap" => settings.cap = Duration::from_secs(value.parse().expect("cap is whole seconds")),
                 "only" => settings.only = value.split(',').map(archetype_named).collect(),
-                "trace" => settings.trace = value.parse().expect("trace is 0 to 4"),
+                "trace" => settings.trace = value.parse().expect("trace is 0 to 3"),
                 "ledger" => settings.ledger = value == "1",
                 "seed" => settings.seed = value.parse().expect("seed is a whole number"),
-                _ if key.starts_with("mind.") => settings.minds.set(&key["mind.".len()..], value).unwrap_or_else(|error| panic!("arena: {error}")),
                 _ => settings.tuning.set(key, value).unwrap_or_else(|error| panic!("arena: {error}")),
             }
         }
@@ -213,12 +198,11 @@ fn archetype_named(name: &str) -> EnemyArchetype {
 #[derive(Clone, Default)]
 struct Ledger {
     used: HashMap<AbilityType, u32>,
-    /// How each of its attacks and activations ended: landed, blocked,
-    /// missed or interrupted, a Counter's return among the landed
+    /// How each of its blows ended: landed, blocked, missed or interrupted
     ended: HashMap<(AbilityType, Ended), u32>,
-    /// Damage of its that landed, a Counter's return included
+    /// Damage of its that landed
     landed: HashMap<AbilityType, f32>,
-    /// Seconds alive, and of those activating a skill, held, lost to a slow
+    /// Seconds alive, and of those winding up a blow, held, lost to a slow
     /// (a slow to 85% for a second losing 0.15 s), with its target beyond
     /// its reach and standing past its target's forward faces; and the
     /// share of its endurance it held summed over them
@@ -229,8 +213,6 @@ struct Ledger {
     beyond_reach: f32,
     past_faces: f32,
     endurance: f32,
-    /// Seconds a skill of its bar stood recharged and cost more than it held
-    priced_out: f32,
 }
 
 impl Ledger {
@@ -251,7 +233,6 @@ impl Ledger {
         self.beyond_reach += other.beyond_reach;
         self.past_faces += other.past_faces;
         self.endurance += other.endurance;
-        self.priced_out += other.priced_out;
     }
 
     fn landed_total(&self) -> f32 {
@@ -260,13 +241,6 @@ impl Ledger {
         let mut landed: Vec<f32> = self.landed.values().copied().collect();
         landed.sort_by(f32::total_cmp);
         landed.iter().sum()
-    }
-
-    /// Landed damage as auto-attacks, skills and reflections
-    fn sources(&self) -> (f32, f32, f32) {
-        let of = |ability: AbilityType| self.landed.get(&ability).copied().unwrap_or(0.0);
-        let (auto, reflect) = (of(AbilityType::AutoAttack), of(AbilityType::Counter));
-        (auto, self.landed_total() - auto - reflect, reflect)
     }
 }
 
@@ -284,9 +258,8 @@ impl Tally {
     }
 }
 
-/// Counts each skill an actor uses as its activation starts, each
-/// auto-attack as it resolves, how every attack and activation ended, and
-/// the damage each landed. A rune's pulses are on no side's ledger.
+/// Counts each blow an actor strikes as its activation starts, how each
+/// ended, and the damage it landed.
 fn tally_sent(mut reader: MessageReader<Do>, mut tally: ResMut<Tally>) {
     for message in reader.read() {
         match &message.event {
@@ -294,9 +267,6 @@ fn tally_sent(mut reader: MessageReader<Do>, mut tally: ResMut<Tally>) {
                 *ledger.used.entry(activation.ability).or_default() += 1;
             },
             Event::Resolved { ent, ability, damage, outcome, .. } => if let Some(ledger) = tally.of(*ent) {
-                if *ability == AbilityType::AutoAttack {
-                    *ledger.used.entry(*ability).or_default() += 1;
-                }
                 *ledger.ended.entry((*ability, *outcome)).or_default() += 1;
                 if *outcome == Ended::Landed {
                     *ledger.landed.entry(*ability).or_default() += damage;
@@ -316,23 +286,18 @@ fn tally_states(world: &mut World, step: f32) {
     let locs: HashMap<Entity, Loc> = locs.iter(world).map(|(ent, loc)| (ent, *loc)).collect();
     let mut headings = world.query::<(Entity, &Heading)>();
     let headings: HashMap<Entity, Heading> = headings.iter(world).map(|(ent, heading)| (ent, *heading)).collect();
-    let tuning = *world.resource::<Tuning>();
-    let now = world.resource::<combat::RunTime>().now(world.resource::<Time>());
-    let mut actors = world.query::<(Entity, &Health, &Loc, &AttackRange, Option<&Target>, Option<&Activating>, Option<&Status>, Option<&Endurance>, Option<(&Bar, &Recharges)>)>();
-    let frames: Vec<_> = actors.iter(world).filter(|(_, health, ..)| health.state > 0.0).map(|(ent, _, loc, range, target, activating, status, endurance, skills)| {
-        let priced_out = endurance.zip(skills).is_some_and(|(endurance, (bar, recharges))| {
-            bar.0.iter().any(|&ability| recharges.is_ready(ability, now) && tuning.cost(ability) > endurance.state)
-        });
+    let mut actors = world.query::<(Entity, &Health, &Loc, &AttackRange, Option<&Target>, Option<&Activating>, Option<&Status>, Option<&Endurance>)>();
+    let frames: Vec<_> = actors.iter(world).filter(|(_, health, ..)| health.state > 0.0).map(|(ent, _, loc, range, target, activating, status, endurance)| {
         let foe = target.and_then(|target| target.entity);
         let beyond = foe.and_then(|foe| locs.get(&foe)).is_some_and(|foe| loc.flat_distance(foe) > range.0);
         let past_faces = foe.and_then(|foe| Some((locs.get(&foe)?, headings.get(&foe))))
             .is_some_and(|(foe_loc, heading)| targeting::flanked(heading, foe_loc, loc));
         let slow = status.and_then(|status| status.slow).filter(|slow| slow.remaining > 0.0).map_or(0.0, |slow| 1.0 - slow.pace);
         let pool = endurance.map_or(1.0, |endurance| endurance.state / endurance.max.max(f32::EPSILON));
-        (ent, activating.is_some_and(|activating| activating.0.is_some()), Status::holds(status), slow, beyond, past_faces, pool, priced_out)
+        (ent, activating.is_some_and(|activating| activating.0.is_some()), Status::holds(status), slow, beyond, past_faces, pool)
     }).collect();
     let mut tally = world.resource_mut::<Tally>();
-    for (ent, activating, held, slow, beyond, past_faces, pool, priced_out) in frames {
+    for (ent, activating, held, slow, beyond, past_faces, pool) in frames {
         let Some(ledger) = tally.of(ent) else { continue };
         let during = |state: bool| if state { step } else { 0.0 };
         ledger.alive += step;
@@ -342,7 +307,6 @@ fn tally_states(world: &mut World, step: f32) {
         ledger.beyond_reach += during(beyond);
         ledger.past_faces += during(past_faces);
         ledger.endurance += pool * step;
-        ledger.priced_out += during(priced_out);
     }
 }
 
@@ -407,10 +371,6 @@ fn fight(west: Team, east: Team, settings: &Settings, seed: u64) -> Outcome {
     app.init_resource::<Tally>();
     app.insert_resource(Dice::seeded(seed));
     app.insert_resource(settings.tuning);
-    app.insert_resource(settings.minds.clone());
-    if settings.trace > 3 {
-        app.init_resource::<Decisions>();
-    }
     app.add_systems(Update, ((actor::update, actor::lie).chain(), tally_sent));
     app.add_systems(PostUpdate, actor::cleanup_despawned);
     app.finish();
@@ -481,11 +441,6 @@ fn fight(west: Team, east: Team, settings: &Settings, seed: u64) -> Outcome {
         elapsed += STEP;
         let world = app.world_mut();
         tally_states(world, STEP.as_secs_f32());
-        if let Some(mut decisions) = world.get_resource_mut::<Decisions>() {
-            for line in decisions.0.drain(..) {
-                println!("    t={:5.2}s {line}", elapsed.as_secs_f32());
-            }
-        }
         let mut alive: HashMap<Side, (f32, f32)> = HashMap::new();
         for (side, hp) in health.iter(world) {
             if hp.state > 0.0 {
@@ -553,13 +508,12 @@ fn timeline(world: &mut World, elapsed: Duration) {
 }
 
 /// Runs the arena: `serve` answers scenarios from stdin, `tune` searches,
-/// `curves` prints the minds, anything else is one scenario's keys.
+/// `skills` prints the kit, anything else is one scenario's keys.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("serve") => serve(),
         Some("tune") => tune::run(&args[1..]),
-        Some("curves") => curves::print(),
         Some("skills") => kit::print(),
         _ => report(&Settings::parse(&args)),
     }
@@ -613,12 +567,12 @@ pub struct Pairing {
 
 /// Prints `rows` as the report does, with each side's ledger when `ledger`.
 fn print_matrix(rows: &[Pairing], ledger: bool) {
-    println!("{:<22} {:>5} {:>5} {:>5}  {:>6}  {:>5}  {:>5}   {:<30} {:<30}",
-        "pairing (a v b)", "a%", "b%", "capped", "median", "left", "edge", "a dealt: auto/abil/refl", "b dealt: auto/abil/refl");
+    println!("{:<22} {:>5} {:>5} {:>5}  {:>6}  {:>5}  {:>5}   {:>7} {:>7}",
+        "pairing (a v b)", "a%", "b%", "capped", "median", "left", "edge", "a dealt", "b dealt");
     for row in rows {
-        println!("{:<22} {:>5.0} {:>5.0} {:>5.0}  {:>5.0}s  {:>4.0}%  {:>5.0}   {:<30} {:<30}",
+        println!("{:<22} {:>5.0} {:>5.0} {:>5.0}  {:>5.0}s  {:>4.0}%  {:>5.0}   {:>7.0} {:>7.0}",
             format!("{:?} v {:?}", row.a, row.b), row.a_wins, row.b_wins, row.capped, row.median, row.left, row.edge,
-            split(&row.a_ledger, row.runs), split(&row.b_ledger, row.runs));
+            row.a_ledger.landed_total() / row.runs, row.b_ledger.landed_total() / row.runs);
         if ledger {
             println!("    {:?}: {}", row.a, ledger_line(&row.a_ledger, row.runs));
             println!("    {:?}: {}", row.b, ledger_line(&row.b_ledger, row.runs));
@@ -629,58 +583,39 @@ fn print_matrix(rows: &[Pairing], ledger: bool) {
 
 /// How far a matrix stands from the target fight, part by part (the module
 /// doc says what each measures): every part 0 or more, 0 at the target.
-struct Distance([(&'static str, f32); 6]);
+struct Distance([(&'static str, f32); 5]);
 
 impl Distance {
     fn of(rows: &[Pairing]) -> Self {
         let mean = |values: Vec<f32>| values.iter().sum::<f32>() / values.len().max(1) as f32;
         let outside = |value: f32, low: f32, high: f32| (low - value).max(value - high).max(0.0);
-        let sides = || rows.iter().flat_map(|row| [(row.a, &row.a_ledger, row.runs), (row.b, &row.b_ledger, row.runs)]);
 
-        let skills = mean(sides().map(|(_, ledger, _)| {
-            let (auto, total) = (ledger.sources().0, ledger.landed_total());
-            if total > 0.0 { (50.0 - 100.0 * (total - auto) / total).max(0.0) } else { 50.0 }
-        }).collect());
-
-        // Each skill of each archetype's bar across the matrix: its uses,
-        // how many landed, and the fights it was judged over, a stance's
-        // only those against a foe that can bring its condition about
+        // Each blow of each archetype's cycle across the matrix: its uses, how
+        // many landed, and the fights it was struck over
         let ended = |ledger: &Ledger, ability: AbilityType, outcome: Ended| ledger.ended.get(&(ability, outcome)).copied().unwrap_or(0) as f32;
         let mut whole: HashMap<(EnemyArchetype, AbilityType), (f32, f32, f32)> = HashMap::new();
+        let (mut landed, mut answered) = (0.0, 0.0);
         for row in rows {
-            for (archetype, foe, ledger) in [(row.a, row.b, &row.a_ledger), (row.b, row.a, &row.b_ledger)] {
-                for ability in archetype.bar() {
-                    if Stance::of(ability).is_some_and(|stance| !arises(stance, &foe.bar())) {
-                        continue;
-                    }
-                    let (uses, landed, fights) = whole.entry((archetype, ability)).or_default();
-                    *uses += ledger.used.get(&ability).copied().unwrap_or(0) as f32;
-                    *landed += ended(ledger, ability, Ended::Landed);
+            for (archetype, ledger) in [(row.a, &row.a_ledger), (row.b, &row.b_ledger)] {
+                let blows: HashSet<AbilityType> = archetype.profile().cycle.iter().copied().collect();
+                for blow in blows {
+                    let (uses, lands, fights) = whole.entry((archetype, blow)).or_default();
+                    *uses += ledger.used.get(&blow).copied().unwrap_or(0) as f32;
+                    *lands += ended(ledger, blow, Ended::Landed);
                     *fights += row.runs;
+                }
+                for (&(_, outcome), &times) in &ledger.ended {
+                    if outcome == Ended::Landed { landed += times as f32 } else { answered += times as f32 }
                 }
             }
         }
-        let dead = whole.iter()
-            .filter(|&(&(_, ability), &(uses, landed, fights))| {
-                let strike = ability.kind() == SkillKind::Strike;
-                uses < fights || strike && landed < 0.25 * uses
-            })
-            .count();
-
-        let (mut landed, mut answered) = (0.0, 0.0);
-        for (_, ledger, _) in sides() {
-            for ability in AbilityType::ALL.into_iter().filter(|&ability| ability != AbilityType::AutoAttack && ability.kind() == SkillKind::Strike) {
-                landed += ended(ledger, ability, Ended::Landed);
-                answered += [Ended::Blocked, Ended::Missed, Ended::Interrupted].into_iter().map(|outcome| ended(ledger, ability, outcome)).sum::<f32>();
-            }
-        }
+        let dead = whole.values().filter(|&&(uses, lands, fights)| uses < fights || lands < 0.25 * uses).count();
         let answers = if landed + answered > 0.0 { outside(100.0 * answered / (landed + answered), 10.0, 40.0) } else { 10.0 };
 
         Distance([
             ("parity", mean(rows.iter().map(|row| row.edge.abs()).collect())),
             ("length", mean(rows.iter().map(|row| outside(row.median, 30.0, 45.0)).collect())),
             ("capped", mean(rows.iter().map(|row| row.capped).collect())),
-            ("skills", skills),
             ("dead", 10.0 * dead as f32),
             ("answers", answers),
         ])
@@ -698,39 +633,25 @@ impl std::fmt::Display for Distance {
     }
 }
 
-/// Fights every pairing of the scenario `runs` times under its tuning and
-/// minds.
+/// Fights every pairing of the scenario `runs` times under its tuning, all
+/// in one pool of workers, so none waits on another's slowest.
 fn matrix(settings: &Settings) -> Vec<Pairing> {
-    matrices(std::slice::from_ref(settings)).remove(0)
-}
-
-/// Each scenario's `matrix`, their fights all in one pool of workers, so
-/// none waits on another's slowest; each fight plays its scenario's tuning
-/// and minds.
-fn matrices(scenarios: &[Settings]) -> Vec<Vec<Pairing>> {
-    // Each scenario's pairings, and its fights' place among all of them
-    let pairings: Vec<Vec<(EnemyArchetype, EnemyArchetype)>> = scenarios.iter().map(pairings).collect();
-    let jobs: Vec<(usize, (EnemyArchetype, EnemyArchetype), u32)> = scenarios.iter().zip(&pairings).enumerate()
-        .flat_map(|(i, (settings, pairings))| pairings.iter().flat_map(move |&pairing| (0..settings.runs).map(move |run| (i, pairing, run))))
-        .collect();
-    let workers = if scenarios.iter().any(|settings| settings.trace > 0) { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
-    let mut outcomes = in_parallel(jobs.len() as u32, workers, |job| {
-        let (i, (a, b), run) = jobs[job as usize];
-        let settings = &scenarios[i];
+    let pairings = pairings(settings);
+    let jobs: Vec<((EnemyArchetype, EnemyArchetype), u32)> = pairings.iter().flat_map(|&pairing| (0..settings.runs).map(move |run| (pairing, run))).collect();
+    let workers = if settings.trace > 0 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+    let outcomes = in_parallel(jobs.len() as u32, workers, |job| {
+        let ((a, b), run) = jobs[job as usize];
         // Swap ends every run so the spawn layout favours neither archetype
         let (team_a, team_b) = (settings.team_a(a), settings.team_b(b));
         let (west, east, a_side) = if run % 2 == 0 { (team_a, team_b, WEST) } else { (team_b, team_a, EAST) };
         (a_side, fight(west, east, settings, fight_seed(settings.seed, a, b, run)))
-    }).into_iter();
-    scenarios.iter().zip(&pairings).map(|(settings, pairings)| {
-        let outcomes: Vec<_> = outcomes.by_ref().take(pairings.len() * settings.runs as usize).collect();
-        rows(pairings, &outcomes, settings.runs)
-    }).collect()
+    });
+    rows(&pairings, &outcomes, settings.runs)
 }
 
 /// The pairings a scenario fights
 fn pairings(settings: &Settings) -> Vec<(EnemyArchetype, EnemyArchetype)> {
-    let pairings: Vec<(EnemyArchetype, EnemyArchetype)> = if settings.ordered {
+    if settings.ordered {
         settings.only.iter().flat_map(|&a| settings.only.iter().map(move |&b| (a, b))).collect()
     } else if settings.mirror {
         settings.only.iter().map(|&a| (a, a)).collect()
@@ -738,8 +659,7 @@ fn pairings(settings: &Settings) -> Vec<(EnemyArchetype, EnemyArchetype)> {
         settings.only.iter().enumerate()
             .flat_map(|(i, &a)| settings.only[i + 1..].iter().map(move |&b| (a, b)))
             .collect()
-    };
-    pairings.into_iter().filter(|&(a, b)| settings.focus.is_none_or(|focus| a == focus || b == focus)).collect()
+    }
 }
 
 /// Each pairing's `runs` outcomes, in order, summed into its row
@@ -825,24 +745,12 @@ fn in_parallel<T: Send>(count: u32, workers: usize, job: impl Fn(u32) -> T + Syn
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-/// A side's damage per fight and its split, as `total (auto/ability/reflect %)`
-fn split(ledger: &Ledger, runs: f32) -> String {
-    let total = ledger.landed_total();
-    if total <= 0.0 {
-        return "0".to_owned();
-    }
-    let (auto, ability, reflect) = ledger.sources();
-    format!("{:.0} ({:.0}/{:.0}/{:.0}%)", total / runs, 100.0 * auto / total, 100.0 * ability / total, 100.0 * reflect / total)
-}
-
 /// A side's ledger per fight: each ability's uses, the damage it landed,
 /// and how many of its uses landed, were blocked, missed and were
 /// interrupted; then its states as shares of the time it was alive
 fn ledger_line(ledger: &Ledger, runs: f32) -> String {
     let mut used: Vec<(AbilityType, u32)> = ledger.used.iter().map(|(&ability, &uses)| (ability, uses)).collect();
-    used.extend(ledger.ended.keys().map(|&(ability, _)| ability).filter(|ability| !ledger.used.contains_key(ability)).map(|ability| (ability, 0)));
     used.sort_by_key(|&(ability, _)| format!("{ability:?}"));
-    used.dedup();
     let abilities: Vec<String> = used.into_iter().map(|(ability, uses)| {
         let ended = |outcome: Ended| ledger.ended.get(&(ability, outcome)).copied().unwrap_or(0) as f32 / runs;
         let counts: Vec<String> = [("landed", Ended::Landed), ("blocked", Ended::Blocked), ("missed", Ended::Missed), ("interrupted", Ended::Interrupted)]
@@ -857,9 +765,9 @@ fn ledger_line(ledger: &Ledger, runs: f32) -> String {
     }).collect();
     let alive = ledger.alive.max(f32::EPSILON);
     let share = |seconds: f32| 100.0 * seconds / alive;
-    format!("{} || activating {:.0}% held {:.0}% lost to slow {:.0}% beyond reach {:.0}% past faces {:.0}% endurance {:.0}% priced out {:.0}%",
+    format!("{} || activating {:.0}% held {:.0}% lost to slow {:.0}% beyond reach {:.0}% past faces {:.0}% endurance {:.0}%",
         abilities.join(" | "),
-        share(ledger.activating), share(ledger.held), share(ledger.lost_to_slow), share(ledger.beyond_reach), share(ledger.past_faces), share(ledger.endurance), share(ledger.priced_out))
+        share(ledger.activating), share(ledger.held), share(ledger.lost_to_slow), share(ledger.beyond_reach), share(ledger.past_faces), share(ledger.endurance))
 }
 
 #[cfg(test)]
@@ -873,18 +781,15 @@ mod tests {
             row.a_ledger.landed_total(), row.b_ledger.landed_total(), row.a_ledger.alive, row.b_ledger.alive]).map(f32::to_bits).collect()
     }
 
-    /// A Berserker v Defender pairing at the target on every part: even,
-    /// 40 s, every skill of both bars used and landed, a fifth of the
-    /// strikes answered, half the damage from skills
+    /// A Skirmisher v Defender pairing at the target on every part: even, 40 s,
+    /// every blow of both cycles struck and landed, a fifth of them answered
     fn on_target() -> Pairing {
         let side = |archetype: EnemyArchetype| {
             let mut ledger = Ledger::default();
-            ledger.landed.insert(AbilityType::AutoAttack, 500.0);
-            for ability in archetype.bar() {
-                ledger.used.insert(ability, 100);
-                ledger.ended.insert((ability, Ended::Landed), 80);
-                ledger.ended.insert((ability, Ended::Blocked), 20);
-                ledger.landed.insert(ability, 512.0 / archetype.bar().len() as f32);
+            for &blow in archetype.profile().cycle {
+                ledger.used.insert(blow, 100);
+                ledger.ended.insert((blow, Ended::Landed), 80);
+                ledger.ended.insert((blow, Ended::Blocked), 20);
             }
             ledger
         };
@@ -895,15 +800,14 @@ mod tests {
     #[test]
     fn a_matrix_worse_on_one_part_stands_further_by_that_part() {
         assert_eq!(Distance::of(&[on_target()]).total(), 0.0, "the target stands nowhere from itself");
-        let worse: [(&str, fn(&mut Pairing)); 8] = [
+        let worse: [(&str, fn(&mut Pairing)); 7] = [
             ("parity", |row| row.edge = -30.0),
             ("length", |row| row.median = 80.0),
             ("length", |row| row.median = 12.0),
             ("capped", |row| row.capped = 25.0),
-            ("skills", |row| { row.a_ledger.landed.insert(AbilityType::AutoAttack, 5000.0); }),
-            ("dead", |row| { row.a_ledger.used.insert(AbilityType::Lunge, 3); }),
-            ("dead", |row| { row.a_ledger.ended.extend([((AbilityType::Lunge, Ended::Landed), 20), ((AbilityType::Lunge, Ended::Blocked), 5)]); }),
-            ("answers", |row| { row.b_ledger.ended.insert((AbilityType::Defy, Ended::Missed), 400); }),
+            ("dead", |row| { row.a_ledger.used.insert(AbilityType::Rush, 3); }),
+            ("dead", |row| { row.a_ledger.ended.extend([((AbilityType::Rush, Ended::Landed), 20), ((AbilityType::Rush, Ended::Blocked), 5)]); }),
+            ("answers", |row| { row.b_ledger.ended.insert((AbilityType::Slash, Ended::Missed), 400); }),
         ];
         for (name, worsen) in worse {
             let mut row = on_target();

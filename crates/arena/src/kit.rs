@@ -3,7 +3,7 @@
 //! repo, staged by `site.mjs`): its kind, the
 //! Approach it is filed under, what it does in the sentence the skills tab
 //! shows (`common_bevy::skill_text`), its price, activation, recharge and
-//! load, and the archetypes that carry it.
+//! load; and every archetype's cycle of blows.
 
 use common_bevy::{
     archetype::EnemyArchetype,
@@ -24,10 +24,6 @@ pub fn print() {
     let tuning = Tuning::DEFAULT;
     let attrs = ActorAttributes::default();
     let skills: Vec<Value> = Loadout::pool().map(|ability| {
-        let carried: Vec<String> = EnemyArchetype::ALL.into_iter()
-            .filter(|archetype| archetype.bar().contains(&ability))
-            .map(|archetype| format!("{archetype:?}"))
-            .collect();
         json!({
             "skill": format!("{ability:?}"),
             "name": skill_text::name(ability),
@@ -38,7 +34,6 @@ pub fn print() {
             "activation": n(tuning.activation(ability)),
             "recharge": n(tuning.recharge(ability)),
             "load": n(tuning.load(ability)),
-            "carried": carried,
         })
     }).collect();
     let archetypes: Vec<Value> = EnemyArchetype::ALL.into_iter().map(|archetype| {
@@ -47,7 +42,7 @@ pub fn print() {
             "archetype": format!("{archetype:?}"),
             "approach": format!("{:?}", profile.approach),
             "build": format!("{:?}", profile.build),
-            "bar": archetype.bar().into_iter().map(|ability| format!("{ability:?}")).collect::<Vec<_>>(),
+            "cycle": profile.cycle.iter().map(|&blow| skill_text::name(blow)).collect::<Vec<_>>(),
         })
     }).collect();
     let all = json!({ "skills": skills, "archetypes": archetypes });

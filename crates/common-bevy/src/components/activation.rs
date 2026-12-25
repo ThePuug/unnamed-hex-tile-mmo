@@ -69,8 +69,8 @@ impl Activating {
 }
 
 /// Where an actor is in its cycle of blows: a player's swing
-/// (`AbilityType::SWING`), or the pattern a creature fights by, the blows of
-/// its bar (`EnemyArchetype::bar`). They come in their one order and begin
+/// (`AbilityType::SWING`), or a creature's own
+/// (`ActorIdentity::cycle`). They come in their one order and begin
 /// again behind the last, and nothing chooses among them, so a foe that has
 /// seen the cycle once knows what comes. A creature's goes on past a blow
 /// broken off, which counts as struck and is rested from, and past one it

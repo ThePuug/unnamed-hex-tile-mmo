@@ -1,5 +1,5 @@
-//! The enemy archetypes: what each is drawn as, the one skill it holds,
-//! and how an NPC of one spends the steps its level gives it.
+//! The enemy archetypes: what each is called, the blows it strikes, and how
+//! an NPC of one spends the steps its level gives it.
 
 use common::den::Habitat;
 
@@ -9,8 +9,7 @@ use crate::{
     message::AbilityType,
 };
 
-/// The enemy archetypes, each an Approach: one skill, and a build whose
-/// one commitment that skill is played under.
+/// The enemy archetypes, each an Approach: a cycle of blows, and a build.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum EnemyArchetype {
     #[default]
@@ -26,10 +25,9 @@ pub enum EnemyArchetype {
 pub struct Profile {
     /// What an NPC of it is called
     pub name: &'static str,
-    /// The skill it is known by, and the rest of its bar: any skills, of
-    /// any Approach, as many as its build's Repertoire carries
-    pub ability: AbilityType,
-    pub rest: &'static [AbilityType],
+    /// The blows it strikes, in this order round and round
+    /// (`activation::Cycle`): the last leaves it winded
+    pub cycle: &'static [AbilityType],
     pub approach: Approach,
     pub resilience: Resilience,
     /// The attribute its build goes into, up to a bare facet of its
@@ -67,12 +65,12 @@ impl EnemyArchetype {
         use Approach::*;
         use Resilience::*;
         match self {
-            Self::Berserker  => Profile { name: "Wild Dog",      ability: Bite, rest: &[Bite, Flurry, Rush], approach: Direct,    resilience: Primal,   build: Attribute::Technique, habitat: Habitat::Open },
-            Self::Juggernaut => Profile { name: "Juggernaut",    ability: Yank, rest: &[Maul],          approach: Binding,   resilience: Vital,    build: Attribute::Vitality, habitat: Habitat::Rock },
-            Self::Flanker      => Profile { name: "Forest Sprite", ability: Backstab, rest: &[Sidestep], approach: Subversive,  resilience: Mental,   build: Attribute::Talent, habitat: Habitat::Woods },
-            Self::Defender   => Profile { name: "Defender",      ability: Clash, rest: &[Reprisal],     approach: Vigilant,  resilience: Hardened, build: Attribute::Resolve, habitat: Habitat::Range },
-            Self::Skirmisher => Profile { name: "Skirmisher",    ability: Graze, rest: &[Lunge],      approach: Fluid,     resilience: Shielded, build: Attribute::Knowledge, habitat: Habitat::Scrub },
-            Self::Ambusher   => Profile { name: "Ambusher",      ability: Lurk, rest: &[Punish],   approach: Opportunistic, resilience: Blessed,  build: Attribute::Power, habitat: Habitat::River },
+            Self::Berserker  => Profile { name: "Wild Dog",      cycle: &[Bite, Bite, Flurry, Rush], approach: Direct,        resilience: Primal,   build: Attribute::Technique, habitat: Habitat::Open },
+            Self::Juggernaut => Profile { name: "Juggernaut",    cycle: &[Slash, Slam, Smash],       approach: Binding,       resilience: Vital,    build: Attribute::Vitality,  habitat: Habitat::Rock },
+            Self::Flanker    => Profile { name: "Forest Sprite", cycle: &[Slip, Slip, Smash],        approach: Subversive,    resilience: Mental,   build: Attribute::Talent,    habitat: Habitat::Woods },
+            Self::Defender   => Profile { name: "Defender",      cycle: &[Slash, Slash, Riposte],    approach: Vigilant,      resilience: Hardened, build: Attribute::Resolve,   habitat: Habitat::Range },
+            Self::Skirmisher => Profile { name: "Skirmisher",    cycle: &[Nick, Rush],               approach: Fluid,         resilience: Shielded, build: Attribute::Knowledge, habitat: Habitat::Scrub },
+            Self::Ambusher   => Profile { name: "Ambusher",      cycle: &[Bite, Fade, Smash],        approach: Opportunistic, resilience: Blessed,  build: Attribute::Power,     habitat: Habitat::River },
         }
     }
 
@@ -92,16 +90,6 @@ impl EnemyArchetype {
             Self::Skirmisher => "skirmisher",
             Self::Ambusher => "ambusher",
         }
-    }
-}
-
-impl EnemyArchetype {
-    /// The skills an NPC of it holds: blows of its own, which it strikes in
-    /// this order round and round (`activation::Cycle`), or skills a player's
-    /// bar may hold too, which its mind chooses among
-    pub fn bar(self) -> Vec<AbilityType> {
-        let profile = self.profile();
-        std::iter::once(profile.ability).chain(profile.rest.iter().copied()).collect()
     }
 }
 
@@ -131,13 +119,21 @@ mod tests {
     }
 
     #[test]
-    fn no_two_archetypes_share_a_name_or_a_skill() {
+    fn no_two_archetypes_share_a_name_or_a_cycle() {
         for (i, a) in EnemyArchetype::ALL.into_iter().enumerate() {
             for b in &EnemyArchetype::ALL[i + 1..] {
                 let (a, b) = (a.profile(), b.profile());
                 assert_ne!(a.name, b.name);
-                assert_ne!(a.ability, b.ability);
+                assert_ne!(a.cycle, b.cycle);
             }
+        }
+    }
+
+    #[test]
+    fn an_archetype_fights_by_blows_alone() {
+        for archetype in EnemyArchetype::ALL {
+            let cycle = archetype.profile().cycle;
+            assert!(!cycle.is_empty() && cycle.iter().all(|blow| blow.kind() == crate::message::SkillKind::Blow), "{archetype:?}");
         }
     }
 
@@ -154,14 +150,6 @@ mod tests {
             assert_eq!(high.tier(own), 4, "{archetype:?} reaches the facet bare and stops");
             assert_eq!(calculate_enemy_attributes(20, archetype).value(own), high.value(own), "past the facet a level adds no step");
             assert_eq!((low.total_level(), high.total_level()), (3, 30));
-            let profile = archetype.profile();
-            assert_eq!(archetype.bar()[0], profile.ability);
-            if profile.ability.kind() == crate::message::SkillKind::Blow {
-                assert!(archetype.bar().iter().all(|ability| ability.kind() == crate::message::SkillKind::Blow), "{archetype:?} fights by its blows alone");
-                continue;
-            }
-            let bar = crate::components::loadout::Loadout(std::array::from_fn(|key| archetype.bar().get(key).copied()));
-            assert!(bar.fits(&crate::tuning::Tuning::DEFAULT, &high), "{archetype:?} carries its bar");
         }
     }
 }

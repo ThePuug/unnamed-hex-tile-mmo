@@ -25,9 +25,7 @@ level = 25
 # hundred points off fair, both at `edge` a point, and what its median
 # fight falls short of `short` seconds; it keeps nothing that widens how far
 # the pairings' win splits lie past `band` points either side of even, on
-# the mean over them. A mind
-# raises its archetype's edge, each fight run to the cap a loss at full
-# health
+# the mean over them
 [score]
 band = 15.0
 edge = 1.0
@@ -37,49 +35,6 @@ short = 24.0
 # A knob whose sweep across its bounds moves no pairing's edge by this many
 # points is left out of the balance search
 min_moved = 3.0
-
-# Each archetype's mind: every one tunes `common`, and its own. A setting
-# not yet in `mind::TUNED` starts at `start`, or its range's middle.
-[minds]
-# Passes over every archetype until no mind gains more than `settle` points
-# in one, and no more than `rounds`. A mind is searched against the minds as
-# they stand and those of the last `pool` - 1 passes; every `exploit_every`
-# passes a fresh search hunts each archetype's best answer to the minds as
-# they stand, and reports how far it beats the mind held
-settle = 3.0
-rounds = 15
-pool = 4
-exploit_every = 3
-common = [
-    { name = "wait", min = 0.05, max = 0.7, start = 0.35 },
-    { name = "hold", min = 0.05, max = 0.6, start = 0.35 },
-    { name = "momentum", min = 0.0, max = 0.3, start = 0.15 },
-    { name = "leash_left.to", min = 0.05, max = 0.6, start = 0.3 },
-    { name = "effect_added.from", min = 0.0, max = 0.9, start = 0.0 },
-    { name = "detour.to", min = 0.1, max = 2.0, start = 1.0 },
-    { name = "behind.to", min = 0.2, max = 1.0, start = 0.5 },
-    { name = "behind.floor", min = 0.0, max = 1.0, start = 1.0 },
-    { name = "worth_answering.to", min = 0.05, max = 0.8, start = 0.3 },
-]
-
-[minds.own]
-berserker = [
-]
-juggernaut = [
-]
-flanker = [
-]
-defender = [
-]
-# Keeping its distance while its strikes recharge is the Fluid style, and
-# no other mind's to find: open to all, every archetype stands off between
-# its skills and the fights run long
-skirmisher = [
-    { name = "exposed.to", min = 0.5, max = 4.0, start = 2.0 },
-    { name = "exposed.floor", min = 0.0, max = 1.0, start = 1.0 },
-]
-ambusher = [
-]
 
 [[knobs]]
 name = "composure"

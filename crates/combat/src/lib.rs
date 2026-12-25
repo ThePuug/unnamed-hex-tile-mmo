@@ -2,7 +2,7 @@
 //!
 //! The fight as the live server runs it, with no networking: every
 //! ability through one gate, activations and recharges, blocks and
-//! interrupts, damage, targeting, how NPCs behave and choose, and the
+//! interrupts, damage, targeting, how NPCs behave, and the
 //! engagements they fight in. The server installs it with its network
 //! round it; the balance arena (`crates/arena`) installs it bare, so the
 //! arena fights by the rules players meet.
@@ -58,9 +58,8 @@ impl RunTime {
 /// activating, if any, is cancelled once it has settled, unless its build
 /// moves through its activations; the skill it had queued is let go and
 /// its chain of queued skills ends. Whatever walks a player by its input
-/// triggers it, and a turn never does; an NPC mid-activation stands still
-/// unless it moves through them (`behaviour::chase`). The server's own; it
-/// never crosses the wire.
+/// triggers it, and a turn never does. The server's own; it never crosses
+/// the wire.
 #[derive(Event, Debug, Clone, Copy)]
 pub struct Stepped {
     pub ent: Entity,

@@ -79,10 +79,11 @@ enum Strike {
 }
 
 impl Strike {
-    /// A boot is blunt; every other strike is the weapon's edge.
+    /// A boot and a creature's whole weight are blunt; every other strike is
+    /// an edge.
     fn of(ability: AbilityType) -> Self {
         match ability {
-            AbilityType::Kick => Strike::Blunt,
+            AbilityType::Kick | AbilityType::Slam | AbilityType::Smash => Strike::Blunt,
             _ => Strike::Edge,
         }
     }

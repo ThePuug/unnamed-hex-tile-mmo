@@ -114,24 +114,15 @@ impl Abilities<'_, '_> {
         strength
     }
 
-    /// The skills `ent` holds: a player's bar, an NPC's
-    pub(super) fn bar(&self, ent: Entity) -> Vec<AbilityType> {
-        match self.loadouts.get(ent) {
-            Ok(loadout) => loadout.skills().collect(),
-            Err(_) => self.npcs.get(ent).map_or_else(|_| Vec::new(), |(_, _, bar)| bar.0.clone()),
-        }
-    }
-
     /// The load of `ent`'s skills recharging now, all but `except`: each
     /// skill on its bar whose recharge runs, or ran out no longer ago
     /// than Orchestration's facet keeps it counting
     fn load_recharging(&self, ent: Entity, attrs: &ActorAttributes, except: AbilityType) -> f32 {
         let tuning = *self.tuning;
         let linger = rung(tuning.orchestration_linger, tuning.orchestration_linger_step, attrs.rungs(Commitment::Orchestration).facet).max(0.0);
-        let bar = self.bar(ent);
-        let Ok((_, _, recharges)) = self.skills.get(ent) else { return 0.0 };
+        let (Ok(bar), Ok((_, _, recharges))) = (self.loadouts.get(ent), self.skills.get(ent)) else { return 0.0 };
         recharges.counting(self.game_now(), Duration::from_secs_f32(linger))
-            .filter(|ability| *ability != except && bar.contains(ability))
+            .filter(|ability| *ability != except && bar.holds(*ability))
             .map(|ability| tuning.load(ability))
             .sum()
     }
@@ -194,22 +185,6 @@ impl Abilities<'_, '_> {
         }
         self.writer.write(Do { event: GameEvent::Activate { ent, activation: held } });
         true
-    }
-
-    /// `ent` holds the skill it is activating past its length, or not, as
-    /// an NPC's mind has it: a player's key does the same
-    /// ([`Abilities::let_go`]). Nothing for one that cannot hold.
-    pub(super) fn hold(&mut self, ent: Entity, held: bool) {
-        let tuning = *self.tuning;
-        if self.actors.get(ent).is_ok_and(|(_, attrs, ..)| attrs.hold_limit(&tuning) <= 1.0) {
-            return;
-        }
-        if !held {
-            return self.let_go(ent);
-        }
-        if let Ok(mut effort) = self.efforts.get_mut(ent) {
-            effort.held |= !effort.natural.is_zero();
-        }
     }
 
     /// `ent` abandons the skill it is activating, by asking for it again

@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn a_real_herd_never_walks_off_a_cliff() {
         use bevy::ecs::system::RunSystemOnce;
-        use combat::{behaviour::{chase::{chase, Chase}, mind::Minds}, dice::{Dice, Rolls}, engagement::EngagementMember};
+        use combat::{behaviour::chase::{chase, Chase}, dice::{Dice, Rolls}, engagement::EngagementMember};
         use common_bevy::components::{heading::Heading, position::Position, ActorAttributes, AirTime, AttackRange, Turn};
 
         const TILES: usize = 90;
@@ -759,7 +759,7 @@ mod tests {
                 let stand = |(q, r): Tile| Loc::new(map.get_by_qr(q, r).unwrap().0 + Qrz::Z);
                 let mut app = App::new();
                 app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin).add_message::<Do>().init_resource::<Time>();
-                app.insert_resource(Dice::seeded(1)).insert_resource(Minds::tuned()).init_resource::<Tuning>().init_resource::<Settings>();
+                app.insert_resource(Dice::seeded(1)).init_resource::<Tuning>().init_resource::<Settings>();
                 app.register_required_components::<Chase, Rolls>();
                 app.insert_resource(map.clone());
                 let place = app.world_mut().spawn(stand(way[0])).id();

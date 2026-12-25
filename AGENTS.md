@@ -35,8 +35,8 @@ cargo run --bin client
 HAVEN=<q>,<r> cargo run --bin console  # the haven and the spawn elsewhere, for the server it starts; the viewer's centre follows it too
 cargo run --bin music-player       # needs a SoundFont: $SOUNDFONT or ~/soundfonts/GeneralUser.sf2
 cargo run --bin arena               # archetype v archetype balance, headless; keys in arena/src/main.rs
-cargo run --bin arena -- tune screen|balance|minds|restart|exploit|settle|loop|show|apply   # searches; bounds in arena/src/tune.toml
-cargo run --bin arena -- curves|skills   # the minds and the kit as JSON, which the spec site's build runs and draws (`../internal` `site/site.mjs`)
+cargo run --bin arena -- tune screen|balance|show|apply   # searches; bounds in arena/src/tune.toml
+cargo run --bin arena -- skills   # the kit and each archetype's cycle as JSON, which the spec site's build runs and draws (`../internal` `site/site.mjs`)
 cargo run --bin metrics -- serve   # records the server's and client's published metrics; then `metrics page|stats|snapshot|list|subscribe`
 cargo test                         # all tests
 cargo test -p common-bevy physics  # specific module
@@ -164,7 +164,7 @@ flat-top hex grid. All crates under `crates/`:
 | `common` | Non-Bevy shared library — the tile grid and the corner rule, the rules of cover, kit and building, metrics, settings, pure data |
 | `common-bevy` | Shared Bevy code — components, chunks, physics, messages, map |
 | `client` | Rendering, input, networking |
-| `combat` | The fight with no networking — activation and recharge, attacks, blocks and interrupts, runes, NPC behaviour and minds, engagements; the server and the arena both install its plugins |
+| `combat` | The fight with no networking — activation and recharge, attacks, blocks and interrupts, runes, NPC behaviour, engagements; the server and the arena both install its plugins |
 | `server` | Authority, terrain serving, connections; combat's network round it |
 | `arena` | Headless balance arena and tuning search over `combat` |
 | `world` | The world: islands solved from point clouds and read as tiles, no Bevy |
@@ -486,13 +486,19 @@ keeps a list of threat.
 and stopped by no block, so its ground is marked (`client::systems::telegraph`)
 by the rule it lands by: what any blow covers, and from where, is
 `targeting::Ground`'s to say, on the server and the client. An actor strikes its blows in a cycle
-(`activation::Cycle`), a player's swing and a creature's pattern alike, and
-which comes next is the cycle's whatever is asked for; a mind chooses none.
-A creature's goes on past a blow it lost or could not bring to bear
+(`activation::Cycle`), a player's swing and a creature's own alike, and
+which comes next is the cycle's whatever is asked for. A creature strikes
+nothing else, and nothing in it weighs a blow or a step: it goes by the
+shortest way to where it strikes from (`chase::chase`). A new creature is a
+cycle, and what is new in one is a blow. A creature's goes on past a blow it lost or could not bring to bear
 (`Cycle::pass`), and only a player's starts over. It strikes when its foe is on
 the blow's ground, and a burst when anyone is (`behaviour::catches`).
-Its bar is a creature's pattern, in order (`ActorIdentity::bar`), its own or
-its archetype's. The client
+Its cycle is its kind's (`ActorIdentity::cycle`), its own or its
+archetype's. What a blow does beside striking, a spring clear, a step round
+its foe, a slow, a guard up through its wind-up, is the blow's
+(`abilities::blow`), and what moves its user stops at a foe's body. One that
+hides comes out of it as it winds up its next, or its blow would warn no one.
+The client
 starts its own player's blows and parry itself (`input::strike`), as an
 `Activate` it tells itself from the moment of the press: the server's of the
 same moment then starts nothing over (`combat::Heard`), so both must work the
@@ -742,16 +748,17 @@ lurker (`systems::ghost`), is no gel and gets no edge.
 **Clips.** An actor's GLB names its animations — `_tee`, `idle`, `walk`,
 `jog`, `run`, `back`, `swim`, `tread`, `jump`, the jumps taken at a run,
 `hurdle` on four legs and `hurdle_left` and `hurdle_right` off a person's
-one foot or the other, `attack`, `counter`, `chop`, `mine`, `pickup`,
+one foot or the other, `attack` and `heavy`, the simple blow and the heavy
+one, which every body that fights has, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
 bar, `death`, from its stance to where it lies, and
-the ones a skill plays of its own, `frenzy`, `lunge`, `swipe`, `parry` and `disengage`
-for a Leap, whichever way it goes, and for a Graze as it springs clear — and
+the ones a skill plays of its own, `frenzy`, `slam`, `parry` and `disengage`
+for a Leap, whichever way it goes, and for a blow that springs its user clear — and
 `client::systems::animator::Clips` finds each by name from
 `Gltf::named_animations` when the scene is ready, so a new clip is a new
-name and an actor lacking one has no node for it: a Frenzy it
+name and an actor lacking one has no node for it: a Frenzy or a heavy blow it
 lacks plays its `attack`, a Clash lacking its `parry` its `counter`
 (`Clip::stand_in`). A
 swing that arrives while a leap's slide runs waits for it to end
@@ -955,8 +962,8 @@ narrower than its hexagon. A settler steps to the next corner of its way
 (`path::corners`), many tiles off, and whether it walks straight there is
 `path::straight`'s to say, by the bearings it has and from where it stands: by
 the line between two middles it is held at a cliff it cannot follow. A creature
-steps by what a step is worth to
-it (`moves`) wherever going straight serves (`path::open`), and by a way
+steps to whichever tile is nearer where it strikes from wherever going
+straight serves (`path::open`), and by a way
 where it does not (`behaviour::trail::Trail`), found once and kept to
 while its goal stays. One that finds none lets its target go, and takes
 no target it has none to. A foe in the air is come at by the ground
@@ -966,7 +973,7 @@ decides meanwhile.
 
 **Herds.** Animals wander an island's landings (`server::systems::herds`).
 An animal is a kind (`animal::Animal`) that fights as an archetype does
-(`ActorIdentity::fights_as`), so it brings no skill, build or mind of its
+(`ActorIdentity::fights_as`), so it needs no blow or build of its
 own; whatever asks how a creature fights asks that, never for
 `ActorIdentity::Npc`. What a herd is and where it is bound are drawn from
 its island's seed, never from `Dice`, whose rolls change with every run
