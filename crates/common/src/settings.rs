@@ -222,7 +222,7 @@ settings! {
     },
     /// The endurance a dash spends.
     DashCost = Row {
-        id: 52, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Cost", unit: Unit::Of("endurance"), default: 20, range: (0, 100),
+        id: 52, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Cost", unit: Unit::Of("endurance"), default: 40, range: (0, 100),
         says: "The endurance a dash spends",
     },
     /// A walker's pace through a tile one slot short of full, as a share
