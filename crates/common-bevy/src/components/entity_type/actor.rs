@@ -104,7 +104,7 @@ impl ActorIdentity {
             ActorIdentity::Npc(EnemyArchetype::Berserker) => "dog",
             ActorIdentity::Npc(EnemyArchetype::Flanker) => "sprite",
             ActorIdentity::Npc(EnemyArchetype::Juggernaut) => "juggernaut",
-            ActorIdentity::Npc(EnemyArchetype::Skirmisher) => "grasshopper",
+            ActorIdentity::Npc(EnemyArchetype::Skirmisher) => "rat",
             ActorIdentity::Npc(EnemyArchetype::Ambusher) => "crocodile",
             ActorIdentity::Animal(animal) => animal.body(),
             ActorIdentity::Nest(_) => return None,
