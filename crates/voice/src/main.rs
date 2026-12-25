@@ -13,7 +13,7 @@ struct Args {
     /// The line, in English.
     #[arg(required_unless_present = "cry", default_value = "")]
     line: String,
-    /// In place of a line: strike, heave, hurt or fall.
+    /// In place of a line: heave, hurt or fall.
     #[arg(long)]
     cry: Option<String>,
     /// Whose tongue: human, catkin or owlkin.
