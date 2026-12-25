@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use common::body::Frame;
 
 use crate::{
-    components::{heading::{Course, Heading}, position::Position, Air, Turn},
+    components::{heading::{Course, Heading, HEADING_SLOTS}, position::Position, Air, Turn},
     resources::map::*,
     settings::Settings,
     systems::{bodies::Shut, movement},
@@ -11,6 +11,15 @@ use crate::{
 /// Bearings short of its goal an NPC walks at: this near, it walks while it
 /// finishes the turn; further, it turns on the spot.
 pub const WALK_ARC: u8 = 3;
+
+/// Bearings short of its goal a body that clings goes on at, for it comes round
+/// as it goes: as far as to a side.
+pub const ROUND_ARC: u8 = HEADING_SLOTS / 4;
+
+/// How much ground a body that clings covers for each bearing it comes round:
+/// what takes it round a tile, in by the middle of one side and out by that of
+/// the next but one, a sixth of a circle.
+const ROUND: f32 = 1.5 * common::grid::HEX_RADIUS * std::f32::consts::TAU / HEADING_SLOTS as f32;
 
 /// How an NPC moves while it steers: as a player holding no key, Up, or Down.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,8 +36,12 @@ pub enum Walk {
 /// no faster than a held turn key at its `pace`, which an NPC, never
 /// mounted, turns at as it walks, and stops there; the NPC takes its
 /// `walk` only while the heading is within [`WALK_ARC`] of the goal, so
-/// running from what it faces costs the turn. On four legs its body is laid
-/// out as `frame` (`MovementInput::frame`), its trunk trailing in `turn`; it
+/// running from what it faces costs the turn. One that clings
+/// ([`movement::clings`]) cannot turn where it stands without its body lying
+/// otherwise: it comes round by the ground it covers, whatever its pace, a tile
+/// for each sixth of a circle, and walks within [`ROUND_ARC`] of the goal. On
+/// four legs its body is laid out as `frame` (`MovementInput::frame`), its
+/// trunk trailing in `turn`; it
 /// floats at `draft` (`MovementInput::draft`), and the tiles in `shut` are
 /// closed to it. Returns the new offset from `position.tile` and the new
 /// airborne state.
@@ -49,7 +62,9 @@ pub fn steer(
     settings: &Settings,
 ) -> (Vec3, Air) {
     let (mut position, mut airtime, mut left) = (position, airtime, dt);
-    let interval = movement::turn_interval_ms(pace);
+    let clings = walk != Walk::Still && movement::clings(frame.as_ref());
+    let (arc, turn_pace) = if clings { (ROUND_ARC, pace * movement_speed * movement::TURN_REPEAT_MS as f32 / ROUND) } else { (WALK_ARC, pace) };
+    let interval = movement::turn_interval_ms(turn_pace);
     while left > 0 {
         let (way, steps) = turn.heading.turn_toward(goal);
         let stepping = steps > 0 && interval.is_some_and(|interval| turn.since_step_ms >= interval);
@@ -64,8 +79,8 @@ pub fn steer(
             position,
             heading: turn.heading,
             course: match walk {
-                Walk::Forward if facing <= WALK_ARC => Some(Course::AHEAD),
-                Walk::Backward if facing <= WALK_ARC => Some(Course::BACK),
+                Walk::Forward if facing <= arc => Some(Course::AHEAD),
+                Walk::Backward if facing <= arc => Some(Course::BACK),
                 _ => None,
             },
             turn: if stepping { way } else { 0 },
@@ -73,7 +88,7 @@ pub fn steer(
             airtime,
             movement_speed,
             pace,
-            turn_pace: pace,
+            turn_pace,
             collides: false,
             frame,
             trunk: turn.trunk,

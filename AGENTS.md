@@ -420,8 +420,13 @@ may back onto. So it brings each blow of its cycle to bear by going to where
 that lands from how it would lie (`chase::lands`, a `trail::Goal` with a blow),
 round every body shut to it (`Climb::round`), and one it has not brought to bear
 in `Tuning::seek_secs` it passes over. A way is of the tiles it is to lie on, so
-in a fight it cuts no corner of another (`Body::step_toward`), or it comes there
-lying otherwise and the blow misses. It is drawn
+it cuts no corner of another (`Body::step_toward`), or it comes there
+lying otherwise and the blow misses. It comes round by the ground it covers and
+not by the turn clock (`physics::steer`), a sixth of a circle to a tile, and
+looks along its way past the next tile (`Body::rounds`): turned as others are,
+it crosses a tile in less time than it turns for the next, and stops at every
+bend. A step it has begun it goes through with, wherever its foe has gone since
+(`Trail::lead`), or it sways with every step of that. It is drawn
 along the line through its tiles (`systems::spine`), every joint on it, faces
 and all, so whoever sees it has it lie the same: off the rock by its own
 height, and round each edge as its joints let it (`spine::Curve`). It is where

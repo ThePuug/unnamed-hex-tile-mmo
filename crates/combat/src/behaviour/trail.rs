@@ -59,6 +59,8 @@ pub struct Trail {
     open_from: Option<Qrz>,
     /// The tiles still to step onto, the next last
     way: Vec<Qrz>,
+    /// The tile it was last led from
+    led: Option<Qrz>,
     /// The goals no way led to of late, and when that was found: its place
     /// round a target, and the target
     shut: [Option<(Goal, Moment)>; 2],
@@ -112,7 +114,11 @@ impl Trail {
         if self.is_shut(goal, now) {
             return Lead::Shut;
         }
-        let same = self.goal == Some(goal);
+        // A step begun to bring a blow to bear it goes through with, wherever its
+        // foe has gone since, or it would sway about with every step of that
+        let stays = self.led.replace(from) == Some(from);
+        let begun = stays && !self.way.is_empty() && goal.blow.is_some() && self.goal.is_some_and(|had| had.blow == goal.blow);
+        let same = self.goal == Some(goal) || begun;
         let last = came.first().copied();
         // On a tile it only cuts the corner of it goes on to the one its way
         // has next as from the tile it was on

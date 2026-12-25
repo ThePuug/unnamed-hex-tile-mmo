@@ -135,6 +135,12 @@ pub fn looks(lies: &[Loc], to: Qrz) -> Option<Heading> {
     }))
 }
 
+/// How far along its way a body longer than a tile looks, in world units:
+/// past what it runs in the server's tick, or it would be over what it goes by
+/// before it looks again, and short of a tile, or it would cut the corner of
+/// one.
+const AHEAD: f32 = 1.25;
+
 impl BodyItem<'_, '_> {
     /// The tiles a foe's body shuts to it
     pub fn shut(&self) -> Shut {
@@ -202,19 +208,19 @@ impl BodyItem<'_, '_> {
     }
 
     /// Carries it `dt` milliseconds toward `next`: a neighbour of the floor
-    /// tile `start` it stands on, one straight over a gap from it, or further
-    /// off a corner of its way ([`corners`](common_bevy::path::corners)). It
-    /// goes straight at its middle, or where that way would cut across a tile
-    /// beside its own, or off its corner's onto one that is no walk, by the
-    /// middle of its own, since a tile's corners stand where a cliff bends them
-    /// and from its middle alone is every way on open. What it has to jump onto it turns to
+    /// tile `start` it stands on, one straight over a gap from it, or, further
+    /// off, a corner of its way ([`corners`](common_bevy::path::corners)). It
+    /// goes straight at its middle, or where that way would cut across a third
+    /// tile, or to a corner over an edge ([`straight`]), by the middle of its
+    /// own, since a tile's corners stand where a cliff bends them and from its
+    /// middle alone is every way on open. What it has to jump onto it turns to
     /// before it goes, since a turn taken walking is wider than a tile and
     /// may lead round one for good, and stops at the foot of until it jumps
-    /// ([`Self::jump`]). A body longer than a tile backs onto the one it came
-    /// from. It lies on each it goes over, so one that is to lie as its way has
-    /// it never `strays` over the corner of another as it turns.
+    /// ([`Self::jump`]). A body longer than a tile lies on each it goes over, so
+    /// it goes round by those of its way, `next` and `after` it
+    /// ([`Self::rounds`]), and backs onto the one it came from.
     #[allow(clippy::too_many_arguments)]
-    pub fn step_toward(&mut self, start: Qrz, next: Qrz, strays: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
+    pub fn step_toward(&mut self, start: Qrz, next: Qrz, after: Option<Qrz>, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let Some(along) = Heading::between(start, next) else {
             return;
         };
@@ -229,28 +235,46 @@ impl BodyItem<'_, '_> {
         };
         let middle: Vec3 = map.convert(Qrz { z: 0, ..start - here });
         let afoot = next != over && straight(map, start, at.xz() - middle.xz(), next);
-        let goal = toward(next).filter(|goal| afoot || leads(goal)).or_else(|| toward(start)).unwrap_or(along);
+        let goal = self.rounds(start, next, after, map).filter(leads).or_else(|| toward(next).filter(|goal| afoot || leads(goal))).or_else(|| toward(start)).unwrap_or(along);
         if backs {
             // Facing as it came, and onto no foe with its end
             let walk = if self.behind.and_then(Behind::ends_on).is_some_and(|end| self.shut().holds(*end)) { Walk::Still } else { Walk::Backward };
-            return self.go(next, goal.reversed(), walk, strays, movement_speed, pace, dt, map, settings);
+            return self.go(next, goal.reversed(), walk, movement_speed, pace, dt, map, settings);
         }
-        let arc = if next != over && !afoot || Climb::rises(map, start, next).is_some() { 1 } else { physics::WALK_ARC };
+        let arc = if next != over && !afoot || Climb::rises(map, start, next).is_some() { 1 } else if self.behind.is_some() { physics::ROUND_ARC } else { physics::WALK_ARC };
         let walk = if self.turn.heading.turn_toward(goal).1 <= arc { Walk::Forward } else { Walk::Still };
-        self.go(next, goal, walk, strays, movement_speed, pace, dt, map, settings);
+        self.go(next, goal, walk, movement_speed, pace, dt, map, settings);
+    }
+
+    /// The way a body longer than a tile goes from the floor tile `start` over
+    /// the walk to `next` and on to the one `after` it: along the line it is to
+    /// lie on, by the middle of each side it crosses, looking [`AHEAD`] along
+    /// that, so it is coming round already as it comes to a bend. None for any
+    /// other body, and where the step is no walk.
+    fn rounds(&self, start: Qrz, next: Qrz, after: Option<Qrz>, map: &Map) -> Option<Heading> {
+        let walks = |from: Qrz, to: Qrz| from.flat_distance(&to) == 1 && common::grid::walked(from.z, to.z);
+        self.behind.filter(|_| walks(start, next))?;
+        let (here, at) = (self.position.tile, self.position.offset);
+        let middle = |tile: Qrz| -> Vec3 { map.convert(Qrz { z: here.z, ..tile } - here) };
+        let over = |from: Qrz, to: Qrz| (middle(from) + middle(to)) / 2.0;
+        let first = over(start, next);
+        let then = after.filter(|&after| walks(next, after)).map_or(middle(next), |after| over(next, after));
+        let past = AHEAD - first.xz().distance(at.xz());
+        let aim = if past > 0.0 { first.lerp(then, (past / then.distance(first)).min(1.0)) } else { first };
+        Heading::toward(at, aim)
     }
 
     /// Steers it ([`Self::steer`]) on its way to the tile `next`, but only
-    /// turns it where the walk would take it off an edge onto any other, or
-    /// down a face there; or, but where it `strays`, over the corner of any other
-    /// while it has yet to come round.
+    /// turns it where the walk would take it off an edge onto any other, or, one
+    /// longer than a tile, down a face there or over its corner while it has yet
+    /// to come round: it would lie on that one too.
     #[allow(clippy::too_many_arguments)]
-    fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, strays: bool, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
+    fn go(&mut self, next: Qrz, goal: Heading, walk: Walk, movement_speed: f32, pace: f32, dt: i16, map: &Map, settings: &Settings) {
         let stood = (*self.position, *self.turn, self.airtime.state);
         self.steer(goal, walk, movement_speed, pace, dt, map, settings);
         let (from, to) = (stood.0.reached(map), self.position.reached(map));
         let down = self.behind.is_some() && from.flat_distance(&to) != 0 && map.stood(from).zip(map.stood(to)).is_some_and(|(from, to)| !Climb::WALK.takes(map, from, to));
-        let cuts = !strays && from.flat_distance(&to) != 0 && self.turn.heading != goal;
+        let cuts = self.behind.is_some() && from.flat_distance(&to) != 0 && self.turn.heading != goal;
         if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map) || down || cuts) && to.flat_distance(&next) != 0 {
             (*self.position, *self.turn, self.airtime.state) = stood;
             self.steer(goal, Walk::Still, movement_speed, pace, dt, map, settings);
@@ -376,7 +400,7 @@ impl BodyItem<'_, '_> {
             facing if is_in_facing_cone(facing, *loc, Loc::new(watched)) => facing,
             facing => Heading::between(**loc, watched).unwrap_or(facing),
         };
-        self.go(next, goal, Walk::Backward, true, movement_speed, pace, dt, map, settings);
+        self.go(next, goal, Walk::Backward, movement_speed, pace, dt, map, settings);
     }
 
     /// Turns it `dt` milliseconds toward the tile `to` at its `pace`,

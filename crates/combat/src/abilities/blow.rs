@@ -335,6 +335,43 @@ mod tests {
         }
     }
 
+    /// From one blow to the next a salamander comes round in one go, whichever
+    /// way it came and wherever its foe steps to meanwhile, out of reach of its
+    /// jaws: it neither stops at the bends of its way nor sways between two.
+    #[test]
+    fn a_long_body_comes_round_without_a_stop() {
+        use common_bevy::components::activation::Activating;
+        let (mut stops, mut blows) = (0, 0);
+        for (n, from) in [(-8, 0), (-7, 5), (-3, 9), (1, -8), (5, -9), (8, -3)].into_iter().enumerate() {
+            let (mut app, one, at, beast) = beset(from, |_, _| 0);
+            let place = |app: &App| *app.world().get::<Position>(beast).unwrap();
+            // How many frames since it last moved, and none before it has since a blow
+            let (mut last, mut still, mut strikes) = (place(&app), None, false);
+            for frame in 0..(24.0 / STEP.as_secs_f32()) as usize {
+                app.update();
+                app.world_mut().get_mut::<Health>(one).unwrap().state = 1000.0;
+                app.world_mut().resource_mut::<Messages<Do>>().drain().count();
+                let body = lies(&app, beast);
+                let here = *app.world().get::<Loc>(one).unwrap();
+                if n % 2 == 1 && frame % 40 == 0 && body[0].flat_distance(&here) <= 1 {
+                    let free = here.ring(1).into_iter().map(Loc::new).filter(|tile| tile.flat_distance(&at) < 12 && body.iter().all(|part| part.flat_distance(tile) > 0));
+                    let away = free.max_by_key(|tile| body[0].flat_distance(tile)).unwrap();
+                    put(&mut app, one, away);
+                }
+                let striking = app.world().get::<Activating>(beast).unwrap().0.is_some();
+                blows += (striking && !strikes) as u32;
+                strikes = striking;
+                let now = place(&app);
+                match std::mem::replace(&mut last, now) == now {
+                    _ if striking => still = None,
+                    true => still = still.map(|frames: u32| frames + 1),
+                    false => stops += still.replace(0).is_some_and(|frames| STEP * frames > std::time::Duration::from_millis(200)) as u32,
+                }
+            }
+        }
+        assert!(blows > 30 && 5 * stops < blows, "it stopped {stops} times on its way to {blows} blows");
+    }
+
     /// With no room to bring its tail round, up a dead end a tile wide, the
     /// swipe's turn passes and it bites again.
     #[test]

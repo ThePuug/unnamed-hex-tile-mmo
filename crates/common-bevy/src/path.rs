@@ -161,6 +161,9 @@ const HOP: i32 = 2;
 /// slower than it goes on, and goes the same ground again.
 const BACKS: i32 = 3;
 
+/// And how many more the first of them: to back it stops, and to go on again.
+const TURNS_BACK: i32 = 4;
+
 /// The tile beside `from` that the straight way to `to` goes over first: `to`
 /// itself where that is beside it.
 pub fn first_over(from: Qrz, to: Qrz) -> Qrz {
@@ -291,7 +294,7 @@ pub fn search(map: &Map, from: Qrz, came: &[Qrz], goal: Qrz, reached: impl Fn(Qr
     let line_of: Vec<Qrz> = std::iter::once(from).chain(came.iter().copied()).collect();
     for backed in (0..came.len().max(1)).filter(|&backed| backed == 0 || stands_on(map, came[backed - 1])) {
         let (at, back) = (line_of[backed], line_of.get(backed + 1).copied());
-        let (steps, entered) = (backed as i32 * BACKS, entered(back, at, room.come(map, &line_of[backed..])));
+        let (steps, entered) = (backed as i32 * BACKS + if backed > 0 { TURNS_BACK } else { 0 }, entered(back, at, room.come(map, &line_of[backed..])));
         found.insert(key(at, entered), (steps, Err(backed)));
         open.push(Reverse((steps + at.flat_distance(&goal), off(at), steps, at.q, at.r, at.z, entered)));
     }

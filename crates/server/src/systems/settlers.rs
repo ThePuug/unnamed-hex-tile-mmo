@@ -734,7 +734,7 @@ fn walk_on(body: &mut BodyItem, floor: Qrz, way: &mut Vec<Qrz>, dt: i16, map: &M
     let middle: Vec3 = map.convert(floor - body.position.tile);
     path::rejoin(map, floor, body.position.offset.xz() - middle.xz(), way);
     if let Some(&next) = way.first() {
-        body.step_toward(floor, next, true, MOVEMENT_SPEED, PACE, dt, map, settings);
+        body.step_toward(floor, next, None, MOVEMENT_SPEED, PACE, dt, map, settings);
     }
 }
 

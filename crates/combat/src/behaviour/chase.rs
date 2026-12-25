@@ -280,7 +280,7 @@ pub fn chase(
                 };
                 if let Some(next) = next {
                     trail.steps(&map, floor, next);
-                    body.step_toward(floor, next, true, own, pace, dt_ms, &map, &settings);
+                    body.step_toward(floor, next, trail.after(next), own, pace, dt_ms, &map, &settings);
                     take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
             }
@@ -354,7 +354,7 @@ pub fn chase(
             match floor.zip(next) {
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
-                    body.step_toward(floor, next, true, own, pace, dt_ms, &map, &settings);
+                    body.step_toward(floor, next, trail.after(next), own, pace, dt_ms, &map, &settings);
                     take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
                 // Standing, it still comes down from a step it was on
@@ -550,7 +550,7 @@ pub fn chase(
         if along != Some(next) && next.flat_distance(&target_loc) > floor.flat_distance(&target_loc) {
             body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &settings);
         } else {
-            body.step_toward(floor, next, came.is_empty(), own, pace, dt_ms, &map, &settings);
+            body.step_toward(floor, next, trail.after(next), own, pace, dt_ms, &map, &settings);
             take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
         }
     }
