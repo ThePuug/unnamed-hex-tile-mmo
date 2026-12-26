@@ -32,7 +32,10 @@ fn android_main(app: AndroidApp) {
             Err(e) => eprintln!("music-player: the SoundFont: {e}"),
         }
     }
-    let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
+    // Egui's own OpenGL shaders place a letter in the font's texture, which is
+    // up to 16384 wide, by the sixteen bits a phone's `mediump` has: past the
+    // first thousand pixels each is drawn with a sliver of the next.
+    let options = eframe::NativeOptions { android_app: Some(app.clone()), renderer: eframe::Renderer::Wgpu, ..Default::default() };
     if let Err(e) = eframe::run_native("Music Player", options, Box::new(|cc| Ok(Box::new(Shown { app, player: opened(cc), phone: Phone::default() })))) {
         eprintln!("music-player: {e}");
     }

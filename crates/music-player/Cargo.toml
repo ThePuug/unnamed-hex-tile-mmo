@@ -13,5 +13,5 @@ midir = "0.11.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 music = { path = "../music", features = ["fetch"] }
-eframe = { version = "0.31", features = ["android-native-activity"] }
+eframe = { version = "0.31", features = ["android-native-activity", "wgpu"] }
 winit = "0.30"
