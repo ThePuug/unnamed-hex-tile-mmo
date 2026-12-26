@@ -1,4 +1,4 @@
-# Builds music-player for Linux, Windows and macOS from the chosen commit
+# Builds music-player for Linux, Windows, macOS and Android from the chosen commit
 # and publishes them as the GitHub release `music-player-v<version>`, the
 # version read from crates/music-player/Cargo.toml. A version already
 # released is refused: raise it in Cargo.toml first.
@@ -148,8 +148,54 @@ jobs:
           path: ${{ env.DIR }}.*
           if-no-files-found: error
 
+  # An app is updated only by one signed with the same key: $ANDROID_KEY is
+  # that key, in base64, and $ANDROID_KEY_PASSWORD its password.
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: soundfont
+          path: soundfont
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: music-player-android
+      - name: Install mold, which .cargo/config.toml links with, and the SDK apk.sh names
+        run: |
+          sudo apt-get update && sudo apt-get install -y mold
+          version() { sed -n "s/^$1=//p" crates/music-player/android/apk.sh | head -n1; }
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-$(version api)" "build-tools;$(version tools)" "ndk;$(version ndk)" > /dev/null || true
+          ls -d "$ANDROID_HOME/platforms/android-$(version api)" "$ANDROID_HOME/build-tools/$(version tools)" "$ANDROID_HOME/ndk/$(version ndk)"
+      - name: Build and sign
+        env:
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+          APK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APK_KEY: ${{ runner.temp }}/music-player.keystore
+          SOUNDFONT: soundfont/GeneralUser.sf2
+        run: |
+          base64 --decode <<< "$ANDROID_KEY" > "$APK_KEY"
+          crates/music-player/android/apk.sh
+          rm "$APK_KEY"
+          mv target/android/music-player.apk "music-player-$VERSION-android.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: music-player-android
+          path: music-player-${{ env.VERSION }}-android.apk
+          if-no-files-found: error
+
   release:
-    needs: [prepare, build]
+    needs: [prepare, build, android]
     runs-on: ubuntu-latest
     steps:
       # The notes are the readme every package carries. Checked out before

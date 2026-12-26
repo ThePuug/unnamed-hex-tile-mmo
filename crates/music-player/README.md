@@ -38,7 +38,17 @@ xattr -dr com.apple.quarantine "/Applications/Music Player.app"
 and run `./music-player`. It needs ALSA (`libasound2`) and an X11 or
 Wayland session.
 
+**Android** (8.0 or later, 64-bit) — open `music-player-<version>-android.apk`
+on the phone. It comes from outside the store, so the first time Android asks
+you to let your browser or file app install apps: allow it, go back, and
+install. The next play starts only while the app is open on the screen; the
+screen stays on while it is.
+
 ## The sampled banks
+
+On Android the player offers the banks itself, and one press fetches them:
+483 MB to download and 1.6 GB to keep, with 2.1 GB free while they unpack.
+Everywhere else they are a file to drop.
 
 The guitars, basses, drum kits, piano, organ, saxophone, harmonica and
 brass sound as the game's music does on the sampled banks: the `.7z` of the
@@ -73,6 +83,7 @@ it.
 
 - **macOS and Linux** — pick *Music Player (its own port)*; it appears
   in the DAW as a MIDI input named *Music Player*.
+- **Android** — the player sends no MIDI.
 - **Windows** — Windows gives a program no port of its own: install a
   loopback driver such as [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html),
   make a port in it, pick that port here, and choose the same port as

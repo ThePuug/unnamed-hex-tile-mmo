@@ -11,7 +11,6 @@ use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use midir::{MidiOutput, MidiOutputConnection};
 use music::perform::{self, Event};
 use music::score::{Score, TICKS_PER_EIGHTH};
 
@@ -48,7 +47,8 @@ pub fn stream(score: &Score) -> Vec<Event> {
     out
 }
 
-/// Where MIDI goes.
+/// Where MIDI goes: on Android, nowhere but `Off`.
+#[cfg_attr(target_os = "android", expect(dead_code))]
 #[derive(Clone, PartialEq, Eq)]
 pub enum Port {
     Off,
@@ -72,12 +72,7 @@ impl Port {
 /// one, then every port the system lists.
 pub fn ports() -> Vec<Port> {
     let mut out = vec![Port::Off];
-    if cfg!(unix) {
-        out.push(Port::Made);
-    }
-    if let Ok(midi) = MidiOutput::new(NAME) {
-        out.extend(midi.ports().iter().filter_map(|p| midi.port_name(p).ok()).map(Port::Named));
-    }
+    out.extend(system::ports());
     out
 }
 
@@ -104,7 +99,7 @@ pub fn spawn(deck: Arc<Mutex<Deck>>) -> Out {
     let link = Arc::new(Mutex::new(Link { port: Port::Off, error: None }));
     let shared = link.clone();
     std::thread::spawn(move || {
-        let mut conn: Option<MidiOutputConnection> = None;
+        let mut conn: Option<system::Connection> = None;
         let mut follow = Follow::default();
         loop {
             loop {
@@ -116,7 +111,7 @@ pub fn spawn(deck: Arc<Mutex<Deck>>) -> Out {
                             });
                         }
                         let mut link = shared.lock().unwrap();
-                        match open(&port) {
+                        match system::open(&port) {
                             Ok(c) => {
                                 conn = c;
                                 *link = Link { port, error: None };
@@ -141,23 +136,66 @@ pub fn spawn(deck: Arc<Mutex<Deck>>) -> Out {
     Out { tx, link }
 }
 
-fn open(port: &Port) -> Result<Option<MidiOutputConnection>, String> {
-    let midi = || MidiOutput::new(NAME).map_err(|e| e.to_string());
-    match port {
-        Port::Off => Ok(None),
-        #[cfg(unix)]
-        Port::Made => {
-            use midir::os::unix::VirtualOutput;
-            midi()?.create_virtual(NAME).map(Some).map_err(|e| e.to_string())
+/// The system's MIDI ports.
+#[cfg(not(target_os = "android"))]
+mod system {
+    use midir::MidiOutput;
+
+    use super::{Port, NAME};
+
+    pub type Connection = midir::MidiOutputConnection;
+
+    pub fn ports() -> Vec<Port> {
+        let mut out = Vec::new();
+        if cfg!(unix) {
+            out.push(Port::Made);
         }
-        #[cfg(not(unix))]
-        Port::Made => Err("this system makes no port of a program's own".to_string()),
-        Port::Named(name) => {
-            let midi = midi()?;
-            let found = midi.ports().into_iter().find(|p| midi.port_name(p).ok().as_deref() == Some(name.as_str()));
-            let found = found.ok_or_else(|| format!("{name} is gone"))?;
-            midi.connect(&found, NAME).map(Some).map_err(|e| e.to_string())
+        if let Ok(midi) = MidiOutput::new(NAME) {
+            out.extend(midi.ports().iter().filter_map(|p| midi.port_name(p).ok()).map(Port::Named));
         }
+        out
+    }
+
+    pub fn open(port: &Port) -> Result<Option<Connection>, String> {
+        let midi = || MidiOutput::new(NAME).map_err(|e| e.to_string());
+        match port {
+            Port::Off => Ok(None),
+            #[cfg(unix)]
+            Port::Made => {
+                use midir::os::unix::VirtualOutput;
+                midi()?.create_virtual(NAME).map(Some).map_err(|e| e.to_string())
+            }
+            #[cfg(not(unix))]
+            Port::Made => Err("this system makes no port of a program's own".to_string()),
+            Port::Named(name) => {
+                let midi = midi()?;
+                let found = midi.ports().into_iter().find(|p| midi.port_name(p).ok().as_deref() == Some(name.as_str()));
+                let found = found.ok_or_else(|| format!("{name} is gone"))?;
+                midi.connect(&found, NAME).map(Some).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// On Android the player sends no MIDI: no port is listed and none opens.
+#[cfg(target_os = "android")]
+mod system {
+    use super::Port;
+
+    pub enum Connection {}
+
+    impl Connection {
+        pub fn send(&mut self, _: &[u8]) -> Result<(), String> {
+            match *self {}
+        }
+    }
+
+    pub fn ports() -> Vec<Port> {
+        Vec::new()
+    }
+
+    pub fn open(_: &Port) -> Result<Option<Connection>, String> {
+        Ok(None)
     }
 }
 

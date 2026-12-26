@@ -83,6 +83,9 @@ pub struct Take {
     /// The score as MIDI, for MIDI out.
     pub midi: Arc<Vec<Event>>,
     pub sheet: Sheet,
+    /// How long it took to compose and render, which only a phone shows.
+    #[cfg_attr(not(target_os = "android"), expect(dead_code))]
+    pub took: Duration,
 }
 
 /// A take rendered again without the parts named in `muted`, as long as
@@ -468,9 +471,22 @@ impl Player {
         self.deck.lock().unwrap().at / SAMPLE_RATE as f64
     }
 
+    /// Whether banks are being installed.
+    pub fn installing(&self) -> bool {
+        self.install.as_ref().is_some_and(|i| !matches!(*i.lock().unwrap(), Install::Failed(_) | Install::Installed))
+    }
+
+    /// Fetches the release this player plays on, unless an install runs.
+    #[cfg(target_os = "android")]
+    pub fn fetch_banks(&mut self) {
+        if !self.installing() {
+            self.install = folder().map(banks::spawn_fetch);
+        }
+    }
+
     /// Installs the banks archive at `archive`, unless an install runs.
     pub fn install(&mut self, archive: PathBuf) {
-        if self.install.as_ref().is_some_and(|i| matches!(*i.lock().unwrap(), Install::Unpacking { .. })) {
+        if self.installing() {
             return;
         }
         self.install = Some(match folder() {
@@ -613,6 +629,13 @@ mod tests {
 
     fn track(name: &str) -> usize {
         TRACKS.iter().position(|t| t.name == name).unwrap()
+    }
+
+    /// The player's major version is the number of the banks' release it
+    /// plays on, so a listener reads from the one which the other needs.
+    #[test]
+    fn the_major_version_is_the_banks_release() {
+        assert_eq!(format!("music-banks-v{}", env!("CARGO_PKG_VERSION_MAJOR")), music::banks::RELEASE);
     }
 
     /// A score's muting is the muted parts it has, in its own order, so

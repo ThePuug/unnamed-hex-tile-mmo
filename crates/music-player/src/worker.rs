@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use music::pieces::TRACKS;
 use music::banks;
@@ -79,8 +80,9 @@ pub fn spawn_worker(wanted: Arc<Wanted>, busy: Arc<Mutex<Option<Job>>>) -> Recei
             let done = match want {
                 Want::Take(job) => {
                     let (piece, band, setting, seed) = job;
+                    let began = Instant::now();
                     let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render::take(&TRACKS[piece], &Params { seed, band, setting }, &bank)))
-                        .map(|(score, audio)| Take { sheet: Sheet::of(&score), midi: Arc::new(midi::stream(&score)), score, audio: Arc::new(audio) })
+                        .map(|(score, audio)| Take { sheet: Sheet::of(&score), midi: Arc::new(midi::stream(&score)), score, audio: Arc::new(audio), took: began.elapsed() })
                         .map_err(|_| format!("{} seed {seed} panicked as it composed", TRACKS[piece].name));
                     Done::Take(job, taken)
                 }

@@ -185,7 +185,19 @@ impl Player {
         let total = take.as_ref().map_or(0.0, |t| t.audio.len() as f64 / SAMPLE_RATE as f64);
         let at = self.position().min(total);
         let (line, _) = ui.allocate_exact_size(vec2(width, 14.0), Sense::hover());
-        let (where_, ink) = match (&take, self.rest_until) {
+        let (where_, ink) = self.whereabouts(take.as_deref(), at);
+        let p = ui.painter();
+        p.text(line.left_center(), Align2::LEFT_CENTER, where_, mono(11.0), ink);
+        p.text(line.right_center(), Align2::RIGHT_CENTER, format!("{} / {}", clock(at), clock(total)), mono(11.0), MUTED);
+        ui.add_space(6.0);
+        self.timeline(ui, take.as_deref(), total, at, 14.0);
+        midi
+    }
+
+    /// The section and the bar playing at `at` seconds of `take`, or what
+    /// is waited for, and its colour.
+    pub fn whereabouts(&self, take: Option<&Take>, at: f64) -> (String, Color32) {
+        match (take, self.rest_until) {
             (_, Some(until)) => (format!("rest {:.0} s", until.saturating_duration_since(Instant::now()).as_secs_f32().ceil()), MUTED),
             (Some(t), None) => {
                 let section = t.score.sections.iter().rev().find(|s| t.score.seconds(s.start) <= at).map_or("", |s| s.name);
@@ -193,20 +205,14 @@ impl Player {
                 (t.sheet.bar_at(at).map_or_else(|| section.to_string(), |b| format!("{section} · bar {b}")), PARCHMENT)
             }
             (None, None) => (self.current().map_or("nothing playing", |v| self.state(v).1).to_string(), MUTED),
-        };
-        let p = ui.painter();
-        p.text(line.left_center(), Align2::LEFT_CENTER, where_, mono(11.0), ink);
-        p.text(line.right_center(), Align2::RIGHT_CENTER, format!("{} / {}", clock(at), clock(total)), mono(11.0), MUTED);
-        ui.add_space(6.0);
-        self.timeline(ui, take.as_deref(), total, at);
-        midi
+        }
     }
 
     /// The time bar: one segment a section, the ones played lit, the one
     /// playing half lit, a knob at the playhead; a press or a drag anywhere
-    /// on it moves the playhead there.
-    pub fn timeline(&mut self, ui: &mut egui::Ui, take: Option<&Take>, total: f64, at: f64) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::click_and_drag());
+    /// on it, `reach` high, moves the playhead there.
+    pub fn timeline(&mut self, ui: &mut egui::Ui, take: Option<&Take>, total: f64, at: f64, reach: f32) {
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), reach), Sense::click_and_drag());
         let p = ui.painter().clone();
         let cy = rect.center().y;
         let bar = |a: f32, b: f32, color: Color32| p.rect_filled(Rect::from_min_max(pos2(a, cy - 3.0), pos2(b, cy + 3.0)), 1.0, color);
@@ -454,10 +460,7 @@ impl Player {
         }
     }
 
-    /// The sheet: each section's three most present voices scrolling past
-    /// the playhead, one to a lane and each lane spanning its voice's
-    /// pitches, what has played dimmed; the voice named where a section
-    /// changes who is in its lane. Over it, every part of the play
+    /// The sheet's roll ([`Self::roll`]). Over it, every part of the play
     /// ([`Self::parts`]), and at its right the credits, the banks and
     /// anything wrong with the sound. Returns the credits' rect, where their popover
     /// stands.
@@ -489,26 +492,36 @@ impl Player {
                 // banks, in a strip the wheel scrolls where they run past it.
                 if let Some(t) = &take {
                     let strip = vec2(ui.available_width(), 18.0);
-                    ui.allocate_ui_with_layout(strip, Layout::left_to_right(Align::Center), |ui| self.parts(ui, t));
+                    ui.allocate_ui_with_layout(strip, Layout::left_to_right(Align::Center), |ui| self.parts(ui, t, 11.0, 18.0));
                 }
             });
         });
         ui.add_space(8.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SHEET_H), Sense::hover());
+        self.roll(ui, SHEET_H, PLAYHEAD_X);
+        credits
+    }
+
+    /// Each section's three most present voices scrolling past the
+    /// playhead, one to a lane and each lane spanning its voice's pitches,
+    /// what has played dimmed; the voice named where a section changes who
+    /// is in its lane. `height` high, its playhead `playhead` in.
+    pub fn roll(&self, ui: &mut egui::Ui, height: f32, playhead: f32) {
+        let take = self.current().and_then(|v| v.take.clone());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let p = ui.painter().with_clip_rect(rect);
         p.rect_filled(rect, 6.0, SHEET_INK);
         let Some(take) = take else {
             p.text(rect.center(), Align2::CENTER_CENTER, self.current().map_or("nothing playing", |v| self.state(v).1), mono(12.0), MUTED);
             p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, RULE), StrokeKind::Inside);
-            return credits;
+            return;
         };
         // The lanes are the mix's where a mix plays: a muted part gives
         // its lane to the next most present.
         let heard = self.heard_mix();
         let sheet: &Sheet = heard.as_ref().map_or(&take.sheet, |m| &m.sheet);
         let at = self.position();
-        let x = |t: f64| rect.left() + PLAYHEAD_X + ((t - at) as f32) * SHEET_PX_PER_S;
-        let (from, to) = (at - (PLAYHEAD_X / SHEET_PX_PER_S) as f64, at + ((rect.width() - PLAYHEAD_X) / SHEET_PX_PER_S) as f64);
+        let x = |t: f64| rect.left() + playhead + ((t - at) as f32) * SHEET_PX_PER_S;
+        let (from, to) = (at - (playhead / SHEET_PX_PER_S) as f64, at + ((rect.width() - playhead) / SHEET_PX_PER_S) as f64);
         // Every bar line where the tempo puts it, numbered as a musician
         // counts.
         for (i, b) in sheet.bars.iter().enumerate().filter(|(_, b)| **b >= from && **b <= to) {
@@ -548,16 +561,16 @@ impl Player {
                 p.text(pos2(cell.left() + 6.0, top + 2.0), Align2::LEFT_TOP, voice.name, mono(10.0), ink.gamma_multiply(0.75));
             }
         }
-        let head = rect.left() + PLAYHEAD_X;
+        let head = rect.left() + playhead;
         p.line_segment([pos2(head, rect.top()), pos2(head, rect.bottom())], Stroke::new(2.0_f32, PARCHMENT.gamma_multiply(0.85)));
         p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, RULE), StrokeKind::Inside);
-        credits
     }
 
     /// Every part of the play, each with its lane's ink where it holds
     /// one under the playhead; a click mutes it, struck out until the mix
-    /// without it arrives and plays.
-    fn parts(&mut self, ui: &mut egui::Ui, t: &Take) {
+    /// without it arrives and plays. Named in type of `size`, each
+    /// pressed `reach` high.
+    pub fn parts(&mut self, ui: &mut egui::Ui, t: &Take, size: f32, reach: f32) {
         let heard = self.heard_mix();
         let lanes = heard.as_ref().map_or(&t.sheet, |m| &m.sheet).at(self.position());
         // The plain wheel scrolls the strip: egui gives a one-way area the
@@ -577,9 +590,11 @@ impl Player {
                         if let Some(lane) = lane {
                             ui.painter().rect_filled(swatch, 1.0, VOICE_INKS[lane]);
                         }
-                        let text = RichText::new(inst.name).font(mono(11.0)).color(if silent { DOT } else if muted { MUTED } else { PARCHMENT });
+                        let text = RichText::new(inst.name).font(mono(size)).color(if silent { DOT } else if muted { MUTED } else { PARCHMENT });
                         let text = if muted { text.strikethrough() } else { text };
-                        let part = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if muted { "unmute" } else { "mute" });
+                        let name = ui.add(egui::Label::new(text).selectable(false));
+                        let pressed = Rect::from_center_size(name.rect.center(), vec2(name.rect.width() + 12.0, reach));
+                        let part = hit(ui, pressed, inst.name).on_hover_text(if muted { "unmute" } else { "mute" });
                         if part.clicked() {
                             self.toggle_mute(inst.name);
                         }
@@ -591,15 +606,19 @@ impl Player {
 
     /// What the banks are doing, as a word and its colour: an install's
     /// progress or failure, else how many sampled banks play.
-    fn banks_state(&self) -> Option<(String, Color32)> {
+    pub fn banks_state(&self) -> Option<(String, Color32)> {
         if let Some(install) = &self.install {
             return Some(match &*install.lock().unwrap() {
+                #[cfg(target_os = "android")]
+                Install::Downloading { done, total } => (format!("downloading banks {}%", done * 100 / (*total).max(1)), LAMP),
                 Install::Unpacking { done, total } => (format!("unpacking banks {}%", done * 100 / (*total).max(1)), LAMP),
                 Install::Failed(e) => (format!("banks: {e}"), ALERT),
                 Install::Installed => ("loading banks…".to_string(), MUTED),
             });
         }
         match self.bank {
+            // Nothing can be dropped on a phone's window.
+            Some(Ok(0)) if cfg!(target_os = "android") => Some(("GeneralUser only".to_string(), MUTED)),
             Some(Ok(0)) => Some(("GeneralUser only · drop music-banks .7z here".to_string(), MUTED)),
             Some(Ok(n)) => Some((format!("{n} sampled banks"), MUTED)),
             Some(Err(_)) => None,
@@ -861,7 +880,7 @@ fn band_list(ui: &mut egui::Ui, taken: Option<&'static Band>, style: Option<Styl
 }
 
 /// What the setting field shows for `setting`.
-fn setting_label(setting: Setting) -> &'static str {
+pub fn setting_label(setting: Setting) -> &'static str {
     match setting {
         Setting::None => "none · as it is",
         s => s.name(),
@@ -874,20 +893,21 @@ fn setting_label(setting: Setting) -> &'static str {
 fn credits_list(ui: &mut egui::Ui, list_h: f32) {
     egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, EDGE)).corner_radius(8.0).show(ui, |ui| {
         ui.set_width(CREDITS_W - 2.0);
-        egui::ScrollArea::vertical().max_height(list_h).show(ui, credits_entries);
+        egui::ScrollArea::vertical().max_height(list_h).show(ui, |ui| credits_entries(ui, 12.0));
     });
 }
 
-/// The credits, a heading over each kind.
-fn credits_entries(ui: &mut egui::Ui) {
+/// The credits, a heading over each kind, the names in type of `size`
+/// and the rest a size under.
+pub fn credits_entries(ui: &mut egui::Ui, size: f32) {
     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
     let entry = |ui: &mut egui::Ui, what: &str, work: &str, licence: &str, link: &str| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
-            ui.label(RichText::new(what).font(mono(12.0)).color(PARCHMENT));
+            ui.label(RichText::new(what).font(mono(size)).color(PARCHMENT));
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Label::new(RichText::new(format!("{work} ·")).font(mono(11.0)).color(MUTED)).wrap());
-                ui.hyperlink_to(RichText::new(licence).font(mono(11.0)).color(LAMP), link);
+                ui.add(egui::Label::new(RichText::new(format!("{work} ·")).font(mono(size - 1.0)).color(MUTED)).wrap());
+                ui.hyperlink_to(RichText::new(licence).font(mono(size - 1.0)).color(LAMP), link);
             });
         });
     };
@@ -906,7 +926,7 @@ fn credits_entries(ui: &mut egui::Ui) {
     ui.add_space(6.0);
     rule(ui);
     egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new("The music is composed here as it plays; these are the recordings and type it is made with.").font(mono(11.0)).color(MUTED).line_height(Some(17.0))).wrap());
+        ui.add(egui::Label::new(RichText::new("The music is composed here as it plays; these are the recordings and type it is made with.").font(mono(size - 1.0)).color(MUTED).line_height(Some(size + 5.0))).wrap());
     });
 }
 

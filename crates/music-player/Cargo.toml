@@ -1,10 +1,17 @@
 [package]
 name = "music-player"
-version = "0.5.0"
+version = "5.1.0"
 edition = "2021"
 
 [dependencies]
 music = { path = "../music" }
 eframe = "0.31"
 cpal = "0.17"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 midir = "0.11.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+music = { path = "../music", features = ["fetch"] }
+eframe = { version = "0.31", features = ["android-native-activity"] }
+winit = "0.30"

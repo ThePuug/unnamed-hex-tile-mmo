@@ -34,6 +34,7 @@ cargo run --bin console            # the admin console: it starts, stops and res
 cargo run --bin client
 HAVEN=<q>,<r> cargo run --bin console  # the haven and the spawn elsewhere, for the server it starts; the viewer's centre follows it too
 cargo run --bin music-player       # needs a SoundFont: $SOUNDFONT or ~/soundfonts/GeneralUser.sf2
+crates/music-player/android/apk.sh # the same for a phone: target/android/music-player.apk; the script says what it needs
 cargo run --bin arena               # archetype v archetype balance, headless; keys in arena/src/main.rs
 cargo run --bin arena -- tune screen|balance|show|apply   # searches; bounds in arena/src/tune.toml
 cargo run --bin arena -- skills   # the kit and each archetype's cycle as JSON, which the spec site's build runs and draws (`../internal` `site/site.mjs`)
@@ -110,12 +111,18 @@ server up, on the machine that is the world:
 
 A music-player release is built by request: run the *music-player release*
 workflow in GitHub Actions on a commit. It publishes `music-player-v<version>`
-for Linux, Windows and macOS, the version read from
-`crates/music-player/Cargo.toml`, so raise that first. A release ships
+for Linux, Windows, macOS and Android, the version read from
+`crates/music-player/Cargo.toml`, so raise that first: its major is the number
+of the banks' release it plays on (`music::banks::RELEASE`), which a test
+holds, and a release on the same banks raises the minor. The Android one is
+signed with the secrets `ANDROID_KEY` and `ANDROID_KEY_PASSWORD`: a phone
+takes an update only from the key it was installed with, and a lost one ends
+the app's updates. A release ships
 `GeneralUser.sf2` beside the executable, where `Bank::find` looks for it.
 The sampled banks are a release of their own, `music-banks-v<n>`: a `.7z`
 the player installs into the user's data folder when it is dropped on the
-window (`music-player/src/banks.rs`). It must hold every file
+window (`music-player/src/banks.rs`), and that a phone and the game fetch by
+themselves (`music::fetch`). It must hold every file
 `music::voices` names; the assets repo's `crates/musicgen/banks/README.md`
 says how one is packed.
 

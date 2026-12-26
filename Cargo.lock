@@ -5485,12 +5485,13 @@ dependencies = [
 
 [[package]]
 name = "music-player"
-version = "0.5.0"
+version = "5.1.0"
 dependencies = [
  "cpal",
  "eframe",
  "midir",
  "music",
+ "winit",
 ]
 
 [[package]]
