@@ -84,18 +84,20 @@ pub fn corners(map: &Map, from: Qrz, way: &[Qrz]) -> Vec<Qrz> {
     corners
 }
 
-/// Has a walker on the floor tile `from`, `off` its centre, that has strayed
-/// off its line to the next corner of its `way`, as one does that walks while
-/// it still turns, go there by the way from where it is. One that walks
-/// straight there still, from where it stands or from its tile's centre, or
-/// has no such way, keeps its own.
+/// Has a walker on the floor tile `from`, `off` its centre, that does not walk
+/// straight to the next corner of its `way` from where it stands, go by the
+/// next tile of the way there: it has strayed off its line, as one does that
+/// walks while it still turns, or the ground is so narrow that the line is
+/// clear from the tile's centre and not from beside it. A walker comes near a
+/// centre and never onto it, so one sent back there to try again goes round it
+/// for good.
 pub fn rejoin(map: &Map, from: Qrz, off: Vec2, way: &mut Vec<Qrz>) {
-    let Some(&next) = way.first() else { return };
-    if [off, Vec2::ZERO].into_iter().any(|off| straight(map, from, off, next)) {
+    let Some(&corner) = way.first() else { return };
+    if straight(map, from, off, corner) {
         return;
     }
-    if let Some(back) = walk(map, from, next, 0).filter(|back| !back.is_empty()) {
-        way.splice(..1, back);
+    if let Some(&next) = find(map, from, corner, 0).as_deref().and_then(<[Qrz]>::first).filter(|&&next| next != corner) {
+        way.insert(0, next);
     }
 }
 
@@ -374,6 +376,28 @@ mod tests {
         for barred in [filled, cliff] {
             assert_eq!(corners(&barred, from, &row)[..2], [row[1], row[2]], "one before what bars the line, then the next tile");
         }
+    }
+
+    /// A walker keeps to its corner while it walks straight there from where
+    /// it stands, and else goes by the next tile of the way: never onto one
+    /// beside it that is no walk from there, its corner or not.
+    #[test]
+    fn a_strayed_walker_goes_by_the_next_tile() {
+        // A ledge two levels up along r = 0 that slopes down past q = 3
+        let map = ground(8, |q, r| (if r > 0 { 0 } else { (5 - q).clamp(0, 2) }, common::Cover::NONE));
+        let mut way = vec![floor(&map, -4, 0)];
+        rejoin(&map, floor(&map, 0, 0), Vec2::ZERO, &mut way);
+        assert_eq!(way, [floor(&map, -4, 0)]);
+        let foot = floor(&map, 0, 1);
+        let (mut at, mut way) = (floor(&map, 0, 0), vec![foot]);
+        for _ in 0..20 {
+            rejoin(&map, at, Vec2::ZERO, &mut way);
+            let next = way.remove(0);
+            assert!(straight(&map, at, Vec2::ZERO, next), "from {at:?} to {next:?}");
+            at = next;
+            if way.is_empty() { break }
+        }
+        assert_eq!(at, foot);
     }
 
     /// Flat ground `radius` tiles round the origin, each tile's height

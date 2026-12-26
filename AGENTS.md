@@ -996,7 +996,9 @@ keeps a body as far off it as it was, and a tile a cliff bends is
 narrower than its hexagon. A settler steps to the next corner of its way
 (`path::corners`), many tiles off, and whether it walks straight there is
 `path::straight`'s to say, by the bearings it has and from where it stands: by
-the line between two middles it is held at a cliff it cannot follow. A creature
+the line between two middles it is held at a cliff it cannot follow. Where it
+does not, it goes by the next tile of the way (`path::rejoin`), and never back
+to its own middle to try again, which it comes near and never onto. A creature
 steps to whichever tile is nearer where it strikes from wherever going
 straight serves (`path::open`), and by a way
 where it does not (`behaviour::trail::Trail`), found once and kept to
