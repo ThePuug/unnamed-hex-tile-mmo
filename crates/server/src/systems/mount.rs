@@ -7,14 +7,14 @@
 use bevy::prelude::*;
 
 use common_bevy::{
-    components::{resources::CombatState, status::Status, Air, AirTime},
+    components::{resources::CombatState, status::Status, AirTime},
     message::{Component, Event, *},
 };
 
 use crate::systems::gathering::Hands;
 
 /// Gets a player on its horse or off it as its client asks: on only out of
-/// combat, away from work and not under a glider.
+/// combat, away from work and with its feet on the ground, and off anywhere.
 pub fn try_mount(
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
@@ -25,8 +25,8 @@ pub fn try_mount(
         let Try { event: Event::Mount { ent, on } } = message else { continue };
         let (ent, on) = (*ent, *on);
         let Ok((combat, hands, air)) = riders.get(ent) else { continue };
-        if on && (combat.is_some_and(|c| c.in_combat) || hands.is_some_and(|hands| hands.work.is_some()) || air.is_some_and(|air| air.state == Air::Gliding)) {
-            info!("mount: {ent} refused, in combat, at work or gliding");
+        if on && (combat.is_some_and(|c| c.in_combat) || hands.is_some_and(|hands| hands.work.is_some()) || air.is_some_and(|air| air.state.airborne())) {
+            info!("mount: {ent} refused, in combat, at work or in the air");
             continue;
         }
         if statuses.get(ent).map_or(false, |s| s.mounted) == on {
@@ -59,6 +59,33 @@ pub fn dismount(
         if status.mounted {
             status.mounted = false;
             commands.write_message(Do { event: Event::Incremental { ent, component: Component::Status(*status) } });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use common_bevy::components::Air;
+
+    /// A player gets on its horse on the ground and nowhere in the air, and
+    /// off it in either.
+    #[test]
+    fn a_horse_is_got_on_from_the_ground() {
+        let asked = |air: Air, mounted: bool| {
+            let mut world = World::new();
+            world.init_resource::<Messages<Try>>();
+            world.init_resource::<Messages<Do>>();
+            let ent = world.spawn((Status { mounted, ..default() }, AirTime { state: air, ..default() })).id();
+            world.write_message(Try { event: Event::Mount { ent, on: !mounted } });
+            world.run_system_once(try_mount).unwrap();
+            world.get::<Status>(ent).unwrap().mounted
+        };
+        assert!(asked(Air::Grounded, false));
+        for air in [Air::Crouching { left: 50, pace: 40, rises: 250 }, Air::Rising(100), Air::Falling(-400), Air::Falling(300), Air::Gliding] {
+            assert!(!asked(air, false), "it got on in the air, {air:?}");
+            assert!(!asked(air, true), "it did not get off in the air, {air:?}");
         }
     }
 }
