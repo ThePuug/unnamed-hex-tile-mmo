@@ -63,7 +63,11 @@ pub enum Kind {
     Sword,
     Axe,
     Mace,
+    /// Strapped to the forearm.
     Shield,
+    /// Held in the fist by a grip, and lighter than a shield. One parry serves
+    /// both.
+    Buckler,
     Map,
 }
 

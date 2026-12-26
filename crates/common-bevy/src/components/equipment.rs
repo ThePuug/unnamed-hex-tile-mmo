@@ -108,6 +108,7 @@ impl Piece {
             (Kind::Heavy, _) => 3,
             (Kind::Sword | Kind::Shield, _) => 3,
             (Kind::Axe | Kind::Mace, _) => 4,
+            (Kind::Buckler, _) => 2,
             (Kind::Map, _) => 1,
             (Kind::Base | Kind::Hair | Kind::Beard | Kind::Tail | Kind::Marking, _) => 0,
         }
