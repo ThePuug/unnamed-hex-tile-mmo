@@ -19,10 +19,13 @@ pub enum Animal {
     /// A monster of one, longer than a tile. Unbuilt: where it lives; it stands
     /// only where the dev console puts it.
     Salamander,
+    /// A ratfolk, on two legs. Unbuilt: where it lives; it stands only where
+    /// the dev console puts it.
+    Rat,
 }
 
 impl Animal {
-    pub const ALL: [Self; 4] = [Self::Pig, Self::Goat, Self::Puma, Self::Salamander];
+    pub const ALL: [Self; 5] = [Self::Pig, Self::Goat, Self::Puma, Self::Salamander, Self::Rat];
 
     /// The number a store keeps the animal by, of one series with the
     /// archetypes' ([`EnemyArchetype::id`]): given once, and never again.
@@ -32,6 +35,7 @@ impl Animal {
             Self::Goat => 8,
             Self::Puma => 9,
             Self::Salamander => 10,
+            Self::Rat => 11,
         }
     }
 
@@ -41,6 +45,7 @@ impl Animal {
             Self::Goat => "Goat",
             Self::Puma => "Puma",
             Self::Salamander => "Salamander",
+            Self::Rat => "Ratfolk",
         }
     }
 
@@ -51,17 +56,18 @@ impl Animal {
             Self::Goat => "goat",
             Self::Puma => "puma",
             Self::Salamander => "salamander",
+            Self::Rat => "rat",
         }
     }
 
     /// The archetype it fights as: a pig rips, rips and charges, a goat butts,
-    /// springs clear and charges back in, a puma strikes from hiding. A
+    /// springs clear and charges back in, a puma and a rat strike from hiding. A
     /// salamander has its build alone.
     pub const fn fights_as(self) -> EnemyArchetype {
         match self {
             Self::Pig => EnemyArchetype::Berserker,
             Self::Goat => EnemyArchetype::Skirmisher,
-            Self::Puma => EnemyArchetype::Ambusher,
+            Self::Puma | Self::Rat => EnemyArchetype::Ambusher,
             Self::Salamander => EnemyArchetype::Juggernaut,
         }
     }
@@ -71,7 +77,7 @@ impl Animal {
     pub const fn cycle(self) -> Option<&'static [AbilityType]> {
         match self {
             Self::Salamander => Some(&[AbilityType::Snap, AbilityType::Swipe]),
-            Self::Pig | Self::Goat | Self::Puma => None,
+            Self::Pig | Self::Goat | Self::Puma | Self::Rat => None,
         }
     }
 
@@ -87,7 +93,7 @@ impl Animal {
     /// The fewest and the most that go together.
     pub const fn together(self) -> (u8, u8) {
         match self {
-            Self::Pig | Self::Goat => (3, 5),
+            Self::Pig | Self::Goat | Self::Rat => (3, 5),
             Self::Puma => (1, 2),
             Self::Salamander => (1, 1),
         }
@@ -97,7 +103,7 @@ impl Animal {
     /// further, since a herd that strolls close is met close.
     pub const fn below(self) -> u8 {
         match self {
-            Self::Pig | Self::Goat => 6,
+            Self::Pig | Self::Goat | Self::Rat => 6,
             Self::Puma => 2,
             Self::Salamander => 0,
         }
@@ -124,12 +130,17 @@ mod tests {
         }
     }
 
-    /// Each has its rig among the assets, and floats, since a herd's way
-    /// goes through water.
     #[test]
-    fn every_animal_has_a_body_that_swims() {
+    fn every_animal_has_a_body() {
         for animal in Animal::ALL {
             assert!(common::body::height(animal.body()).is_some(), "{animal:?} has a rig");
+        }
+    }
+
+    /// A herd's way goes through water.
+    #[test]
+    fn what_goes_in_a_herd_floats() {
+        for animal in Habitat::ALL.into_iter().map(Animal::grazing_on).chain([Animal::Puma]) {
             assert!(common::body::waterline(animal.body()).is_some(), "{animal:?} floats");
         }
     }

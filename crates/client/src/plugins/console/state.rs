@@ -170,7 +170,7 @@ pub const DENS: [(&str, common_bevy::components::entity_type::actor::ActorIdenti
     use common_bevy::{animal::Animal::*, archetype::EnemyArchetype::*, components::entity_type::actor::ActorIdentity::{Animal, Npc}};
     [
         ("Dog Pack", Npc(Berserker)), ("Forest Sprites", Npc(Flanker)), ("Juggernauts", Npc(Juggernaut)),
-        ("Defenders", Npc(Defender)), ("Skirmishers", Npc(Skirmisher)), ("Ambushers", Npc(Ambusher)),
+        ("Defenders", Npc(Defender)), ("Ratfolk", Animal(Rat)), ("Ambushers", Npc(Ambusher)),
         ("Wild Pigs", Animal(Pig)), ("Goats", Animal(Goat)), ("Pumas", Animal(Puma)),
     ]
 };
