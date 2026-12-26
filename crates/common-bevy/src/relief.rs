@@ -17,9 +17,13 @@
 //! a walk from it, the two become one plane, and the cost is how far
 //! they then stand off it: the treads of a ramp go into each other at no
 //! cost and are one slope, and a river's reaches one fall of water. Into
-//! one a face from it, it is drawn on that one's plane, which stays as it
-//! was, so a mesa keeps its level top; the cost is how far its own tiles
-//! stand off that. Neither costs more than the region is wide. A region
+//! one a face from it, it is drawn level with what stands beside it there,
+//! and that one stays as it was, so a mesa keeps its level top; the cost is
+//! how far its own tiles stand off that. What stands beside it is asked and
+//! never the other's plane, which was fitted to tiles that may lie an island
+//! away by then. Either costs no less than the tallest face of the tiles
+//! between the two, which is drawn no more once they are one, and no more
+//! than the region is wide. A region
 //! goes into its own kind alone: a bank merged over its river would bury
 //! it, and a floor merged into the ground before its mouth would be lit as
 //! that is. Water goes into water a walk from it alone: a reach over a fall
@@ -463,8 +467,27 @@ pub struct Ranked {
     /// the parent's planes was the first to hold it.
     walked: Vec<Option<u32>>,
     /// For each that went in by a face, the level it was sunk to: where
-    /// its parent's plane stood at its own centre as it went.
+    /// what it went into stood beside it.
     sunk: Vec<f32>,
+}
+
+/// What lies between a region and one beside it: how many tile edges they
+/// share, whether a walk joins them, the levels the other stands at over
+/// those edges, summed, and the tallest face of the tiles there, none where
+/// every edge is a walk.
+#[derive(Clone, Copy, Default)]
+struct Border {
+    edges: u32,
+    walk: bool,
+    levels: f32,
+    face: i32,
+}
+
+impl Border {
+    /// The level the other stands at there.
+    fn level(&self) -> f32 {
+        self.levels / self.edges as f32
+    }
 }
 
 /// Tiles under the ground, all that are open to each other: where they
@@ -611,8 +634,7 @@ pub fn rank(radius: i32, column_at: impl FnMut(i32, i32) -> Option<Column>) -> R
     // many edges bound it in all.
     let count = level.len();
     let mut extent = vec![0f32; count];
-    // And whether a walk joins the two.
-    let mut beside: Vec<BTreeMap<u32, (u32, bool)>> = vec![BTreeMap::new(); count];
+    let mut beside: Vec<BTreeMap<u32, Border>> = vec![BTreeMap::new(); count];
     let mut edges = vec![0f32; count];
     for pane in (0..panes).filter(|&pane| inside(pane)) {
         let own = region[pane];
@@ -622,11 +644,18 @@ pub fn rank(radius: i32, column_at: impl FnMut(i32, i32) -> Option<Column>) -> R
             let other = skin.across(pane, k).map_or(VOID, |beside| region[beside]);
             if other != own {
                 edges[own as usize] += 1.0;
-                if other != VOID {
+                // An edge is told once, for both it lies between.
+                if other != VOID && own < other {
                     // Two of a kind alone are ever a walk apart: water and
                     // its bank are not.
-                    let walk = kind[own as usize] == kind[other as usize] && common::grid::walked(level[own as usize], level[other as usize]);
-                    beside[own as usize].entry(other).or_insert((0, walk)).0 += 1;
+                    let (from, to) = (level[own as usize], level[other as usize]);
+                    let walk = kind[own as usize] == kind[other as usize] && common::grid::walked(from, to);
+                    let face = if walk { 0 } else { (from - to).abs() };
+                    for (a, b) in [(own, other), (other, own)] {
+                        let border = beside[a as usize].entry(b).or_insert(Border { walk, face, ..Default::default() });
+                        border.edges += 1;
+                        border.levels += level[b as usize] as f32;
+                    }
                 }
             }
         }
@@ -679,22 +708,22 @@ pub fn rank(radius: i32, column_at: impl FnMut(i32, i32) -> Option<Column>) -> R
     // cheap. Nothing goes into the sea's bed, and water into none but
     // water a walk from it.
     let bed = |r: usize| level[r] == SEABED && kind[r] != Kind::Water;
-    let cost = |r: usize, sums: &[Sums], area: &[f32], edges: &[f32], beside: &[BTreeMap<u32, (u32, bool)>], twice: &HashMap<u32, HashSet<usize>>| -> Option<(f32, u32)> {
+    let cost = |r: usize, sums: &[Sums], area: &[f32], edges: &[f32], beside: &[BTreeMap<u32, Border>], twice: &HashMap<u32, HashSet<usize>>| -> Option<(f32, u32)> {
         if bed(r) {
             return None;
         }
-        let off = |n: u32, walk: bool| {
-            let there = &sums[n as usize];
-            let levels = if walk {
+        let off = |n: u32, border: &Border| {
+            let levels = if border.walk {
+                let there = &sums[n as usize];
                 let plane = sums[r].with(there).plane();
                 sums[r].off(plane).max(there.off(plane))
             } else {
-                sums[r].off(there.plane())
+                sums[r].off([0.0, 0.0, border.level() as f64])
             };
-            levels as f32 * RISE
+            levels.max(border.face as f64) as f32 * RISE
         };
         let takes = |n: u32, walk: bool| !bed(n as usize) && kind[n as usize] == kind[r] && (walk || kind[r] != Kind::Water) && !over_itself(twice, r as u32, n);
-        let (off, _, into) = beside[r].iter().filter(|&(&n, &(_, walk))| takes(n, walk)).map(|(&n, &(shared, walk))| (off(n, walk), Reverse(shared), n)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))?;
+        let (off, _, into) = beside[r].iter().filter(|&(&n, border)| takes(n, border.walk)).map(|(&n, border)| (off(n, border), Reverse(border.edges), n)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))?;
         Some((off.min(width(area[r], edges[r])), into))
     };
     let mut parent = vec![VOID; count];
@@ -727,26 +756,28 @@ pub fn rank(radius: i32, column_at: impl FnMut(i32, i32) -> Option<Column>) -> R
         if let Some(columns) = twice.remove(&(r as u32)) {
             twice.entry(into).or_default().extend(columns);
         }
-        let (shared, walk) = beside[r][&into];
-        let [a, b, c] = sums[n].plane();
-        sunk[r] = (a * centre[r].x as f64 + b * centre[r].y as f64 + c) as f32;
-        if walk {
+        let border = beside[r][&into];
+        sunk[r] = border.level();
+        if border.walk {
             sums[n] = sums[n].with(&sums[r]);
             walked[r] = Some(planes[n].len() as u32);
             planes[n].push(sums[n].plane().map(|part| part as f32));
         }
-        edges[n] += edges[r] - 2.0 * shared as f32;
+        edges[n] += edges[r] - 2.0 * border.edges as f32;
         area[n] += area[r];
         let gone = std::mem::take(&mut beside[r]);
         beside[n].remove(&(r as u32));
         // What a walk joined to it is a walk from what it went into only
         // where it went in by a walk: else its tiles stand on the other's
         // plane, a face from where they stood.
-        for (&m, &(len, joined)) in gone.iter().filter(|(&m, _)| m != into) {
-            beside[m as usize].remove(&(r as u32));
-            for (a, b) in [(m as usize, into), (n, m)] {
-                let held = beside[a].entry(b).or_insert((0, false));
-                *held = (held.0 + len, held.1 || (joined && walk));
+        for (&m, &there) in gone.iter().filter(|(&m, _)| m != into) {
+            let mut here = beside[m as usize].remove(&(r as u32)).expect("what lies beside a region has it beside it");
+            if !border.walk {
+                here.levels = sunk[r] * here.edges as f32;
+            }
+            for (a, b, more) in [(m as usize, into, here), (n, m, there)] {
+                let held = beside[a].entry(b).or_default();
+                *held = Border { edges: held.edges + more.edges, walk: held.walk || (more.walk && border.walk), levels: held.levels + more.levels, face: held.face.max(more.face) };
             }
         }
         for m in gone.keys().copied().chain([into]) {
@@ -907,9 +938,8 @@ impl Ranked {
         // drawn as itself. A region kept draws what went into it by a
         // walk on the plane through them all; what went into a region by
         // a walk lies on that region's surface, and what went in by a
-        // face lies level: where it was sunk to as it went into a region
-        // kept, else where that region's own surface stands at its
-        // centre.
+        // face lies level where it was sunk to, moved as far as what it
+        // went into is itself where that stands.
         let mut held: Vec<Option<usize>> = vec![None; count];
         for r in (0..count).filter(|&r| !kept(r)) {
             if let Some(plane) = self.walked[r] {
@@ -928,8 +958,9 @@ impl Ranked {
             surface[top] = Some(on);
             for link in chain.into_iter().rev() {
                 if self.walked[link].is_none() {
-                    let level = if kept(self.parent[link] as usize) { self.sunk[link] } else { on[0] * self.centre[link].x + on[1] * self.centre[link].y + on[2] };
-                    on = [0.0, 0.0, level];
+                    let into = self.parent[link] as usize;
+                    let moved = if kept(into) { 0.0 } else { on[0] * self.centre[into].x + on[1] * self.centre[into].y + on[2] - self.level[into] as f32 };
+                    on = [0.0, 0.0, self.sunk[link] + moved];
                 }
                 surface[link] = Some(on);
             }
@@ -1623,6 +1654,28 @@ mod tests {
         // the one under its head.
         let along = relief.ground.normals.iter().zip(&relief.ground.positions).filter(|(n, p)| n[0].abs() > 0.9 && p[1] > height_y(2.0) && p[1] < height_y(18.0)).count();
         assert_eq!(along, 0, "a wall stands across the ramp");
+    }
+
+    /// No region is told by the ground of another far from it. A short ramp
+    /// has a long low spit going on from its head and a mesa at the end of
+    /// that, as high as the ramp would come to if it ran on so far: the mesa
+    /// stands over the spit by its cliff from afar, and no ground slopes from
+    /// the one to the other.
+    #[test]
+    fn a_mesa_keeps_its_cliff_whatever_slopes_toward_it() {
+        let land = |q: i32, r: i32| match q {
+            0..=29 if r.abs() <= 5 => Some((Ground::level(10 + q / 3), None)),
+            30..=89 if r.abs() <= 1 => Some((Ground::level(8), None)),
+            90..=100 if r.abs() <= 5 => Some((Ground::level(41), None)),
+            _ => None,
+        };
+        let ground = rank(112, solid(land)).mesh(Vec2::new(0.0, -3000.0), 0.002, (0.0, 0.0), &straight, &[]).ground;
+        for t in ground.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(ground.positions[t[i] as usize]));
+            assert!((b - a).cross(c - a).normalize_or_zero().y > 0.7, "the ground slopes from {a} to {b} and {c}");
+        }
+        let tall = ground.falls.iter().zip(&ground.positions).filter(|(_, p)| p[1] > height_y(40.0)).map(|(fall, _)| fall[1]).fold(0.0, f32::max);
+        assert!(tall > 18.0 * RISE, "the mesa's cliff is {tall}");
     }
 
     /// A river over a plateau, falling from one reach to a lower one:
