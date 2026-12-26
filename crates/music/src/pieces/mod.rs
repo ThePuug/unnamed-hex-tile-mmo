@@ -11,8 +11,8 @@
 //! `pub fn build(&Params) -> Score`, an entry in `TRACKS`, a row in the
 //! README.
 
-mod balkan_horo;
-mod overworld_ambient;
+mod folk_dance;
+mod shepherds_tune;
 mod teaser;
 
 pub use crate::band::{Band, Style};
@@ -50,16 +50,6 @@ impl Setting {
             Setting::None => None,
         }
     }
-
-    /// The most its loudness may range, LU: a fight holds a plateau, and
-    /// wandering breathes a little more. In none, the track's own.
-    pub fn range(self) -> Option<f32> {
-        match self {
-            Setting::Ambient => Some(6.0),
-            Setting::Combat => Some(4.0),
-            Setting::None => None,
-        }
-    }
 }
 
 /// One play: `band` playing a track in `setting`, the play's own
@@ -92,12 +82,6 @@ pub struct Track {
     /// sets its own. A bed sits low so the game's sounds ride over it; a
     /// cue sits where a trailer mixes it.
     pub lufs: f32,
-    /// How far the loudness may range through the track, LU, between the
-    /// 10th and 95th percentiles of its short-term loudness; a setting may
-    /// hold it tighter. A bed holds still and tells its story in what
-    /// plays; a one-shot's arc is its sections' declared levels, and its
-    /// range is that arc's span.
-    pub range: f32,
     /// The most of their figures two plays may share: an improvisation's
     /// plays are each their own, a script's follow one story cut to the
     /// same seconds and share most of it.
@@ -115,11 +99,6 @@ impl Track {
     pub fn lufs_in(&self, setting: Setting) -> f32 {
         setting.lufs().unwrap_or(self.lufs)
     }
-
-    /// The most a take's loudness in `setting` may range, LU.
-    pub fn range_in(&self, setting: Setting) -> f32 {
-        setting.range().map_or(self.range, |r| r.min(self.range))
-    }
 }
 
 /// The most two plays of an improvised track share: past it, plays are
@@ -131,7 +110,7 @@ const SCRIPTED: f32 = 0.85;
 
 pub const TRACKS: &[Track] = &[
     Track {
-    name: "overworld-ambient",
+    name: "shepherds-tune",
     style: Style::Bulgarian,
     settings: &[Setting::Ambient],
     brief: "A piece for a Balkan medieval fantasy overworld under Ottoman \
@@ -153,8 +132,8 @@ pub const TRACKS: &[Track] = &[
             tone a beat — its beat tones and its opening the same every time. \
             From there the lead \
             plays its distance from it, a half-phrase at a time, improvised: it \
-            states it, a bar of rest after; says it a third higher, detached, the \
-            strings on it; answers it in its rhythm with other tones; leaves it \
+            states it, a bar of rest after; says it a third to a fifth higher, \
+            detached, the strings on it; answers it in its rhythm with other tones; leaves it \
             for another rhythm in another place; begins it and breaks off, its \
             last tone held and a bar of silence after; or runs back to it, ending \
             a step under where it begins. The longer it has been away the likelier \
@@ -172,8 +151,10 @@ pub const TRACKS: &[Track] = &[
             stepping up into the bar the motif lands on, where the drum comes \
             down harder and the band is fuller than at the landing before; out, \
             to the drone and the breath, in the silence after the lead breaks \
-            off; all of it where the motif is said higher; and the loudness goes \
-            with it, a few LU from its barest to its fullest. The layers join in \
+            off; all of it where the motif is said higher; the plucks running \
+            the more the more are in, and the loudness a little with it. A run \
+            back at an answer's end goes over chords that want to go home, and \
+            the motif lands there. It is to be longing. The layers join in \
             one of six orders the seed chooses — the strings first, or the drum \
             early, or the plucks, the weave of the tune and the colours last or \
             nearly. It opens from the \
@@ -201,61 +182,45 @@ pub const TRACKS: &[Track] = &[
             Every other voice sits in the bed. Consonant, no drum \
             kit, no sung words.",
     lufs: -22.0,
-    range: 5.0,
     kin: IMPROVISED,
-    build: overworld_ambient::build,
+    build: shepherds_tune::build,
     },
     Track {
-    name: "balkan-horo",
+    name: "folk-dance",
     style: Style::Bulgarian,
     settings: &[Setting::Combat],
-    brief: "A horo, a Bulgarian circle dance, as a village wedding band \
-            plays it, in the same Balkan land under Ottoman rule: a \
-            râčenica, a pajduško, a kopanica or a dajčovo at a hundred and \
-            fifty to a hundred and eighty beats, with bite. The bass and the \
-            tambura's strum drive every eighth; the tapan's beater falls on \
-            the bar and the dance's long group — the limp — with its deep \
-            head under it and its thin stick on the other groups, a fill \
-            into every part; trombone and tuba stab the strokes and push on \
-            the off-beats; the accordion and a held clarinet hold the chords \
-            where the dance thickens, a saxophone doubles the riff, and a \
-            guitar echoes the tune a bar behind. No drone: the harmony moves, the \
-            minor to its flat sixth or Hijaz to its flat second. Its tune is three \
-            or four sections, its kolena, each its own theme on its own question and \
-            answer and each played twice running, as a horo plays its figures, the \
-            round coming again from the second, the bass and the tambura stepping \
-            into each new section and the tapan's fill running longer; where the \
-            seed gives one, after the first round the lead takes a turn over a \
-            vamp of two chords as a wedding soloist does, sixteenths turning about \
-            a tone, phrases of two or four bars each closed on a held tone, faster \
-            as it goes. One player tells the \
-            tune, the lead — a zurna, a fiddle, a clarinet or a trumpet, each file \
-            its own — mostly as a riff, breathing at every half-phrase, calling and \
-            answering itself, singing or holding long tones at the crest, a horn \
-            holding under its riff. One of four stories the seed chooses — a \
-            gathering that builds to all of it; in full swing from the first bar; \
-            the drum first and the band around it; a breather down to the engine \
-            alone and up again — each told by layers joining and leaving a \
-            half-phrase at a time. It opens as most dances do, straight in, or after \
-            a taksim — the lead alone in free time over the accordion's held chord, \
-            falling to home — or on the tapan alone for a bar. Its tempo moves a \
-            phrase pair at a time: pressing on through the last quarter, a step at \
-            every new section, building from the first pair to the last, or up past \
-            the middle and back. It ends as most dances end, the band stopping on \
-            the cadence of a section the listener knows — the first come back, or \
-            the last played twice — with one stroke on the tonic together; or plays \
-            the last four bars three times before that stroke, or holds the last \
-            tone, or, seldom, runs down together in unison to the tonic's neighbour \
-            and hits the tonic. Driving, joyful, never chaotic; no sung words.",
-    // A decibel over the beds, not two: the dance's low end — the tapan,
-    // the bass on every eighth — reads quiet to a loudness meter for how
-    // hard it peaks.
+    brief: "A horo, a Bulgarian circle dance, in the same Balkan land under \
+            Ottoman rule, for joy: a râčenica, a pajduško, a kopanica or a \
+            dajčovo at a hundred and forty to a hundred and seventy beats, with a \
+            lilt. The tune is in front, three or four sections, its kolena, each \
+            told twice running, and what goes on is who has it: a player alone, \
+            one asking and another answering, two in unison, two in thirds, and \
+            in some plays the lead's own turn over a vamp. One player leads — a \
+            zurna, a fiddle or a clarinet. Under it a bass and a tambura step the \
+            dance, an accordion holds its chords, and one tapan, soft, its thin \
+            switch running; no brass and no kit. Its tension is in the groove and \
+            the harmony more than the level: a lone player sings over hardly \
+            more than home, and the more of the band is in the more strokes to \
+            every bar, the more notes to the tune and the more its chords move, \
+            a figure that comes again harmonised anew. Now and then its close \
+            is held back — the tapan rolling under one cry, the tune's first bar \
+            climbing, everyone in threes across the bar, or a dying down — and \
+            the whole band lands on the tune out of it, as it always does on the \
+            last. It opens straight in, after a taksim or on the tapan, and ends \
+            on one stroke, the last line three times, a held tone or a run in \
+            unison. In a fight it is dread, and another piece on the same key, \
+            step and tune, quicker: taiko, toms, concert drum and kettledrums in \
+            front in counts of three and four that pull across the dance's bar, a \
+            low figure of bass and cellos on a tonic that never moves, trombones \
+            muttering the tune's opening bar, the lead a cry. It comes in waves: \
+            something stalks, it presses, the chords lean away from home, the \
+            flat second among them, against the pedal, everything stops, and it \
+            strikes, or does not. The tune is heard whole once, near the end, the \
+            pedal gone and the chords moving. No sung words.",
+    // A decibel over the beds: it is danced to.
     lufs: -21.0,
-    // Wider than a bed's by the bare drum of a story that starts on it, and
-    // the hit's ring at the end.
-    range: 8.0,
     kin: IMPROVISED,
-    build: balkan_horo::build,
+    build: folk_dance::build,
     },
     Track {
     name: "teaser",
@@ -293,8 +258,6 @@ pub const TRACKS: &[Track] = &[
     // A cue under a trailer's picture and effects, not a bed under play;
     // its swell's strokes peak some fifteen dB over its loudness.
     lufs: -18.0,
-    // Dawn to the swell: the arc a one-shot is for.
-    range: 19.0,
     kin: SCRIPTED,
     build: teaser::build,
     },

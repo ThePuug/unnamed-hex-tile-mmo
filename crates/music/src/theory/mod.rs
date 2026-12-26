@@ -156,6 +156,8 @@ pub struct Chord {
 pub const DIATONIC: [i8; 4] = [0; 4];
 /// The third raised: a major chord where the mode has a minor one.
 pub const MAJOR: [i8; 4] = [0, 1, 0, 0];
+/// The root lowered: the flat second of a mode that has a whole tone there.
+pub const FLAT: [i8; 4] = [-1, 0, 0, 0];
 
 impl Chord {
     pub fn triad(root: i32) -> Self {

@@ -6,7 +6,7 @@
 //! tonic drone only some chords can be held at all, and every schema
 //! is filtered by that before a droned piece may draw it.
 
-use super::{interval_class, Chord, Key, Mode, DIATONIC};
+use super::{interval_class, Chord, Key, Mode, DIATONIC, FLAT, MAJOR};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Schema {
@@ -55,25 +55,72 @@ pub const SCHEMATA: [Schema; 12] = [
     Schema { name: "held plagal close", modes: &[Aeolian, Dorian, Hijaz], roots: [0, 0, 3, 0], closed: true, alters: [DIATONIC; 4] },
 ];
 
-/// The horo's progressions, with no drone under them to spare: the
-/// minor's shuttle to its flat sixth, and its turn through ♭VII to the
-/// iv; Hijaz's shuttle to its flat second, the Ottoman and Balkan
-/// colour and the minor second a horo turns on, and its close down
-/// through that second to the tonic; the Balkan close home through iv
-/// and ♭VII — in Hijaz the minor ♭vii, its standard progression — and
-/// the plagal close.
-pub const HORO: [Schema; 6] = [
-    Schema { name: "war shuttle", modes: &[Aeolian], roots: [0, 5, 0, 5], closed: false, alters: [DIATONIC; 4] },
-    Schema { name: "war turn", modes: &[Aeolian], roots: [0, 6, 0, 3], closed: false, alters: [DIATONIC; 4] },
-    Schema { name: "hijaz shuttle", modes: &[Hijaz], roots: [0, 1, 0, 1], closed: false, alters: [DIATONIC; 4] },
-    Schema { name: "war close", modes: &[Aeolian, Hijaz], roots: [0, 3, 6, 0], closed: true, alters: [DIATONIC; 4] },
-    Schema { name: "phrygian close", modes: &[Hijaz], roots: [0, 3, 1, 0], closed: true, alters: [DIATONIC; 4] },
-    Schema { name: "plagal close", modes: &[Aeolian, Hijaz], roots: [0, 3, 3, 0], closed: true, alters: [DIATONIC; 4] },
+/// The closes a minor tune over a drone comes home by the hard way: the
+/// major fourth darkening to the minor, and the sixth falling to the minor
+/// fifth.
+pub const DARKENED: [Schema; 2] = [
+    Schema { name: "darkened close", modes: &[Aeolian], roots: [0, 3, 3, 0], closed: true, alters: [DIATONIC, MAJOR, DIATONIC, DIATONIC] },
+    Schema { name: "sixth close", modes: &[Aeolian], roots: [0, 5, 4, 0], closed: true, alters: [DIATONIC; 4] },
 ];
 
-/// The horo's schemata a mode may use: the open ones and the closed.
-pub fn horo_schemata(mode: Mode) -> (Vec<&'static Schema>, Vec<&'static Schema>) {
-    let fits: Vec<&Schema> = HORO.iter().filter(|s| s.modes.contains(&mode)).collect();
+/// The horo's progressions, as Bulgarian wedding bands harmonise a dance
+/// (Kirilov, "Bulgarian Harmony", 2015, and "Petar Ralchev's 'Bulgarian
+/// Suite'", AAWM 9:1, 2021), with no drone under them to spare. A minor
+/// tune stands against its relative major and asks on III or VII, and
+/// closes by the plagal way or through the minor v, its dominant weak;
+/// Hijaz asks and closes through its minor vii, which is its dominant, and
+/// its flat second goes on to that and never straight home: I–♭II–I is
+/// Spanish, and avoided for it.
+pub const HORO: [Schema; 9] = [
+    Schema { name: "relative shuttle", modes: &[Aeolian], roots: [0, 2, 0, 2], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "sixth shuttle", modes: &[Aeolian], roots: [0, 5, 0, 5], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "seventh turn", modes: &[Aeolian], roots: [0, 0, 3, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "seventh shuttle", modes: &[Hijaz], roots: [0, 6, 0, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "fourth turn", modes: &[Hijaz], roots: [0, 0, 3, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "seventh close", modes: &[Aeolian, Hijaz], roots: [0, 3, 6, 0], closed: true, alters: [DIATONIC; 4] },
+    Schema { name: "plagal close", modes: &[Aeolian], roots: [0, 3, 3, 0], closed: true, alters: [DIATONIC; 4] },
+    Schema { name: "fifth close", modes: &[Aeolian], roots: [0, 3, 4, 0], closed: true, alters: [DIATONIC; 4] },
+    Schema { name: "held seventh close", modes: &[Hijaz], roots: [0, 0, 6, 0], closed: true, alters: [DIATONIC; 4] },
+];
+
+/// What a player alone is given: home, as the bagpipe's drone has it, and a
+/// step off it only where a phrase ends.
+pub const HORO_ALONE: [Schema; 2] = [
+    Schema { name: "drone question", modes: &[Aeolian, Hijaz], roots: [0, 0, 0, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "drone answer", modes: &[Aeolian, Hijaz], roots: [0, 0, 6, 0], closed: true, alters: [DIATONIC; 4] },
+];
+
+/// What a figure is harmonised with when it comes again, a chord a bar and
+/// further from home, as those bands do on a repeat: fifths falling to the
+/// relative major, or the same by a chain of dominants; the major fourth
+/// darkening to the minor, or the sixth falling to the fifth, on the way
+/// home; Hijaz through its fourth and its flat second.
+pub const HORO_AGAIN: [Schema; 7] = [
+    Schema { name: "falling fifths", modes: &[Aeolian], roots: [0, 3, 6, 2], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "chain of dominants", modes: &[Aeolian], roots: [0, 0, 3, 6], closed: false, alters: [DIATONIC, MAJOR, MAJOR, DIATONIC] },
+    Schema { name: "darkened close", modes: &[Aeolian], roots: [0, 3, 3, 0], closed: true, alters: [DIATONIC, MAJOR, DIATONIC, DIATONIC] },
+    Schema { name: "sixth close", modes: &[Aeolian], roots: [0, 5, 4, 0], closed: true, alters: [DIATONIC; 4] },
+    Schema { name: "flat second turn", modes: &[Hijaz], roots: [0, 3, 1, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "flat second held", modes: &[Hijaz], roots: [0, 1, 6, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "flat second close", modes: &[Hijaz], roots: [0, 1, 6, 0], closed: true, alters: [DIATONIC; 4] },
+];
+
+/// What a dance hangs on where its close is held back, never home: the
+/// chord a close comes from, or the way there drawn out.
+pub const HORO_HELD: [Schema; 7] = [
+    Schema { name: "held seventh", modes: &[Aeolian, Hijaz], roots: [6, 6, 6, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "held darkening", modes: &[Aeolian], roots: [3, 3, 4, 4], closed: false, alters: [MAJOR, DIATONIC, DIATONIC, DIATONIC] },
+    Schema { name: "held sixth", modes: &[Aeolian], roots: [5, 5, 4, 4], closed: false, alters: [DIATONIC; 4] },
+    // The second degree of a Bulgarian minor is often flat.
+    Schema { name: "held flat second", modes: &[Aeolian], roots: [1, 1, 6, 6], closed: false, alters: [FLAT, FLAT, DIATONIC, DIATONIC] },
+    Schema { name: "held flat second", modes: &[Hijaz], roots: [1, 1, 6, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "held fourth", modes: &[Hijaz], roots: [3, 3, 1, 6], closed: false, alters: [DIATONIC; 4] },
+    Schema { name: "held fall", modes: &[Aeolian], roots: [2, 6, 3, 4], closed: false, alters: [DIATONIC; 4] },
+];
+
+/// The rows of `from` a mode may use: the open ones and the closed.
+pub fn rows(from: &'static [Schema], mode: Mode) -> (Vec<&'static Schema>, Vec<&'static Schema>) {
+    let fits: Vec<&Schema> = from.iter().filter(|s| s.modes.contains(&mode)).collect();
     (fits.iter().copied().filter(|s| !s.closed).collect(), fits.iter().copied().filter(|s| s.closed).collect())
 }
 
@@ -111,7 +158,7 @@ mod tests {
     /// mode a piece may be in has at least one open and one closed.
     #[test]
     fn every_mode_has_a_question_and_an_answer() {
-        for s in &SCHEMATA {
+        for s in SCHEMATA.iter().chain(&DARKENED) {
             assert_eq!(s.roots[0], 0, "{}: does not open on the tonic", s.name);
             assert_eq!(s.roots[3] == 0, s.closed, "{}: its end belies its kind", s.name);
         }
@@ -123,26 +170,37 @@ mod tests {
         }
     }
 
-    /// Every horo schema opens on the tonic and closes as it says,
-    /// every chord in it a triad with no tritone and not augmented, and
-    /// each of the horo's modes has a question and an answer.
+    /// Every horo row opens on the tonic and closes as it says, but one a
+    /// close is held back on, which is never home; every chord in it is a
+    /// triad with no tritone and not augmented, and goes from Hijaz's flat
+    /// second to its seventh; and each of the horo's modes has a question, an
+    /// answer, both again, and somewhere to hang.
     #[test]
     fn every_horo_has_a_question_and_an_answer() {
-        for s in &HORO {
-            assert_eq!(s.roots[0], 0, "{}", s.name);
-            assert_eq!(s.roots[3] == 0, s.closed, "{}", s.name);
+        for (s, held) in HORO.iter().chain(&HORO_ALONE).chain(&HORO_AGAIN).map(|s| (s, false)).chain(HORO_HELD.iter().map(|s| (s, true))) {
+            if held {
+                assert!(s.roots.iter().all(|r| *r != 0) && !s.closed, "{}", s.name);
+            } else {
+                assert_eq!(s.roots[0], 0, "{}", s.name);
+                assert_eq!(s.roots[3] == 0, s.closed, "{}", s.name);
+            }
+            assert!(s.roots.windows(2).all(|w| w[0] != 1 || matches!(w[1], 1 | 6)), "{}: home from the flat second", s.name);
             for mode in s.modes {
-                let key = Key::new("D", *mode);
-                for r in s.roots {
-                    let tones: Vec<u8> = Chord::triad(r).degrees().iter().map(|d| key.pitch(*d, 4)).collect();
-                    assert!(!tones.iter().enumerate().any(|(i, a)| tones[i + 1..].iter().any(|b| interval_class(*a, *b) == 6)), "{}: a tritone on {r}", s.name);
-                    assert!(!(tones[1] - tones[0] == 4 && tones[2] - tones[1] == 4), "{}: augmented on {r}", s.name);
+                for k in 0..4 {
+                    let chord = s.chord(k, 3);
+                    let key = Key::new("D", *mode).under(chord);
+                    let tones: Vec<u8> = chord.degrees().iter().map(|d| key.pitch(*d, 4)).collect();
+                    assert!(!tones.iter().enumerate().any(|(i, a)| tones[i + 1..].iter().any(|b| interval_class(*a, *b) == 6)), "{}: a tritone in bar {k}", s.name);
+                    assert!(!(tones[1] - tones[0] == 4 && tones[2] - tones[1] == 4), "{}: augmented in bar {k}", s.name);
                 }
             }
         }
         for mode in [Aeolian, Hijaz] {
-            let (open, closed) = horo_schemata(mode);
-            assert!(!open.is_empty() && !closed.is_empty(), "{mode:?}");
+            for from in [&HORO[..], &HORO_AGAIN] {
+                let (open, closed) = rows(from, mode);
+                assert!(!open.is_empty() && !closed.is_empty(), "{mode:?}");
+            }
+            assert!(!rows(&HORO_HELD, mode).0.is_empty(), "{mode:?}");
         }
     }
 

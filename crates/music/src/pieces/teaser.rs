@@ -12,12 +12,12 @@
 //! and the cuts pick the tempo. It never picks the next note.
 
 use crate::cue::{self, Cut};
-use crate::ladder::{Part, Walk};
 use crate::band::{self, instrument};
 use crate::pieces::Params;
 use crate::rng::Rng;
 use crate::score::{Instrument, Note, Role, Score, Section, TICKS_PER_EIGHTH as E};
 use crate::teller::{self, Hold, Teller, Telling};
+use crate::tension::WONDER;
 use crate::theory::groove::{Groove, BALKAN};
 use crate::theory::melody::{Theme, FOLK_SHAPES};
 use crate::theory::phrase::{self, Form as PhraseForm};
@@ -25,6 +25,7 @@ use crate::theory::schema::{schemata_for, Schema};
 use crate::theory::{clashes, counterpoint, Chord, Key, Mode, DIATONIC};
 use crate::variation::{self, Role as Bar};
 use crate::tune::{self, Tune};
+use crate::walk::{Part, Walk};
 
 /// General MIDI programs, 0-based.
 const CONTRABASS: u8 = 43;
@@ -343,6 +344,7 @@ pub fn build(params: &Params) -> Score {
     ];
     let mut score = Score::new(key, groove.meter(), tempo, instruments, ROOM_S);
     score.lead = Some(CH_LEAD);
+    score.feeling = Some(&WONDER);
     score.played_by(
         band,
         &[(CH_DRONE, band::Part::Drone), (CH_LEAD, band::Part::Lead), (CH_PLUCK, band::Part::Pluck), (CH_SECOND, band::Part::Second), (CH_DRUM, band::Part::Drums), (CH_PLUCK_2, band::Part::Pluck2)],
@@ -359,7 +361,7 @@ pub fn build(params: &Params) -> Score {
         score.sections.push(Section { name: movement.name, start: a * bar, end: b * bar, trim: 1.0, level: Some(movement.level), rings: false });
         let mut at = a;
         for (&(texture, lead), n) in movement.parts.iter().zip(cue::spread(halves[m + 1] - halves[m], movement.parts.len())) {
-            parts.push(Part { rung: 0, bed: texture, lead, a: at, b: at + n * bars_a_half });
+            parts.push(Part { bed: texture, lead, a: at, b: at + n * bars_a_half });
             at += n * bars_a_half;
         }
     }
@@ -452,9 +454,9 @@ pub fn build(params: &Params) -> Score {
     // for the timpani's roll and the lead, holding its tone into the hit: a
     // whole bar of space for the hit to land out of.
     let first_group = score.meter.groups[0] as u32 * E;
-    hush(&mut score, form.starts[4] - 1, first_group, &[CH_DRONE, CH_BREATH, CH_BREATH_AIR, CH_DRUM]);
+    score.hush(form.starts[4] - 1, first_group, &[CH_DRONE, CH_BREATH, CH_BREATH_AIR, CH_DRUM]);
     fill(&mut score, &form, first_group, &mut rng.fork(14));
-    hush(&mut score, form.bars() - 1, 0, &[CH_DRONE, CH_BREATH, CH_BREATH_AIR, CH_LEAD, CH_TIMPANI]);
+    score.hush(form.bars() - 1, 0, &[CH_DRONE, CH_BREATH, CH_BREATH_AIR, CH_LEAD, CH_TIMPANI]);
     suspend(&mut score, form.bars() - 1);
     // The title after the drop is shaped, so its lead lands from the tone
     // the drop holds.
@@ -837,17 +839,6 @@ fn drums(score: &mut Score, form: &Form, rng: &mut Rng) {
     for k in 0..strokes {
         let rise = -40 + (28 * k / strokes) as i32;
         score.add(Note { start: last * form.bar + k * E / 4, len: E / 4, pitch: tone, vel: vel(rise, rng), channel: CH_TIMPANI });
-    }
-}
-
-/// The band stopped after `from` into bar `b` but for `keep`: a held
-/// tone cut there, a struck one after it dropped. A drop before an
-/// arrival is what makes it land.
-fn hush(score: &mut Score, b: u32, from: u32, keep: &[u8]) {
-    let (from, to) = (b * score.bar() + from, (b + 1) * score.bar());
-    score.notes.retain(|n| keep.contains(&n.channel) || n.start < from || n.start >= to);
-    for n in score.notes.iter_mut().filter(|n| !keep.contains(&n.channel) && n.start < from && n.end() > from) {
-        n.len = from - n.start;
     }
 }
 

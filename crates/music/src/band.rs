@@ -13,8 +13,8 @@
 //!   upright or electric, the drummer's brushes or sticks, the tambura or
 //!   the guitar. A part the band names no member for is played on the
 //!   track's own instrument by the player its role calls for: every part
-//!   of a track sounds whoever plays it, since a story's ladder moves its
-//!   layers and a layer no one plays is a rung that moves nothing. A part
+//!   of a track sounds whoever plays it, since a track moves its
+//!   layers and a layer no one plays is a step that moves nothing. A part
 //!   may have several members, ranked, where a track takes the first its
 //!   palette allows, as a lead does: a wedding orchestra's clarinet leads
 //!   the overworld and the horo alike.
@@ -107,7 +107,7 @@ pub struct Band {
 }
 
 /// How a band likes to play a track: the stretch of a groove's tempo
-/// range it takes, of the stretch the setting allows (`ladder::Bounds`),
+/// range it takes, of the stretch the track leaves it,
 /// and how much more or less often it reaches for a choice its tracks
 /// draw, by the choice's name in the style's vocabulary — a groove, a
 /// story, how a track opens, the one thing it does, who solos, how it
@@ -261,7 +261,7 @@ pub const BANDS: &[Band] = &[
         ],
         prefs: Prefs {
             tempo: (0.5, 1.0),
-            leans: &[("râčenica", 2.0), ("kopanica", 1.5), ("lesnoto", 0.7), ("full swing", 1.5), ("dance", 1.5), ("fragments", 0.5), ("dance first", 2.0), ("call", 1.5), ("fade", 0.5), ("stroke", 2.0), ("decay", 0.5), ("the tapan", 1.5), ("a taksim", 0.5), ("pressing on", 3.0), ("a unison run", 3.0)],
+            leans: &[("râčenica", 2.0), ("kopanica", 1.5), ("lesnoto", 0.7), ("teasing", 1.5), ("onslaught", 1.5), ("dance", 1.5), ("fragments", 0.5), ("dance first", 2.0), ("call", 1.5), ("fade", 0.5), ("stroke", 2.0), ("decay", 0.5), ("the tapan", 1.5), ("a taksim", 0.5), ("pressing on", 3.0), ("a unison run", 3.0)],
         },
     },
     Band {
@@ -292,7 +292,7 @@ pub const BANDS: &[Band] = &[
         ],
         prefs: Prefs {
             tempo: (0.0, 0.6),
-            leans: &[("lesnoto", 1.5), ("dajčovo", 1.3), ("kopanica", 0.6), ("râčenica", 0.8), ("drum first", 1.5), ("breather", 1.2), ("lament", 1.5), ("fragments", 1.3), ("prelude", 2.0), ("figure first", 1.5), ("dance first", 0.5), ("alone", 2.0), ("stroke", 0.5), ("a taksim", 2.5), ("one tempo", 1.5), ("a held tone", 2.0), ("a unison run", 0.3)],
+            leans: &[("lesnoto", 1.5), ("dajčovo", 1.3), ("kopanica", 0.6), ("râčenica", 0.8), ("breather", 1.5), ("rounds", 1.3), ("hunt", 1.5), ("lament", 1.5), ("fragments", 1.3), ("prelude", 2.0), ("figure first", 1.5), ("dance first", 0.5), ("alone", 2.0), ("stroke", 0.5), ("a taksim", 2.5), ("one tempo", 1.5), ("a held tone", 2.0), ("a unison run", 0.3)],
         },
     },
     Band {
@@ -328,7 +328,7 @@ pub const BANDS: &[Band] = &[
         ],
         prefs: Prefs {
             tempo: (0.25, 0.75),
-            leans: &[("arc", 1.5), ("two waves", 1.3), ("slow burn", 1.2), ("gathering", 1.5), ("fade", 2.0), ("cadence", 3.0), ("stroke", 0.5), ("straight in", 2.0), ("building", 2.0), ("a step a section", 2.0), ("the last line three times", 2.0)],
+            leans: &[("arc", 1.5), ("two waves", 1.3), ("slow burn", 1.2), ("one long climb", 1.5), ("siege", 1.5), ("fade", 2.0), ("cadence", 3.0), ("stroke", 0.5), ("straight in", 2.0), ("building", 2.0), ("a step a section", 2.0), ("the last line three times", 2.0)],
         },
     },
 ];

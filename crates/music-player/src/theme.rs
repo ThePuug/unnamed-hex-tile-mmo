@@ -231,7 +231,7 @@ pub fn clock(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// A piece's name as a title: `overworld-ambient` reads Overworld Ambient.
+/// A piece's name as a title: `shepherds-tune` reads Shepherds Tune.
 pub fn title(name: &str) -> String {
     name.split('-')
         .map(|w| {

@@ -50,6 +50,7 @@ use crate::pieces::{Params, Track};
 use crate::rigs::Rig;
 use crate::rng::Rng;
 use crate::score::{Instrument, Note, Role, Score, TICKS_PER_EIGHTH};
+use crate::tension;
 use crate::voices;
 
 pub use audio::SAMPLE_RATE;
@@ -375,6 +376,10 @@ pub fn take(piece: &Track, params: &Params, bank: &Bank) -> (Score, Vec<[f32; 2]
         let cut = ((tail - RING_KEPT_S) * SAMPLE_RATE as f32) as usize;
         audio.truncate(audio.len() - cut);
     }
+    // What the play says of itself opens with what it is to make a listener
+    // feel and how far its tension moved, as it came out.
+    let feeling = score.feeling.map_or(String::new(), |f| format!("{}; ", f.name));
+    score.summary = format!("{feeling}{}. {}", tension::measure(&score, &audio), score.summary);
     (score, audio)
 }
 

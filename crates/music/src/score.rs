@@ -5,6 +5,7 @@
 use crate::band::{Band, Part};
 use crate::players::{self, Player};
 use crate::rigs::{self, Rig};
+use crate::tension::Feeling;
 use crate::theory::{Chord, Key, Meter};
 
 pub const TICKS_PER_EIGHTH: u32 = 240;
@@ -67,8 +68,7 @@ impl Note {
 
 /// A stretch of the form, named for the sheet, and the trim every
 /// channel's expression pedal takes through it, as a gain, reached by
-/// its first beat: what a fuller texture gives back so the loudness
-/// holds where the thinnest sits.
+/// its first beat: how far under its full level the band plays it.
 #[derive(Clone, Debug)]
 pub struct Section {
     pub name: &'static str,
@@ -128,9 +128,16 @@ pub struct Score {
     /// The places a player of the piece may need, in order: every
     /// phrase's first bar and where the coda begins.
     pub marks: Vec<(Mark, u32)>,
-    /// The story the piece tells, as its ladder names it; empty where it
-    /// tells none.
+    /// How the play goes from end to end, as its piece names it; empty
+    /// where it has no name for it.
     pub story: &'static str,
+    /// What the play is to make its listener feel.
+    pub feeling: Option<&'static Feeling>,
+    /// Where the harmony leans on the pedal, from tick to tick: over the
+    /// tonic held or struck there the chord may hold a tone a semitone
+    /// from it, and the bed keep to the tonic though the chord has none.
+    /// A lean ends on the tonic's chord, which is what it is for.
+    pub leans: Vec<(u32, u32)>,
     /// Where the key rises: from each tick on, the semitones the key
     /// stands over the one the piece opens in, in order. Empty where the
     /// piece keeps its key.
@@ -154,7 +161,7 @@ pub struct Score {
 
 impl Score {
     pub fn new(key: Key, meter: Meter, eighth_bpm: f32, instruments: Vec<Instrument>, room: f32) -> Self {
-        Score { key, meter, eighth_bpm, tempo: Vec::new(), instruments, sections: Vec::new(), harmony: Vec::new(), notes: Vec::new(), summary: String::new(), room, lead: None, marks: Vec::new(), story: "", lifts: Vec::new(), cast: Vec::new(), band: None, parts: Vec::new(), rigs: Vec::new(), gain: 1.0 }
+        Score { key, meter, eighth_bpm, tempo: Vec::new(), instruments, sections: Vec::new(), harmony: Vec::new(), notes: Vec::new(), summary: String::new(), room, lead: None, marks: Vec::new(), story: "", feeling: None, leans: Vec::new(), lifts: Vec::new(), cast: Vec::new(), band: None, parts: Vec::new(), rigs: Vec::new(), gain: 1.0 }
     }
 
     /// The score with the notes on `channels` taken out and everything
@@ -244,6 +251,10 @@ impl Score {
         for (at, _) in &mut self.lifts {
             *at += by;
         }
+        for (from, to) in &mut self.leans {
+            *from += by;
+            *to += by;
+        }
         self.harmony.splice(0..0, opening.iter().copied());
     }
 
@@ -310,6 +321,30 @@ impl Score {
         let chords: Vec<Chord> = self.harmony[from as usize..to as usize].to_vec();
         self.harmony.extend(chords);
         at
+    }
+
+    /// Whether the harmony leans on the pedal at `tick`.
+    pub fn leans_at(&self, tick: u32) -> bool {
+        self.leans.iter().any(|(from, to)| (*from..*to).contains(&tick))
+    }
+
+    /// Silences bar `b` from its tick `from` on, all but the channels
+    /// `keep`: a tone sounding there is cut, a note struck there dropped,
+    /// and one held through the next bar too sounds again there: space for what
+    /// comes next to land out of.
+    pub fn hush(&mut self, b: u32, from: u32, keep: &[u8]) {
+        let bar = self.bar();
+        let (from, to) = (b * bar + from, (b + 1) * bar);
+        self.notes.retain(|n| keep.contains(&n.channel) || n.start < from || n.start >= to);
+        let mut after = Vec::new();
+        for n in self.notes.iter_mut().filter(|n| !keep.contains(&n.channel) && n.start < from && n.end() > from) {
+            // What only lingers past the bar is no tone of the next.
+            if n.end() >= to + bar {
+                after.push(Note { start: to, len: n.end() - to, ..*n });
+            }
+            n.len = from - n.start;
+        }
+        self.notes.extend(after);
     }
 
     /// Marks the first bar of every phrase from bar `from` up to bar `to`
@@ -542,6 +577,20 @@ mod tests {
         let copied: Vec<&Note> = s.notes.iter().filter(|n| n.start >= 4 * bar).collect();
         assert_eq!(copied.iter().filter(|n| n.channel == 3).count(), 1);
         assert_eq!(copied.iter().find(|n| n.channel == 3).unwrap().start, 5 * bar);
+    }
+
+    /// A hush empties its stretch of the bar and nothing after it: a tone
+    /// held across is let go and taken up again.
+    #[test]
+    fn a_hush_ends_with_its_bar() {
+        let mut s = score();
+        let bar = s.bar();
+        s.hush(1, bar / 2, &[]);
+        let sounds = |s: &Score, t: u32| s.sounding_at(t).any(|n| n.channel == 0);
+        assert!(sounds(&s, bar) && !sounds(&s, bar + bar / 2) && !sounds(&s, 2 * bar - 1) && sounds(&s, 2 * bar) && sounds(&s, 4 * bar - 1));
+        let mut kept = score();
+        kept.hush(1, 0, &[0]);
+        assert!(sounds(&kept, bar + 1));
     }
 
     #[test]

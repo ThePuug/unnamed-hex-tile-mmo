@@ -1,4 +1,4 @@
-//! The overworld's music: a place told on a dance, from a drone. Every
+//! The shepherd's tune: a place told on a dance, from a drone. Every
 //! choice is a draw from the seed's stream, one fork per purpose, and the
 //! first forks decide what kind of piece this is — in what mode and
 //! tonic, on which dance, with which instruments, the order its band
@@ -14,9 +14,8 @@
 //! taking each phrase's schema as it goes. The band is written after and
 //! follows where the lead stands (`gathered`): how many play, the roll
 //! and the step up behind a run back, the stroke the motif lands on, the
-//! silence after the lead breaks off, and the level, which the pedal lets
-//! move with the band (`SWELL`) where it gives back the rest of what each
-//! layer adds. Nothing of the band is placed by the bar count: a fill
+//! silence after the lead breaks off, and how loud and how hard everyone
+//! plays, as far as the seed takes a longing (`tension::LONGING`). Nothing of the band is placed by the bar count: a fill
 //! that comes every phrase says nothing, and one that comes because the
 //! lead is on its way back says so. What the band plays is the lead's
 //! too, bar by bar: the plucks and the drum's fingers strike where the
@@ -26,19 +25,20 @@
 //! it, a second holds tones under the motif said higher, and the bed
 //! — drum, plucks, strings, breath — plays the dance under it.
 
-use crate::ladder::{self, Run, Walk};
 use crate::band::{instrument, Part};
 use crate::improv::{self, Feel, Stance};
 use crate::pieces::Params;
 use crate::rng::Rng;
 use crate::score::{Instrument, Note, Role, Score, Section, TICKS_PER_EIGHTH as E};
 use crate::teller::{self, Hold, Teller, Telling};
+use crate::tension::LONGING;
 use crate::theory::groove::{Groove, BALKAN};
 use crate::theory::phrase;
-use crate::theory::schema::{schemata_for, Schema};
-use crate::theory::{clashes, Chord, Key, Mode};
+use crate::theory::schema::{rows, schemata_for, Schema, DARKENED};
+use crate::theory::{clashes, interval_class, Chord, Key, Mode, DIATONIC, MAJOR};
 use crate::variation::{self, Role as Bar};
 use crate::tune::{self, Tune};
+use crate::walk::{Part as Bars, Run, Walk};
 
 /// General MIDI programs, 0-based.
 const CONTRABASS: u8 = 43;
@@ -101,19 +101,6 @@ const VEL: i32 = 85;
 /// The frame drum's level, dB: its most struck stroke's, under the
 /// band by what holds it where the bed's balance has it.
 const DRUM_LEVEL: f32 = -3.0;
-
-/// What each layer at each notch lifts the bed's loudness by, LU, and
-/// what each lead does, which the pedal takes back through the part
-/// so a full bed is no louder than a thin one. Fitted to the render,
-/// every section of thirty seeds against what was on in it, to well
-/// under a LU; the range check holds them true.
-const LIFT_PAD: [f32; 3] = [0.0, 0.3, 1.7];
-const LIFT_PLUCKS: [f32; 3] = [0.0, 0.0, 0.4];
-const LIFT_DRUM: [f32; 3] = [0.0, 0.3, 0.3];
-const LIFT_COLOURS: f32 = 0.8;
-const LIFT_WEAVE: [f32; 3] = [0.0, 0.4, 0.4];
-/// By telling, in `Telling`'s order; the overworld never trades.
-const LIFT_LEAD: [f32; 6] = [0.0, 1.6, 3.1, 0.0, 3.8, 3.4];
 
 /// The tune's register; the lead and the second take it here, the weave
 /// an octave under. Home is the tonic a fourth under its middle, since
@@ -181,14 +168,6 @@ struct Texture {
 impl Texture {
     const BARE: Texture = Texture { pad: Pad::Off, plucks: Plucks::Off, drum: Drum::Off, colours: false, weave: Weave::Off };
 
-    /// The pedal's gain under this texture and `lead`: what they lift
-    /// the loudness by, given back.
-    fn trim(&self, lead: Telling) -> f32 {
-        ladder::gain(LIFT_PAD[self.pad as usize] + LIFT_PLUCKS[self.plucks as usize] + LIFT_DRUM[self.drum as usize] + if self.colours { LIFT_COLOURS } else { 0.0 } + LIFT_WEAVE[self.weave as usize] + LIFT_LEAD[lead as usize])
-    }
-}
-
-impl Texture {
     /// The bed with `layer` one notch up; the same bed where it is
     /// already at its top.
     fn up(self, layer: Layer) -> Texture {
@@ -305,10 +284,20 @@ fn gathered(stances: &[Stance]) -> Vec<f32> {
     out
 }
 
-/// How far the level moves with the band, LU, from its barest to all of
-/// it: what the pedal lets through of what the layers add, so a return
-/// is heard to land and a leaving to fall away.
-const SWELL: f32 = 5.0;
+/// What the lead's run back goes over where the motif is to land on home:
+/// the fourth or the sixth and then the fifth or the seventh, the major
+/// fourth darkening where the mode has a minor one. Hijaz has none of them
+/// clear of the drone: there it goes over its flat second and its seventh,
+/// each a tone a semitone from the drone, let go as the motif lands.
+fn homeward(key: &Key) -> Vec<[Chord; 2]> {
+    let on = |root: i32, alter: [i8; 4]| Chord { root, size: 3, alter };
+    let pair = |a: i32, b: i32| [on(a, DIATONIC), on(b, DIATONIC)];
+    match key.mode {
+        Mode::Hijaz => vec![pair(1, 6), pair(3, 6), pair(3, 3)],
+        Mode::Aeolian => vec![pair(5, 4), pair(3, 4), [on(3, MAJOR), on(3, DIATONIC)], pair(5, 6)],
+        _ => vec![pair(3, 4), pair(2, 4), pair(3, 6)],
+    }
+}
 
 /// Whether the piece has a pulse, and what: the dance on the plucks and
 /// the drum from its start; the dance with its drum stepping in a quarter
@@ -421,6 +410,8 @@ struct Form {
     design: Design,
     /// Where the lead stands to its motif, a half-phrase each.
     stances: Vec<Stance>,
+    /// How far the band is gathered, a bar each (`gathered`).
+    gathered: Vec<f32>,
     /// The bar the drum steps in at where it steps in.
     steps_in: u32,
 }
@@ -531,12 +522,13 @@ fn compose(params: &Params) -> (Score, Form) {
     let groove = &BALKAN[skeleton.weighted(&[4.0, 0.0, 0.0, 2.0, 1.0f32].iter().enumerate().map(|(i, w)| w * band.lean(BALKAN[i].name)).collect::<Vec<f32>>())];
     let tempo = {
         let (lo, hi) = (groove.tempo.0 as f32, groove.tempo.1 as f32);
-        let (a, b) = ladder::UNBOUNDED.within(band.prefs.tempo).tempo;
+        let (a, b) = band.prefs.tempo;
         skeleton.range((lo + (hi - lo) * a).round() as i32, (lo + (hi - lo) * b).round() as i32) as f32
     };
     // At least one colour, since a gathering may bring the colours in.
     let colours = skeleton.range(1, 7);
-    let (open, closed) = schemata_for(&key);
+    let (open, mut closed) = schemata_for(&key);
+    closed.extend(rows(&DARKENED, mode).1);
     // The band's first lead the overworld has a voice for, and its first
     // second besides.
     let teller = band.program(Part::Lead, &LEADS, LEADS[0]);
@@ -603,6 +595,7 @@ fn compose(params: &Params) -> (Score, Form) {
     ];
     let mut score = Score::new(key, groove.meter(), tempo, instruments, ROOM_S);
     score.lead = Some(CH_LEAD);
+    score.feeling = Some(&LONGING);
     score.played_by(
         band,
         &[
@@ -626,19 +619,19 @@ fn compose(params: &Params) -> (Score, Form) {
     // part: its layers by how far it is gathered, the lead told as its
     // stance asks, and the level let to move with the band.
     let pairs = skeleton.range(5, 6) as usize;
-    let improv::Play { tune, stances } = improv::improvise(design.groove, &design.feel, &design.open, &design.closed, 3, 2 * pairs, &mut rng.fork(16));
+    let improv::Play { tune, stances } = improv::improvise(design.groove, &design.feel, &design.open, &design.closed, &homeward(&key), 3, 2 * pairs, &mut rng.fork(16));
     let bars = tune.bars.len() as u32;
     let gathered = gathered(&stances);
+    let reach = LONGING.reach(&mut rng.fork(17));
     score.story = gathering.name;
     let mut parts = Vec::new();
     for b in 0..bars {
         let lead = telling(stances[b as usize / 2]);
         let bed = gathering.bed(gathered[b as usize]);
         if b % 2 == 0 {
-            let trim = bed.trim(lead) * ladder::gain(-SWELL * (gathered[b as usize] - 0.5));
-            score.sections.push(Section { name: stances[b as usize / 2].name(), start: b * bar, end: (b + 2) * bar, trim, level: None, rings: false });
+            score.sections.push(Section { name: stances[b as usize / 2].name(), start: b * bar, end: (b + 2) * bar, trim: reach.level(gathered[b as usize]), level: None, rings: false });
         }
-        parts.push(ladder::Part { rung: 0, bed, lead, a: b, b: b + 1 });
+        parts.push(Bars { bed, lead, a: b, b: b + 1 });
     }
     let walk = Walk { parts };
     let steps_in = ((habits.range(25, 40) as f32 / 100.0 * bars as f32) as u32 / phrase::BARS) * phrase::BARS;
@@ -663,7 +656,21 @@ fn compose(params: &Params) -> (Score, Form) {
     )
     .to_lowercase();
     score.harmony = tune.chords.clone();
-    let form = Form { bar, walk, tune, design, stances, steps_in };
+    // Where the run back's chords lie a semitone from the drone.
+    let home = key.pitch(0, 4);
+    let rubs = |c: &Chord| c.pitches_within(&key, 60, 71).iter().any(|p| interval_class(*p, home) == 1);
+    let mut b = 0;
+    while b < bars {
+        let from = b;
+        while b < bars && rubs(&tune.chords[b as usize]) {
+            b += 1;
+        }
+        if b > from {
+            score.leans.push((from * bar, b * bar));
+        }
+        b += 1;
+    }
+    let form = Form { bar, walk, tune, design, stances, gathered, steps_in };
 
     drone(&mut score, &form);
     breath(&mut score, &form, &mut rng.fork(12));
@@ -698,6 +705,7 @@ fn compose(params: &Params) -> (Score, Form) {
     };
     teller::tell(&mut score, &teller, &form.tune, &form.runs(), &mut rng.fork(8));
     frame_drum(&mut score, &form, &mut rng.fork(10));
+    reach.strike(&mut score, |tick| form.gathered[((tick / bar) as usize).min(form.gathered.len() - 1)]);
     linger(&mut score);
     score.mark_phrases(0, form.bars());
     pace(&mut score, &form);
@@ -736,8 +744,8 @@ fn pace(score: &mut Score, form: &Form) {
 /// quicker through the last bar of its run into the motif, and held back
 /// through the silence after it breaks off, the motif landing in tempo
 /// after either.
-const LEANS_IN: f32 = 1.04;
-const HOLDS_BACK: f32 = 0.94;
+const LEANS_IN: f32 = 1.08;
+const HOLDS_BACK: f32 = 0.88;
 
 /// The bars of the opening call over the drone, of the prelude, of the
 /// dance or the figure first, and the bars the drone rings on alone after
@@ -905,7 +913,7 @@ fn breath(score: &mut Score, form: &Form, rng: &mut Rng) {
         let root = *tones.iter().find(|p| score.key.degree_of(**p) == Some(chord.root.rem_euclid(7) as usize)).unwrap();
         let fifth = tones.iter().find(|p| score.key.degree_of(**p) == Some((chord.root + 4).rem_euclid(7) as usize) && **p > root).copied();
         for p in std::iter::once(root).chain(fifth) {
-            let p = if drone.iter().any(|d| clashes(p, *d)) { p + 12 } else { p };
+            let p = if drone.iter().any(|d| clashes(p, *d) && interval_class(p, *d) != 1) { p + 12 } else { p };
             score.hold(Note { start: b * form.bar, len: form.bar + E / 2, pitch: p, vel: vel(-34, rng), channel: CH_BREATH });
             score.hold(Note { start: b * form.bar, len: form.bar + E / 2, pitch: p, vel: vel(-40, rng), channel: CH_BREATH_AIR });
         }
@@ -1051,6 +1059,35 @@ fn plucks(score: &mut Score, form: &Form, rng: &mut Rng) {
         }
         let line = form.tune.bar(score, b, TUNE.0, TUNE.1, false);
         pluck_bar(score, form, b, form.chord(b), mode, form.gathers(b), &form.strikes(b), &line, rng);
+        run_under(score, form, b, rng);
+    }
+}
+
+/// How far the band is gathered from which the second pluck runs, and from
+/// which it runs in sixteenths.
+const RUNS: f32 = 0.45;
+const RUNS_ON: f32 = 0.65;
+
+/// The second pluck running through bar `b` where enough of the band is in,
+/// up and down the chord on every eighth it does not already strike, and at
+/// the fullest between them too: what the return is felt coming by. Its
+/// place in the chord goes on from bar to bar, so no two run alike.
+fn run_under(score: &mut Score, form: &Form, b: u32, rng: &mut Rng) {
+    let gathered = form.gathered[b as usize];
+    if form.design.pulse == Pulse::Free || gathered < RUNS {
+        return;
+    }
+    let tones = form.chord(b).pitches_within(&score.key, 57, 72);
+    let around = 2 * tones.len() - 2;
+    let halves = if gathered >= RUNS_ON { 1 } else { 2 };
+    for (i, half) in (0..2 * score.meter.eighths()).step_by(halves).enumerate() {
+        let start = b * form.bar + half * E / 2;
+        if score.notes.iter().any(|n| n.channel == CH_PLUCK_2 && n.start == start) {
+            continue;
+        }
+        let at = (i + b as usize * score.meter.eighths() as usize) % around;
+        let pitch = tones[if at < tones.len() { at } else { around - at }];
+        score.add(Note { start, len: E / 2 - 20, pitch, vel: vel(if score.strong(start) { -12 } else { -18 }, rng), channel: CH_PLUCK_2 });
     }
 }
 
@@ -1078,7 +1115,8 @@ fn pluck_bar(score: &mut Score, form: &Form, b: u32, chord: Chord, mode: Plucks,
         score.add(Note { start, len: E - 40, pitch, vel: vel(if mode == Plucks::Accents { -6 } else { 6 }, rng), channel: CH_PLUCK });
     }
     if (role == Bar::Variant || gathers) && last > 0 && !score.meter.strong(last - 1) {
-        let passing = score.key.pitch(score.key.absolute_degree(bass).unwrap() + 1, 4);
+        let key = score.key.under(chord);
+        let passing = key.pitch(key.absolute_degree(bass).unwrap() + 1, 4);
         score.add(Note { start: b * form.bar + (last - 1) * E, len: E - 40, pitch: passing, vel: vel(-8, rng), channel: CH_PLUCK });
     }
     let soft = if mode == Plucks::Full { -6 } else { -12 };
@@ -1153,11 +1191,12 @@ fn horn(score: &mut Score, form: &Form, rng: &mut Rng) {
             continue;
         }
         let chord = form.chord(b);
-        let mut third = score.key.pitch(chord.root + 2, 4);
+        let mut third = score.key.under(chord).pitch(chord.root + 2, 4);
         while third > 58 {
             third -= 12;
         }
-        if third < 48 || drone.iter().any(|d| clashes(third, *d)) {
+        // A semitone from it is a lean, and meant.
+        if third < 48 || drone.iter().any(|d| clashes(third, *d) && interval_class(third, *d) != 1) {
             third += 12;
         }
         score.hold(Note { start: b * form.bar, len: form.bar + E / 8, pitch: third, vel: vel(-14, rng), channel: CH_HORN });
@@ -1182,13 +1221,14 @@ fn weave(score: &mut Score, form: &Form, rng: &mut Rng) {
         }
         let behind = (b + bars - 1) % bars;
         let chord = form.chord(b);
+        let key = score.key.under(chord);
         let said = if form.echoes(b) { form.tune.bar(score, behind, lo, hi, false) } else { Vec::new() };
         for (start, len, pitch) in said {
             let onset = start - behind * form.bar;
             let held = if len >= 3 * E { 2 * E } else { len - E / 2 };
             // A bar behind, the tune meets this bar's chord: its strong
             // beats bend to it as the tune's own would.
-            let pitch = if score.meter.strong(onset / E) && !chord.holds(&score.key, pitch) { tune::nearest_chord_tone(&score.key, chord, pitch, lo, hi) } else { pitch };
+            let pitch = if score.meter.strong(onset / E) && !chord.holds(&key, pitch) { tune::nearest_chord_tone(&key, chord, pitch, lo, hi) } else { key.snap(pitch) };
             score.add(Note { start: b * form.bar + onset, len: held, pitch, vel: vel(-8, rng), channel: CH_WEAVE });
         }
         if mode != Weave::Two {
@@ -1199,9 +1239,9 @@ fn weave(score: &mut Score, form: &Form, rng: &mut Rng) {
             if !score.meter.strong(onset) || onset + late >= eighths {
                 continue;
             }
-            let mut third = score.key.pitch(score.key.absolute_degree(pitch).unwrap() + 2, 4).min(hi + 12);
-            if !chord.holds(&score.key, third) {
-                third = tune::nearest_chord_tone(&score.key, chord, third, lo, hi + 12);
+            let mut third = key.pitch(key.absolute_degree(pitch).unwrap() + 2, 4).min(hi + 12);
+            if !chord.holds(&key, third) {
+                third = tune::nearest_chord_tone(&key, chord, third, lo, hi + 12);
             }
             let held = (len - E / 2).min((eighths - onset - late) * E - E / 4);
             score.add(Note { start: start + late * E, len: held, pitch: third, vel: vel(-14, rng), channel: CH_WEAVE_2 });
@@ -1223,7 +1263,9 @@ fn frame_drum(score: &mut Score, form: &Form, rng: &mut Rng) {
         if mode == Drum::Off {
             continue;
         }
-        drum_bar(score, form, b, mode, form.gathers(b), form.lands(b), &form.strikes(b), rng);
+        // The fingers run on every eighth where the plucks do.
+        let strikes = if form.gathered[b as usize] >= RUNS_ON { (0..score.meter.eighths()).filter(|e| !score.meter.strong(*e)).collect() } else { form.strikes(b) };
+        drum_bar(score, form, b, mode, form.gathers(b), form.lands(b), &strikes, rng);
     }
 }
 
@@ -1314,7 +1356,7 @@ mod tests {
     #[test]
     fn a_piece_is_whole_phrases_on_its_schemata() {
         for seed in 0..24 {
-            let (score, form) = compose(&Params::of(crate::pieces::find("overworld-ambient").unwrap(), seed));
+            let (score, form) = compose(&Params::of(crate::pieces::find("shepherds-tune").unwrap(), seed));
             assert_eq!(form.bars() % (2 * phrase::BARS), 0, "seed {seed}: {} bars", form.bars());
             let intro = intro_bars(&score);
             assert!(intro > 0, "seed {seed}: no opening");
@@ -1338,7 +1380,7 @@ mod tests {
     /// has no drum.
     #[test]
     fn the_pieces_are_their_own() {
-        let forms: Vec<(Score, Form)> = (0..48).map(|seed| compose(&Params::of(crate::pieces::find("overworld-ambient").unwrap(), seed))).collect();
+        let forms: Vec<(Score, Form)> = (0..48).map(|seed| compose(&Params::of(crate::pieces::find("shepherds-tune").unwrap(), seed))).collect();
         let took = |f: &dyn Fn(&Design) -> bool| forms.iter().any(|(_, form)| f(&form.design));
         for pulse in [Pulse::Dance, Pulse::StepsIn, Pulse::Figure, Pulse::Free] {
             assert!(took(&|d| d.pulse == pulse), "{pulse:?} never taken");

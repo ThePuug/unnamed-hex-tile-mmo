@@ -463,15 +463,21 @@ fn varied(groove: &Groove, motif: &[Tone], rng: &mut Rng) -> Vec<Tone> {
 /// one by turns: one heard before over a new one, more so as the play
 /// goes on, till it has been taken twice running and wears; an answer's
 /// leaning to one that opens as its question did. Chords are of `size`
-/// tones. Panics where either kind has no row.
-pub fn improvise(groove: &Groove, feel: &Feel, open: &[&Schema], closed: &[&Schema], size: u8, phrases: usize, rng: &mut Rng) -> Play {
+/// tones. Where an answer ends on a run back and the motif lands on home
+/// after it, the answer never closes: it goes over a pair of `homeward`, two
+/// chords that want to go there. Panics where either kind has no row, or
+/// `homeward` no pair.
+#[allow(clippy::too_many_arguments)]
+pub fn improvise(groove: &Groove, feel: &Feel, open: &[&Schema], closed: &[&Schema], homeward: &[[Chord; 2]], size: u8, phrases: usize, rng: &mut Rng) -> Play {
     let meter = groove.meter();
     let figure = feel.figure().to_vec();
     let motif = motif(groove, &figure, rng);
     let stances = journey(2 * phrases, rng);
-    // The most the motif goes up where it is said higher: a third where
-    // it has the room, else a step.
-    let lift = [2, 1].into_iter().find(|by| motif.iter().all(|t| t.degree + by < HIGH)).unwrap_or(0);
+    // How far the motif goes up where it is said higher, the play's own of
+    // what it has the room for: a third, a fourth or a fifth, or where it
+    // has room for none of them a step.
+    let room = HIGH - 1 - motif.iter().map(|t| t.degree).max().unwrap();
+    let lift = if room >= 2 { rng.range(2, room.min(4)) } else { room.max(0) };
     // Where the line's weight sits climbs to a crest past the middle and
     // comes home, the crest's place and height the play's own.
     let (crest_at, crest) = (0.45 + 0.25 * rng.f32(), 2.0 + 2.0 * rng.f32());
@@ -504,12 +510,13 @@ pub fn improvise(groove: &Groove, feel: &Feel, open: &[&Schema], closed: &[&Sche
         let row = rng.weighted(&weights);
         taken[kind].push(row);
         let schema = pool[row];
-        chords.extend((0..4).map(|k| schema.chord(k, size)));
         for half in 0..2 {
             let h = 2 * p + half;
             let stance = stances[h];
             let after = stances.get(h + 1).copied();
-            let under = [schema.chord(2 * half, size), schema.chord(2 * half + 1, size)];
+            let runs_home = half == 1 && stance == Stance::Returns && after.is_some_and(|a| a.arrives());
+            let under = if runs_home { homeward[rng.below(homeward.len())] } else { [schema.chord(2 * half, size), schema.chord(2 * half + 1, size)] };
+            chords.extend(under);
             // The tone the half-phrase rests on: a tone of its chord near
             // home, and home where an answer closes.
             let goal = match half {
@@ -549,9 +556,10 @@ pub fn improvise(groove: &Groove, feel: &Feel, open: &[&Schema], closed: &[&Sche
                     })
                 }
                 Stance::Leaves => {
-                    // Another rhythm, and another place: over the line's
-                    // weight where it sits low, under it where it sits high.
-                    let elsewhere = if centre < 2.5 { centre + 2.5 } else { centre - 2.0 };
+                    // Another rhythm, and another place: most often down
+                    // from the line's weight, as a thing let go of falls,
+                    // so coming back is a climb; else over it.
+                    let elsewhere = if rng.chance(0.8) { (centre - 3.0).max(LOW as f32) } else { centre + 2.0 };
                     let rhythm = [feel.other(groove, rng), resting(groove, feel.other(groove, rng))];
                     drawn(groove, &rhythm, &under, elsewhere, Some(goal), &mut line.clone(), rng)
                 }
@@ -611,7 +619,7 @@ mod tests {
         let (open, closed) = rows();
         let mut rng = Rng::new(seed);
         let feel = Feel::draw(groove, &mut rng);
-        improvise(groove, &feel, &open, &closed, 3, PHRASES, &mut rng)
+        improvise(groove, &feel, &open, &closed, &[[Chord::triad(3), Chord::triad(4)]], 3, PHRASES, &mut rng)
     }
 
     fn said(bar: &[Tone]) -> Vec<(u32, i32)> {
@@ -723,7 +731,8 @@ mod tests {
 
     /// A play's harmony is its own and comes home: plays take different
     /// rows, most take more than one question, most come back to one, and
-    /// every phrase is a question and then its answer.
+    /// every phrase is a question and then its answer, but where a run back
+    /// ends it, which goes over what wants to go home.
     #[test]
     fn the_harmony_goes_with_the_lead() {
         let groove = &BALKAN[0];
@@ -731,11 +740,14 @@ mod tests {
         let roots = |t: &Tune, p: usize| t.chords[p * 4..p * 4 + 4].iter().map(|c| c.root).collect::<Vec<i32>>();
         let (mut plays, mut moving) = (Vec::new(), 0);
         for seed in 0..40 {
-            let t = play(groove, seed).tune;
+            let Play { tune: t, stances } = play(groove, seed);
             for p in 0..PHRASES {
                 let row = roots(&t, p);
                 let pool = if p % 2 == 0 { &open } else { &closed };
-                assert!(pool.iter().any(|s| s.roots.to_vec() == row), "seed {seed} phrase {p}: {row:?}");
+                let runs_home = stances[2 * p + 1] == Stance::Returns && stances.get(2 * p + 2).is_some_and(|s| s.arrives());
+                let of = if runs_home { 2 } else { 4 };
+                assert!(pool.iter().any(|s| s.roots[..of] == row[..of]), "seed {seed} phrase {p}: {row:?}");
+                assert!(!runs_home || row[2..] == [3, 4], "seed {seed} phrase {p}: {row:?}");
             }
             let mut questions: Vec<Vec<i32>> = (0..PHRASES / 2).map(|q| roots(&t, q * 2)).collect();
             questions.sort();

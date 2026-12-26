@@ -9,11 +9,11 @@
 //! grace written as a note and a grace played as a bend into it are one
 //! grace struck twice.
 
-use crate::ladder::Run;
 use crate::rng::Rng;
 use crate::score::{Note, Score, TICKS_PER_EIGHTH as E};
 use crate::theory::{counterpoint, phrase};
 use crate::tune::{self, Placed, Tune};
+use crate::walk::Run;
 
 /// How the lead tells a run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

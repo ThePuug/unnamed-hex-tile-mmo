@@ -669,7 +669,7 @@ mod tests {
     /// has mutes nothing.
     #[test]
     fn muting_is_the_muted_parts_the_score_has() {
-        let piece = &TRACKS[track("balkan-horo")];
+        let piece = &TRACKS[track("folk-dance")];
         let score = (piece.build)(&Params::of(piece, 1));
         let names: Vec<&str> = score.instruments.iter().map(|i| i.name).collect();
         assert!(names.len() >= 3);
@@ -686,7 +686,7 @@ mod tests {
     fn a_draw_keeps_what_is_locked() {
         let mut rng = Rng::new(7);
         let village = band::of_style(Style::Bulgarian).nth(1).unwrap();
-        let picked = Picked { band: Some(village), style: Some(Style::Bulgarian), track: Some(track("balkan-horo")), setting: Setting::Combat, seed: Some(42) };
+        let picked = Picked { band: Some(village), style: Some(Style::Bulgarian), track: Some(track("folk-dance")), setting: Setting::Combat, seed: Some(42) };
         let mut horo = Vec::new();
         for _ in 0..200 {
             let v = draw(&mut rng, picked, Locks::default());

@@ -13,7 +13,6 @@ pub mod cue;
 pub mod fetch;
 pub mod hall;
 pub mod improv;
-pub mod ladder;
 pub mod master;
 pub mod perform;
 pub mod pieces;
@@ -23,10 +22,12 @@ pub mod rigs;
 pub mod score;
 pub mod solo;
 pub mod teller;
+pub mod tension;
 pub mod theory;
 pub mod tune;
 pub mod variation;
 pub mod voices;
+pub mod walk;
 
 pub use audio::rng;
 
