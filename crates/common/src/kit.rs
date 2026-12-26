@@ -83,6 +83,16 @@ impl Kind {
     pub fn is_armour(self) -> bool {
         matches!(self, Kind::Light | Kind::Medium | Kind::Heavy)
     }
+
+    /// Whether such a set is a weapon, held in the main hand to strike with.
+    pub fn is_weapon(self) -> bool {
+        matches!(self, Kind::Sword | Kind::Axe | Kind::Mace)
+    }
+
+    /// Whether such a set is held in the off hand to parry with.
+    pub fn is_guard(self) -> bool {
+        matches!(self, Kind::Shield | Kind::Buckler)
+    }
 }
 
 /// A colour, linear RGB, to each of [`MATERIALS`].

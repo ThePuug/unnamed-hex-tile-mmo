@@ -303,7 +303,8 @@ pub enum Event {
     /// each time its look is set.
     Wearing { equipment: crate::components::equipment::Equipment, look: Option<crate::components::look::Look>, name: Option<CharacterName> },
     /// Client → Server: lay an outfit on the ground about the actor `ent`,
-    /// a set of armour the server draws, in one seed. An admin request.
+    /// a set of armour, a weapon and a shield or a buckler the server draws, in
+    /// one seed. An admin request.
     SpawnOutfit { ent: Entity },
 }
 

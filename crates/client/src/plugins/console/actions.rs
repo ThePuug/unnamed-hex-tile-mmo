@@ -35,8 +35,8 @@ pub enum DevConsoleAction {
     /// Stage a party of this archetype ahead of the actor the client sees
     /// as: a den, a party out of its reach, or one engaging it.
     SpawnParty { kind: common_bevy::components::entity_type::actor::ActorIdentity, staging: super::state::Staging },
-    /// Lay an outfit, a random set of armour that matches, on the ground
-    /// about the actor the client sees as.
+    /// Lay an outfit, a random set of armour that matches, a weapon and a
+    /// shield or a buckler, on the ground about the actor the client sees as.
     SpawnOutfit,
 }
 
