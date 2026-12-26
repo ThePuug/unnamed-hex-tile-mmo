@@ -61,7 +61,7 @@ pub(crate) fn animate(
     graphs: &mut Assets<AnimationGraph>,
     commands: &mut Commands,
 ) {
-    let (graph, clips) = Clips::from_gltf(gltf, nodes);
+    let (graph, clips, combos) = Clips::from_gltf(gltf, nodes);
     let handle = AnimationGraphHandle(graphs.add(graph));
     let mut transitions = AnimationTransitions::new();
     if let Some(idle) = clips.node(Clip::Idle) {
@@ -70,7 +70,7 @@ pub(crate) fn animate(
     commands.entity(child)
         .insert(handle)
         .insert(transitions)
-        .insert(clips);
+        .insert((clips, combos));
 }
 
 /// Exponential decay constant of the facing's easing between headings at

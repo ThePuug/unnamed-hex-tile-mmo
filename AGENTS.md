@@ -793,7 +793,15 @@ name and an actor lacking one has no node for it: a Frenzy or a heavy blow it
 lacks plays its `attack` (`Clip::stand_in`). A clip that lands a blow declares
 its `strike`, the moment it meets what it hits, and `animator::play_abilities` plays the wind-up
 against the activation so the strike falls as it ends; a clip declaring
-none plays as authored. The actor holds its `Gltf` root (`animator::Rig`) from spawn or the names are gone by then. A
+none plays as authored. A player's swing is one clip to a class of weapon,
+`swing_sword`, `swing_axe`, `swing_mace`, or `swing_fist` for a bare hand, which declares
+its `blows`, the `strike` of each and the `freeze` it is held at behind it, and
+is no one-shot: `client::systems::swing` lays it over whatever the body is at,
+from `spine1` up over a gait, by masks in the graph, and the legs with it only
+where the body stands. It holds at a freeze for as long as the next blow may
+follow (`Tuning::chain_secs`) and then gives way. Its pose is worked out from
+the clock each frame and never played, so it is the same on every client; what
+is added to it that is kept from frame to frame parts them. The actor holds its `Gltf` root (`animator::Rig`) from spawn or the names are gone by then. A
 jump clip never rises: the armature node's `animgen` extras declare
 `leave`, `freeze` and `land` in seconds, and `animator::Jumping` plays its
 push through the crouch, so the leave falls as the body rises, then on to

@@ -11,11 +11,11 @@ use std::{ collections::HashMap, time::Duration };
 use bevy::{ animation::ActiveAnimation, gltf::GltfNode, prelude::* };
 use serde::Deserialize;
 
-use crate::components::*;
+use crate::{components::*, systems::swing::{Combos, Swings}};
 use common_bevy::{
-    components::{ entity_type::{ actor::ActorIdentity, EntityType }, heading::Heading, position::{ Position, VisualPosition }, status::Status, * },
+    components::{ entity_type::{ actor::ActorIdentity, EntityType }, equipment::{ Equipment, Slot }, heading::Heading, position::{ Position, VisualPosition }, status::Status, * },
     message::{ AbilityType, Do, Event, Outcome },
-    moment::Moment,
+    moment::{ lasting, Moment },
     resources::map::Map,
     systems::movement::{ fall_time, support_y_from, swimming },
 };
@@ -162,12 +162,12 @@ impl Clip {
             AbilityType::Clash | AbilityType::Counter | AbilityType::Parry => Some(Clip::Parry),
             AbilityType::Sidestep | AbilityType::Pounce => Some(Clip::Disengage),
             AbilityType::Yank => Some(Clip::Counter),
-            // A swing goes out, comes back and goes out again
-            AbilityType::Cut | AbilityType::Cleave | AbilityType::Bite | AbilityType::Snap | AbilityType::Slash
+            // A player's swing is no one-shot (`systems::swing`)
+            AbilityType::Cut | AbilityType::Backcut | AbilityType::Cleave => None,
+            AbilityType::Bite | AbilityType::Snap | AbilityType::Slash
             | AbilityType::Slip | AbilityType::Nick | AbilityType::Fade => Some(Clip::Attack),
             AbilityType::Rush | AbilityType::Swipe | AbilityType::Smash | AbilityType::Riposte => Some(Clip::Heavy),
             AbilityType::Slam => Some(Clip::Slam),
-            AbilityType::Backcut => Some(Clip::Counter),
             AbilityType::Flurry => Some(Clip::Frenzy),
         }
     }
@@ -201,7 +201,8 @@ pub struct Rig(pub Handle<Gltf>);
 /// armature node, keyed by the clip's name: its length in seconds, the
 /// ground one cycle covers in the model's units — zero for a clip that
 /// covers none — a jump's three moments, the moment a blow meets what it
-/// hits, and how far a cycle turns the body to its left, in degrees.
+/// hits, or of a swing each of its blows, and how far a cycle turns the body
+/// to its left, in degrees.
 #[derive(Clone, Debug, Deserialize)]
 struct Declaration {
     stride: Option<f32>,
@@ -211,7 +212,16 @@ struct Declaration {
     freeze: Option<f32>,
     land: Option<f32>,
     strike: Option<f32>,
+    blows: Option<Vec<Landing>>,
     turns: Option<f32>,
+}
+
+/// One blow of a clip that strikes several, in seconds into it: when it meets
+/// what it hits, and where it is held before the next, none behind the last.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Landing {
+    pub strike: f32,
+    pub freeze: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -336,8 +346,9 @@ pub struct Clips {
 
 impl Clips {
     /// Builds an actor's graph from the animations its GLB names, one node
-    /// per clip it holds, and reads what its armature node declares.
-    pub fn from_gltf(gltf: &Gltf, nodes: &Assets<GltfNode>) -> (AnimationGraph, Clips) {
+    /// per clip it holds and those of its swings, and reads what its armature
+    /// node declares.
+    pub fn from_gltf(gltf: &Gltf, nodes: &Assets<GltfNode>) -> (AnimationGraph, Clips, Combos) {
         let mut graph = AnimationGraph::new();
         let mut clips = Clips::default();
         for clip in Clip::ALL {
@@ -349,10 +360,14 @@ impl Clips {
             .filter_map(|h| nodes.get(h))
             .find_map(|node| Some((serde_json::from_str::<Extras>(&node.extras.as_ref()?.value).ok()?, node.transform.scale.y)))
         else {
-            return (graph, clips);
+            return (graph, clips, Combos::default());
         };
         clips.declare(&declared, size);
-        (graph, clips)
+        let combos = Combos::from_gltf(gltf, nodes, &mut graph, |name| {
+            let declared = declared.animgen.get(name)?;
+            Some((declared.blows.clone()?, declared.seconds?))
+        });
+        (graph, clips, combos)
     }
 
     /// Takes what the asset declares of each clip, its lengths on a body its
@@ -619,11 +634,16 @@ pub struct WindUps(HashMap<Entity, WindUp>);
 /// parry's from its strike, up from its press. An activation told again
 /// starts nothing (`Heard`). A blow that springs its user clear
 /// ([`Clip::clear`]) plays that clip as the slide begins, and none where
-/// the ground gave it no slide. The dead swing nothing.
+/// the ground gave it no slide. A blow of a player's swing is that of what it
+/// has in hand ([`Swings`]), laid over whatever its body is at. The dead swing
+/// nothing.
+#[allow(clippy::too_many_arguments)]
 pub fn play_abilities(
     mut reader: MessageReader<Do>,
-    actors: Query<(&Animates, Has<Displacing>), Without<DeathMarker>>,
-    mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
+    actors: Query<(&Animates, Has<Displacing>, Option<&Equipment>), Without<DeathMarker>>,
+    mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips, &Combos)>,
+    mut swings: Local<HashMap<Entity, Swings>>,
+    tuning: Res<common_bevy::tuning::Tuning>,
     mut heard: Local<crate::systems::combat::Heard>,
     mut winding: Local<WindUps>,
     mut springing: Local<HashMap<Entity, (Clip, Moment)>>,
@@ -631,14 +651,19 @@ pub fn play_abilities(
     time: Res<Time>,
 ) {
     let seen = Moment::ZERO + time.elapsed();
+    let now = server.now(time.elapsed().as_millis());
+    let chain = lasting(tuning.chain_secs);
     for message in reader.read() {
         let (ent, activation) = match message.event {
             Event::Activate { ent, activation } if heard.fresh(ent, &activation) => (ent, activation),
             Event::Resolved { ent, ability, outcome: Outcome::Interrupted | Outcome::Cancelled, .. } => {
+                if let Some(swung) = swings.get_mut(&ent).filter(|_| AbilityType::SWING.contains(&ability)) {
+                    swung.let_go(now);
+                }
                 if winding.0.get(&ent).is_some_and(|wound| wound.ability == ability) {
                     let wound = winding.0.remove(&ent).expect("found above");
-                    let Ok((animates, _)) = actors.get(ent) else { continue };
-                    let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(animates.0) else { continue };
+                    let Ok((animates, ..)) = actors.get(ent) else { continue };
+                    let Ok((mut player, mut transitions, clips, _)) = q_anim.get_mut(animates.0) else { continue };
                     if let Some(idle) = clips.node(Clip::Idle).filter(|_| wound.started && transitions.get_main_animation() == Some(wound.node)) {
                         transitions.play(&mut player, idle, BLEND).set_speed(1.).repeat();
                     }
@@ -654,9 +679,21 @@ pub fn play_abilities(
             _ => continue,
         };
         let ability = activation.ability;
+        let Ok((animates, _, worn)) = actors.get(ent) else { continue };
+        let Ok((mut player, mut transitions, clips, combos)) = q_anim.get_mut(animates.0) else { continue };
+        let held = worn.and_then(|worn| worn.worn(Slot::MainHand)).map(|item| item.piece.set().kind);
+        let swung = swings.entry(ent).or_insert_with(|| Swings::on(animates.0));
+        if swung.begin(combos, &activation, held, chain) {
+            // What it was at besides is over, and its legs are its own again
+            winding.0.remove(&ent);
+            let busy = transitions.get_main_animation().is_some_and(|node| Clip::ONE_SHOTS.iter().any(|&clip| clips.is(node, clip)));
+            if let Some(idle) = clips.node(Clip::Idle).filter(|_| busy) {
+                transitions.play(&mut player, idle, BLEND).set_speed(1.).repeat();
+            }
+            continue;
+        }
         let Some(clip) = Clip::of(ability) else { continue };
-        let Ok((animates, _)) = actors.get(ent) else { continue };
-        let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(animates.0) else { continue };
+        swung.let_go(now);
         let Some((clip, node)) = clips.playing(clip) else { continue };
         match clips.strike(clip) {
             // A parry is up from its press, so its sweep is shown then
@@ -676,18 +713,26 @@ pub fn play_abilities(
         }
     }
 
-    let now = server.now(time.elapsed().as_millis());
+    swings.retain(|&ent, swung| {
+        let Ok((mut player, transitions, clips, combos)) = q_anim.get_mut(swung.player) else { return false };
+        if actors.get(ent).is_err() {
+            swung.stop(combos, &mut player);
+            return false;
+        }
+        let stands = transitions.get_main_animation().is_some_and(|node| clips.is(node, Clip::Idle));
+        swung.lay(combos, &mut player, now, chain, stands, time.delta())
+    });
     winding.0.retain(|&ent, wound| {
-        let Ok((animates, _)) = actors.get(ent) else { return false };
-        let Ok((mut player, mut transitions, _)) = q_anim.get_mut(animates.0) else { return false };
+        let Ok((animates, ..)) = actors.get(ent) else { return false };
+        let Ok((mut player, mut transitions, ..)) = q_anim.get_mut(animates.0) else { return false };
         !wound.advance(now.until(wound.ends).as_secs_f32(), &mut player, &mut transitions)
     });
     springing.retain(|&ent, &mut (clip, until)| {
-        let Ok((animates, sliding)) = actors.get(ent) else { return false };
+        let Ok((animates, sliding, _)) = actors.get(ent) else { return false };
         if !sliding {
             return seen < until;
         }
-        if let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(animates.0) {
+        if let Ok((mut player, mut transitions, clips, _)) = q_anim.get_mut(animates.0) {
             if let Some(node) = clips.node(clip) {
                 transitions.play(&mut player, node, BLEND).set_speed(1.0);
             }
@@ -900,6 +945,17 @@ pub fn update(
     }
 }
 
+/// What the file of a body says is in it.
+#[cfg(test)]
+pub fn file_of(body: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/actors/{body}-basic.glb"));
+    let file = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    // Behind the file's header, the length of its JSON, a word saying it
+    // is that, and the JSON
+    let length = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    serde_json::from_slice(&file[20..20 + length]).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1064,20 +1120,11 @@ mod tests {
                     assert!(swung, "{ability:?} plays the attack, or a clip that falls back to it");
                 }
                 SkillKind::Stance => assert_eq!(clip, None, "{ability:?}"),
+                SkillKind::Blow if AbilityType::SWING.contains(&ability) => assert_eq!(clip, None, "{ability:?} is a swing's"),
                 SkillKind::Blow => assert!(clip.is_some_and(|clip| Clip::ONE_SHOTS.contains(&clip)), "{ability:?}"),
                 SkillKind::Defence => assert!(clip.is_some_and(|clip| Clip::ONE_SHOTS.contains(&clip)), "{ability:?}"),
             }
         }
-    }
-
-    /// What the file of a body says is in it.
-    fn file_of(body: &str) -> serde_json::Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/actors/{body}-basic.glb"));
-        let file = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        // Behind the file's header, the length of its JSON, a word saying it
-        // is that, and the JSON
-        let length = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
-        serde_json::from_slice(&file[20..20 + length]).unwrap()
     }
 
     /// What the file of a body names its animations.
