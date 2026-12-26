@@ -290,7 +290,11 @@ impl Player {
         let (seed_cell, seed_lock) = row(4.0, "seed");
         let mut locks = self.locks;
         for (rect, id, what, on) in [(band_lock, "lock band", "band", &mut locks.band), (style_lock, "lock style", "style", &mut locks.style), (track_lock, "lock track", "track", &mut locks.track), (setting_lock, "lock setting", "setting", &mut locks.setting), (seed_lock, "lock seed", "seed", &mut locks.seed)] {
-            let tip = if *on { format!("Locked: autoplay keeps the {what}") } else { format!("Unlocked: autoplay may change the {what}") };
+            let tip = match (*on, what) {
+                (true, _) => format!("Locked: autoplay keeps the {what}"),
+                (false, "setting") => "Unlocked: autoplay plays each track as it is".to_string(),
+                (false, _) => format!("Unlocked: autoplay may change the {what}"),
+            };
             if lock_button(ui, rect, id, *on).on_hover_text(tip).clicked() {
                 *on = !*on;
             }

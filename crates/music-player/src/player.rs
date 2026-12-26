@@ -597,10 +597,11 @@ pub struct Picked {
 }
 
 /// The composer's next play from `picked`: the band, the style, the
-/// track, the setting and the seed each drawn afresh where not locked or
-/// not chosen, a locked seed as typed. A track is of the style; a track drawn is one
-/// made for the setting where the setting is kept; a setting drawn is one
-/// the track is made for. The one rule the listener does not see: a band drawn is of
+/// track and the seed each drawn afresh where not locked or not chosen, a
+/// locked seed as typed. A setting is what a track is played for and not a
+/// kind of it, so none is drawn: a track plays as it is but in one the
+/// listener locked. A track is of the style; a track drawn is one
+/// made for the setting where the setting is kept. The one rule the listener does not see: a band drawn is of
 /// the style, and a style drawn is a locked band's, unless the listener
 /// locked them apart.
 pub fn draw(rng: &mut Rng, picked: Picked, locks: Locks) -> Variation {
@@ -621,16 +622,7 @@ pub fn draw(rng: &mut Rng, picked: Picked, locks: Locks) -> Variation {
         let made: Vec<usize> = of_style.iter().copied().filter(made_for).collect();
         *rng.pick(if made.is_empty() { &of_style } else { &made })
     });
-    let setting = if !locks.setting {
-        match TRACKS[track].settings {
-            [] => Setting::None,
-            made => *rng.pick(made),
-        }
-    } else if TRACKS[track].plays_in(picked.setting) {
-        picked.setting
-    } else {
-        Setting::None
-    };
+    let setting = if locks.setting && TRACKS[track].plays_in(picked.setting) { picked.setting } else { Setting::None };
     let band = kept_band.unwrap_or_else(|| {
         let roster: Vec<&'static Band> = music::band::of_style(style).collect();
         *rng.pick(&roster)
@@ -680,7 +672,7 @@ mod tests {
     }
 
     /// A draw with nothing locked keeps a band and its track in one style
-    /// and a track in a setting it is made for; what is locked stays, and
+    /// and plays the track as it is; what is locked stays, and
     /// a locked seed holds; what is locked but not chosen is drawn.
     #[test]
     fn a_draw_keeps_what_is_locked() {
@@ -690,7 +682,7 @@ mod tests {
         for _ in 0..200 {
             let v = draw(&mut rng, picked, Locks::default());
             assert_eq!(v.band.style, TRACKS[v.piece].style);
-            assert!(TRACKS[v.piece].plays_in(v.setting));
+            assert_eq!(v.setting, Setting::None);
             let both = Locks { band: true, track: true, ..Locks::default() };
             let v = draw(&mut rng, picked, both);
             assert_eq!((v.band.name, Some(v.piece)), (village.name, picked.track));
