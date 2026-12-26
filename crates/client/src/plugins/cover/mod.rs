@@ -87,6 +87,13 @@ impl Kind {
         matches!(self, Kind::Den(..) | Kind::Hearth(_) | Kind::Raised(..) | Kind::Blockade)
     }
 
+    /// Whether it stands small and by itself, and so is given up from afar
+    /// once it is smaller than can be told. A tree is not: a wood is seen by
+    /// all its trees together, and a den or a hub by all its pieces.
+    fn scattered(self) -> bool {
+        matches!(self, Kind::Brush | Kind::Reed | Kind::Boulder | Kind::PineStump | Kind::DeciduousStump | Kind::Bouncer | Kind::Stalagmite | Kind::Stalactite)
+    }
+
     /// The pile `content` draws as.
     fn pile(content: Content) -> Option<Kind> {
         match content {
@@ -739,9 +746,11 @@ const PATCH_RADIUS: u32 = 19;
 /// from that model's pictures, whose variations differ only by which layer
 /// of its texture an instance names and so go in together. What has none,
 /// a den's pieces and what is built ([`Kind::faces`]), stands as its
-/// model: there are few of them to an island. The cards are far enough that their overlaps do
+/// model: there are few of them to an island. What is scattered
+/// ([`Kind::scattered`]) is left out where it is smaller than the
+/// `tolerance` at its place. The cards are far enough that their overlaps do
 /// not show, so they keep the quad's own depth. None where nothing stands.
-pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit, island: world::CellId) -> Option<draw::RegionCover> {
+pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: &Kit, island: world::CellId, tolerance: impl Fn(Vec2) -> f32) -> Option<draw::RegionCover> {
     let mut parts: HashMap<AssetId<Image>, (Arc<draw::Cards>, Vec<draw::Placed>)> = HashMap::new();
     let mut models: HashMap<(Kind, usize), Vec<draw::Placed>> = HashMap::new();
     let patches = common::HexLattice::new(PATCH_RADIUS);
@@ -753,6 +762,9 @@ pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: 
         let k = t.variation as usize % all.len();
         let v = &all[k];
         let scale = kit.drawn_scale(t.kind, k, t.growth);
+        if t.kind.scattered() && v.height.max(v.width) * scale < tolerance(t.translation.xz()) {
+            continue;
+        }
         let Some(cards) = &v.cards else {
             models.entry((t.kind, k)).or_default().push(draw::Placed {
                 instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far(),
@@ -915,6 +927,23 @@ mod tests {
             let own = (world.x - cx).hypot(world.z - cz);
             assert!(own < 0.87, "a tree {own} from its tile's centre, past the edge");
         }
+    }
+
+    /// From afar a bush is given up once it is smaller than can be told, and
+    /// a tree no larger never is.
+    #[test]
+    fn what_is_scattered_is_given_up_from_afar_and_a_tree_is_not() {
+        let variation = || vec![Variation { mesh: Handle::default(), height: 1.0, width: 1.0, cards: None, seed: 0, glow: None }];
+        let kit = Kit { kinds: [(Kind::Brush, variation()), (Kind::Pine, variation())].into(), quad: Handle::default() };
+        let stood = |kind, x| Stood { at: Vec2::new(x, 0.0), yaw: 0.0, growth: 1.0, kind, variation: 0 }.upright(0.0);
+        let cover = || [Kind::Brush, Kind::Pine].into_iter().flat_map(|kind| [1.0, 100.0].map(|x| ((x as i32, 0), stood(kind, x))));
+        let stands = |tolerance: f32| {
+            let parts = far_cover(cover(), &kit, (0, 0), |at| at.x * tolerance).expect("something stands").parts;
+            let of = |kind| parts.iter().filter(|part| part.key == draw::StandKey::Model(kind, 0)).map(|part| part.instances.len()).sum::<usize>();
+            (of(Kind::Brush), of(Kind::Pine))
+        };
+        assert_eq!(stands(0.0), (2, 2));
+        assert_eq!(stands(0.1), (1, 2));
     }
 
     /// A felled tree stands as its stump where it stood, turned as it was

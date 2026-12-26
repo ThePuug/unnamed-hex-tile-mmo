@@ -5,8 +5,8 @@
 //! once, off the main thread; its meshes are made again from them as the
 //! tiles' edge moves a share of the way to it. Nothing of it is drawn
 //! under the tiles, and round their edge it is the tiles' own surface, a
-//! little under them where the two lap. Its trees and boulders are read
-//! with its tiles and stand on its ground as cards, the very ones the
+//! little under them where the two lap. What stands on it is read with
+//! its tiles and stands on its ground as cards, the very ones the
 //! tiles stand as models inside the ring, but where a den or a hub the
 //! server told of lies (`places`): its ground holds what stands there now.
 
@@ -22,7 +22,7 @@ use common::Cover;
 use common_bevy::den::{cleared_cover, cleared_ground, OPEN};
 use common_bevy::geometry::flat_top_tile_center;
 use common_bevy::place::Place;
-use common_bevy::relief::{rank, Ranked, Surface};
+use common_bevy::relief::{rank, tolerance, Ranked, Surface};
 use common_bevy::resources::map::Map;
 use common_bevy::summary::{level_depth_bias, reach_wu, LOD_LEVELS, TILES_REACH_WU};
 use common_bevy::summary_mesh::LevelSurface;
@@ -30,7 +30,7 @@ use world::CellId;
 use qrz::Qrz;
 use world::island::Cloud;
 
-use crate::plugins::cover::{self, draw::RegionCover, CoverInstance, CoverKit, Kind};
+use crate::plugins::cover::{self, draw::RegionCover, CoverInstance, CoverKit};
 use crate::resources::{RenderOrigin, TerrainMaterial, TerrainMaterialAsset};
 use crate::systems::{far::Solved, places::Places};
 
@@ -206,11 +206,6 @@ fn on_surface<T>(ranked: &Ranked, centre: (i32, i32), stand: impl FnOnce(&mut Le
     stand(&mut LevelSurface::new(0, Qrz { q: centre.0, r: centre.1, z: 0 }, &height, &straight))
 }
 
-/// Whether a thing of this kind is seen past the tiles.
-fn seen_from_afar(kind: Kind) -> bool {
-    matches!(kind, Kind::Pine | Kind::Deciduous | Kind::Boulder | Kind::Hearth(_) | Kind::Raised(..) | Kind::Blockade)
-}
-
 impl Standing {
     /// Adds what each of `covers` stands on its tile, given by its place
     /// from `centre`, as the tiles stand it (`cover::place_cover`), so its
@@ -219,11 +214,9 @@ impl Standing {
         for ((q, r), cover) in covers {
             let at = (centre.0 + q, centre.1 + r);
             cover::standing_on(cover, at, centre, |stood| {
-                if seen_from_afar(stood.kind) {
-                    let (y, _) = surface.on(at, stood.at).expect("every tile about it is read, or sea");
-                    self.tiles.push((q, r));
-                    self.stand.push(stood.upright(y));
-                }
+                let (y, _) = surface.on(at, stood.at).expect("every tile about it is read, or sea");
+                self.tiles.push((q, r));
+                self.stand.push(stood.upright(y));
             });
         }
     }
@@ -396,7 +389,7 @@ pub fn draw(
                 let raised = standing.stand.iter().zip(&relief.raised).map(|(&stood, raised)| CoverInstance { translation: stood.translation + Vec3::Y * *raised, ..stood });
                 let placed = standing.tiles.iter().copied().zip(raised);
                 Drawn {
-                    cover: cover::far_cover(placed, &kit, cell),
+                    cover: cover::far_cover(placed, &kit, cell, |at| tolerance(eye, SLOPE, STRIP_WU.1, at)),
                     ground: ground_mesh(&relief.ground),
                     water: (!relief.water.positions.is_empty()).then(|| water_mesh(&relief.water)),
                 }
@@ -432,32 +425,37 @@ fn water_mesh(water: &Surface) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::cover::Kind;
 
-    /// An island's trees and boulders are its tiles' own, every one of
-    /// them, each on the tile it stands on and no higher or lower than a
-    /// walk from its middle.
+    /// What an island stands is its tiles' own, every tree, bush, boulder
+    /// and bouncer of them, each on the tile it stands on and no higher or
+    /// lower than a walk from its middle.
     #[test]
-    fn an_island_stands_the_trees_and_boulders_of_its_tiles() {
+    fn an_island_stands_all_its_tiles_do() {
         let world = world::World::new(world::WORLD_SEED);
         let haven = common_bevy::haven::launch();
         let cell = world.cell_of(haven.q, haven.r).expect("the haven stands on an island");
         let cloud = world.cloud(cell).expect("its cloud");
         let (centre, radius) = (cloud.centre, read_radius(&cloud));
         let (_, standing) = read(&world, cell, centre, radius);
-        let (mut grown, mut lain) = (0, 0);
+        let (mut grown, mut lain, mut throwing) = (0, 0, 0);
         for q in -radius..=radius {
             for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
                 let (q, r) = (centre.0 + q, centre.1 + r);
                 if world.cell_of(q, r) == Some(cell) {
                     let cover = world.tile(q, r).cover;
-                    grown += cover.filled().filter(|(_, growth)| *growth != common::Content::Brush).count();
+                    grown += cover.filled().count();
                     lain += cover.boulders().count();
+                    throwing += cover.bouncer().is_some() as usize;
                 }
             }
         }
-        let boulders = standing.stand.iter().filter(|stood| stood.kind == Kind::Boulder).count();
-        assert!(grown > 0 && standing.stand.len() - boulders == grown, "{} trees stand of {grown}", standing.stand.len() - boulders);
+        let of = |kinds: &[Kind]| standing.stand.iter().filter(|stood| kinds.contains(&stood.kind)).count();
+        let (trees, bushes, boulders, bouncers) = (of(&[Kind::Pine, Kind::Deciduous]), of(&[Kind::Brush]), of(&[Kind::Boulder]), of(&[Kind::Bouncer]));
+        assert!(trees > 0 && bushes > 0 && trees + bushes == grown, "{trees} trees and {bushes} bushes stand of {grown}");
         assert!(lain > 0 && boulders == lain, "{boulders} boulders lie of {lain}");
+        assert!(throwing > 0 && bouncers == throwing, "{bouncers} bouncers stand of {throwing}");
+        assert_eq!(standing.stand.len(), grown + lain + throwing);
         assert_eq!(standing.tiles.len(), standing.stand.len());
         for (&(q, r), stood) in standing.tiles.iter().zip(&standing.stand) {
             let (x, z) = flat_top_tile_center(q, r, 1.0);

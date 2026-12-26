@@ -1064,8 +1064,10 @@ is drawn from the clouds, which know nothing of either, so
 `client::systems::relief` stands them on their island (`settled`): a hub's
 tiles as the server told them, a den's pieces, and round those the wood
 the den leaves, by the rule the server clears it by
-(`common_bevy::den::cleared_cover`). A tree or a boulder stands there as
-its card; what faces a way, a den or anything built (`Kind::faces`), as
+(`common_bevy::den::cleared_cover`). What grows or lies there stands as
+its card, and what is small and by itself (`Kind::scattered`), a bush, a
+boulder, a bouncer, is left out once it is under the far ground's own
+tolerance, but never a tree, for a wood is seen by all of them; what faces a way, a den or anything built (`Kind::faces`), as
 its model, flagged far (`Instance::far`) so it is drawn past the ring as
 the tiles' is inside it.
 

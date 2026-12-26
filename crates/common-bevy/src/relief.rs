@@ -93,6 +93,13 @@ fn spot(q: i32, r: i32) -> Vec2 {
     Vec2::new(1.5 * q as f32, 3f32.sqrt() * (r as f32 + q as f32 / 2.0))
 }
 
+/// How large a thing must be to be drawn at `at` for an eye at `eye`, in
+/// world units: nothing out to `edge`, where the eye's own tiles end, and
+/// `slope` of the way past it.
+pub fn tolerance(eye: Vec2, slope: f32, edge: f32, at: Vec2) -> f32 {
+    slope * (eye.distance(at) - edge).max(0.0)
+}
+
 /// The tiles within `radius` of a centre, parted into regions and the
 /// regions ranked.
 pub struct Ranked {
@@ -590,7 +597,7 @@ impl Ranked {
             height(ground_of(q, r)) - height(self.ground_at(q, r))
         });
         let mut out = Relief { regions: bounds.len(), raised: raised.collect(), ..Default::default() };
-        let tolerance = |p: Vec2| slope * past(p);
+        let tolerance = |p: Vec2| tolerance(eye, slope, tiles.1, p);
         // Every outline thinned, and each stretch of one between two corners
         // kept: the way it goes from either, by that corner and the next
         // along the tiles' own edges, which name it alike from both sides.
