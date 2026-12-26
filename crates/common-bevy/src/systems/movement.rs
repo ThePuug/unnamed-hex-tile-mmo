@@ -644,9 +644,39 @@ pub struct MovementInput {
     /// (`KB_EASE`) or its horse's running: a sprint ends, and a dash runs on
     /// into none
     pub eases: bool,
+    /// What it goes by off the horse it rides, which no one rides up from a
+    /// bouncer; none where it rides none
+    pub afoot: Option<Afoot>,
     /// The settings in force, the same on the server and every client:
     /// the paces an admin may change (`common::settings::Subject::Travel`)
     pub settings: Settings,
+}
+
+impl MovementInput {
+    /// Has it off its horse, if it rides one.
+    fn dismount(&mut self) {
+        if let Some(Afoot { pace, turn_pace, draft }) = self.afoot.take() {
+            *self = MovementInput { pace, turn_pace, draft, frame: None, ..*self };
+        }
+    }
+}
+
+/// What the physics reads of a rider once it is off its horse and on its own
+/// two legs, in place of what it reads of the two of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Afoot {
+    pub pace: f32,
+    pub turn_pace: f32,
+    pub draft: f32,
+}
+
+impl Afoot {
+    /// Those of the actor `typ` names, riding under `status`; none where it
+    /// rides nothing.
+    pub fn of(typ: Option<&EntityType>, status: Option<&Status>, settings: &Settings) -> Option<Afoot> {
+        let afoot = Status { mounted: false, ..*status.filter(|status| status.mounted)? };
+        Some(Afoot { pace: afoot.pace(settings), turn_pace: afoot.turn_pace(settings), draft: ActorIdentity::draft_of(typ, Some(&afoot)) })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1938,14 +1968,15 @@ pub fn advance(input: MovementInput, dt: u16, map: &Map) -> MovementOutput {
 /// the position, neighbours and heights as tile differences — so the
 /// result is the same however far out the tile is: a world vector would
 /// keep only float steps there, and a tick's step is smaller than one.
-pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> MovementOutput {
+pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> MovementOutput {
+    let settings = input.settings;
     let tile = input.position.tile;
     let mut offset = input.position.offset;
     let mut heading = input.heading;
     let mut since_step_ms = input.since_step_ms;
     let mut sprint_ms = input.sprint_ms;
     let clings = input.frame.filter(|frame| clings(Some(frame))).map(|frame| Climb::BOUND.by(Some(&frame), 0.0));
-    let frame = input.frame.filter(|_| clings.is_none());
+    let mut frame = input.frame.filter(|_| clings.is_none());
     let mut walker = Walker {
         tile,
         y: offset.y,
@@ -1958,12 +1989,17 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         lead: None,
         draft: input.draft,
         shut: input.shut,
-        settings: &input.settings,
+        settings: &settings,
         map,
         about: default(),
     };
 
     while dt0 > 0 {
+        // It goes up from a bouncer without its horse.
+        if walker.air.thrown() && input.afoot.is_some() {
+            input.dismount();
+            (frame, walker.frame, walker.draft) = (None, None, input.draft);
+        }
         let mut dt = dt0.min(PHYSICS_TIMESTEP_MS);
         let gliding = walker.air == Air::Gliding;
         let dashing = matches!(walker.air, Air::Dashing { .. });
@@ -2047,6 +2083,10 @@ pub fn calculate_movement(input: MovementInput, mut dt0: i16, map: &Map) -> Move
         }
         if let Some(air) = walker.bounced(from, here, floor) {
             walker.air = air;
+            // Off its horse it goes on from this same moment as one afoot
+            if input.afoot.is_some() {
+                continue;
+            }
         }
 
         // A glide carries its bearer ahead, whatever it holds, and a dash
@@ -2252,6 +2292,7 @@ mod tests {
             shut: Shut::NONE,
             sprint_ms: 0,
             eases: false,
+            afoot: None,
             settings: Settings::default(),
         }
     }
@@ -2445,8 +2486,12 @@ mod tests {
         assert!(out.position.offset.z < boulder.y - 0.5, "a low boulder stood the walker at {:?}", out.position.offset);
     }
 
-    /// `input` carried on by `out`: position, heading and clock.
-    fn carried(input: MovementInput, out: &MovementOutput) -> MovementInput {
+    /// `input` carried on by `out`: position, heading and clock, and afoot
+    /// where that has thrown it.
+    fn carried(mut input: MovementInput, out: &MovementOutput) -> MovementInput {
+        if out.airtime.thrown() {
+            input.dismount();
+        }
         MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, ..input }
     }
 
@@ -4502,6 +4547,43 @@ mod tests {
         }
     }
 
+    /// A bouncer throws a rider off its horse: it goes up and comes down as
+    /// one afoot that was thrown from there, and comes to the same place
+    /// however it is sliced, turning as it goes.
+    #[test]
+    fn a_bouncer_throws_a_rider_off_its_horse() {
+        let map = sprung(9, 0);
+        let person = MovementInput { turn: 1, ..walking(Heading::NORTH, true) };
+        let rides = |input: MovementInput| MovementInput {
+            pace: 2.0,
+            turn_pace: 0.6,
+            frame: common::body::frame("horse"),
+            draft: 2.0,
+            afoot: Some(Afoot { pace: input.pace, turn_pace: input.turn_pace, draft: input.draft }),
+            ..input
+        };
+        let on = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 0, z: 1 }), ..person };
+        for slice in [1, 8, 125] {
+            let [rode, walked] = [rides(on), on].map(|input| run(input, 2000, slice, &map));
+            assert_eq!((rode.position, rode.airtime, rode.heading, rode.trunk), (walked.position, walked.airtime, walked.heading, walked.trunk), "thrown from where it stands, in {slice} ms slices");
+        }
+        for slot in 0..crate::components::heading::HEADING_SLOTS {
+            let way = Heading::from_slot(slot);
+            let from = map.convert(Qrz::default()).xz() - way.to_world_dir() * 2.2 + way.to_world_dir().perp() * 0.4;
+            let input = rides(MovementInput { position: Position::new(Qrz { q: 0, r: 0, z: 1 }, Vec3::new(from.x, 0.0, from.y)), turn: 0, trunk: way.radians(), heading: way, ..person });
+            let whole = calculate_movement(input, 750, &map);
+            assert!(whole.airtime.thrown(), "{way:?} it comes onto the bouncer and goes up");
+            let far = |ms: i16| calculate_movement(input, ms, &map).position.offset.xz();
+            let gone = far(750).distance(far(650));
+            assert!((gone - 100.0 * MOVEMENT_SPEED).abs() < 1e-3, "{way:?} it goes up at a walker's pace, {gone} in 100 ms");
+            for slice in [1, 10, 125] {
+                let sliced = run(input, 750, slice, &map);
+                let off = (whole.position.offset - sliced.position.offset).length();
+                assert!(off < 2e-2 && whole.airtime.same_kind(sliced.airtime), "{way:?} in {slice} ms slices: {off} apart, {:?} and {:?}", whole.airtime, sliced.airtime);
+            }
+        }
+    }
+
     /// One a bouncer throws goes up past a roof it would be thrown into, held
     /// off it as off a wall, and never through it.
     #[test]
@@ -4531,15 +4613,12 @@ mod tests {
     }
 
     /// Every bouncer the world lays throws one who runs over it toward the
-    /// flat it is laid for up onto that flat, or a ledge over it, on foot and
-    /// on a horse, over the ground as the world has it.
+    /// flat it is laid for up onto that flat, or a ledge over it, over the
+    /// ground as the world has it.
     #[test]
     fn every_bouncer_the_world_lays_is_made() {
-        use crate::components::entity_type::actor::ActorIdentity;
         let tiles = world::World::new(world::WORLD_SEED);
         let islands: Vec<_> = (0..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter_map(|cell| tiles.island(cell)).collect();
-        let frame = ActorIdentity::Player(default()).frame(true);
-        assert!(frame.is_some(), "a rider stands on its horse's legs");
         let (mut made, mut missed) = (0, Vec::new());
         for bouncer in islands.iter().flat_map(|island| &island.bouncers) {
             let map = create_test_map();
@@ -4563,33 +4642,27 @@ mod tests {
                 Heading::from_degrees(to.x.atan2(-to.z).to_degrees())
             };
             let feet = Qrz { q: bouncer.tile.0, r: bouncer.tile.1, z: level(bouncer.tile) + 1 };
-            let afoot = MovementInput { position: Position::at_tile(feet), ..walking(Heading::NORTH, true) };
-            let rides = MovementInput { frame, pace: afoot.settings.share(Setting::MountedPace), ..afoot };
-            for mut input in [afoot, rides] {
-                let (mut ms, mut come) = (0, false);
-                while ms < 125 || !input.airtime.grounded() {
-                    let over = input.position.reached(&map);
-                    come |= level((over.q, over.r)) + 1 >= level(bouncer.onto);
-                    // One afoot runs on over the top. A horse goes twice as
-                    // fast, and its rider lets it stop.
-                    match come {
-                        false => input.heading = toward(&input),
-                        true if input.frame.is_some() => input.course = None,
-                        true => {}
-                    }
-                    let out = advance(input, 125, &map);
-                    input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
-                    ms += 125;
-                    assert!(ms < 20_000, "{bouncer:?} throws one who never comes down");
+            let mut input = MovementInput { position: Position::at_tile(feet), ..walking(Heading::NORTH, true) };
+            let (mut ms, mut come) = (0, false);
+            while ms < 125 || !input.airtime.grounded() {
+                let over = input.position.reached(&map);
+                come |= level((over.q, over.r)) + 1 >= level(bouncer.onto);
+                // It runs on over the top.
+                if !come {
+                    input.heading = toward(&input);
                 }
-                made += 1;
-                let stands = map.stood(input.position.reached(&map)).map(|floor| floor.z);
-                if stands.is_none_or(|stands| stands + 1 < level(bouncer.onto)) {
-                    missed.push(format!("{bouncer:?} from {} to {} lets one down at {stands:?} on {:?} after {ms} ms, mounted: {}", feet.z - 1, level(bouncer.onto), input.position.tile, input.frame.is_some()));
-                }
+                let out = advance(input, 125, &map);
+                input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                ms += 125;
+                assert!(ms < 20_000, "{bouncer:?} throws one who never comes down");
+            }
+            made += 1;
+            let stands = map.stood(input.position.reached(&map)).map(|floor| floor.z);
+            if stands.is_none_or(|stands| stands + 1 < level(bouncer.onto)) {
+                missed.push(format!("{bouncer:?} from {} to {} lets one down at {stands:?} on {:?} after {ms} ms", feet.z - 1, level(bouncer.onto), input.position.tile));
             }
         }
-        assert!(made > 20 && missed.is_empty(), "{} of {made} throws miss:\n{}", missed.len(), missed.join("\n"));
+        assert!(made > 10 && missed.is_empty(), "{} of {made} throws miss:\n{}", missed.len(), missed.join("\n"));
     }
 
     /// A player runs further in a throw than the world lays bouncers by.

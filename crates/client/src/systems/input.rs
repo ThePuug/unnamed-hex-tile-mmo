@@ -409,18 +409,22 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
     use common_bevy::{
-        components::{entity_type::{decorator::Decorator, EntityType}, position::Position, Air},
+        components::{entity_type::{actor::*, decorator::Decorator, EntityType}, position::Position, Air},
         settings::Settings,
-        systems::movement::{advance, press, MovementInput, MovementOutput},
+        systems::movement::{advance, press, Afoot, MovementInput, MovementOutput},
     };
     use qrz::Qrz;
 
-    /// Ledges, cliffs and trees, none of them as the next.
+    /// Ledges, cliffs, trees and bouncers, none of them as the next.
     fn rough() -> Map {
         let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
         for (q, r) in (-40..=40).flat_map(|q: i32| (-40..=40).map(move |r: i32| (q, r))) {
             let drawn = (q * q * 31 + r * r * 17 + q * r * 7 + q * 3 + r * 5).rem_euclid(97);
-            let cover = if drawn % 11 == 0 { common::Cover::NONE.with(1, common::Content::Pine) } else { common::Cover::NONE };
+            let cover = match drawn {
+                _ if drawn % 11 == 0 => common::Cover::NONE.with(1, common::Content::Pine),
+                _ if drawn % 13 == 0 => common::Cover::NONE.with_bouncer(6),
+                _ => common::Cover::NONE,
+            };
             map.insert(Qrz { q, r, z: [0, 0, 1, 1, 2, 5][drawn as usize % 6] }, EntityType::Decorator(Decorator { cover, is_solid: false }));
         }
         map
@@ -510,32 +514,39 @@ mod tests {
     }
 
     /// The server runs a player's messages as they come and its client runs
-    /// what it sent over again: walking, turning, jumping, gliding and going
-    /// round a foe it faces, over rough ground, the two have the player at one place, to the bit, at
-    /// every tick.
+    /// what it sent over again: walking, turning, jumping, gliding, thrown by
+    /// a bouncer and going round a foe it faces, over rough ground, on a horse
+    /// until it is off it, the two have the player at one place, to the bit,
+    /// at every tick.
     #[test]
     fn a_player_is_replayed_to_where_the_server_has_it() {
         let (map, settings) = (rough(), Settings::default());
-        let run = |at: MovementOutput, keys: KeyBits, dt: u16| advance(MovementInput {
-            position: at.position,
-            heading: keys.faced(at.heading, 1.0),
-            course: keys.course(),
-            turn: keys.turn(),
-            since_step_ms: at.since_step_ms,
-            airtime: at.airtime,
-            movement_speed: MOVEMENT_SPEED,
-            pace: 1.0,
-            turn_pace: 1.0,
-            collides: true,
-            frame: None,
-            trunk: at.trunk,
-            draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(None, None),
-            shut: Shut::NONE,
-            sprint_ms: at.sprint_ms,
-            eases: keys.is_pressed(KB_EASE),
-            settings,
-        }, dt, &map);
-        let (mut glided, mut dashed, mut sprinted) = (0, 0, 0);
+        let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(default())));
+        let run = |at: MovementOutput, status: &mut Status, keys: KeyBits, dt: u16| {
+            let out = advance(MovementInput {
+                position: at.position,
+                heading: keys.faced(at.heading, status.turn_pace(&settings)),
+                course: keys.course(),
+                turn: keys.turn(),
+                since_step_ms: at.since_step_ms,
+                airtime: at.airtime,
+                movement_speed: MOVEMENT_SPEED,
+                pace: status.pace(&settings),
+                turn_pace: status.turn_pace(&settings),
+                collides: true,
+                frame: ActorIdentity::frame_of(Some(&typ), Some(status)),
+                trunk: at.trunk,
+                draft: ActorIdentity::draft_of(Some(&typ), Some(status)),
+                shut: Shut::NONE,
+                sprint_ms: at.sprint_ms,
+                eases: keys.is_pressed(KB_EASE) || status.mounted,
+                afoot: Afoot::of(Some(&typ), Some(status), &settings),
+                settings,
+            }, dt, &map);
+            status.mounted &= !out.airtime.thrown();
+            out
+        };
+        let (mut glided, mut dashed, mut sprinted, mut rode, mut thrown) = (0, 0, 0, 0, 0);
         for walk in 0..24u32 {
             let mut world = World::new();
             world.init_resource::<Messages<Try>>();
@@ -544,8 +555,10 @@ mod tests {
             world.init_resource::<Held>();
             world.insert_resource(rough());
             let ent = world.spawn_empty().id();
+            let rides = Status { mounted: walk % 2 == 1, ..default() };
+            let mut status = rides;
             world.resource_mut::<InputQueues>().extend_one((ent, InputQueue {
-                queue: [Queued { under: Some(default()), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
+                queue: [Queued { under: Some(rides), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
             let turn = Turn { heading: common_bevy::components::heading::Heading::from_slot(walk as u8), ..default() };
             let start = Position::at_tile(map.get_by_qr(walk as i32 % 5 - 2, walk as i32 % 7 - 3).unwrap().0 + Qrz::Z);
             let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
@@ -567,23 +580,29 @@ mod tests {
                 for Try { event } in world.resource_mut::<Messages<Try>>().drain() {
                     let Event::Input { key_bits, dt, seq, .. } = event else { continue };
                     if seq != open && key_bits.is_pressed(KB_JUMP) {
-                        server.airtime = press(server.airtime, None, &mut Status::default(), &settings);
+                        server.airtime = press(server.airtime, Some(&typ), &mut status, &settings);
                     }
                     if seq != open && key_bits.is_pressed(KB_DASH) {
-                        server.airtime = dash(server.airtime, key_bits.course(), key_bits.faced(server.heading, 1.0), &Status::default(), &settings);
+                        server.airtime = dash(server.airtime, key_bits.course(), key_bits.faced(server.heading, status.turn_pace(&settings)), &status, &settings);
                     }
                     open = seq;
-                    server = run(server, key_bits, dt);
+                    let mounted = status.mounted;
+                    server = run(server, &mut status, key_bits, dt);
+                    thrown += (mounted && !status.mounted) as u32;
                 }
                 let queue = &world.resource::<InputQueues>().get(&ent).unwrap().queue;
-                let (client, _) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, None, &map, &settings);
+                let (client, left) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, Some(&typ), &map, &settings);
                 let Event::Input { key_bits, dt: unsent, .. } = queue.front().unwrap().input else { unreachable!() };
-                assert_eq!(client, run(server, key_bits, unsent), "walk {walk}, tick {tick}");
+                let mut status = status;
+                assert_eq!(client, run(server, &mut status, key_bits, unsent), "walk {walk}, tick {tick}");
+                assert_eq!(left, status, "walk {walk}, tick {tick}: on its horse on one side and off it on the other");
+                rode += left.mounted as u32;
                 glided += (client.airtime == Air::Gliding) as u32;
                 dashed += matches!(client.airtime, Air::Dashing { .. }) as u32;
                 sprinted += (client.sprint_ms > 0 && !matches!(client.airtime, Air::Dashing { .. })) as u32;
             }
         }
-        assert!(glided > 100 && dashed > 100 && sprinted > 100, "it glided {glided} ticks, dashed {dashed} and sprinted {sprinted}");
+        assert!(glided > 100 && dashed > 100 && sprinted > 100 && rode > 100, "it glided {glided} ticks, dashed {dashed}, sprinted {sprinted} and rode {rode}");
+        assert!(thrown > 2, "bouncers threw {thrown} off a horse");
     }
 }

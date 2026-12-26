@@ -1,6 +1,6 @@
 //! A player's horse: it rides out of combat, and anything but riding puts
-//! it on its feet, opening a glider among the rest
-//! (`common_bevy::systems::movement::press`). The ride is
+//! it on its feet, opening a glider (`common_bevy::systems::movement::press`)
+//! and being thrown by a bouncer (`movement::Afoot`) among the rest. The ride is
 //! `Status::mounted`, sent whole to every client that sees the actor, so
 //! each moves and draws it at the horse's pace.
 

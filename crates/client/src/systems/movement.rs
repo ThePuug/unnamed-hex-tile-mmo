@@ -26,7 +26,7 @@ use common_bevy::{
     resources::{map::Map, InputQueues, Piece, Queued},
     settings::Settings,
     systems::bodies::Shut,
-    systems::movement::{advance, calculate_movement, dash, press, support_y_from, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, SPRINT_LAPSE_MS, TURN_REPEAT_MS},
+    systems::movement::{advance, calculate_movement, dash, press, support_y_from, Afoot, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, SPRINT_LAPSE_MS, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -136,8 +136,8 @@ impl Predicted<'_, '_> {
     }
 
     /// The local player and whether it rides, or None where there is none.
-    /// It is off its horse from the press that opens its glider, which the
-    /// server's word of its status trails.
+    /// It is off its horse from the press that opens its glider and from the
+    /// bouncer that throws it, which the server's word of its status trails.
     pub fn rider(&self) -> Option<(Entity, bool)> {
         self.played().map(|(ent, _, status)| (ent, status.mounted))
     }
@@ -165,29 +165,34 @@ pub fn replay(
     if key_bits.is_pressed(KB_JUMP) { air = press(air, typ, status, settings); }
     // Whether its player can pay for a dash is asked as the key is pressed
     let course = key_bits.course();
-    let turns = status.turn_pace(settings);
-    if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, turns), status, settings); }
+    if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, status.turn_pace(settings)), status, settings); }
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
     let unsent = Piece { dt: *unsent, shut: queued.shut };
-    queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| advance(MovementInput {
-        position: at.position,
-        heading: key_bits.faced(at.heading, turns),
-        course,
-        turn: key_bits.turn(),
-        since_step_ms: at.since_step_ms,
-        airtime: at.airtime,
-        movement_speed,
-        pace: status.pace(settings),
-        turn_pace: turns,
-        collides: true,
-        frame: ActorIdentity::frame_of(typ, Some(&*status)),
-        trunk: at.trunk,
-        draft: ActorIdentity::draft_of(typ, Some(&*status)),
-        shut,
-        sprint_ms: at.sprint_ms,
-        eases: key_bits.is_pressed(KB_EASE) || status.mounted,
-        settings: *settings,
-    }, dt, map))
+    queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| {
+        let turns = status.turn_pace(settings);
+        let out = advance(MovementInput {
+            position: at.position,
+            heading: key_bits.faced(at.heading, turns),
+            course,
+            turn: key_bits.turn(),
+            since_step_ms: at.since_step_ms,
+            airtime: at.airtime,
+            movement_speed,
+            pace: status.pace(settings),
+            turn_pace: turns,
+            collides: true,
+            frame: ActorIdentity::frame_of(typ, Some(&*status)),
+            trunk: at.trunk,
+            draft: ActorIdentity::draft_of(typ, Some(&*status)),
+            shut,
+            sprint_ms: at.sprint_ms,
+            eases: key_bits.is_pressed(KB_EASE) || status.mounted,
+            afoot: Afoot::of(typ, Some(&*status), settings),
+            settings: *settings,
+        }, dt, map);
+        status.mounted &= !out.airtime.thrown();
+        out
+    })
 }
 
 /// How far `to` lies from `from`.
@@ -243,6 +248,7 @@ pub fn simulate_remote(
                 shut: shut.copied().unwrap_or_default(),
                 sprint_ms: if motion.sprints { SPRINT_LAPSE_MS } else { 0 },
                 eases: false,
+                afoot: Afoot::of(typ, status, &settings),
                 settings: *settings,
             };
             if let Some(told) = motion.told.as_mut().filter(|told| told.to.is_none()) {
@@ -563,6 +569,7 @@ mod tests {
             shut: Shut::NONE,
             sprint_ms: 0,
             eases: false,
+            afoot: None,
             settings: Settings::default(),
         }
     }

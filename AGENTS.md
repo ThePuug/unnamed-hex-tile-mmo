@@ -359,7 +359,8 @@ jump from the ground, a glider opened or let go in the air, a dash
 applied per message toggles a glide as many times as its input has
 messages. A rider that opens one is off its horse by the same press, so
 a press leaves a status as well as an air, and a replay carries both
-from each queued input to the next.
+from each queued input to the next, and from piece to piece, since a
+bouncer throws a rider off part of the way through one (**Bouncers**).
 A dash runs on into a sprint (`Turn::sprint_ms`), which the physics keeps
 while the walk has a way to go and for `SPRINT_LAPSE_MS` without, and ends at
 a glide or an input that eases (`KB_EASE`), a blow's or a parry's, which the
@@ -711,7 +712,11 @@ cloud (**Places**). `design/islands.md` in the internal repo is the spec.
 many levels up it throws, and `common::throw` is the one arc the world lays
 it by and the physics flies: a fall from before its top (`movement::thrown`).
 Only a player is thrown (`MovementInput::collides`), a walk ends the sub-step
-where it comes onto one, and on the way up nothing is landed on. One thrown
+where it comes onto one, and on the way up nothing is landed on. No one rides
+on the way up: the physics has a rider afoot from the moment it is thrown
+(`MovementInput::afoot`), and the server and the replay each take it off its
+horse as that piece ends, by its air (`Air::thrown`), which lasts longer than
+a piece may. One thrown
 asks each column at the height it goes up to (`Walker::topping`), so a roof it
 would be thrown into is a wall from the first: the physics has no ceiling, and
 whatever else rises further than a jump needs the same. Where they stand is

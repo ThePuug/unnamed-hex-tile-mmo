@@ -1,8 +1,9 @@
 //! A player's horse on the client: / asks the server to get on it or off
 //! it, and an actor the server says is mounted (`Status::mounted`) is drawn
 //! on one. The player's own goes by its replay (`movement::Predicted`):
-//! opening a glider gets a rider off its horse before the server's word of
-//! it comes, however soon the glide ends. The horse's scene is a child of
+//! opening a glider gets a rider off its horse, and so does a bouncer that
+//! throws it, before the server's word of it comes, however soon the glide
+//! ends. The horse's scene is a child of
 //! the actor, the rider's rig hangs from its `socket.saddle` with its rest
 //! pelvis on the socket's point, and the animator plays the horse's gaits
 //! in the rider's place while the rider sits its `mounted` clip, which

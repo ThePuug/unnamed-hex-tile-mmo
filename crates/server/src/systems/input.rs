@@ -16,7 +16,7 @@ use common_bevy::{
     message::{Event, *},
     resources::{map::Map, InputQueues},
     settings::Setting,
-    systems::{bodies::{Held, Shut}, movement::{advance, dash, press, MovementInput, MOVEMENT_SPEED}},
+    systems::{bodies::{Held, Shut}, movement::{advance, dash, press, Afoot, MovementInput, MOVEMENT_SPEED}},
 };
 use common::network::Identity;
 use crate::{network::ServerNet, *};
@@ -231,9 +231,9 @@ pub fn try_input(
 /// comes down. An input that walks a player is told as its step
 /// (`combat::Stepped`), which cancels the skill it is activating once its
 /// user has settled; a turn or a jump in place never is. A press that gets
-/// a rider off its horse is sent as the whole of its status, behind the
-/// input before it, so its client replays each on what it rode or walked. A
-/// press that dashes is paid for as it is taken, and is nothing where its
+/// a rider off its horse, or a bouncer that throws it off, is sent as the
+/// whole of its status, behind the input before it, so its client replays
+/// each on what it rode or walked. A press that dashes is paid for as it is taken, and is nothing where its
 /// player has not the endurance for it, or has a parry under way.
 pub fn apply(
     mut reader: MessageReader<Do>,
@@ -273,10 +273,6 @@ pub fn apply(
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
             airtime.state = press(airtime.state, typ, &mut status, &settings);
-            if let Some(mut kept) = kept.filter(|kept| **kept != status) {
-                *kept = status;
-                commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
-            }
         }
         let course = key_bits.course();
         let faced = key_bits.faced(turn.heading, status.turn_pace(&settings));
@@ -311,8 +307,14 @@ pub fn apply(
             shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
             sprint_ms: turn.sprint_ms,
             eases: key_bits.is_pressed(KB_EASE) || status.mounted,
+            afoot: Afoot::of(typ, Some(&status), &settings),
             settings: *settings,
         }, dt, &map);
+        status.mounted &= !out.airtime.thrown();
+        if let Some(mut kept) = kept.filter(|kept| **kept != status) {
+            *kept = status;
+            commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
+        }
         // Where it is over the ground: a tile higher or lower is no step.
         let over = |at: &Position| (at.tile.q, at.tile.r, at.offset.xz());
         let walked = course.is_some() && over(&out.position) != over(&position);
@@ -688,6 +690,43 @@ mod tests {
         app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt: 0, seq: 3 } });
         app.update();
         assert!(matches!(app.world().get::<AirTime>(ent).unwrap().state, common_bevy::components::Air::Falling(_)), "a second press lets it go");
+    }
+
+    /// A rider that rides onto a bouncer is off its horse as it is thrown, and
+    /// everyone is told of it the once.
+    #[test]
+    fn a_bouncer_puts_a_rider_on_its_feet() {
+        use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
+        let mut app = App::new();
+        app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
+        app.add_message::<Do>();
+        app.init_resource::<InputQueues>();
+        app.init_resource::<combat::RunTime>();
+        app.init_resource::<common_bevy::settings::Settings>();
+        app.init_resource::<Held>();
+        app.init_resource::<Time>();
+        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        for (q, r) in (-8..=8).flat_map(|q: i32| (-8..=8).map(move |r: i32| (q, r))) {
+            let cover = if (q, r) == (0, -1) { common::Cover::NONE.with_bouncer(20) } else { common::Cover::NONE };
+            map.insert(qrz::Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover, is_solid: false }));
+        }
+        app.insert_resource(map);
+        app.add_systems(Update, apply);
+
+        let ent = app.world_mut().spawn((Heading::NORTH, Turn { heading: Heading::NORTH, ..default() }, Position::at_tile(qrz::Qrz::Z), AirTime::default(), Status { mounted: true, burden: true, ..default() })).id();
+        app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
+            queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
+        let mut told = 0;
+        for dt in std::iter::once(0).chain([50; 12]) {
+            app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: moving(), dt, seq: 2 } });
+            app.update();
+            let thrown = app.world().get::<AirTime>(ent).unwrap().state.thrown();
+            assert_eq!(app.world().get::<Status>(ent), Some(&Status { mounted: !thrown, burden: true, ..default() }), "it rides until it is thrown, and is off its horse and nothing else");
+            told += app.world_mut().resource_mut::<Messages<Do>>().drain()
+                .filter(|message| matches!(message.event, Event::Incremental { component: common_bevy::message::Component::Status(status), .. } if !status.mounted)).count();
+            assert_eq!(told, thrown as usize, "told as it is thrown, and no more");
+        }
+        assert_eq!(told, 1, "it came onto the bouncer");
     }
 
     fn moving() -> KeyBits {
