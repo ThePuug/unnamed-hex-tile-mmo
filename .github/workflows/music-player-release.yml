@@ -68,7 +68,7 @@ jobs:
             name: linux-x86_64
           - os: windows-latest
             name: windows-x86_64
-          - os: macos-14
+          - os: macos-15
             name: macos-universal
     runs-on: ${{ matrix.os }}
     defaults:
