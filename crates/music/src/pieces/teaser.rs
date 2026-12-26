@@ -13,7 +13,7 @@
 
 use crate::cue::{self, Cut};
 use crate::ladder::{Part, Walk};
-use crate::band;
+use crate::band::{self, instrument};
 use crate::pieces::Params;
 use crate::rng::Rng;
 use crate::score::{Instrument, Note, Role, Score, Section, TICKS_PER_EIGHTH as E};
@@ -27,7 +27,6 @@ use crate::variation::{self, Role as Bar};
 use crate::tune::{self, Tune};
 
 /// General MIDI programs, 0-based.
-const CELLO: u8 = 42;
 const CONTRABASS: u8 = 43;
 const STRINGS_2: u8 = 49;
 const FLUTE: u8 = 73;
@@ -37,7 +36,6 @@ const FIDDLE: u8 = 110;
 const CLARINET: u8 = 71;
 const ACCORDION: u8 = 21;
 const NYLON_GUITAR: u8 = 24;
-const PIZZICATO: u8 = 45;
 const DULCIMER: u8 = 15;
 const CHOIR_AAHS: u8 = 52;
 const VOICE_OOHS: u8 = 53;
@@ -405,20 +403,6 @@ pub fn build(params: &Params) -> Score {
     score.harmony = tune.chords.clone();
     score.harmony.extend(std::iter::repeat_n(Chord::triad(0), TITLE_BARS as usize));
 
-    let name = |program: u8| match program {
-        CELLO => "cello",
-        CONTRABASS => "contrabass",
-        FLUTE => "flute",
-        PAN_FLUTE => "pan flute",
-        ENGLISH_HORN => "English horn",
-        FIDDLE => "fiddle",
-        CLARINET => "clarinet",
-        ACCORDION => "accordion",
-        NYLON_GUITAR => "nylon guitar",
-        PIZZICATO => "pizzicato",
-        DULCIMER => "dulcimer",
-        _ => "?",
-    };
     score.summary = format!(
         "cue on the {} at {tempo}: a {:?} in a {:?}, {} to ask and {} to answer; {} drone, {} lead, {} second, {} and {} plucks",
         groove.name,
@@ -426,11 +410,11 @@ pub fn build(params: &Params) -> Score {
         design.form,
         design.open.name,
         design.closed.name,
-        name(design.drone),
-        name(design.lead),
-        name(design.second),
-        name(design.pluck),
-        name(design.pluck_2),
+        instrument(design.drone),
+        instrument(design.lead),
+        instrument(design.second),
+        instrument(design.pluck),
+        instrument(design.pluck_2),
     );
 
     let form = Form { bar, walk, tune, design, starts };

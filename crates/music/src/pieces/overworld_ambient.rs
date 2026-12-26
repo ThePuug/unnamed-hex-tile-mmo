@@ -27,7 +27,7 @@
 //! — drum, plucks, strings, breath — plays the dance under it.
 
 use crate::ladder::{self, Run, Walk};
-use crate::band::Part;
+use crate::band::{instrument, Part};
 use crate::improv::{self, Feel, Stance};
 use crate::pieces::Params;
 use crate::rng::Rng;
@@ -41,7 +41,6 @@ use crate::variation::{self, Role as Bar};
 use crate::tune::{self, Tune};
 
 /// General MIDI programs, 0-based.
-const CELLO: u8 = 42;
 const CONTRABASS: u8 = 43;
 const STRINGS_1: u8 = 48;
 const STRINGS_2: u8 = 49;
@@ -52,7 +51,6 @@ const FIDDLE: u8 = 110;
 const CLARINET: u8 = 71;
 const ACCORDION: u8 = 21;
 const NYLON_GUITAR: u8 = 24;
-const PIZZICATO: u8 = 45;
 const DULCIMER: u8 = 15;
 const CHOIR_AAHS: u8 = 52;
 const VOICE_OOHS: u8 = 53;
@@ -620,22 +618,6 @@ fn compose(params: &Params) -> (Score, Form) {
             (CH_PLUCK_2, Part::Pluck2),
         ],
     );
-    let name = |program: u8| match program {
-        CELLO => "cello",
-        CONTRABASS => "contrabass",
-        STRINGS_1 => "strings",
-        STRINGS_2 => "slow strings",
-        FLUTE => "flute",
-        PAN_FLUTE => "pan flute",
-        ENGLISH_HORN => "English horn",
-        FIDDLE => "fiddle",
-        CLARINET => "clarinet",
-        ACCORDION => "accordion",
-        NYLON_GUITAR => "nylon guitar",
-        PIZZICATO => "pizzicato",
-        DULCIMER => "dulcimer",
-        _ => "?",
-    };
     let colours: Vec<&str> = [(design.choir, "choir"), (design.horn, "horn"), (design.shimmer, "shimmer")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
     let bar = score.bar();
 
@@ -665,12 +647,12 @@ fn compose(params: &Params) -> (Score, Form) {
         "{} on the {}: {} drone, {} pad, {} lead, {} second, {} and {} plucks, colours {}; {:?}{}, the tune said {} times in {} half-phrases, opens {:?}, ends {:?}",
         gathering.name,
         groove.name,
-        name(design.drone),
-        name(design.pad),
-        name(design.lead),
-        name(design.second),
-        name(design.pluck),
-        name(design.pluck_2),
+        instrument(design.drone),
+        instrument(design.pad),
+        instrument(design.lead),
+        instrument(design.second),
+        instrument(design.pluck),
+        instrument(design.pluck_2),
         colours.join(", "),
         design.pulse,
         if design.ramp.is_some() { ", pressing on" } else { "" },

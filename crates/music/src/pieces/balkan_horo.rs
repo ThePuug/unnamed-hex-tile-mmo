@@ -24,7 +24,7 @@
 //! tempo; as it is, the dance is as the records play it.
 
 use crate::ladder::{self, turn, Bed, Bounds, Run, Story, Walk};
-use crate::band::Part;
+use crate::band::{instrument, Part};
 use crate::pieces::{Params, Setting};
 use crate::rng::Rng;
 use crate::score::{Instrument, Note, Role, Score, Section, TICKS_PER_EIGHTH as E};
@@ -622,13 +622,6 @@ fn compose(params: &Params) -> (Score, Form) {
             (CH_PAD, Part::HeldReed),
         ],
     );
-    let name = |program: u8| match program {
-        SHANAI => "zurna",
-        FIDDLE => "fiddle",
-        CLARINET => "clarinet",
-        TRUMPET => "trumpet",
-        _ => "?",
-    };
     let bar = score.bar();
 
     // The walk, in half-phrases, and whole question-and-answer pairs
@@ -644,7 +637,7 @@ fn compose(params: &Params) -> (Score, Form) {
         kolena,
         design.form,
         if soloed { "the lead's turn over the vamp after the first round" } else { "no solo" },
-        name(design.lead),
+        instrument(design.lead),
         design.opening.name(),
         design.pace.name(),
         design.ending.name(),

@@ -187,6 +187,37 @@ mod gm {
 }
 use gm::*;
 
+/// What a band's `program` is called where a play says what it is made of.
+pub fn instrument(program: u8) -> &'static str {
+    match program {
+        DULCIMER => "dulcimer",
+        ACCORDION => "accordion",
+        NYLON_GUITAR => "nylon guitar",
+        CLEAN_GUITAR => "clean guitar",
+        UPRIGHT_BASS => "upright bass",
+        FINGER_BASS => "finger bass",
+        CELLO => "cello",
+        CONTRABASS => "contrabass",
+        PIZZICATO => "pizzicato",
+        HARP => "harp",
+        STRINGS_1 => "strings",
+        STRINGS_2 => "slow strings",
+        CHOIR_AAHS => "choir",
+        TRUMPET => "trumpet",
+        TROMBONE => "trombone",
+        TUBA => "tuba",
+        FRENCH_HORN => "French horn",
+        TENOR_SAX => "tenor sax",
+        ENGLISH_HORN => "English horn",
+        CLARINET => "clarinet",
+        FLUTE => "flute",
+        PAN_FLUTE => "pan flute",
+        FIDDLE => "fiddle",
+        SHANAI => "zurna",
+        _ => "?",
+    }
+}
+
 /// A member, in a line: the part, the program, the player of it, and the
 /// member's feel, `Feel`'s fields in order.
 #[allow(clippy::too_many_arguments)]
@@ -385,6 +416,21 @@ mod tests {
     /// Every style has bands; every band names a lead and no part out of
     /// its style; every name is its band's alone; every feel keeps to the
     /// studies' ranges.
+    /// Whatever a band brings to a track is called by its name where the
+    /// play says what it is made of.
+    #[test]
+    fn every_play_names_its_instruments() {
+        for track in crate::pieces::TRACKS {
+            for band in of_style(track.style) {
+                for seed in 0..60 {
+                    let setting = track.settings.first().copied().unwrap_or(crate::pieces::Setting::None);
+                    let said = (track.build)(&crate::pieces::Params { seed, band, setting }).summary;
+                    assert!(!said.contains('?'), "{} by {} at {seed}: {said}", track.name, band.name);
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_band_is_defined_in_its_style() {
         for style in Style::ALL {
