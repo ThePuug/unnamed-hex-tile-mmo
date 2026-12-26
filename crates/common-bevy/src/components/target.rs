@@ -13,7 +13,7 @@ pub trait Selection {
 }
 
 /// Target component for tracking which hostile entity is currently targeted
-/// Used by both players and NPCs for abilities and auto-attack
+/// Used by both players and NPCs for abilities
 /// Updated reactively when heading or location changes
 
 /// Parallel to the AllyTarget component but for hostiles instead of allies

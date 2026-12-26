@@ -193,7 +193,7 @@ pub fn bar(kept: &Value) -> Loadout {
     let mut bar = Loadout([None; 8]);
     for (key, kept) in kept.iter().enumerate() {
         let ability = kept.as_u64().and_then(|id| AbilityType::kept_as(id.try_into().ok()?));
-        bar.0[key] = ability.filter(|ability| *ability != AbilityType::AutoAttack && !bar.holds(*ability));
+        bar.0[key] = ability.filter(|ability| !bar.holds(*ability));
     }
     bar
 }

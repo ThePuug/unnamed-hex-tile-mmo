@@ -150,7 +150,7 @@ impl Clip {
     /// what it leaves on its user shows it.
     pub fn of(ability: AbilityType) -> Option<Clip> {
         match ability {
-            AbilityType::AutoAttack | AbilityType::Overpower | AbilityType::Punish | AbilityType::Backstab
+            AbilityType::Overpower | AbilityType::Punish | AbilityType::Backstab
             | AbilityType::Kick | AbilityType::Defy | AbilityType::Lunge => Some(Clip::Attack),
             AbilityType::Rend | AbilityType::Shiv | AbilityType::Skewer | AbilityType::Reprisal | AbilityType::Maul
             | AbilityType::Graze => Some(Clip::Attack),
@@ -567,12 +567,6 @@ impl Jumping {
     }
 }
 
-/// A swing that came in behind a leap's slide, played once the slide ends:
-/// a Leap onto a target lands the swing due the frame after, and the
-/// swing's clip would cut the flight off at once.
-#[derive(Component)]
-pub struct Held(Clip);
-
 /// How long a jump blends in: over before its push, or it is launched half
 /// in the gait it came from.
 const LAUNCH: Duration = Duration::from_millis(40);
@@ -620,29 +614,16 @@ impl WindUp {
 #[derive(Default)]
 pub struct WindUps(HashMap<Entity, WindUp>);
 
-/// Plays `clip` at `node` for a blow that has landed: from its strike
-/// where it declares one, from its start where not.
-fn play_landed(player: &mut AnimationPlayer, transitions: &mut AnimationTransitions, clips: &Clips, clip: Clip, node: AnimationNodeIndex) {
-    let anim = transitions.play(player, node, BLEND).set_speed(1.0);
-    if let Some(strike) = clips.strike(clip) {
-        anim.set_seek_time(strike);
-    }
-}
-
-/// Plays a skill's one-shot against its activation, and a swing's as it
-/// resolves, an auto-attack having no activation, where the actor's graph
-/// has that clip or its stand-in. A clip that declares its strike winds
+/// Plays an ability's one-shot against its activation, where the actor's
+/// graph has that clip or its stand-in. A clip that declares its strike winds
 /// up so the strike falls as the activation ends (`Swing`), and blends
 /// back to the idle at once where the activation is interrupted or
-/// cancelled; an auto-attack's starts at its strike, the blow having
-/// landed, and the tick of a wound it left swings nothing. A clip declaring none plays from its start as authored. A swing
-/// behind a leap's slide waits for it to end (`Held`). An activation told
-/// again starts nothing (`Heard`). A blow that springs its user clear
+/// cancelled. A clip declaring none plays from its start as authored, and a
+/// parry's from its strike, up from its press. An activation told again
+/// starts nothing (`Heard`). A blow that springs its user clear
 /// ([`Clip::clear`]) plays that clip as the slide begins, and none where
 /// the ground gave it no slide. The dead swing nothing.
-#[allow(clippy::too_many_arguments)]
 pub fn play_abilities(
-    mut commands: Commands,
     mut reader: MessageReader<Do>,
     actors: Query<(&Animates, Has<Displacing>), Without<DeathMarker>>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
@@ -654,9 +635,8 @@ pub fn play_abilities(
 ) {
     let seen = Moment::ZERO + time.elapsed();
     for message in reader.read() {
-        let (ent, ability, activation) = match message.event {
-            Event::Activate { ent, activation } if heard.fresh(ent, &activation) => (ent, activation.ability, Some(activation)),
-            Event::Resolved { ent, ability: AbilityType::AutoAttack, dot: false, .. } => (ent, AbilityType::AutoAttack, None),
+        let (ent, activation) = match message.event {
+            Event::Activate { ent, activation } if heard.fresh(ent, &activation) => (ent, activation),
             Event::Resolved { ent, ability, outcome: Outcome::Interrupted | Outcome::Cancelled, .. } => {
                 if winding.0.get(&ent).is_some_and(|wound| wound.ability == ability) {
                     let wound = winding.0.remove(&ent).expect("found above");
@@ -676,24 +656,26 @@ pub fn play_abilities(
             }
             _ => continue,
         };
+        let ability = activation.ability;
         let Some(clip) = Clip::of(ability) else { continue };
-        let Ok((animates, sliding)) = actors.get(ent) else { continue };
+        let Ok((animates, _)) = actors.get(ent) else { continue };
         let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(animates.0) else { continue };
         let Some((clip, node)) = clips.playing(clip) else { continue };
-        if sliding && ability == AbilityType::AutoAttack && transitions.get_main_animation().is_some_and(|main| clips.is(main, Clip::Disengage)) {
-            commands.entity(ent).insert(Held(clip));
-            continue;
-        }
-        // A parry is up from its press, so its sweep is shown then
-        match (activation.filter(|activation| activation.ability != AbilityType::Parry), clips.strike(clip)) {
-            (Some(activation), Some(strike)) => {
+        match clips.strike(clip) {
+            // A parry is up from its press, so its sweep is shown then
+            strike if ability == AbilityType::Parry => {
+                let anim = transitions.play(&mut player, node, BLEND).set_speed(1.0);
+                if let Some(strike) = strike {
+                    anim.set_seek_time(strike);
+                }
+            }
+            Some(strike) => {
                 let swing = Swing::new(strike, activation.length.as_secs_f32());
                 winding.0.insert(ent, WindUp { ability, ends: activation.ends(), node, swing, started: false });
             }
-            (Some(_), None) => {
+            None => {
                 transitions.play(&mut player, node, BLEND).set_speed(1.0);
             }
-            (None, _) => play_landed(&mut player, &mut transitions, clips, clip, node),
         }
     }
 
@@ -715,20 +697,6 @@ pub fn play_abilities(
         }
         false
     });
-}
-
-/// Plays each held swing once its actor's slide has ended.
-pub fn play_held(
-    mut commands: Commands,
-    actors: Query<(Entity, &Animates, &Held), Without<Displacing>>,
-    mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
-) {
-    for (ent, animates, held) in &actors {
-        commands.entity(ent).remove::<Held>();
-        let Ok((mut player, mut transitions, clips)) = q_anim.get_mut(animates.0) else { continue };
-        let Some((clip, node)) = clips.playing(held.0) else { continue };
-        play_landed(&mut player, &mut transitions, clips, clip, node);
-    }
 }
 
 /// How long an actor's fall, `fallen_ms` old, has left, in seconds: it
@@ -795,7 +763,7 @@ pub fn update(
         if fallen {
             if let Some(node) = death.filter(|_| main != death) {
                 transitions.play(&mut player, node, BLEND).set_speed(1.0);
-                commands.entity(entity).remove::<(Jumping, Held)>();
+                commands.entity(entity).remove::<Jumping>();
             }
             continue;
         }

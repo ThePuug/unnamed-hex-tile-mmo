@@ -47,7 +47,7 @@ pub fn dismount(
 ) {
     for message in reader.read() {
         let ent = match message.event {
-            // A skill as it starts and a swing as it lands; a wound's tick
+            // An ability as it starts and as it lands; a wound's tick
             // names its striker long after the blow
             Event::Activate { ent, .. }
             | Event::Resolved { ent, dot: false, .. }

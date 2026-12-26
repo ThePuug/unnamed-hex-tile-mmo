@@ -7,14 +7,13 @@
 //!   ([`Abilities::gather`]).
 //! - **Orchestration**: a skill is stronger for the load of its user's
 //!   other skills recharging; that load counts a while after a skill comes
-//!   ready; and it strengthens auto-attacks too.
+//!   ready.
 //! - **Momentum**: a skill is stronger the longer it winds up; its user
 //!   holds it past its length ([`Abilities::stretch`]); an interruption
 //!   during the hold releases it (`Abilities::interrupt`).
 //! - **Cadence**: a skill is queued behind the one under way
 //!   ([`Abilities::queue`]) and activates faster; each queued skill in an
-//!   unbroken chain is stronger than the last; auto-attacks land during
-//!   activations.
+//!   unbroken chain is stronger than the last.
 //! - **Flow**: a step leaves an activation standing ([`Abilities::step`])
 //!   and the strike arc is wider; a skill activated on the move is
 //!   stronger; its user moves faster while activating
@@ -90,26 +89,6 @@ impl Abilities<'_, '_> {
         let exertion = attrs.rungs(Commitment::Exertion);
         if exertion.facet > 0 && effort.paid > 0.0 {
             strength *= 1.0 + rung(tuning.exertion_strength, tuning.exertion_strength_step, exertion.facet) * effort.paid.clamp(0.0, 1.0);
-        }
-        strength
-    }
-
-    /// How much of its damage an auto-attack of `cast`'s lands with: more
-    /// by the load its user has recharging, by Orchestration's capstone,
-    /// and as Cadence's capstone has it for one swung while its user is
-    /// `busy` activating a skill
-    pub(super) fn swing_strength(&self, cast: &Cast, busy: bool) -> f32 {
-        let tuning = *self.tuning;
-        let mut strength = 1.0;
-        let orchestration = cast.attrs.rungs(Commitment::Orchestration);
-        if orchestration.capstone > 0 {
-            let load = self.load_recharging(cast.ent, &cast.attrs, AbilityType::AutoAttack);
-            let skills = rung(tuning.orchestration_load, tuning.orchestration_load_step, orchestration.core) * load;
-            strength *= 1.0 + rung(tuning.orchestration_auto, tuning.orchestration_auto_step, orchestration.capstone) * skills;
-        }
-        let cadence = cast.attrs.rungs(Commitment::Cadence);
-        if busy && cadence.capstone > 0 {
-            strength *= rung(tuning.cadence_auto, tuning.cadence_auto_step, cadence.capstone);
         }
         strength
     }

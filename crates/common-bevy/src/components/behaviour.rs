@@ -11,7 +11,7 @@ pub struct PlayerControlled;
 
 /// The side an actor fights on. Actors on different sides are hostile;
 /// actors on the same side are allies. This is the one hostility rule:
-/// targeting, pursuit, auto-attacks and combat state all ask it.
+/// targeting, pursuit and combat state all ask it.
 ///
 /// The server holds it as a component and sends it with every actor's
 /// spawn, so a client targets by the same rule: two NPC parties staged on

@@ -118,9 +118,9 @@ mod tests {
         app.update();
         assert_eq!(activating(&app, actor), Some(AbilityType::Overpower));
 
-        // A swing of its own resolving ends nothing
+        // Another skill of its own resolving ends nothing
         let resolved = |ability, outcome| Do { event: GameEvent::Resolved { ent: actor, ability, target: None, damage: 0.0, outcome, dot: false } };
-        app.world_mut().write_message(resolved(AbilityType::AutoAttack, Outcome::Landed));
+        app.world_mut().write_message(resolved(AbilityType::Frenzy, Outcome::Landed));
         app.update();
         assert_eq!(activating(&app, actor), Some(AbilityType::Overpower));
 

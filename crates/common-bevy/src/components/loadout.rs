@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn any_skill_fits_any_key_but_none_twice_nor_the_auto_attack() {
+    fn any_skill_fits_any_key_but_none_twice_nor_a_blow() {
         assert!(Loadout::DEFAULT.sound());
         let mut stances = Loadout::DEFAULT;
         stances.0[0] = Some(AbilityType::Lurk);
@@ -114,9 +114,9 @@ mod tests {
         let mut twice = Loadout::DEFAULT;
         twice.0[1] = Some(AbilityType::Frenzy);
         assert!(!twice.sound(), "one skill on two keys");
-        let mut auto = Loadout::DEFAULT;
-        auto.0[7] = Some(AbilityType::AutoAttack);
-        assert!(!auto.sound(), "the auto-attack is no skill");
+        let mut blow = Loadout::DEFAULT;
+        blow.0[7] = Some(AbilityType::Cut);
+        assert!(!blow.sound(), "a blow is no skill");
         assert!(Loadout([None; 8]).sound(), "an empty bar holds nothing twice");
     }
 

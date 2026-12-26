@@ -5,7 +5,7 @@ use crate::{self as combat, behaviour, targeting};
 
 /// Combat as the server runs it, with no networking: every ability through
 /// one gate, activations, recharges, what lands and how long it lasts, NPC
-/// targeting, auto-attacks, runes, resources, combat state, death and respawn.
+/// targeting, runes, resources, combat state, death and respawn.
 ///
 /// Both the live server and the balance arena install it, so the arena
 /// fights by the rules players meet. Movement, behaviour (`BehaviourPlugin`)
@@ -44,7 +44,6 @@ impl Plugin for CombatPlugin {
             common_bevy::systems::combat::resources::gather_guard,
             (combat::state::take_up, combat::state::update_combat_state).chain(),
             combat::landing::tick_wounds,
-            combat::track_engagement,
         ));
 
         app.add_systems(Update, (

@@ -225,8 +225,8 @@ only. Physics, movement, and pathfinding read the `Map`.
 **INV-002 — InputQueue non-empty.** Every input queue holds ≥1 entry.
 Violations panic.
 
-**INV-003 — An attack resolves once, where both then stand.** Every strike,
-blow and auto-attack lands through `combat::abilities::Abilities::attack` as
+**INV-003 — An attack resolves once, where both then stand.** Every strike
+and blow lands through `combat::abilities::Abilities::attack` as
 its activation ends, a dive as it lands, which on the server is at once:
 reach, arc (`Abilities::lands`, a blow's sweep `abilities::blow`), the body
 in the way, block, parry and interrupt are judged then and nowhere
@@ -760,10 +760,7 @@ for a Leap, whichever way it goes, and for a blow that springs its user clear �
 `Gltf::named_animations` when the scene is ready, so a new clip is a new
 name and an actor lacking one has no node for it: a Frenzy or a heavy blow it
 lacks plays its `attack`, a Clash lacking its `parry` its `counter`
-(`Clip::stand_in`). A
-swing that arrives while a leap's slide runs waits for it to end
-(`animator::Held`), or the swing due as a Leap lands would cut the
-flight off. A clip that lands a blow declares its `strike`, the moment
+(`Clip::stand_in`). A clip that lands a blow declares its `strike`, the moment
 it meets what it hits, and `animator::play_abilities` plays the wind-up
 against the activation so the strike falls as it ends; a clip declaring
 none plays as authored. The actor holds its `Gltf` root (`animator::Rig`) from spawn or the names are gone by then. A

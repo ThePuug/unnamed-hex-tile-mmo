@@ -146,12 +146,6 @@ impl ActorAttributes {
         }
     }
 
-    /// Whether its auto-attacks land while it activates a skill: Cadence's
-    /// capstone
-    pub fn swings_through(&self) -> bool {
-        self.rungs(Commitment::Cadence).capstone > 0
-    }
-
     /// Whether a step of its own leaves the skill it is activating
     /// standing: Flow's core
     pub fn moves_through(&self) -> bool {

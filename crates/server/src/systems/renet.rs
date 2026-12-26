@@ -546,8 +546,6 @@ pub fn write_try(
                 Event::SpawnParty { .. } | Event::SpawnOutfit { .. } | Event::ChangeCalendar { .. } | Event::Rollback { .. } => {
                     writer.write(Try { event });
                 }
-                // An auto-attack is the server's to time, never a client's to ask for
-                Event::UseAbility { ability: AbilityType::AutoAttack, .. } => {}
                 Event::Input { .. }
                 | Event::Gather { .. }
                 | Event::Take { .. }

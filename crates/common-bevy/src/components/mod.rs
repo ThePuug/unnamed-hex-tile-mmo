@@ -344,7 +344,7 @@ impl Pair {
 ///   (`damage::contest`);
 /// - a **commitment** reads that share in tiers (`crate::commitment`).
 #[derive(Clone, Component, Copy, Debug, Default, Deserialize, Serialize)]
-#[require(Swing, status::Status, activation::Activating, activation::Recharges, activation::Effort)]
+#[require(status::Status, activation::Activating, activation::Recharges, activation::Effort)]
 pub struct ActorAttributes {
     vitality_knowledge: Pair,
     power_technique: Pair,
@@ -537,8 +537,8 @@ impl ActorAttributes {
         tuning.repertoire_base + tuning.repertoire_depth * self.reach_share(Attribute::Knowledge)
     }
 
-    /// Force, Power's: what every hit's damage is multiplied by, a strike's
-    /// and an auto-attack's alike, up to `Tuning::force` more
+    /// Force, Power's: what every hit's damage is multiplied by, up to
+    /// `Tuning::force` more
     pub fn force(&self, tuning: &Tuning) -> f32 {
         1.0 + tuning.force * self.reach_share(Attribute::Power)
     }
@@ -578,43 +578,16 @@ impl ActorAttributes {
     }
 
     /// The potency every actor has, the same at every level: what a skill's
-    /// and an auto-attack's damage are shares of. Level counts where a blow
+    /// damage is a share of. Level counts where a blow
     /// lands (`damage::level_factor`).
     pub fn base_potency(&self, tuning: &Tuning) -> f32 {
         tuning.potency_base
-    }
-
-    /// An auto-attack's damage: `Tuning::auto_damage` of base potency, as
-    /// Force has it
-    pub fn auto_damage(&self, tuning: &Tuning) -> f32 {
-        self.base_potency(tuning) * tuning.auto_damage * self.force(tuning)
     }
 }
 
 /// `whole` tiles as a count a move or a drag covers, never less than one
 pub fn tiles(whole: f32) -> usize {
     whole.round().max(1.0) as usize
-}
-
-/// When an actor's next auto-attack comes due, as the server counts it:
-/// an interval after its last, or the moment its fight found it not yet
-/// swinging. A due swing waits for a target it can strike. None
-/// disengaged: a swing is due, and nothing waits until an engagement
-/// starts the clock.
-#[derive(Clone, Component, Copy, Debug, Default)]
-pub struct Swing {
-    pub due: Option<crate::moment::Moment>,
-}
-
-impl Swing {
-    /// How long the due swing has waited at `now`; None while the next is
-    /// still to come due. Out of combat it is due and has waited no time.
-    pub fn waited(&self, now: crate::moment::Moment) -> Option<std::time::Duration> {
-        match self.due {
-            Some(due) => (now >= due).then(|| now.since(due)),
-            None => Some(std::time::Duration::ZERO),
-        }
-    }
 }
 
 /// How near an actor comes to its foe to strike, in hex tiles: 2, so a
@@ -698,12 +671,10 @@ mod tests {
     }
 
     #[test]
-    fn force_strengthens_auto_attacks() {
+    fn force_strengthens_every_hit_of_the_powerful_alone() {
         let tuning = Tuning::DEFAULT;
-        let powerful = all_in(Attribute::Power, 10);
-        let vital = all_in(Attribute::Vitality, 10);
-        assert!(powerful.auto_damage(&tuning) > vital.auto_damage(&tuning));
-        assert_eq!(vital.auto_damage(&tuning), vital.base_potency(&tuning) * tuning.auto_damage);
+        assert!(all_in(Attribute::Power, 10).force(&tuning) > 1.0);
+        assert_eq!(all_in(Attribute::Vitality, 10).force(&tuning), 1.0);
     }
 
     #[test]

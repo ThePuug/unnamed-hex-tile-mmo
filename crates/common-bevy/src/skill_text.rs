@@ -17,9 +17,6 @@ use crate::{
 /// its name, what it does, then its cost, activation and recharge on a
 /// line of their own.
 pub fn describe(ability: AbilityType, attrs: &ActorAttributes, tuning: &Tuning) -> String {
-    if ability == AbilityType::AutoAttack {
-        return "Auto-attack: strikes the hostile target within reach on its own".to_string();
-    }
     format!(
         "{}: {}.\n{:.0} endurance, {}, {} recharge",
         name(ability), does(ability, attrs, tuning), tuning.cost(ability), activation(tuning.activation(ability)), seconds(tuning.recharge(ability)),
@@ -95,7 +92,6 @@ pub fn does(ability: AbilityType, attrs: &ActorAttributes, tuning: &Tuning) -> S
     let block = format!("block the next attack on you within {}", seconds(tuning.block_secs));
     const ENDS: &str = "ending the skill it is activating";
     match ability {
-        AbilityType::AutoAttack => "strike the hostile target within reach on its own".to_string(),
         AbilityType::Frenzy => format!("bite your target in reach for {}", say.strike()),
         AbilityType::Overpower => format!("strike your target in reach with one heavy blow for {}", say.strike()),
         AbilityType::Lunge => format!("strike your target in reach with one quick, heavy blow for {}", say.strike()),

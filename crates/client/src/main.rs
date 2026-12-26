@@ -178,7 +178,6 @@ fn main() {
         actor::update,
         (fallen::fall, fallen::go, fallen::respawn, fallen::show),
         animator::play_abilities,
-        animator::play_held,
         animator::update,
         targeting::update_targets, // Update hostile targets every frame (detects when targets move)
         targeting::update_ally_targets, // Update ally targets every frame (detects when allies move)

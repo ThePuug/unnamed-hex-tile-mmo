@@ -283,7 +283,7 @@ impl StandsItem<'_, '_> {
         } else {
             Some((0, true))
         };
-        admits(tuning, ability, &standing, &attrs, self.reach.copied().unwrap_or_default().0, foe)
+        admits(tuning, ability, &standing, self.reach.copied().unwrap_or_default().0, foe)
     }
 }
 
@@ -647,7 +647,7 @@ mod icon_tests {
     #[test]
     fn every_skill_on_a_bar_has_its_icon() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        for ability in Loadout::pool().chain([AbilityType::AutoAttack]) {
+        for ability in Loadout::pool() {
             let path = assets.join(icon_path(ability));
             assert!(path.exists(), "{ability:?} has no icon at {}", path.display());
         }

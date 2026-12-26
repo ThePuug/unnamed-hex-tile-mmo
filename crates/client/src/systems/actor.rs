@@ -245,7 +245,7 @@ pub fn do_spawn(
                     .insert((
                         attrs_val,
                         common_bevy::components::target::Target::default(), // For targeting system
-                        common_bevy::components::AttackRange::default(), // Auto-attack range (melee default)
+                        common_bevy::components::AttackRange::default(),
                     ))
                     .observe(ready);
             }

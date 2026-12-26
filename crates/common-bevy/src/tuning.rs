@@ -33,8 +33,8 @@ pub struct Blow {
 pub struct Tuning {
     // --- Absolute: potency, and what each attribute's reach gives
     // (`ActorAttributes`), each a base every build has and a depth ---
-    /// Potency every actor has, the same at every level: what a skill's and
-    /// an auto-attack's damage are shares of
+    /// Potency every actor has, the same at every level: what a skill's
+    /// damage is a share of
     pub potency_base: f32,
     /// What a blow is multiplied by for each level its striker stands above
     /// its target, and divided by for each below (`damage::level_factor`)
@@ -79,11 +79,7 @@ pub struct Tuning {
     /// takes off with it wholly its user's, and adds wholly its target's
     pub recharge_band: f32,
 
-    // --- Every swing and blow ---
-    /// Seconds between auto-attacks, the one pace every actor swings at
-    pub base_interval: f32,
-    /// Share of base potency an auto-attack strikes for without Force
-    pub auto_damage: f32,
+    // --- Every blow ---
     /// Share of an attack's damage its roll lands either side of it; where
     /// in that range is Practice against Toughness
     pub damage_spread: f32,
@@ -437,10 +433,6 @@ pub struct Tuning {
     /// comes ready
     pub orchestration_linger: f32,
     pub orchestration_linger_step: f32,
-    /// Orchestration's capstone: share of what its skills get from that
-    /// load its auto-attacks get
-    pub orchestration_auto: f32,
-    pub orchestration_auto_step: f32,
     /// Flow's core: heading steps wider each side its strike arc is
     pub flow_arc: f32,
     pub flow_arc_step: f32,
@@ -463,10 +455,6 @@ pub struct Tuning {
     /// Cadence's facet: the most a chain adds
     pub cadence_chain: f32,
     pub cadence_chain_step: f32,
-    /// Cadence's capstone: share of its damage an auto-attack swung during
-    /// an activation lands for
-    pub cadence_auto: f32,
-    pub cadence_auto_step: f32,
 
     // --- Blows, a player's swing and a creature's own, and what answers
     // them. Authored for the hand, never searched ---
@@ -539,8 +527,6 @@ impl Tuning {
         contest_level: 0.04,
         impact_setback: 0.6,
         recharge_band: 0.3,
-        base_interval: 2.1,
-        auto_damage: 0.6,
         damage_spread: 0.2,
         drag_pace: 8.0,
         block_secs: 2.0,
@@ -771,8 +757,6 @@ impl Tuning {
         orchestration_load_step: 0.01,
         orchestration_linger: 2.0,
         orchestration_linger_step: 2.0,
-        orchestration_auto: 0.5,
-        orchestration_auto_step: 0.5,
         flow_arc: 1.0,
         flow_arc_step: 1.0,
         flow_moving: 0.15,
@@ -786,8 +770,6 @@ impl Tuning {
         cadence_link: 0.1,
         cadence_chain: 0.2,
         cadence_chain_step: 0.1,
-        cadence_auto: 1.0,
-        cadence_auto_step: 0.25,
         cut: Blow { activation: 0.35, rest: 0.0, damage: 0.9, reach: 2.0, half: 60.0 },
         backcut: Blow { activation: 0.35, rest: 0.0, damage: 0.9, reach: 2.0, half: 60.0 },
         cleave: Blow { activation: 0.6, rest: 0.4, damage: 2.0, reach: 2.0, half: 90.0 },
@@ -844,12 +826,11 @@ impl Tuning {
     }
 
     /// The endurance `ability` costs, in points of the pool
-    /// (`endurance_pool`) and level; an auto-attack and a blow are
+    /// (`endurance_pool`) and level; a blow is
     /// free. Authored, never searched: a balance search raises prices until
     /// skills stop mattering.
     pub fn cost(&self, ability: AbilityType) -> f32 {
         match ability {
-            AbilityType::AutoAttack => 0.0,
             AbilityType::Frenzy => self.frenzy_cost,
             AbilityType::Overpower => self.overpower_cost,
             AbilityType::Punish => self.punish_cost,
@@ -889,10 +870,9 @@ impl Tuning {
     }
 
     /// Seconds from `ability`'s use until it lands; none for one that takes
-    /// hold at once, and for an auto-attack, which lands as it swings
+    /// hold at once
     pub fn activation(&self, ability: AbilityType) -> f32 {
         match ability {
-            AbilityType::AutoAttack => 0.0,
             AbilityType::Frenzy => self.frenzy_activation,
             AbilityType::Overpower => self.overpower_activation,
             AbilityType::Punish => self.punish_activation,
@@ -932,11 +912,9 @@ impl Tuning {
     }
 
     /// Seconds `ability` recharges for from the end of its activation,
-    /// however that ended; an auto-attack runs on its own clock instead
-    /// (`base_interval`)
+    /// however that ended
     pub fn recharge(&self, ability: AbilityType) -> f32 {
         match ability {
-            AbilityType::AutoAttack => 0.0,
             AbilityType::Frenzy => self.frenzy_recharge,
             AbilityType::Overpower => self.overpower_recharge,
             AbilityType::Punish => self.punish_recharge,
@@ -993,7 +971,7 @@ impl Tuning {
             AbilityType::Reprisal => self.reprisal_damage,
             AbilityType::Maul => self.maul_damage,
             AbilityType::Graze => self.graze_damage,
-            AbilityType::AutoAttack | AbilityType::Counter | AbilityType::PerfectStride
+            AbilityType::Counter | AbilityType::PerfectStride
             | AbilityType::Clash | AbilityType::Sidestep | AbilityType::Yank | AbilityType::Pounce
             | AbilityType::Bloodlust | AbilityType::Brace | AbilityType::Surge | AbilityType::Vigil | AbilityType::Lurk
             | AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
@@ -1027,11 +1005,9 @@ impl Tuning {
     }
 
     /// The load `ability` takes of its holder's Repertoire
-    /// (`ActorAttributes::repertoire`): none for the auto-attack, which is
-    /// on no bar
+    /// (`ActorAttributes::repertoire`)
     pub fn load(&self, ability: AbilityType) -> f32 {
         match ability {
-            AbilityType::AutoAttack => 0.0,
             AbilityType::Frenzy => self.frenzy_load,
             AbilityType::Overpower => self.overpower_load,
             AbilityType::Punish => self.punish_load,
@@ -1124,10 +1100,8 @@ mod tests {
     }
 
     #[test]
-    fn every_skill_recharges_and_costs_and_the_auto_attack_does_neither() {
+    fn every_skill_recharges_and_costs() {
         let tuning = Tuning::DEFAULT;
-        use AbilityType::*;
-        assert_eq!((tuning.recharge(AutoAttack), tuning.cost(AutoAttack), tuning.activation(AutoAttack)), (0.0, 0.0, 0.0), "an auto-attack runs on its own clock, free");
         for ability in AbilityType::ALL.into_iter().filter(|ability| ability.pooled()) {
             assert!(tuning.recharge(ability) > 0.0, "{ability:?} recharges");
             assert!(tuning.cost(ability) > 0.0, "{ability:?} costs endurance");

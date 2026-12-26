@@ -35,9 +35,8 @@ pub enum Rune {
     Drag,
     /// Pushes every foe in its reach straight away from the rune
     Push,
-    /// Every hit struck from its reach by its caster's side, auto-attacks
-    /// included, leaves a wound beside its blow, each its own and ticking
-    /// each second
+    /// Every hit struck from its reach by its caster's side leaves a wound
+    /// beside its blow, each its own and ticking each second
     SharpenedBlades,
     /// The next skill a foe lands on an ally in its reach lands lighter,
     /// and spends it

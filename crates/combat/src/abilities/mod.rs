@@ -6,8 +6,7 @@
 //! hold its endurance; does a pin hold it, for a skill that is only a move;
 //! is its target a living hostile within the skill's reach and the caster's
 //! arc, for one with a reach (`AbilityType::reach`); and has it room, a move
-//! its landing and a rune its tile ahead. An auto-attack asks its own
-//! clock in place of a recharge, and costs nothing.
+//! its landing and a rune its tile ahead.
 //!
 //! Let through, a skill is paid for and its activation starts
 //! (`Activating`), told to every client once. It lands when the activation
@@ -17,7 +16,7 @@
 //! ends, landed, missed, interrupted ([`Abilities::interrupt`]) or
 //! cancelled (`crate::Stepped`), the skill's recharge starts there.
 //!
-//! Every attack, a strike's or a swing's, lands through
+//! Every attack lands through
 //! [`Abilities::attack`]: the one place a block stops it, damage is dealt
 //! and what it carries takes hold. A hit lands on its target's whole hex:
 //! whatever names one hostile strikes every hostile standing on its tile
@@ -36,8 +35,8 @@
 //! (`damage::contest`), and its commitments ([`commitment`]).
 //!
 //! One system, [`use_abilities`], runs all of it in a stated order: the
-//! activations that have ended land, soonest first; the auto-attacks come
-//! due; then what players asked for; then each NPC strikes the next blow of
+//! activations that have ended land, soonest first; then what
+//! players asked for; then each NPC strikes the next blow of
 //! its cycle where that is due ([`npc`]).
 
 pub mod block;
@@ -65,7 +64,7 @@ use common_bevy::{
         resources::{CombatState, Endurance, Guard, Health, RespawnTimer},
         status::{Stance, Status},
         target::Target,
-        ActorAttributes, AttackRange, Attribute, Loc, Swing,
+        ActorAttributes, AttackRange, Attribute, Loc,
     },
     message::{AbilityType, Component as MessageComponent, Do, Event as GameEvent, Outcome, SkillKind, Try},
     moment::{lasting, Moment},
@@ -150,7 +149,6 @@ pub struct Abilities<'w, 's> {
     pub hurts: Query<'w, 's, &'static mut landing::Hurt>,
     pub turns: Query<'w, 's, &'static mut common_bevy::components::Turn>,
     pub statuses: Query<'w, 's, &'static mut Status>,
-    pub swings: Query<'w, 's, &'static mut Swing>,
     pub combat: Query<'w, 's, &'static mut CombatState>,
     pub guards: Query<'w, 's, &'static mut Guard>,
     pub cycles: Query<'w, 's, &'static mut Cycle>,
@@ -198,8 +196,7 @@ pub struct Pressed {
 const PRESSED_AHEAD: Duration = Duration::from_millis(500);
 
 /// Lands every activation that has ended, then uses every ability due or
-/// asked for this frame: the auto-attacks that have come due, what players
-/// asked, each at the moment it was pressed or as it arrived, whichever is
+/// asked for this frame: what players asked, each at the moment it was pressed or as it arrived, whichever is
 /// later, then each NPC's next blow. What lands and what is pressed go in
 /// the order of their moments, so a parry pressed before a blow lands is up
 /// for it, and one pressed after is not, whatever frame both fall in.
@@ -222,7 +219,6 @@ pub fn use_abilities(mut reader: MessageReader<Try>, mut held: Local<Vec<Pressed
         abilities.cast_as(pressed.ent, pressed.ability, pressed.target, false, pressed.at).ok();
     }
     abilities.finish(now);
-    abilities.swing();
     for ent in let_go {
         abilities.let_go(ent);
     }
@@ -246,19 +242,6 @@ impl Abilities<'_, '_> {
     /// it was used; a refusal is told to no one.
     pub fn ask(&mut self, ent: Entity, ability: AbilityType, asked: Option<Entity>) -> bool {
         self.cast(ent, ability, asked).is_ok()
-    }
-
-    /// Swings for every NPC whose auto-attack has come due at the hostile it
-    /// chases. A player strikes its own blows, and so does a creature that
-    /// has any.
-    fn swing(&mut self) {
-        let due: Vec<(Entity, Entity)> = self.targets.iter()
-            .filter(|&(ent, _)| self.pattern(ent).is_empty())
-            .filter_map(|(ent, target)| Some((ent, target.entity?)))
-            .collect();
-        for (ent, target) in due {
-            self.ask(ent, AbilityType::AutoAttack, Some(target));
-        }
     }
 
     /// The blows `ent` strikes, in the order of its cycle: a player's swing,
@@ -311,7 +294,7 @@ impl Abilities<'_, '_> {
 
     /// The gate. `asked` is the actor the ability is used on. Errs with
     /// the reason it was refused, or with none where there is nothing to
-    /// tell: a dead caster, a swing not yet due.
+    /// tell: a dead caster.
     pub fn cast(&mut self, ent: Entity, ability: AbilityType, asked: Option<Entity>) -> Result<(), Option<AbilityFailReason>> {
         let now = self.game_now();
         self.cast_as(ent, ability, asked, false, now)
@@ -342,14 +325,6 @@ impl Abilities<'_, '_> {
             return Err(Some(AbilityFailReason::Recharging));
         }
 
-        // An auto-attack comes due on its own clock
-        if ability == AbilityType::AutoAttack {
-            let due = self.swings.get(ent).is_ok_and(|swing| swing.waited(Moment::ZERO + self.time.elapsed()).is_some());
-            if !due {
-                return Err(None);
-            }
-        }
-
         // The skill under way asked for again is abandoned; another asked
         // for near enough its end waits its turn behind it
         let mut under_way = self.activation_of(ent);
@@ -358,8 +333,7 @@ impl Abilities<'_, '_> {
             self.end(ent, Outcome::Cancelled);
             under_way = None;
         }
-        let busy = under_way.is_some();
-        if let Some(activation) = under_way.filter(|_| ability != AbilityType::AutoAttack && ability.kind() != SkillKind::Stance) {
+        if let Some(activation) = under_way.filter(|_| ability.kind() != SkillKind::Stance) {
             if activation.ability == ability && !ability.mobile() {
                 self.abandon(ent);
                 return Ok(());
@@ -374,28 +348,15 @@ impl Abilities<'_, '_> {
         if ability.strikes() && self.npcs.contains(ent) {
             cast.target = self.in_front(&cast);
         }
-        // Reach is measured as a swing measures it, the first level of
-        // height between free
+        // The first level of height between is free
         if ability.reach(&tuning, cast.reach).is_some() {
             cast.target_loc = self.foe(&cast).ok().map(|(_, target_loc)| target_loc);
         }
         let arc = cast.attrs.strike_arc(&tuning);
         let foe = cast.target_loc.map(|target_loc| (cast.loc.distance(&target_loc), targeting::faces_within(cast.heading.as_ref(), &cast.loc, &target_loc, arc)));
         let standing = self.standing(ent, ability, &status, now);
-        admits(&tuning, ability, &standing, &cast.attrs, cast.reach, foe).map_err(Some)?;
+        admits(&tuning, ability, &standing, cast.reach, foe).map_err(Some)?;
         self.room(&cast).map_err(Some)?;
-
-        if ability == AbilityType::AutoAttack {
-            let (target, _) = cast.struck().map_err(Some)?;
-            if let Ok(mut swing) = self.swings.get_mut(ent) {
-                swing.due = Some(Moment::ZERO + self.time.elapsed() + Duration::from_secs_f32(tuning.base_interval));
-            }
-            let damage = cast.attrs.auto_damage(&tuning) * self.swing_strength(&cast, busy);
-            for struck in self.on_hex(&cast, target) {
-                self.attack(&cast, struck, Blow { damage, ..Blow::default() });
-            }
-            return Ok(());
-        }
 
         // Its price is paid as the skill starts, however it ends
         let paid = self.pay(ent, &cast.attrs, tuning.cost(ability));
@@ -523,7 +484,6 @@ impl Abilities<'_, '_> {
             }
         }
         match cast.ability {
-            AbilityType::AutoAttack => {}
             AbilityType::Frenzy | AbilityType::Overpower | AbilityType::Punish
             | AbilityType::Backstab | AbilityType::Kick | AbilityType::Defy | AbilityType::Lunge => {
                 strike::strike(self, &cast);
@@ -748,7 +708,7 @@ impl Abilities<'_, '_> {
     }
 
     /// An attack of `cast`'s resolves on `target`, from where its user
-    /// stands: a strike's blow or a swing's, and all it carries. A rune is struck
+    /// stands: its blow and all it carries. A rune is struck
     /// down. A skill struck out of a Lurk ends it and lands harder by it; a
     /// Surge is spent on a skill strike; the level gap weighs the blow
     /// (`damage::level_factor`) and its damage is rolled within its range
@@ -774,20 +734,17 @@ impl Abilities<'_, '_> {
             self.told(source, ability, Some(target), 0.0, Outcome::Missed);
             return Outcome::Missed;
         };
-        let skill = ability != AbilityType::AutoAttack;
         let gap = attrs.total_level() as i32 - target_attrs.total_level() as i32;
         let mut dealt = blow.damage;
 
         // An attack gives a lurker away
         if let Some(lurk) = self.statuses.get(source).ok().and_then(|status| status.stance(Stance::Lurk)) {
             landing::update(source, &mut self.statuses, &mut self.writer, |status| status.lurk = None);
-            if skill {
-                dealt *= 1.0 + lurk.pace;
-            }
+            dealt *= 1.0 + lurk.pace;
         }
         // A Surge spends what its user's moves built on its next skill strike
         let surge = self.statuses.get(source).map_or(0.0, |status| status.surging());
-        if surge > 0.0 && skill && ability.strikes() {
+        if surge > 0.0 && ability.strikes() {
             let tiles = self.surges.get(source).map_or(0, |surged| surged.tiles);
             landing::update(source, &mut self.statuses, &mut self.writer, |status| status.surge = None);
             dealt *= 1.0 + surge * tiles as f32;
@@ -795,7 +752,7 @@ impl Abilities<'_, '_> {
         let level = damage::level_factor(&tuning, attrs.total_level(), target_attrs.total_level());
         dealt *= level;
         // What the runes standing over the two change of it
-        let (empowered, sharpened, warded) = crate::runes::over(self, cast, target, skill);
+        let (empowered, sharpened, warded) = crate::runes::over(self, cast, target);
         if empowered {
             dealt *= 1.0 + tuning.empower_share;
         }
@@ -1086,7 +1043,7 @@ mod tests {
                 let status = abilities.statuses.get(ent).ok().copied().unwrap_or_default();
                 cast.target_loc = abilities.foe(&cast).ok().map(|(_, loc)| loc);
                 let foe = cast.target_loc.map(|loc| (cast.loc.distance(&loc), targeting::faces(cast.heading.as_ref(), &cast.loc, &loc)));
-                admits(&abilities.tuning, ability, &abilities.standing(ent, ability, &status, now), &cast.attrs, cast.reach, foe)
+                admits(&abilities.tuning, ability, &abilities.standing(ent, ability, &status, now), cast.reach, foe)
                     .and_then(|_| abilities.room(&cast)).err()
             })
             .unwrap()
@@ -1204,8 +1161,6 @@ mod tests {
 
         ask(&mut app, caster, AbilityType::Overpower, Some(near));
         assert_eq!(refused(&mut app, caster, AbilityType::Frenzy, Some(near)), Some(AbilityFailReason::Activating), "it uses no other skill");
-        let said = ask(&mut app, caster, AbilityType::AutoAttack, Some(near));
-        assert_eq!(ended(&said, caster, AbilityType::AutoAttack), None, "and swings no auto-attack");
         assert_eq!(refused(&mut app, caster, AbilityType::Brace, None), None, "a stance alone is taken mid-activation");
         ask(&mut app, caster, AbilityType::Brace, None);
         assert_eq!(refused(&mut app, caster, AbilityType::Brace, None), Some(AbilityFailReason::Recharging), "it took hold");
@@ -1214,13 +1169,6 @@ mod tests {
         finish(&mut app, caster);
         assert_eq!(refused(&mut app, caster, AbilityType::Overpower, Some(near)), Some(AbilityFailReason::Recharging));
         assert_eq!(refused(&mut app, caster, AbilityType::Frenzy, Some(near)), None, "another skill is free");
-
-        let spent = endurance(&app, caster);
-        let said = ask(&mut app, caster, AbilityType::AutoAttack, Some(near));
-        assert_eq!(outcome(&said, caster, AbilityType::AutoAttack), Some(Outcome::Landed), "a due swing lands at once");
-        let again = ask(&mut app, caster, AbilityType::AutoAttack, Some(near));
-        assert_eq!(ended(&again, caster, AbilityType::AutoAttack), None, "the next is not due yet");
-        assert_eq!(endurance(&app, caster), spent, "a swing costs no endurance");
 
         recharged(&mut app, AbilityType::Overpower);
         assert_eq!(refused(&mut app, caster, AbilityType::Overpower, Some(near)), None, "recharged, it is ready again");
@@ -1308,15 +1256,10 @@ mod tests {
     }
 
     #[test]
-    fn a_block_stops_a_swing_and_all_a_blow_carried() {
+    fn a_block_stops_all_a_blow_carried() {
         let mut app = arena();
         let (defender, attacker) = duel(&mut app);
 
-        ask(&mut app, defender, AbilityType::Counter, None);
-        let said = ask(&mut app, attacker, AbilityType::AutoAttack, Some(defender));
-        assert_eq!(ended(&said, attacker, AbilityType::AutoAttack), Some((Outcome::Blocked, 0.0)), "an auto-attack is blocked as a strike is");
-
-        recharged(&mut app, AbilityType::Counter);
         ask(&mut app, defender, AbilityType::Counter, None);
         let said = used(&mut app, attacker, AbilityType::Kick, Some(defender));
         assert_eq!(ended(&said, attacker, AbilityType::Kick), Some((Outcome::Blocked, 0.0)));
@@ -1381,8 +1324,8 @@ mod tests {
         turned_to(&mut app, before, -1);
         app.update();
         ask(&mut app, watcher, AbilityType::Vigil, None);
-        let said = ask(&mut app, behind, AbilityType::AutoAttack, Some(watcher));
-        assert_eq!(ended(&said, behind, AbilityType::AutoAttack), Some((Outcome::Blocked, 0.0)));
+        let said = used(&mut app, behind, AbilityType::Frenzy, Some(watcher));
+        assert_eq!(ended(&said, behind, AbilityType::Frenzy), Some((Outcome::Blocked, 0.0)));
         let said = used(&mut app, behind, AbilityType::Backstab, Some(watcher));
         assert_eq!(ended(&said, behind, AbilityType::Backstab), Some((Outcome::Blocked, 0.0)), "as many as come");
         let said = used(&mut app, before, AbilityType::Frenzy, Some(watcher));
@@ -1615,7 +1558,7 @@ mod tests {
         used(&mut app, caster, AbilityType::Drag, None);
         app.update();
         let rune = rune_at(&mut app, ahead).expect("the rune");
-        let said = ask(&mut app, foe, AbilityType::AutoAttack, Some(rune));
+        let said = used(&mut app, foe, AbilityType::Frenzy, Some(rune));
         assert!(said.iter().any(|event| matches!(event, GameEvent::Despawn { ent, died: true } if *ent == rune)), "struck down at once");
     }
 
@@ -2050,7 +1993,7 @@ mod tests {
         assert!(wound(AbilityType::Shiv, turned) > wound(AbilityType::Shiv, plain), "a Shiv from behind");
         let winding = |app: &mut App, caster: Entity, foe: Entity| { ask(app, foe, AbilityType::Overpower, Some(caster)); };
         assert!(wound(AbilityType::Skewer, winding) > wound(AbilityType::Skewer, plain), "a Skewer into a wind-up");
-        let hurt = |app: &mut App, caster: Entity, foe: Entity| { ask(app, foe, AbilityType::AutoAttack, Some(caster)); };
+        let hurt = |app: &mut App, caster: Entity, foe: Entity| { used(app, foe, AbilityType::Frenzy, Some(caster)); };
         assert!(wound(AbilityType::Reprisal, hurt) > wound(AbilityType::Reprisal, plain), "a Reprisal on the foe that hurt it");
         let held = |app: &mut App, _: Entity, foe: Entity| {
             let mut status = Status::default();

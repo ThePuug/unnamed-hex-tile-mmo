@@ -64,7 +64,7 @@ fn worked(ability: AbilityType) -> Option<&'static str> {
         Push => Some("Pushed"),
         Distract => Some("Turned"),
         Parry => Some("Parried"),
-        AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => None,
+        Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => None,
         Rend | Shiv | Skewer | Reprisal | Maul | Graze => None,
         Counter | Clash | Leap | Sidestep | Pounce => None,
         Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe => None,

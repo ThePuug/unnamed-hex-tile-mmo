@@ -388,13 +388,11 @@ impl Event {
     }
 }
 
-/// What an actor uses in a fight: the auto-attack, and the kit, each
-/// skill the same in every build. Every skill is filed under the Approach
+/// What an actor uses in a fight: the kit, each skill the same in every
+/// build, and the blows. Every skill is filed under the Approach
 /// it plays as ([`AbilityType::approach`]), which binds no bar to it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum AbilityType {
-    /// The swing every actor makes on its own clock, free
-    AutoAttack,
     /// A strike, quick to return
     Frenzy,
     /// A strike: one heavy blow, slow to land
@@ -539,9 +537,9 @@ pub struct Sweep {
 }
 
 impl AbilityType {
-    /// Every ability, the auto-attack first
-    pub const ALL: [AbilityType; 48] = [
-        AbilityType::AutoAttack, AbilityType::Frenzy, AbilityType::Overpower, AbilityType::Punish,
+    /// Every ability
+    pub const ALL: [AbilityType; 47] = [
+        AbilityType::Frenzy, AbilityType::Overpower, AbilityType::Punish,
         AbilityType::Counter, AbilityType::Leap, AbilityType::PerfectStride,
         AbilityType::Clash, AbilityType::Sidestep, AbilityType::Yank, AbilityType::Backstab,
         AbilityType::Pounce, AbilityType::Kick, AbilityType::Defy, AbilityType::Bloodlust, AbilityType::Brace,
@@ -558,10 +556,9 @@ impl AbilityType {
     /// The number a store keeps the skill by. It is given once: a skill
     /// renamed or reworked keeps it, a new one takes the next never used,
     /// and a removed one's is never given again, or a bar kept with it
-    /// holds something else. 3 and 6 were skills the game no longer has.
+    /// holds something else. 1, 3 and 6 were skills the game no longer has.
     pub fn id(self) -> u32 {
         match self {
-            AbilityType::AutoAttack => 1,
             AbilityType::Frenzy => 2,
             AbilityType::Overpower => 4,
             AbilityType::Punish => 5,
@@ -625,7 +622,7 @@ impl AbilityType {
             Counter | Clash | Sidestep | Yank | Pounce | Leap | Parry => SkillKind::Defence,
             Rend | Shiv | Skewer | Reprisal | Maul | Graze => SkillKind::Wound,
             Drag | Empower | Distract | Push | SharpenedBlades | Ward => SkillKind::Rune,
-            AutoAttack | Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => SkillKind::Strike,
+            Frenzy | Overpower | Punish | Backstab | Kick | Defy | Lunge => SkillKind::Strike,
             Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe
             | Slash | Riposte | Slam | Slip | Nick | Fade | Smash => SkillKind::Blow,
         }
@@ -643,13 +640,13 @@ impl AbilityType {
             Counter | Clash | Vigil | Brace | Reprisal | Ward => Some(Approach::Vigilant),
             Yank | Maul | Drag | Push => Some(Approach::Binding),
             Leap | Pounce | Surge | Graze | Lunge => Some(Approach::Fluid),
-            AutoAttack | Parry | Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe
+            Parry | Cut | Backcut | Cleave | Bite | Flurry | Rush | Snap | Swipe
             | Slash | Riposte | Slam | Slip | Nick | Fade | Smash => None,
         }
     }
 
-    /// Whether a player's bar may hold it: every skill but the auto-attack,
-    /// the blows, and the parry, which every player has
+    /// Whether a player's bar may hold it: every skill but the blows,
+    /// and the parry, which every player has
     pub fn pooled(self) -> bool {
         self.approach().is_some()
     }

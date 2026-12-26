@@ -455,7 +455,7 @@ mod tests {
     #[test]
     fn a_bar_holds_its_verdict_a_moment_and_one_unheard_just_goes() {
         let at = Moment::from_millis(5_000);
-        let (skill, other) = (AbilityType::Overpower, AbilityType::AutoAttack);
+        let (skill, other) = (AbilityType::Overpower, AbilityType::Frenzy);
         let none = |_| None;
         let under_way = Showing::Nothing.next(Some(skill), none, at);
         assert_eq!(under_way, Showing::UnderWay(skill));

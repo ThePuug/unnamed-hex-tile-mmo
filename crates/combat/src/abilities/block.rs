@@ -4,7 +4,7 @@ use super::{Abilities, Cast};
 use crate::landing;
 
 /// A skill that blocks: for `Tuning::block_secs` the next attack on its
-/// user, a strike or an auto-attack, is stopped whole (`Status::stop`,
+/// user, whatever it is, is stopped whole (`Status::stop`,
 /// `Abilities::attack`).
 ///
 /// - Clash: its striker is stunned `Tuning::clash_stun` seconds, longer by

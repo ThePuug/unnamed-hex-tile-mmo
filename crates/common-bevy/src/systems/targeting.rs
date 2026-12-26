@@ -41,9 +41,8 @@ pub fn off_heading(heading: Heading, from: Loc, to: Loc) -> f32 {
     if delta > 180.0 { 360.0 - delta } else { delta }
 }
 
-/// Whether an attacker at `from` facing `heading` may strike `to`: every
-/// attack, auto-attack or ability, lands only on a target in its arc,
-/// [`FACING_ARC`] either side of its heading. An entity with no heading
+/// Whether an attacker at `from` facing `heading` may strike `to`: an
+/// attack lands only on a target in its arc, [`FACING_ARC`] either side of its heading. An entity with no heading
 /// faces every way.
 pub fn faces(heading: Option<&Heading>, from: &Loc, to: &Loc) -> bool {
     faces_within(heading, from, to, FACING_ARC)
