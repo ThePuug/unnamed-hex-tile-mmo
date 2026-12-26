@@ -18,13 +18,16 @@ use music::perform::Event;
 use music::score::Score;
 use music::SEEDS;
 
-use crate::audio::{open_output, Deck};
+use crate::audio::{open_output, Deck, Output};
 use crate::banks::{self, Install};
 use music::banks::folder;
 use crate::midi::{self, Port};
 use crate::sheet::Sheet;
 use crate::theme::{ALERT, DOT, LAMP, READY};
 use crate::worker::{spawn_worker, Done, Want, Wanted};
+
+/// How long after an output is opened another may be, in place of it.
+const REOPEN: Duration = Duration::from_secs(1);
 
 /// The silence between one variation's end and the next one's start.
 pub const REST: Duration = Duration::from_secs(4);
@@ -148,7 +151,9 @@ pub struct Player {
     /// When the rest after the current variation ends.
     pub rest_until: Option<Instant>,
     pub deck: Arc<Mutex<Deck>>,
-    pub _stream: Option<cpal::Stream>,
+    output: Option<Output>,
+    /// When another output is opened in place of one lost, at the soonest.
+    reopen_at: Instant,
     pub wanted: Arc<Wanted>,
     pub busy: Arc<Mutex<Option<Job>>>,
     pub done: Receiver<Done>,
@@ -166,7 +171,7 @@ pub struct Player {
 impl Player {
     pub fn new() -> Self {
         let deck = Arc::new(Mutex::new(Deck::default()));
-        let (stream, output_error) = match open_output(deck.clone()) {
+        let (output, output_error) = match open_output(deck.clone()) {
             Ok(s) => (Some(s), None),
             Err(e) => (None, Some(e)),
         };
@@ -197,7 +202,8 @@ impl Player {
             repeat: false,
             rest_until: None,
             deck,
-            _stream: stream,
+            output,
+            reopen_at: Instant::now(),
             wanted,
             busy,
             done,
@@ -219,9 +225,30 @@ impl Player {
         self.at.map_or(0, |i| i + 1)
     }
 
+    /// Opens another output where the device let go of the last, and on a
+    /// phone keeps it running only while there is something to hear.
+    fn tend_output(&mut self) {
+        if self.output.as_ref().is_some_and(Output::lost) && Instant::now() >= self.reopen_at {
+            self.reopen_at = Instant::now() + REOPEN;
+            // The lost one is let go first: a device may take one at a time.
+            self.output = None;
+            match open_output(self.deck.clone()) {
+                Ok(o) => (self.output, self.output_error) = (Some(o), None),
+                Err(e) => self.output_error = Some(e),
+            }
+        }
+        if cfg!(target_os = "android") {
+            let playing = self.playing;
+            if let Some(o) = &mut self.output {
+                o.run(playing);
+            }
+        }
+    }
+
     /// Takes in what the worker finished, puts the current variation on
     /// the deck once it has arrived, and asks for the one needed next.
     pub fn poll(&mut self) {
+        self.tend_output();
         while let Ok(done) = self.done.try_recv() {
             match done {
                 Done::Bank(b) => self.bank = Some(b),

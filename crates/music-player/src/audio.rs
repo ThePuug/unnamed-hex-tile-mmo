@@ -1,6 +1,7 @@
 //! The output: the variation under the playhead, played by the device's
 //! stream at whatever rate it runs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -61,22 +62,52 @@ impl Deck {
     }
 }
 
-pub fn open_output(deck: Arc<Mutex<Deck>>) -> Result<cpal::Stream, String> {
+/// The stream the deck is heard through.
+pub struct Output {
+    stream: cpal::Stream,
+    lost: Arc<AtomicBool>,
+    /// Whether it asks for sound.
+    running: bool,
+}
+
+impl Output {
+    /// Whether its device has let go of it, as a phone does where headphones
+    /// come or go: it plays no more, and another is to be opened.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Stops it asking for sound, or has it ask again. One that runs keeps a
+    /// phone awake, silent or not.
+    pub fn run(&mut self, on: bool) {
+        if on != self.running {
+            self.running = on;
+            let done = if on { self.stream.play().map_err(|e| e.to_string()) } else { self.stream.pause().map_err(|e| e.to_string()) };
+            if let Err(e) = done {
+                eprintln!("music-player: output: {e}");
+                self.lost.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+pub fn open_output(deck: Arc<Mutex<Deck>>) -> Result<Output, String> {
+    let lost = Arc::new(AtomicBool::new(false));
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let config: cpal::StreamConfig = supported.config();
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => output::<f32>(&device, &config, deck),
-        cpal::SampleFormat::I16 => output::<i16>(&device, &config, deck),
-        cpal::SampleFormat::U16 => output::<u16>(&device, &config, deck),
-        cpal::SampleFormat::I32 => output::<i32>(&device, &config, deck),
+        cpal::SampleFormat::F32 => output::<f32>(&device, &config, deck, lost.clone()),
+        cpal::SampleFormat::I16 => output::<i16>(&device, &config, deck, lost.clone()),
+        cpal::SampleFormat::U16 => output::<u16>(&device, &config, deck, lost.clone()),
+        cpal::SampleFormat::I32 => output::<i32>(&device, &config, deck, lost.clone()),
         f => return Err(format!("unsupported output sample format {f:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
+    Ok(Output { stream, lost, running: true })
 }
 
-pub fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, deck: Arc<Mutex<Deck>>) -> Result<cpal::Stream, String> {
+pub fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, deck: Arc<Mutex<Deck>>, lost: Arc<AtomicBool>) -> Result<cpal::Stream, String> {
     let channels = config.channels as usize;
     let step = SAMPLE_RATE as f64 / config.sample_rate as f64;
     device
@@ -98,7 +129,12 @@ pub fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &
                     }
                 }
             },
-            |e| eprintln!("music-player: output: {e}"),
+            move |e| {
+                eprintln!("music-player: output: {e}");
+                if matches!(e, cpal::StreamError::DeviceNotAvailable | cpal::StreamError::StreamInvalidated) {
+                    lost.store(true, Ordering::Relaxed);
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())

@@ -1,6 +1,6 @@
 [package]
 name = "music-player"
-version = "5.1.0"
+version = "5.2.0"
 edition = "2021"
 
 [dependencies]
@@ -15,3 +15,4 @@ midir = "0.11.0"
 music = { path = "../music", features = ["fetch"] }
 eframe = { version = "0.31", features = ["android-native-activity", "wgpu"] }
 winit = "0.30"
+jni = "0.21"

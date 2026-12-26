@@ -20,7 +20,7 @@ use music::render::SAMPLE_RATE;
 use music::SEEDS;
 
 use crate::banks::Install;
-use crate::player::{Player, Variation};
+use crate::player::{Player, Take, Variation};
 use crate::theme::*;
 use crate::ui::{credits_entries, setting_label};
 
@@ -66,6 +66,8 @@ enum Sheet {
     /// The seed's keys; `fresh` while the next digit begins a new seed.
     Seed { fresh: bool },
     Credits,
+    /// The whole of what is said of the play and of its band.
+    About,
 }
 
 /// Which page is open, and what has risen over it.
@@ -86,10 +88,22 @@ struct Entry {
 }
 
 impl Phone {
+    /// Whether there is nothing to go back from: the first page, and nothing
+    /// risen over it.
+    pub fn first(&self) -> bool {
+        self.page == Page::Playing && self.sheet.is_none()
+    }
+
+    /// Puts away what has risen, else turns to the first page.
+    pub fn back(&mut self) {
+        if self.sheet.take().is_none() {
+            self.page = Page::Playing;
+        }
+    }
+
     /// Draws the player into `free`, the part of the screen the system's
     /// bars leave.
     pub fn show(&mut self, ctx: &egui::Context, free: Rect, player: &mut Player) {
-        player.poll();
         let moving = player.playing || player.installing() || player.busy.lock().unwrap().is_some();
         ctx.request_repaint_after(Duration::from_millis(if moving { 33 } else { 250 }));
         let free = Rect::from_center_size(free.center(), vec2(free.width().min(WIDEST), free.height()));
@@ -172,7 +186,9 @@ impl Phone {
         let clock_y = time.top() - 2.0;
 
         let what = &mut ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(all.min, pos2(all.right(), clock_y))));
-        now_playing(what, player, if all.height() < ROOMY { 2 } else { 4 });
+        if now_playing(what, player, if all.height() < ROOMY { 2 } else { 4 }) {
+            self.sheet = Some(Sheet::About);
+        }
         let top = what.min_rect().bottom() + 6.0;
 
         let take = player.current().and_then(|v| v.take.clone());
@@ -468,6 +484,10 @@ impl Phone {
                 self.sheet = Some(Sheet::Seed { fresh });
                 away || done
             }
+            Sheet::About => match player.current().and_then(|v| Some((v, v.take.as_ref()?))) {
+                Some((v, take)) => about(ctx, free, v, take, width, most),
+                None => true,
+            },
             Sheet::Credits => risen(ctx, free, "CREDITS", most, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     if let Some((text, ink)) = player.banks_state() {
@@ -486,9 +506,10 @@ impl Phone {
 
 /// What plays: its name, who plays it and where, its seed, where it came
 /// from and how long it took to render; what it drew, and as many lines of
-/// its summary as `rows`. Before the first play, how to start one. Over
-/// it, anything wrong with the sound.
-fn now_playing(ui: &mut egui::Ui, player: &Player, rows: usize) {
+/// its summary as `rows`; whether that was pressed, for the whole of it.
+/// Before the first play, how to start one. Over it, anything wrong with the
+/// sound.
+fn now_playing(ui: &mut egui::Ui, player: &Player, rows: usize) -> bool {
     let width = ui.available_width();
     let wrong = player.output_error.as_ref().map(|e| format!("audio output: {e}")).or_else(|| player.bank.as_ref().and_then(|b| b.as_ref().err()).map(|e| format!("SoundFont: {e}")));
     if let Some(e) = wrong {
@@ -501,19 +522,25 @@ fn now_playing(ui: &mut egui::Ui, player: &Player, rows: usize) {
         ui.painter().galley(rect.min, galley, PARCHMENT);
         ui.add_space(gap);
     };
-    let text = |ui: &mut egui::Ui, text: &str, rows: usize| {
+    let text = |ui: &mut egui::Ui, text: &str, rows: usize| -> bool {
         let mut job = LayoutJob::default();
         job.append(text, 0.0, egui::TextFormat { font_id: mono(13.0), color: MUTED, line_height: Some(20.0), ..Default::default() });
         job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: false, overflow_character: Some('…') };
         let galley = ui.painter().layout_job(job);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+        let (rect, press) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::click());
+        if galley.elided {
+            // There is more of it under this.
+            let c = pos2(rect.right() - 6.0, rect.bottom() - 9.0);
+            larger(ui, c, 1.6, |ui| chevron(ui.painter(), c, false, LAMP));
+        }
         ui.painter().galley(rect.min, galley, MUTED);
+        press.clicked()
     };
     let name = |text: String, color: Color32| LayoutJob::simple_singleline(text, display(36.0), color);
     let Some(v) = player.current() else {
         line(ui, name("Nothing playing".to_string(), MUTED), 6.0);
         text(ui, "Press play for the composer's draw, or choose what to play.", 2);
-        return;
+        return false;
     };
     line(ui, name(title(TRACKS[v.piece].name), PARCHMENT), 2.0);
     let mut job = LayoutJob::default();
@@ -531,6 +558,7 @@ fn now_playing(ui: &mut egui::Ui, player: &Player, rows: usize) {
     match (&v.take, &v.failed) {
         (_, Some(e)) => {
             ui.add(egui::Label::new(RichText::new(e).font(mono(13.0)).color(ALERT)).wrap());
+            false
         }
         (Some(t), None) => {
             let s = &t.score;
@@ -543,9 +571,12 @@ fn now_playing(ui: &mut egui::Ui, player: &Player, rows: usize) {
                 run(&mut job, fact, 14.0, LAMP);
             }
             line(ui, job, 6.0);
-            text(ui, &s.summary, rows);
+            text(ui, &s.summary, rows)
         }
-        (None, None) => text(ui, player.state(v).1, 1),
+        (None, None) => {
+            text(ui, player.state(v).1, 1);
+            false
+        }
     }
 }
 
@@ -620,6 +651,32 @@ fn risen(ctx: &egui::Context, free: Rect, heading: &str, height: f32, add: impl 
         add(ui);
         page.clicked() || shut
     }).inner
+}
+
+/// All that is said of `v` and of its band, in a sheet no higher than
+/// `most`; whether it was put away.
+fn about(ctx: &egui::Context, free: Rect, v: &Variation, take: &Take, width: f32, most: f32) -> bool {
+    let said = [(title(TRACKS[v.piece].name), &*take.score.summary), (v.band.name.to_string(), v.band.about)];
+    let said: Vec<_> = ctx.fonts(|f| {
+        let text = |text: &str, size: f32, ink: Color32| {
+            let mut job = LayoutJob::default();
+            job.append(text, 0.0, egui::TextFormat { font_id: mono(size), color: ink, line_height: Some(size + 8.0), ..Default::default() });
+            job.wrap.max_width = width;
+            f.layout_job(job)
+        };
+        said.iter().map(|(name, about)| (text(name, 16.0, PARCHMENT), text(about, 14.0, MUTED))).collect()
+    });
+    let whole = said.iter().map(|(n, a)| n.size().y + a.size().y + 24.0).sum::<f32>() + SHEET_HEAD_H + 12.0;
+    risen(ctx, free, "ABOUT THIS PLAY", whole.min(most), |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (name, about) in said {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, name.size().y + about.size().y + 24.0), Sense::hover());
+                let under = rect.min + vec2(0.0, name.size().y + 4.0);
+                ui.painter().galley(rect.min, name, PARCHMENT);
+                ui.painter().galley(under, about, MUTED);
+            }
+        });
+    })
 }
 
 /// `entries` in a sheet no higher than `most`, scrolling where they are

@@ -41,8 +41,8 @@ Wayland session.
 **Android** (8.0 or later, 64-bit) — open `music-player-<version>-android.apk`
 on the phone. It comes from outside the store, so the first time Android asks
 you to let your browser or file app install apps: allow it, go back, and
-install. The next play starts only while the app is open on the screen; the
-screen stays on while it is.
+install. It plays on with the screen off, with its controls on the lock
+screen, and stops when it is swiped away from the recent apps.
 
 ## The sampled banks
 

@@ -2,19 +2,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="games.yasno.musicplayer">
     <!-- The sampled banks are fetched from their release. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Playing on with the window away or the screen out. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
-    <application android:label="Music Player" android:hasCode="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+    <application android:label="Music Player" android:icon="@mipmap/icon" android:enableOnBackInvokedCallback="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".PlayerActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|touchscreen|colorMode|fontScale|fontWeightAdjustment|locale|layoutDirection|mcc|mnc">
             <meta-data android:name="android.app.lib_name" android:value="music_player" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".PlayerService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

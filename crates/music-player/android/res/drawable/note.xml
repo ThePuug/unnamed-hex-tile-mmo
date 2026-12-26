@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A sound's bars, as the player's first page is signed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFF" android:pathData="M4,9h2v6h-2z M8.5,4.5h2v15h-2z M13,7.5h2v9h-2z M17.5,6h2v12h-2z" />
+</vector>

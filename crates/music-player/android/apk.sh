@@ -60,11 +60,16 @@ cp "$soundfont" "$out/$arch/assets/GeneralUser.sf2"
 mkdir -p "$out/$arch/assets/licenses"
 cp crates/music-player/fonts/*-OFL.txt "$(dirname "$soundfont")/GeneralUser-LICENSE.txt" "$out/$arch/assets/licenses/"
 
-"$tools/aapt2$exe" link -o "$out/$arch/bare.apk" -I "$sdk/platforms/android-$api/android.jar" \
+android=$sdk/platforms/android-$api/android.jar
+"$tools/aapt2$exe" compile --dir "$here/res" -o "$out/$arch/res.zip"
+"$tools/aapt2$exe" link -o "$out/$arch/bare.apk" -I "$android" "$out/$arch/res.zip" --java "$out/$arch/java" \
     --manifest "$here/AndroidManifest.xml" -A "$out/$arch/assets" \
     --min-sdk-version $min --target-sdk-version $target_api \
     --version-name "$version" --version-code $((major * 10000 + minor * 100 + patch))
-(cd "$out/$arch" && "$JAVA_HOME/bin/jar$exe" --update --no-manifest --file bare.apk "lib/$abi/libmusic_player.so")
+"$JAVA_HOME/bin/javac$exe" --release 11 -Xlint:-options -cp "$android" -d "$out/$arch/classes" $(find "$here/java" "$out/$arch/java" -name '*.java')
+"$JAVA_HOME/bin/jar$exe" --create --file "$out/$arch/classes.jar" -C "$out/$arch/classes" .
+"$tools/d8$bat" --release --min-api $min --lib "$android" --output "$out/$arch" "$out/$arch/classes.jar"
+(cd "$out/$arch" && "$JAVA_HOME/bin/jar$exe" --update --no-manifest --file bare.apk "lib/$abi/libmusic_player.so" classes.dex)
 "$tools/zipalign$exe" -f -P 16 4 "$out/$arch/bare.apk" "$out/$arch/aligned.apk"
 
 # An app is updated only by one signed with the same key.

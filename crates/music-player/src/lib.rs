@@ -21,6 +21,8 @@ mod midi;
 #[cfg(target_os = "android")]
 mod phone;
 mod player;
+#[cfg(target_os = "android")]
+mod session;
 mod sheet;
 mod theme;
 mod ui;
