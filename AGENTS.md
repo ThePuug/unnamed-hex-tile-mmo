@@ -344,7 +344,8 @@ circle or a face of the tile, so it holds to the same rule. What changes
 how a body moves, an edge walked off, a landing, a top cleared, ends the
 sub-step on the first whole millisecond past it, as a call may end on any.
 What an actor is doing off the ground is one state, `Air`: grounded,
-crouching for a jump, rising, falling by its age, dashing along a bearing
+crouching for a jump, rising, falling by its age, which is under nought on
+the way up from a bouncer (**Bouncers**), dashing along a bearing
 for its time, striding over a gap (**Slinking**), or gliding, which
 sinks at one rate and carries it ahead whatever it holds. A crouch is on
 the ground (`Air::held_up`) and in the jump (`Air::airborne`) at once:
@@ -699,11 +700,29 @@ of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
 never a layer over the solved ground, and no climate decides it. What
 joins a point to the rest is the solver's too: a way, or a flight, a glide
 from higher ground with no way up (`Island::flights`), whichever asks the
-least, so no point is drawn to be flown to. Ground laid
+least, so no point is drawn to be flown to; and a way that turns to and fro
+up to a point nothing goes on from gives way to a bouncer (`Island::thrown`). Ground laid
 where a walker can step up by it to one undoes it. A drawn
 point is never moved or changed; how many are drawn and how their heights
 spread are the composer's. What comes and goes, a den or a hub, is in no
 cloud (**Places**). `design/islands.md` in the internal repo is the spec.
+
+**Bouncers.** A bouncer is a tile's cover (`Content::Bouncer`) that says how
+many levels up it throws, and `common::throw` is the one arc the world lays
+it by and the physics flies: a fall from before its top (`movement::thrown`).
+Only a player is thrown (`MovementInput::collides`), a walk ends the sub-step
+where it comes onto one, and on the way up nothing is landed on. One thrown
+asks each column at the height it goes up to (`Walker::topping`), so a roof it
+would be thrown into is a wall from the first: the physics has no ceiling, and
+whatever else rises further than a jump needs the same. Where they stand is
+the solve's (`Island::bouncers`), the same on both sides as the ground is, and
+some stand where a way would (`Island::thrown`). So what they are laid by is in
+the cloud (`Cloud::bounds`), which the server draws by `Setting::BouncerWalk`
+and `Setting::BouncerHeight`, and the client reads those settings nowhere. How
+far a walk is, is told from the land a few tiles apart (`island::Walks`) and
+never from the tiles: an island's take longer to read than all the rest of it
+to solve, and only those by a throw are read. Nothing grows on the way one
+throws.
 
 **NNTree.** `common-bevy/plugins/nntree.rs` wraps `RTree<NearestNeighbor>` keyed
 on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert on

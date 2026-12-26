@@ -93,7 +93,9 @@ pub enum Air {
     Crouching { left: i16, pace: u8, rises: i16 },
     /// A jump's ascent, with the milliseconds of it left.
     Rising(i16),
-    /// A fall, with its age in milliseconds, which its speed is read from.
+    /// A fall, with its age in milliseconds, which its speed is read from:
+    /// under nought it is on its way up from a bouncer, that long before
+    /// its top ([`Air::thrown`]).
     Falling(i16),
     /// Under a glider: sinking at one rate and carried ahead.
     Gliding,
@@ -123,6 +125,11 @@ impl Air {
     /// Whether the ground holds it up, a jump begun or not.
     pub fn held_up(self) -> bool {
         matches!(self, Air::Grounded | Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { over: false, .. })
+    }
+
+    /// Whether a bouncer has thrown it and it is still on its way up.
+    pub fn thrown(self) -> bool {
+        matches!(self, Air::Falling(..0))
     }
 
     /// The same of one that holds itself up no more, struck down: under no

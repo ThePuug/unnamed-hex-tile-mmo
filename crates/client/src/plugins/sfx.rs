@@ -16,14 +16,16 @@
 //!
 //! A fight's sounds are read from the events its HUD reads ([`hear`]): a
 //! skill's activation starting, and how each one resolved. When a striker
-//! heaves is `systems::cries`'s, with all else a fighter lets out.
+//! heaves is `systems::cries`'s, with all else a fighter lets out. A
+//! bouncer's is told from the air of whom it throws ([`spring`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     audio::{SpatialScale, Volume},
     prelude::*,
 };
+use common_bevy::components::AirTime;
 use common_bevy::message::{AbilityType, Do, Event as GameEvent, Outcome};
 use rand::{seq::SliceRandom, Rng};
 
@@ -40,7 +42,7 @@ impl Plugin for SfxPlugin {
         app.add_message::<Play>();
         app.init_resource::<Pools>();
         app.add_systems(Startup, (load, spawn_ears));
-        app.add_systems(Update, (hear, play).chain());
+        app.add_systems(Update, (hear, spring, play).chain());
         app.add_systems(PostUpdate, listen.in_set(crate::systems::camera::Follows));
     }
 }
@@ -68,6 +70,7 @@ impl Play {
 
 const WINDUP: &str = "windup";
 const HEAVE: &str = "heave";
+const BOUNCE: &str = "bounce";
 const INTERRUPT: &str = "interrupt";
 const REFUSE: &str = "ui-refuse";
 
@@ -145,6 +148,16 @@ pub fn hear(mut reader: MessageReader<Do>, mut heard: Local<Heard>, mut plays: M
             plays.write(play);
         }
     }
+}
+
+/// Asks for the sound of each bouncer that throws an actor, once, as it goes
+/// up.
+pub fn spring(airs: Query<(Entity, &AirTime)>, mut up: Local<HashSet<Entity>>, mut plays: MessageWriter<Play>) {
+    let thrown: HashSet<Entity> = airs.iter().filter(|(_, air)| air.step.thrown()).map(|(ent, _)| ent).collect();
+    for &ent in thrown.difference(&up) {
+        plays.write(Play { pool: BOUNCE, at: Some(ent) });
+    }
+    *up = thrown;
 }
 
 /// The order a pool's variants are drawn in: every one once, then again
@@ -293,7 +306,6 @@ fn listen(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::time::Duration;
 
     use super::*;

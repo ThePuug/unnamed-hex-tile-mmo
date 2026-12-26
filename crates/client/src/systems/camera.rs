@@ -961,6 +961,8 @@ struct Player {
     tall: f32,
     /// Whether it hangs under a glider.
     gliding: bool,
+    /// Whether it is on its way up from a bouncer.
+    thrown: bool,
     /// Whether it is locked on a foe.
     locked: bool,
 }
@@ -972,7 +974,7 @@ impl CameraPose {
     /// ground still to come leaves the camera as the last that was read
     /// had it.
     fn follow(&mut self, player: Player, look: &mut Look, held: Option<Pose>, settings: &Settings, dt: f32, map: &Map, origin: &RenderOrigin) -> Option<Transform> {
-        let Player { feet, behind, turn_pace, tall, gliding, locked } = player;
+        let Player { feet, behind, turn_pace, tall, gliding, thrown, locked } = player;
         let here = origin.tile_at(map, feet);
         if here.flat_distance(&self.here) > CUT_TILES {
             (self.land, self.read, self.trail) = (None, None, None);
@@ -988,7 +990,14 @@ impl CameraPose {
         let here = map.stood(here).map(|floor| qrz::Qrz { z: floor.z + 1, ..floor }).filter(|ground| here.z - ground.z <= HOP_LEVELS).unwrap_or(here);
         let stop = (behind.rem_euclid(2.0 * PI) / ORBIT_STEP).round() as usize % ORBIT_STOPS;
         let asked = (here, stop, map.revision(), tall, gliding, *settings);
-        if self.read != Some(asked) {
+        if thrown {
+            // On a throw's way up neither the open air about it nor the wall
+            // it goes up is where it comes down: drawn off by the one or down
+            // to look up the other, the camera would come to the top under
+            // the ledge there, and it hides the player. It stays near and sees
+            // over the top as the player does
+            (self.land, self.read) = (Some(Land { pose: Pose::near(stop as f32 * ORBIT_STEP, tall, settings), tilt: Vec2::ZERO, climb: 0.0 }), None);
+        } else if self.read != Some(asked) {
             if let Some(land) = Land::read(origin.render_tile(map, here), stop as f32 * ORBIT_STEP, tall, gliding, settings, map, origin) {
                 (self.land, self.read) = (Some(land), Some(asked));
             }
@@ -1077,6 +1086,7 @@ pub fn update(
         turn_pace: Status::turn_pace_of(status, &settings),
         tall: crate::systems::combat_ui::height(typ, status).unwrap_or(STANDING_WU),
         gliding: air.is_some_and(|air| air.step == Air::Gliding),
+        thrown: air.is_some_and(|air| air.step.thrown()),
         locked: own && lock.foe.is_some(),
     };
     // The close-up holds the boom level with the eye whatever the ground says.
@@ -1120,7 +1130,7 @@ mod tests {
     const FRAME: f32 = 1.0 / 120.0;
 
     fn on_foot(feet: Vec3, behind: f32) -> Player {
-        Player { feet, behind, turn_pace: 1.0, tall: STANDING_WU, gliding: false, locked: false }
+        Player { feet, behind, turn_pace: 1.0, tall: STANDING_WU, gliding: false, thrown: false, locked: false }
     }
 
     fn near(yaw: f32) -> Pose {
@@ -1183,6 +1193,37 @@ mod tests {
             assert!(reach(&edge, yaw) > 2.0 * close, "{} at the edge facing {yaw}", reach(&edge, yaw));
             assert_eq!(reach(&wooded, yaw), close, "backs off into a wood facing {yaw}");
         }
+    }
+
+    /// One a bouncer throws up onto a ledge with a wall behind it is in sight
+    /// until it is down there: neither the open air it goes up through nor the wall
+    /// leaves the camera under the ledge, which would hide the player on it.
+    #[test]
+    fn a_player_thrown_onto_a_ledge_is_kept_in_sight() {
+        use common_bevy::systems::movement::{fall, MOVEMENT_SPEED};
+        let (map, origin) = (laid(210, |q, r| match r + q / 2 { ..-12 => 60, -12..-3 => 20, _ => 0 }, bare), RenderOrigin::default());
+        let mut camera = CameraPose::default();
+        let foot = on_ground(0.0, 0.0, &map);
+        for _ in 0..(3.0 / FRAME) as usize {
+            camera.follow(on_foot(foot, 0.0), &mut Look::default(), None, &Settings::default(), FRAME, &map, &origin).expect("loaded");
+        }
+        let near = camera.pose.reach;
+        let rises = common::throw::lasts(22.0) as f32;
+        let (mut feet, mut ms, mut hidden, mut furthest) = (foot, 0.0f32, 0, 0.0f32);
+        // Until it is down on the ledge.
+        while ms < rises + 600.0 {
+            ms += 1000.0 * FRAME;
+            feet.z -= if feet.z < -14.0 { 0.0 } else { MOVEMENT_SPEED * 1000.0 * FRAME };
+            let up = foot.y - fall(-rises, ms);
+            feet.y = up.max(if ms > rises { on_ground(feet.x, feet.z, &map).y } else { 0.0 });
+            let player = Player { thrown: ms < rises, ..on_foot(feet, 0.0) };
+            let stand = camera.follow(player, &mut Look::default(), None, &Settings::default(), FRAME, &map, &origin).expect("loaded").translation;
+            let head = feet + Vec3::Y * STANDING_WU;
+            hidden += (0..=60).any(|k| grounded(head.lerp(stand, k as f32 / 60.0), 0.0, &map, &origin)) as u32;
+            furthest = furthest.max(if ms < rises { camera.pose.reach } else { 0.0 });
+        }
+        assert!(furthest < 1.5 * near, "on its way up it is drawn off to {furthest} from {near}");
+        assert_eq!(hidden, 0, "hidden for {} s", hidden as f32 * FRAME);
     }
 
     /// On a ledge between a wall and a drop the frame holds as the player

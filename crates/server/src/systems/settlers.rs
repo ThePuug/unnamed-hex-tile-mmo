@@ -1857,7 +1857,7 @@ const SURVEYED: i32 = 12;
 /// Tells hub `id` how its ground lies, out to [`SURVEYED`] past it and at
 /// least `out` tiles from its hearth
 /// (`Hubs::survey`): nothing is planned on a tile that holds a tree, a
-/// stump, a boulder, reeds, a player's blockade or water, nor on both of
+/// stump, a boulder, reeds, a bouncer, a player's blockade or water, nor on both of
 /// two tiles side by side whose levels a walker does not step between,
 /// and its wall's way in is placed by the level of each tile looked at.
 /// A tile the map does not hold yet is none of them. Looked at anew before
@@ -1875,7 +1875,7 @@ pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId, out: i32) {
             levels.push((tile, z));
             let grown = (0..common::TILE_SLOTS as usize).any(|k| matches!(cover.content(k), Content::Pine | Content::Deciduous | Content::PineStump | Content::DeciduousStump | Content::Boulder | Content::Reed));
             let blocked = building::standing(cover).is_some_and(|construct| construct.kind == Kind::Blockade);
-            if grown || blocked || site.ground.map().water_at(tile.0, tile.1).is_some() {
+            if grown || blocked || cover.bouncer().is_some() || site.ground.map().water_at(tile.0, tile.1).is_some() {
                 barred.insert(tile);
             }
             // Each pair once, from its lesser tile's side
@@ -2325,7 +2325,7 @@ mod tests {
             way.2 += (body.position.offset == stood) as u32;
         }
 
-        let islands = crate::resources::islands::Islands::new(::world::WORLD_SEED);
+        let islands = crate::resources::islands::Islands::new(::world::WORLD_SEED, default());
         let haven = common_bevy::haven::launch();
         let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
         for chunk in calculate_visible_chunks(loc_to_chunk(haven), 5) {

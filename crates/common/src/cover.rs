@@ -59,6 +59,11 @@ pub enum Content {
     /// stage of `crate::building::STAGES` from 1: in no one's way, and
     /// the tile no one else's to build on.
     Raising(crate::building::Fixture, u8),
+    /// A bouncer, in the tile's centre, which throws a player that comes
+    /// onto it so many levels up, one to [`crate::throw::MOST`]
+    /// ([`crate::throw`]): in no one's way, and the tile no one's to build
+    /// on.
+    Bouncer(u8),
 }
 
 impl Content {
@@ -67,7 +72,7 @@ impl Content {
     pub fn slots(self) -> u8 {
         match self {
             Content::Empty | Content::Spanned | Content::Filled => 0,
-            Content::Brush | Content::Reed | Content::Boulder | Content::PineStump | Content::DeciduousStump | Content::Wagon | Content::Raising(..) | Content::AnnexBegun => 1,
+            Content::Brush | Content::Reed | Content::Boulder | Content::PineStump | Content::DeciduousStump | Content::Wagon | Content::Raising(..) | Content::AnnexBegun | Content::Bouncer(_) => 1,
             Content::Hearth(_) | Content::Blockade(_) | Content::Stakes | Content::Storehouse | Content::Tent | Content::Post | Content::PostEmpty => TILE_SLOTS,
             Content::Pavilion | Content::House | Content::Tenement | Content::Annex => TILE_SLOTS,
             Content::Pile(_) | Content::Bundle => 1,
@@ -77,9 +82,10 @@ impl Content {
 
     /// Whether the slot stands in a walker's way: a tree's two do, a
     /// boulder's and a stump's do, and every slot of a hearth, a
-    /// blockade or stakes; brush's, a reed's and a pile's do not.
+    /// blockade or stakes; brush's, a reed's, a pile's and a bouncer's do
+    /// not.
     pub fn is_solid(self) -> bool {
-        !matches!(self, Content::Empty | Content::Brush | Content::Reed | Content::Raising(..) | Content::AnnexBegun) && !self.is_pile()
+        !matches!(self, Content::Empty | Content::Brush | Content::Reed | Content::Raising(..) | Content::AnnexBegun | Content::Bouncer(_)) && !self.is_pile()
     }
 
     /// Whether it is a pile lying there, of a material or of a piece in a
@@ -136,6 +142,7 @@ impl Content {
             Content::Tenement => 142,
             Content::Annex => 143,
             Content::AnnexBegun => 144,
+            Content::Bouncer(levels) => BOUNCER_BITS + levels.clamp(1, crate::throw::MOST) as u64,
         }
     }
 
@@ -184,6 +191,7 @@ impl Content {
             142 => Content::Tenement,
             143 => Content::Annex,
             144 => Content::AnnexBegun,
+            _ if (1..=crate::throw::MOST as u64).contains(&bits.wrapping_sub(BOUNCER_BITS)) => Content::Bouncer((bits - BOUNCER_BITS) as u8),
             _ => Content::Empty,
         }
     }
@@ -202,6 +210,10 @@ const BLOCKADE_BITS: u64 = 48;
 /// Where a fixture being raised begins, four to a fixture: its stage in
 /// the low two bits, from 1.
 const RAISING_BITS: u64 = 104;
+
+/// What a bouncer's levels are counted on from: the contents over it, but
+/// the last, which names none.
+const BOUNCER_BITS: u64 = 160;
 
 /// How many slots a tile has: its centre and one toward each neighbour.
 /// What stands on the ground holds some of them, by its size.
@@ -478,6 +490,21 @@ impl Cover {
         self.content(k) == Content::Boulder
     }
 
+    /// How many levels up the bouncer in the tile's centre throws: none
+    /// where none stands there.
+    pub fn bouncer(self) -> Option<u8> {
+        match self.content(0) {
+            Content::Bouncer(levels) => Some(levels),
+            _ => None,
+        }
+    }
+
+    /// This cover with a bouncer in the tile's centre that throws so many
+    /// levels up.
+    pub fn with_bouncer(self, levels: u8) -> Cover {
+        self.with_content(0, Content::Bouncer(levels))
+    }
+
     /// This cover with a boulder in slot `k`.
     pub fn with_boulder(self, k: usize) -> Cover {
         self.with_content(k, Content::Boulder)
@@ -612,6 +639,19 @@ mod tests {
         assert_eq!(all.fullness(), TILE_SLOTS);
         assert_eq!(Cover::from_bits(u64::MAX).rock(), Rock::Basement);
         assert!((0..TILE_SLOTS as usize).all(|k| Cover::from_bits(u64::MAX).content(k) == Content::Empty), "bits naming no content read as empty");
+    }
+
+    /// A bouncer keeps how far it throws through its bits, stands in no
+    /// one's way, and takes its tile from whoever would build there.
+    #[test]
+    fn a_bouncer_keeps_its_throw() {
+        for levels in 1..=crate::throw::MOST {
+            let cover = Cover::NONE.with_bouncer(levels);
+            assert_eq!((Cover::from_bits(cover.bits()).bouncer(), cover.fullness()), (Some(levels), 0));
+        }
+        let cover = Cover::NONE.with_bouncer(9);
+        assert!(crate::building::Construct::all().all(|construct| construct.raised(cover).is_none()));
+        assert_eq!(Cover::NONE.bouncer(), None);
     }
 
     /// Every site's slots are ring slots, each held by one site only.

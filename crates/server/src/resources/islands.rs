@@ -9,8 +9,9 @@ pub struct Islands {
 }
 
 impl Islands {
-    pub fn new(seed: u64) -> Self {
-        Self { world: std::sync::Arc::new(World::new(seed)) }
+    /// The world under `seed`, its bouncers laid by `bounds`.
+    pub fn new(seed: u64, bounds: common::throw::Bounds) -> Self {
+        Self { world: std::sync::Arc::new(World::new(seed).bouncing(bounds)) }
     }
 
     /// The level a tile's ground stands at.

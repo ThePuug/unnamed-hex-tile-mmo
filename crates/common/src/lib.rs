@@ -20,6 +20,7 @@ pub mod plane;
 pub mod rock;
 pub mod settings;
 pub mod summary;
+pub mod throw;
 pub mod timers;
 pub use cover::{boulder_sway, sway, Content, Cover, Sway, SITES, SITE_SLOTS, SLOT_JITTER, SLOT_SHARE, SLOT_TOWARD, TILE_SLOTS};
 pub use gathering::{Material, Stack, Stackable};

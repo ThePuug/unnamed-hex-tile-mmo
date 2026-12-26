@@ -107,6 +107,20 @@
 //! are clear of trees, so a flat in a wood is a clearing, and open ground
 //! holds a tree here and there.
 //!
+//! **Bouncers.** Where high ground stands near over low and is far to walk to
+//! from there, a bouncer at the foot of the wall throws a player up to it
+//! ([`Island::bounced`]). How far a walk is, is told from the land a few tiles
+//! apart and the ways ([`Walks`]), and tiles are read only where a throw is
+//! laid. No point is drawn to have one and no island is given a number of them.
+//! None throws up to what is flown to, and nothing grows on the way one throws.
+//!
+//! One may stand in a way's place ([`Island::thrown`]): where the way up to
+//! a point turns to and fro or winds, and nothing goes on from there, it is
+//! taken up again once the tree is whole, and a player is thrown up. So no
+//! road is folded into a cliff for one shelf, and what cannot be thrown, a
+//! wagon or a herd, is kept from no more than that shelf. Where no throw comes
+//! up to it on the finished land the way stands after all.
+//!
 //! The sea is the ground below zero, with its surface at zero.
 
 use std::cell::RefCell;
@@ -119,7 +133,7 @@ use common::corner::{parted, Bend};
 use common::den::Habitat;
 use common::exact::Exact;
 use common::grid::{walked, HEADROOM, JUMP};
-use common::{Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
+use common::{throw, Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
 
 use crate::noise::{hash_channel_f64, simplex_2d};
 use crate::{hex_to_world, smoothstep, CellId};
@@ -392,6 +406,44 @@ const WOUND: f64 = 26.0;
 const STEP: f64 = 1000.0;
 const AHEAD: usize = 4;
 
+/// How many levels over the tile it is laid for a bouncer throws: as many
+/// as are jumped, so its top is nowhere one up there could not come to.
+const OVERSHOT: i32 = JUMP as i32;
+
+/// How many tiles one who is thrown is carried ahead each millisecond, at
+/// the most a bouncer is laid by: fewer than a player runs, or it comes
+/// down short. How many tiles a throw goes over at the most.
+pub const CARRIED: f64 = 0.0034;
+const THROWN: i32 = 9;
+
+/// How many tiles the ground goes on past where a throw comes to it: more
+/// than one who runs on is carried from as low on the way up as it is come
+/// to, over the top and down to it again.
+const RUNS_ON: i32 = 4;
+
+/// How far apart the places are a walk is told by, in tiles ([`Walks`]).
+const PACE: i32 = 4;
+
+/// How far apart the feet of walls are looked at, in tiles: the walk from
+/// one is no more than twice this from the walk from the next.
+const SPACED: i32 = 12;
+
+/// How far past either of two places a throw between them is looked for, in
+/// tiles.
+const ACROSS: i32 = 3;
+
+/// How far apart in height two places may stand to be of one ground, in levels:
+/// a jump and what rounds to it, and never a bench of a wall.
+const ITS: f64 = 2.5;
+
+/// How high a wall is for a bouncer to stand by it only for the walk, at the
+/// least, in levels: a lower one is often broken by a ramp narrower than the
+/// places are apart, and the walk there is less than is told.
+const HIGH_WALL: f64 = 6.0;
+
+/// How many places a throw up to a point in a way's stead is looked for at.
+const TRIED: usize = 60;
+
 /// What a cell draws of its own, each from a channel of its hash: where
 /// its seat stands, the seed its island's noises take, whether it is
 /// open sea, its rock, and from each of the last three on, a bay's depth
@@ -455,10 +507,10 @@ pub struct Point {
 
 /// What an island is solved from, and all it is solved from: the cell it
 /// is seated in and the tile its seat stands on, the seed its noises
-/// take, its rock, its points, the peaks before the landings, and the
-/// outline of its shore counted anticlockwise. The server holds an
-/// island's cloud and sends it; whoever holds the cloud solves the same
-/// island.
+/// take, its rock, its points, the peaks before the landings, the
+/// outline of its shore counted anticlockwise, and what its bouncers are
+/// laid by. The server holds an island's cloud and sends it; whoever holds
+/// the cloud solves the same island.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cloud {
     pub cell: CellId,
@@ -467,6 +519,8 @@ pub struct Cloud {
     pub rock: Rock,
     pub points: Vec<Point>,
     pub shore: Vec<(f64, f64)>,
+    /// What its bouncers are laid by.
+    pub bounds: throw::Bounds,
 }
 
 /// A place the ground runs through at a height, and whether the plateau
@@ -934,6 +988,53 @@ impl Treads {
     }
 }
 
+/// A bouncer: the tile it stands on, the tile over it that it is laid for,
+/// and how many levels up it throws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bouncer {
+    pub tile: (i32, i32),
+    pub onto: (i32, i32),
+    pub levels: u8,
+}
+
+/// An island as one on foot goes over it, told without reading its tiles,
+/// which takes longer than all the rest of it to solve: a lattice of places
+/// [`PACE`] apart, each the height of the land there, and the strides of the
+/// ways.
+///
+/// From one place to the next is climbed where the land between them rises no
+/// more than a jump a tile, or by a way; and down is always gone. Whether
+/// ground is come to at all, by a way or by a throw in its place, is kept with
+/// it.
+struct Walks {
+    /// The lowest tile of the lattice, and how many places it has each way.
+    low: (i32, i32),
+    wide: (i32, i32),
+    /// The height of the land at each place, none at sea.
+    places: Vec<Option<f64>>,
+    /// From which of the six places beside it each is stepped to, a bit each.
+    from: Vec<u8>,
+    /// Where each stride of a way is, counted on from the places.
+    strides: Vec<(i32, i32)>,
+    /// What else each is come to from, and how many tiles that is: the strides
+    /// beside a stride, a stride and the ground it lies on, the foot of a throw.
+    joined: Vec<Vec<(usize, u32)>>,
+    /// Whether each is ground a way or a throw in its place comes to.
+    common: Vec<bool>,
+    /// The last search to settle each, by its number, how many there were, and
+    /// what each search has ahead of it, by how far it has gone.
+    settled: Vec<u32>,
+    searches: u32,
+    ahead: Vec<Vec<usize>>,
+}
+
+/// The tiles read to lay throws on, each once: the level of the highest of a
+/// column and whether a way runs over it, none where it is under water.
+struct Read<'a> {
+    island: &'a Island,
+    tiles: HashMap<(i32, i32), Option<(i32, bool)>>,
+}
+
 /// One island: its cloud, solved.
 pub struct Island {
     /// The tile its seat stands on.
@@ -947,6 +1048,12 @@ pub struct Island {
     /// The points no way comes to, each by its place in the cloud, and a
     /// place it is flown to from.
     pub flights: Vec<(usize, (f64, f64, f64))>,
+    /// The points a bouncer throws up to in a way's place, each by its place in
+    /// the cloud, and the bouncer.
+    pub thrown: Vec<(usize, Bouncer)>,
+    /// All its bouncers, and the tiles nothing grows on for them.
+    pub bouncers: Vec<Bouncer>,
+    bare: HashSet<(i32, i32)>,
     rock: Rock,
     ground: Ground,
     /// The legs of its ways over the ground and of those under it, by
@@ -991,7 +1098,7 @@ impl Cloud {
         };
         let rock = if h(draw::ROCK) < 0.5 { Rock::Sandstone } else { Rock::Limestone };
         let (points, shore) = compose(&h, &near, &bent);
-        Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, rock, points, shore })
+        Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, rock, points, shore, bounds: throw::Bounds::default() })
     }
 
     /// The tile a place of the island, from its centre, lies on.
@@ -1018,26 +1125,40 @@ impl Island {
     ///
     /// What is flown to is read again off the finished island: one a way
     /// or a lake came to the top of, or that no flight is left to, is
-    /// walked to after all, and the island solved again. Points are only
-    /// ever given up to be walked to, so this ends.
+    /// walked to after all, and the island solved again; and so is one no
+    /// throw comes up to. Points are only ever given up to be walked to, so
+    /// this ends.
     pub fn solve(cloud: Cloud) -> Self {
-        let mut walked = Vec::new();
+        let (mut walked, mut climbed) = (Vec::new(), Vec::new());
         loop {
-            let Some(mut island) = Self::raised(cloud.clone(), &mut walked) else { continue };
+            let Some((mut island, thrown)) = Self::raised(cloud.clone(), &mut walked, &climbed) else { continue };
             island.water = island.flooded();
             let drowned = island.drowned();
-            if drowned.is_empty() {
-                island.fords = island.forded();
+            if !drowned.is_empty() {
+                walked.extend(drowned);
+                continue;
+            }
+            island.fords = island.forded();
+            let mut walks = Walks::of(&island);
+            let mut read = Read { island: &island, tiles: HashMap::new() };
+            let (made, missed) = island.thrown_up(thrown, &mut walks, &mut read);
+            if missed.is_empty() {
+                let mut bouncers: Vec<Bouncer> = made.iter().map(|&(_, bouncer)| bouncer).collect();
+                bouncers.extend(island.bounced(&mut walks, &mut read));
+                island.bare = bouncers.iter().flat_map(|bouncer| near(bouncer.tile, 1).chain(island.over(bouncer))).collect();
+                (island.thrown, island.bouncers) = (made, bouncers);
                 return island;
             }
-            walked.extend(drowned);
+            climbed.extend(missed);
         }
     }
 
     /// The dry ground and the ways through `cloud`, every point in `walked`
-    /// come to by a way, with those added that are given up to be. None
-    /// where one flown to does not stand so on it, given up as well.
-    fn raised(cloud: Cloud, walked: &mut Vec<usize>) -> Option<Self> {
+    /// come to by a way, with those added that are given up to be, and the
+    /// points whose way was taken up again for a bouncer, none of those in
+    /// `climbed`. None where one flown to does not stand so on it, given up
+    /// as well.
+    fn raised(cloud: Cloud, walked: &mut Vec<usize>, climbed: &[usize]) -> Option<(Self, Vec<usize>)> {
         let (centre, cell, seed, rock) = (cloud.centre, cloud.cell, cloud.seed, cloud.rock);
         // The shore, a walk up from the sea, the floor off it, and the
         // points.
@@ -1212,9 +1333,26 @@ impl Island {
                 (lines, on, flown, joints) = tree;
             }
         }
+        // A way that is no straight one, up to a point nothing goes on from,
+        // is taken up again for a bouncer. A spring is walked to: what runs
+        // from it down the wall would come down on the bouncer.
+        let up = |line: &[At]| {
+            let (from, to) = (*line.first()?, *line.last()?);
+            let i = cloud.points.iter().position(|p| spot(p) == to)?;
+            let turns = line.len() > 2 && to.2 - from.2 > JUMP as f64 && cloud.points[i].kind != Kind::Spring && !climbed.contains(&i);
+            let places = strides(line);
+            let goes_on = || lines.iter().any(|other| places[1..].iter().any(|&place| flat(place) == flat(other[0])));
+            (turns && !goes_on()).then_some(i)
+        };
+        let (kept, taken): (Vec<Vec<At>>, Vec<Vec<At>>) = lines.iter().cloned().partition(|line| up(line).is_none());
+        let thrown: Vec<usize> = taken.iter().filter_map(|line| up(line)).collect();
+        if !thrown.is_empty() {
+            lines = kept;
+            joints = lines.iter().map(|line| strides(line)).flat_map(|way| way[1..way.len() - 1].to_vec()).collect();
+        }
         // And from anywhere on it one more way, to the shore.
         let flown: Vec<&Stand> = flown.into_iter().map(|k| &stands[k].0).collect();
-        let from = on.iter().filter(|&&i| flown.iter().all(|stand| stand.point != i)).map(|&i| spot(&cloud.points[i])).chain(joints);
+        let from = on.iter().filter(|&&i| !thrown.contains(&i) && flown.iter().all(|stand| stand.point != i)).map(|&i| spot(&cloud.points[i])).chain(joints);
         let shore = lay(&lines, &flown, from.flat_map(|from| cloud.shore.iter().map(move |&(x, y)| (x, y, STRAND)).map(move |to| (asks(from, to), from, Join::Way(to)))).collect());
         lines.extend(shore.and_then(|shore| if let Laid::Way(way) = shore { Some(way) } else { None }));
         let ways: Vec<Vec<At>> = lines.iter().map(|line| strides(line)).collect();
@@ -1306,7 +1444,7 @@ impl Island {
             let high = |leg: &&[Site; 2]| leg.iter().any(|end| end.z - p.z >= JUMP as f64);
             over.iter().filter(near).filter(high).copied().collect()
         }).collect();
-        (flights.len() == flown.len()).then(|| Island { centre, cell, seed, cloud, ways, flights, rock, ground, banks, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() })
+        (flights.len() == flown.len()).then(|| (Island { centre, cell, seed, cloud, ways, flights, thrown: Vec::new(), bouncers: Vec::new(), bare: HashSet::new(), rock, ground, banks, lanes: bucketed(over), burrows: bucketed(under), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() }, thrown))
     }
 
     /// The points flown to that water stands high enough round to be swum
@@ -1389,18 +1527,10 @@ impl Island {
         if let Some(flat) = self.flat((x, y)) {
             return Ok((flat, None));
         }
-        // A plateau's outline strays in the plan: the ground is read
-        // whole at the place strayed to.
-        let stray = |k: u64| STRAY * simplex_2d(x / 34.0, y / 34.0, self.seed ^ k);
-        let by = self.ground.by(x + stray(noise::STRAY[0]), y + stray(noise::STRAY[1]));
-        let treads = self.treads((x, y), roll);
+        let (by, treads) = (self.by((x, y)), self.treads((x, y), roll));
         let stood = |out: f64| terraced(&by, &treads, out);
         let mut land = stood(0.0);
-        // A slab juts no further than half as far as the place lies off
-        // a flat, so its reach changes by less than a tile from one tile
-        // to the next and every tile of it joins the slab behind it.
-        let off = self.cloud.points.iter().map(|p| (p.x - x).span(p.y - y) - p.wide * EDGE[1]).fold(f64::INFINITY, f64::min);
-        let jut = (JUT * simplex_2d(x / BROWS, y / BROWS, self.seed ^ noise::BROWS)).min(off / 2.0);
+        let jut = self.jut((x, y));
         let slab = if jut > 0.0 { stood(jut) } else { land };
         if slab <= land {
             return Ok((land, None));
@@ -1417,14 +1547,49 @@ impl Island {
         Ok((land, None))
     }
 
+    /// The height of the top of the land at a place, a brow's where one stands
+    /// over it: what [`Island::land`] says of it, sooner, since what lies under
+    /// a brow is not asked. None where the plateau there is the sea's floor.
+    fn brow(&self, (x, y): (f64, f64)) -> Option<f64> {
+        let by = self.by((x, y));
+        by.first().filter(|own| own.z >= 0.5)?;
+        Some(self.flat((x, y)).unwrap_or_else(|| terraced(&by, &self.treads((x, y), self.roll((x, y))), self.jut((x, y)).max(0.0))))
+    }
+
+    /// The plateaus by a place. A plateau's outline strays in the plan: the
+    /// ground is read whole at the place strayed to.
+    fn by(&self, (x, y): (f64, f64)) -> Vec<Stood> {
+        let stray = |k: u64| STRAY * simplex_2d(x / 34.0, y / 34.0, self.seed ^ k);
+        self.ground.by(x + stray(noise::STRAY[0]), y + stray(noise::STRAY[1]))
+    }
+
+    /// How far a brow juts at a place, none where it is no more than nought. A
+    /// slab juts no further than half as far as the place lies off a flat, so
+    /// its reach changes by less than a tile from one tile to the next and
+    /// every tile of it joins the slab behind it.
+    fn jut(&self, (x, y): (f64, f64)) -> f64 {
+        let jut = JUT * simplex_2d(x / BROWS, y / BROWS, self.seed ^ noise::BROWS);
+        if jut <= 0.0 {
+            return jut;
+        }
+        let off = self.cloud.points.iter().map(|p| (p.x - x).span(p.y - y) - p.wide * EDGE[1]).fold(f64::INFINITY, f64::min);
+        jut.min(off / 2.0)
+    }
+
     /// How the land at a place, the ground there rolling by `roll`,
     /// stands in ledges.
     fn treads(&self, (x, y): (f64, f64), roll: f64) -> Treads {
         // Sloped country comes on over a margin, its ledges' risers
         // shrinking into it and its faces widening.
-        let country = simplex_2d(x / COUNTRY, y / COUNTRY, self.seed ^ noise::COUNTRY);
         let wander = WANDER * (simplex_2d(x / 45.0, y / 45.0, self.seed ^ noise::WANDER[0]) + 0.2 * simplex_2d(x / 12.0, y / 12.0, self.seed ^ noise::WANDER[1]));
-        Treads { risen: ((country - SLOPED) / MELT).clamp(0.0, 1.0), wander, roll }
+        Treads { risen: self.risen((x, y)), wander, roll }
+    }
+
+    /// How far the country at a place has risen from sloped, nought, to
+    /// stepped, one.
+    fn risen(&self, (x, y): (f64, f64)) -> f64 {
+        let country = simplex_2d(x / COUNTRY, y / COUNTRY, self.seed ^ noise::COUNTRY);
+        ((country - SLOPED) / MELT).clamp(0.0, 1.0)
     }
 
     /// The water of the island, risen at each spring of its cloud and
@@ -1736,6 +1901,153 @@ impl Island {
         Bend::slid(of, held.max(-Bend::STEPS))
     }
 
+    /// For each of the `points` whose way was taken up again, the bouncer that
+    /// throws up there in its place, from ground a way comes to, or the throw
+    /// to another of them: at the wall nearest the point of those a throw is
+    /// laid at. And those that have none, or whose ground another way crosses,
+    /// which stands only as high as that way leaves it.
+    fn thrown_up(&self, points: Vec<usize>, walks: &mut Walks, read: &mut Read) -> (Vec<(usize, Bouncer)>, Vec<usize>) {
+        let (mut left, mut missed): (Vec<(usize, Vec<usize>)>, Vec<usize>) = (Vec::new(), Vec::new());
+        for i in points {
+            match walks.about(self, &self.cloud.points[i]) {
+                Some(ground) => left.push((i, ground)),
+                None => missed.push(i),
+            }
+        }
+        let mut made = Vec::new();
+        while let Some((k, (bouncer, foot, top))) = left.iter().enumerate().find_map(|(k, (_, ground))| {
+            let walls = ground.iter().flat_map(|&top| walks.feet(top).map(move |foot| (foot, top))).filter(|&(foot, _)| walks.common[foot]);
+            Some((k, walls.take(TRIED).find_map(|(foot, top)| Some((self.throw(walks, foot, top, read)?, foot, top)))?))
+        }) {
+            let (i, ground) = left.remove(k);
+            ground.into_iter().for_each(|place| walks.common[place] = true);
+            walks.joined[top].push((foot, PACE as u32));
+            made.push((i, bouncer));
+        }
+        missed.extend(left.into_iter().map(|(i, _)| i));
+        (made, missed)
+    }
+
+    /// The bouncers of the island beside those in a way's place: from the
+    /// lowest ground up, one wherever the top of a wall is as far to walk to
+    /// from its foot as the cloud says, by the bouncers already laid too, so
+    /// two are never laid for one walk. Both ends are ground a way or a throw
+    /// in its place comes to.
+    fn bounced(&self, walks: &mut Walks, read: &mut Read) -> Vec<Bouncer> {
+        let far = self.cloud.bounds.far;
+        let mut walls: Vec<(i32, u64, usize, usize)> = (0..walks.places.len())
+            .filter(|&top| walks.common[top])
+            .flat_map(|top| walks.feet(top).filter(|&foot| walks.common[foot]).map(move |foot| (foot, top)))
+            .filter(|&(foot, top)| walks.height(top) - walks.height(foot) >= HIGH_WALL)
+            .map(|(foot, top)| (walks.height(foot).round() as i32, common::cover::roll(foot as i32, top as i32, 0).to_bits(), foot, top))
+            .collect();
+        walls.sort_unstable();
+        // The walls looked at, by where they stand: their feet and tops, and
+        // whether the walk there was far and no throw was laid.
+        let mut looked: HashMap<(i32, i32), Vec<((i32, i32), [f64; 2], bool)>> = HashMap::new();
+        let mut laid = Vec::new();
+        for (_, _, foot, top) in walls {
+            let (tile, heights) = (walks.tile(foot), [walks.height(foot), walks.height(top)]);
+            let plot = (tile.0.div_euclid(SPACED), tile.1.div_euclid(SPACED));
+            let beside = (-1..=1).flat_map(|dq| (-1..=1).map(move |dr| (plot.0 + dq, plot.1 + dr))).filter_map(|plot| looked.get(&plot)).flatten();
+            let by = beside.filter(|(other, at, _)| apart(tile, *other) < SPACED && (0..2).all(|k| (at[k] - heights[k]).abs() < ITS)).map(|&(.., open)| open).reduce(|a, b| a && b);
+            if by == Some(false) || by.is_none() && walks.near(top, foot, far) {
+                looked.entry(plot).or_default().push((tile, heights, false));
+                continue;
+            }
+            // One laid since a wall beside it was looked at may be near.
+            let throw = self.throw(walks, foot, top, read).filter(|_| by.is_none() || !walks.near(top, foot, far));
+            looked.entry(plot).or_default().push((tile, heights, throw.is_none()));
+            if let Some(bouncer) = throw {
+                walks.joined[top].push((foot, PACE as u32));
+                laid.push(bouncer);
+            }
+        }
+        laid
+    }
+
+    /// The throw up the wall between two places, from the ground at `foot` to
+    /// that at `top`: on the line through the two, the shortest that comes up.
+    /// None where a bouncer may stand nowhere there: it
+    /// stands on open ground, level with all six tiles round it, so on no ledge
+    /// or slope and against no wall, clear of ways, water and flats, with no
+    /// stone on it nor on the way it throws; and none throws up to what is
+    /// flown to.
+    fn throw(&self, walks: &Walks, foot: usize, top: usize, read: &mut Read) -> Option<Bouncer> {
+        let (low, high) = (walks.places[foot]?, walks.places[top]?);
+        let [a, b] = [foot, top].map(|place| walks.tile(place));
+        let far = apart(a, b);
+        let on = |t: i32| (a.0 + (b.0 - a.0) / far * t, a.1 + (b.1 - a.1) / far * t);
+        // Nor where the ground at the top does not go on, or it is too high.
+        let past = walks.about_tile(on(far + PACE), 0).first().map_or(f64::NEG_INFINITY, |&place| walks.height(place));
+        if high - low > (self.cloud.bounds.high as i32 - OVERSHOT) as f64 + 1.0 || (past - high).abs() > ITS {
+            return None;
+        }
+        let (x, y) = self.local(b.0, b.1);
+        if self.flights.iter().map(|&(i, _)| &self.cloud.points[i]).any(|p| (p.z - high).abs() <= ITS && (p.x - x).span(p.y - y) <= p.wide * EDGE[1] + PACE as f64) {
+            return None;
+        }
+        let across: Vec<((i32, i32), Option<i32>)> = (-ACROSS..=far + ACROSS).map(on).map(|tile| (tile, read.level(tile))).collect();
+        // The ground of each, and never a bench between.
+        let of = |level: Option<i32>, height: f64| level.filter(|&level| (level as f64 - height).abs() <= ITS);
+        (1..=THROWN as usize).flat_map(|far| (0..across.len() - far).rev().map(move |k| (k, k + far))).find_map(|(k, on)| {
+            let ((tile, level), (onto, lands)) = (across[k], across[on]);
+            let (level, lands) = (of(level, low)?, of(lands, high)?);
+            let levels = lands - level + OVERSHOT;
+            if levels <= OVERSHOT + JUMP as i32 || levels > self.cloud.bounds.high.min(throw::MOST) as i32 || apart(tile, onto) > THROWN {
+                return None;
+            }
+            let bouncer = Bouncer { tile, onto, levels: levels as u8 };
+            let open = !read.road(tile) && self.flat(self.local(tile.0, tile.1)).is_none() && near(tile, 1).all(|beside| read.level(beside) == Some(level));
+            let bare = |(q, r): (i32, i32)| self.stones(q, r, 0).is_empty();
+            (open && self.carries(&bouncer, level, read) && near(tile, 1).chain(self.over(&bouncer)).all(bare)).then_some(bouncer)
+        })
+    }
+
+    /// The tiles the throw of `bouncer` goes over, half a tile at a time, and
+    /// those past where it comes down that one who runs on, or a little to a
+    /// side of that line, comes to.
+    fn over(&self, bouncer: &Bouncer) -> impl Iterator<Item = (i32, i32)> + use<'_> {
+        let (from, onto) = (self.local(bouncer.tile.0, bouncer.tile.1), self.local(bouncer.onto.0, bouncer.onto.1));
+        let far = (onto.0 - from.0).span(onto.1 - from.1);
+        let on = move |along: f64| self.cloud.tile_at(from.0 + (onto.0 - from.0) * along, from.1 + (onto.1 - from.1) * along);
+        let steps = (2.0 * far).ceil() as i32;
+        (1..=steps).map(move |k| on(k as f64 / steps as f64)).chain((1..=RUNS_ON).flat_map(move |k| near(on(1.0 + k as f64 / far), 1)))
+    }
+
+    /// Whether the throw of `bouncer`, from ground at `level`, comes to the
+    /// tile it is laid for: over the tops between the two, one who goes
+    /// straight there holds at the wall of each until it is over it, and is at
+    /// the last before it is down again. The ground goes on past that a walk,
+    /// three tiles wide, so one who runs on is not over another edge.
+    fn carries(&self, bouncer: &Bouncer, level: i32, read: &mut Read) -> bool {
+        let (from, onto) = (self.local(bouncer.tile.0, bouncer.tile.1), self.local(bouncer.onto.0, bouncer.onto.1));
+        let far = (onto.0 - from.0).span(onto.1 - from.1);
+        let (rises, lasts) = (bouncer.levels as f64, throw::lasts(bouncer.levels as f64));
+        let lands = level + bouncer.levels as i32 - OVERSHOT;
+        let steps = (2.0 * far).ceil() as usize;
+        let over: Vec<(i32, i32)> = self.over(bouncer).collect();
+        if over[steps..].iter().any(|&tile| !read.level(tile).is_some_and(|top| walked(top, lands))) {
+            return false;
+        }
+        let mut ms = 0.0;
+        for &tile in &over[..steps] {
+            let Some(top) = read.level(tile) else { return false };
+            // Its ground may run half a level over its level, and the
+            // foot's half a level under.
+            let over = (top - level) as f64 + 1.0;
+            if over > rises {
+                return false;
+            }
+            let (clears, falls) = (lasts - throw::lasts(rises - over), lasts + throw::lasts(rises - over));
+            ms = (ms + far / steps as f64 / CARRIED).max(if over > 1.0 { clears } else { 0.0 });
+            if ms > falls {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The rock at the surface of ground at `level`: soft by the shore,
     /// the island's own over most of it, and the hard rock under it all
     /// on its heights.
@@ -1785,24 +2097,22 @@ impl Island {
     }
 
     /// What stands in the slots of the tile at (q, r), which is `spot`:
-    /// a crag's boulders, every slot at its core and thinning to none at
-    /// its edge, and the trees and brush of the wood over it, or of open
-    /// ground, at the sites the boulders leave, each by its own hash. A
+    /// a bouncer and nothing beside it, or a crag's boulders
+    /// ([`Island::stones`]) and the trees and brush of the wood over it, or of
+    /// open ground, at the sites the boulders leave, each by its own hash. A
     /// way is kept clear, water holds nothing, and nothing grows on a
-    /// flat or on the sand, nor a tree where the land it would root in is
+    /// flat, where a bouncer throws or on the sand, nor a tree where the land it would root in is
     /// past a cliff from its tile's.
     pub fn cover_at(&self, q: i32, r: i32, spot: &Spot) -> Cover {
         if spot.road || spot.sea() || spot.water.is_some() {
             return Cover::NONE;
         }
+        if let Some(bouncer) = self.bouncers.iter().find(|bouncer| bouncer.tile == (q, r)) {
+            return Cover::NONE.with_bouncer(bouncer.levels);
+        }
         let (x, y) = self.local(q, r);
-        let crags = self.cloud.points.iter().filter(|p| p.kind == Kind::Crag);
-        let near = crags.map(|p| 1.0 - (p.x - x).span(p.y - y) / p.wide).fold(0.0, f64::max);
-        let share = smoothstep((near - SCATTER) / (CRAG_CORE - SCATTER));
-        let slots = (0..TILE_SLOTS as usize).filter(|&k| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::BOULDERS, k as u64) < share);
-        let cover = slots.fold(Cover::NONE, |cover, k| cover.with_boulder(k));
-        let cover = if cover.is_empty() { cover } else { cover.with_rock(self.rock_at(spot.level)) };
-        if spot.level < SOIL || self.flat((x, y)).is_some() {
+        let cover = self.stones(q, r, spot.level);
+        if self.bare.contains(&(q, r)) || spot.level < SOIL || self.flat((x, y)).is_some() {
             return cover;
         }
         let thick = self.woods.get_or_init(|| self.wooded()).get(&(q, r)).map_or(OPEN, |thick| thick.max(OPEN));
@@ -1830,6 +2140,18 @@ impl Island {
         })
     }
 
+    /// The boulders of the crags on the tile at (q, r), at `level`: every
+    /// slot at a crag's core, thinning to none at its edge.
+    fn stones(&self, q: i32, r: i32, level: i32) -> Cover {
+        let (x, y) = self.local(q, r);
+        let crags = self.cloud.points.iter().filter(|p| p.kind == Kind::Crag);
+        let near = crags.map(|p| 1.0 - (p.x - x).span(p.y - y) / p.wide).fold(0.0, f64::max);
+        let share = smoothstep((near - SCATTER) / (CRAG_CORE - SCATTER));
+        let slots = (0..TILE_SLOTS as usize).filter(|&k| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::BOULDERS, k as u64) < share);
+        let cover = slots.fold(Cover::NONE, |cover, k| cover.with_boulder(k));
+        if cover.is_empty() { cover } else { cover.with_rock(self.rock_at(level)) }
+    }
+
     /// What the ground at a tile is to what might den there: a river's
     /// where one runs near, or the hard rock of the heights, or a range's
     /// where a peak stands near, or open land.
@@ -1849,6 +2171,200 @@ impl Island {
         } else {
             Habitat::Open
         }
+    }
+}
+
+/// The tiles within `reach` steps of one.
+fn near(tile: (i32, i32), reach: i32) -> impl Iterator<Item = (i32, i32)> {
+    (-reach..=reach).flat_map(move |dq| ((-reach).max(-reach - dq)..=reach.min(reach - dq)).map(move |dr| (tile.0 + dq, tile.1 + dr)))
+}
+
+/// How many steps two tiles are apart over the grid.
+fn apart(a: (i32, i32), b: (i32, i32)) -> i32 {
+    let (dq, dr) = (a.0 - b.0, a.1 - b.1);
+    dq.abs().max(dr.abs()).max((dq + dr).abs())
+}
+
+impl Read<'_> {
+    fn look(&mut self, (q, r): (i32, i32)) -> Option<(i32, bool)> {
+        *self.tiles.entry((q, r)).or_insert_with(|| {
+            let top = self.island.at(q, r).top;
+            (!top.sea() && top.water.is_none()).then_some((top.level, top.road))
+        })
+    }
+
+    fn level(&mut self, tile: (i32, i32)) -> Option<i32> {
+        self.look(tile).map(|(level, _)| level)
+    }
+
+    fn road(&mut self, tile: (i32, i32)) -> bool {
+        self.look(tile).is_some_and(|(_, road)| road)
+    }
+}
+
+impl Walks {
+    fn of(island: &Island) -> Self {
+        let shore = || island.cloud.shore.iter().map(|&(x, y)| island.cloud.tile_at(x, y));
+        let span = |of: fn((i32, i32)) -> i32| (shore().map(of).min().unwrap_or(0), shore().map(of).max().unwrap_or(0));
+        let ((lq, hq), (lr, hr)) = (span(|tile| tile.0), span(|tile| tile.1));
+        let (low, wide) = ((lq, lr), ((hq - lq) / PACE + 1, (hr - lr) / PACE + 1));
+        let height = |(q, r): (i32, i32)| island.brow(island.local(q, r));
+        let places: Vec<Option<f64>> = (0..wide.0).flat_map(|i| (0..wide.1).map(move |j| (lq + PACE * i, lr + PACE * j))).map(height).collect();
+        let mut walks = Walks { low, wide, from: Vec::new(), strides: Vec::new(), joined: vec![Vec::new(); places.len()], common: Vec::new(), settled: Vec::new(), searches: 0, ahead: Vec::new(), places };
+        walks.from = (0..walks.places.len()).map(|place| {
+            let Some(here) = walks.places[place] else { return 0 };
+            let (q, r) = walks.tile(place);
+            let steps = |&k: &usize| {
+                let Some(there) = walks.beside(place, k).and_then(|side| walks.places[side]) else { return false };
+                here - there <= ITS || here - there <= JUMP as f64 * PACE as f64 && {
+                    let (dq, dr) = DIRECTIONS[k];
+                    let between = (1..PACE).map(|on| height((q + on * dq, r + on * dr))).chain([Some(there)]);
+                    between.scan(Some(here), |last, next| Some(std::mem::replace(last, next).zip(next).is_some_and(|(up, down)| up - down <= ITS))).all(|step| step)
+                }
+            };
+            (0..6).filter(steps).fold(0, |from, k| from | 1 << k)
+        }).collect();
+        // The ways, a place to every few tiles of them, one to all that part from one
+        // another there. One steps off a way wherever the land beside it runs
+        // to its height as a shoulder.
+        let mut nodes: HashMap<(u64, u64), usize> = HashMap::new();
+        for way in &island.ways {
+            let mut last: Option<(usize, At)> = None;
+            let legs = way.windows(2).flat_map(|leg| {
+                let ((ax, ay, az), (bx, by, bz)) = (leg[0], leg[1]);
+                let steps = ((bx - ax).span(by - ay) / PACE as f64).ceil().max(1.0) as i32;
+                (1..steps).map(move |k| k as f64 / steps as f64).map(move |on| (ax + (bx - ax) * on, ay + (by - ay) * on, az + (bz - az) * on)).chain([leg[1]])
+            });
+            for (x, y, z) in way.first().copied().into_iter().chain(legs) {
+                let node = *nodes.entry((x.to_bits(), y.to_bits())).or_insert_with(|| {
+                    let tile = island.cloud.tile_at(x, y);
+                    let node = walks.joined.len();
+                    walks.strides.push(tile);
+                    walks.joined.push(Vec::new());
+                    for place in walks.about_tile(tile, (ROAD + SHOULDER).ceil() as i32) {
+                        if (walks.height(place) - z).abs() <= SHOULDER + 1.0 {
+                            let far = apart(walks.tile(place), tile).max(1) as u32;
+                            walks.joined[node].push((place, far));
+                            walks.joined[place].push((node, far));
+                        }
+                    }
+                    node
+                });
+                if let Some((before, at)) = last {
+                    let far = (at.0 - x).span(at.1 - y).ceil() as u32;
+                    walks.joined[node].push((before, far));
+                    walks.joined[before].push((node, far));
+                }
+                last = Some((node, (x, y, z)));
+            }
+        }
+        let strides = walks.places.len()..walks.joined.len();
+        walks.settled = vec![0; strides.end];
+        walks.common = vec![false; strides.end];
+        for node in walks.spread(strides) {
+            walks.common[node] = true;
+        }
+        walks
+    }
+
+    fn tile(&self, node: usize) -> (i32, i32) {
+        match node.checked_sub(self.places.len()) {
+            Some(stride) => self.strides[stride],
+            None => (self.low.0 + PACE * (node as i32 / self.wide.1), self.low.1 + PACE * (node as i32 % self.wide.1)),
+        }
+    }
+
+    /// The height of the land at a place, under everything where the sea lies.
+    fn height(&self, place: usize) -> f64 {
+        self.places[place].unwrap_or(f64::NEG_INFINITY)
+    }
+
+    /// The place beside one, the `k`th way round.
+    fn beside(&self, place: usize, k: usize) -> Option<usize> {
+        let (i, j) = (place as i32 / self.wide.1 + DIRECTIONS[k].0, place as i32 % self.wide.1 + DIRECTIONS[k].1);
+        ((0..self.wide.0).contains(&i) && (0..self.wide.1).contains(&j)).then_some((i * self.wide.1 + j) as usize)
+    }
+
+    /// The places within `reach` tiles of one, the nearest first.
+    fn about_tile(&self, tile: (i32, i32), reach: i32) -> Vec<usize> {
+        let (i, j) = ((tile.0 - self.low.0).div_euclid(PACE), (tile.1 - self.low.1).div_euclid(PACE));
+        let rings = reach / PACE + 1;
+        let within = (i - rings..=i + rings).flat_map(|i| (j - rings..=j + rings).map(move |j| (i, j))).filter(|(i, j)| (0..self.wide.0).contains(i) && (0..self.wide.1).contains(j));
+        let mut places: Vec<usize> = within.map(|(i, j)| (i * self.wide.1 + j) as usize).filter(|&place| apart(self.tile(place), tile) <= reach).collect();
+        places.sort_by_key(|&place| (apart(self.tile(place), tile), place));
+        places
+    }
+
+    /// The places at the foot of the walls of one: beside it, lower, and no
+    /// climb from there on foot; and past such a one where the wall falls on.
+    fn feet(&self, top: usize) -> impl Iterator<Item = usize> + '_ {
+        let walls = (0..6).filter(move |&k| self.places[top].is_some() && self.from[top] >> k & 1 == 0);
+        walls.flat_map(move |k| {
+            let foot = self.beside(top, k).filter(|&foot| self.places[foot].is_some());
+            let past = foot.and_then(|foot| self.beside(foot, k).filter(|&past| self.places[past].is_some() && self.height(foot) - self.height(past) > ITS));
+            foot.into_iter().chain(past)
+        })
+    }
+
+    /// All that is come to there and back from some, the nearest first.
+    fn spread(&self, some: impl Iterator<Item = usize>) -> Vec<usize> {
+        let mut come: Vec<usize> = some.collect();
+        let mut seen = vec![false; self.joined.len()];
+        come.iter().for_each(|&node| seen[node] = true);
+        let mut next = 0;
+        while let Some(&node) = come.get(next) {
+            next += 1;
+            let mut sides: Vec<usize> = self.joined[node].iter().map(|&(side, _)| side).collect();
+            if node < self.places.len() {
+                sides.extend((0..6).filter(|&k| self.from[node] >> k & 1 == 1).filter_map(|k| self.beside(node, k).filter(|&side| self.from[side] >> ((k + 3) % 6) & 1 == 1)));
+            }
+            for side in sides {
+                if !std::mem::replace(&mut seen[side], true) {
+                    come.push(side);
+                }
+            }
+        }
+        come
+    }
+
+    /// The ground about a point, its nearest places first: none where a way
+    /// comes to it.
+    fn about(&self, island: &Island, p: &Point) -> Option<Vec<usize>> {
+        let middle = island.cloud.tile_at(p.x, p.y);
+        let start = self.about_tile(middle, 2 * PACE).into_iter().find(|&place| (self.height(place) - p.z).abs() <= ITS)?;
+        let ground = self.spread(std::iter::once(start));
+        ground.iter().all(|&node| !self.common[node]).then_some(ground)
+    }
+
+    /// Whether it is less than `far` tiles to walk to `top` from `foot`.
+    fn near(&mut self, top: usize, foot: usize, far: u32) -> bool {
+        self.searches += 1;
+        let mut ahead = std::mem::take(&mut self.ahead);
+        ahead.iter_mut().for_each(Vec::clear);
+        ahead.resize(far as usize, Vec::new());
+        ahead[0].push(top);
+        let at = self.tile(foot);
+        let mut come = false;
+        'search: for gone in 0..far {
+            while let Some(node) = ahead[gone as usize].pop() {
+                if std::mem::replace(&mut self.settled[node], self.searches) == self.searches {
+                    continue;
+                }
+                if node == foot {
+                    come = true;
+                    break 'search;
+                }
+                let steps = (0..6).filter(|&k| node < self.places.len() && self.from[node] >> k & 1 == 1).filter_map(|k| self.beside(node, k)).map(|side| (side, PACE as u32));
+                for (side, step) in steps.chain(self.joined[node].iter().copied()) {
+                    let on = gone + step;
+                    if self.settled[side] != self.searches && on + (apart(self.tile(side), at) as u32) < far {
+                        ahead[on as usize].push(side);
+                    }
+                }
+            }
+        }
+        self.ahead = ahead;
+        come
     }
 }
 
@@ -2242,16 +2758,22 @@ mod tests {
     }
 
     /// Every land tile reached from the ground at `from` at no more than
-    /// `up` levels up a step and any drop down, over the tiles `at` gives, each its place and its
+    /// `up` levels up a step and any drop down, or by any of `throws`, over the tiles `at` gives, each its place and its
     /// level: a column's ground, and the floors of the ways under it,
     /// each stepped to from under the rock over it.
-    fn walked(at: impl Fn(i32, i32) -> Column, from: (i32, i32), up: i32) -> HashSet<(i32, i32, i32)> {
+    fn walked(at: impl Fn(i32, i32) -> Column, from: (i32, i32), up: i32, throws: &[Bouncer]) -> HashSet<(i32, i32, i32)> {
         // Each column is stepped into from six sides and read once.
         let mut columns = HashMap::new();
         let start = (from.0, from.1, at(from.0, from.1).top.level);
         let mut seen = HashSet::from([start]);
         let mut queue = VecDeque::from([start]);
         while let Some((q, r, here)) = queue.pop_front() {
+            for bouncer in throws.iter().filter(|bouncer| bouncer.tile == (q, r)) {
+                let lands = (bouncer.onto.0, bouncer.onto.1, here + bouncer.levels as i32 - OVERSHOT);
+                if seen.insert(lands) {
+                    queue.push_back(lands);
+                }
+            }
             for d in DIRECTIONS {
                 let (q, r) = (q + d.0, r + d.1);
                 let tiles = columns.entry((q, r)).or_insert_with(|| at(q, r).tiles().filter(|floor| !floor.spot.sea()).map(|floor| (floor.spot.level, floor.roof)).collect::<Vec<_>>());
@@ -2317,24 +2839,50 @@ mod tests {
         near.find(swum).unwrap_or_else(|| panic!("no way out of the sea on the island at {:?}", island.centre))
     }
 
-    /// Every point of an island's cloud but those flown to is walked to
-    /// from the sea, the highest peak as the lowest landing, and every
-    /// point stands at its height.
+    /// Every point of an island's cloud but those flown to or thrown up to
+    /// is walked to from the sea, the highest peak as the lowest landing, and
+    /// every point stands at its height.
     #[test]
     fn every_point_not_flown_to_is_walked_to() {
         for island in islands() {
-            let walked = walked(|q, r| island.at(q, r), ashore(&island), 1);
+            let walked = walked(|q, r| island.at(q, r), ashore(&island), 1, &[]);
             for (i, p) in island.cloud.points.iter().enumerate() {
                 let (q, r) = island.cloud.tile_at(p.x, p.y);
                 let stands = island.at(q, r).top;
                 // Its ground, or the river that runs over it in a bed.
                 assert!((stands.surface - p.z).abs().min(stands.water.map_or(f64::INFINITY, |water| (water.1 - p.z).abs())) < 1.0, "the {:?} at ({:.0}, {:.0}) on the island at {:?} stands off its height", p.kind, p.x, p.y, island.centre);
-                assert!(walked.contains(&(q, r, stands.level)) || island.flights.iter().any(|flight| flight.0 == i), "no walk to the {:?} at ({:.0}, {:.0}, {:.0}) on the island at {:?}", p.kind, p.x, p.y, p.z, island.centre);
+                let otherwise = island.flights.iter().any(|flight| flight.0 == i) || island.thrown.iter().any(|thrown| thrown.0 == i);
+                assert!(walked.contains(&(q, r, stands.level)) || otherwise, "no walk to the {:?} at ({:.0}, {:.0}, {:.0}) on the island at {:?}", p.kind, p.x, p.y, p.z, island.centre);
             }
         }
     }
 
-    /// What is flown to is come to by no walk nor jump from the sea, and by
+    /// What a bouncer throws up to in a way's place is come to from the sea
+    /// by steps walked or jumped and those throws, each over a wall and none
+    /// higher than the cloud says, however low that is.
+    #[test]
+    fn what_is_thrown_up_to_is_come_to_by_its_throws() {
+        let mut thrown = 0;
+        let lower = islands().map(|island| Island::solve(Cloud { bounds: throw::Bounds { high: 25, ..Default::default() }, ..island.cloud }));
+        for island in islands().chain(lower) {
+            assert!(island.bouncers.iter().all(|bouncer| bouncer.levels <= island.cloud.bounds.high));
+            let throws: Vec<Bouncer> = island.thrown.iter().map(|&(_, bouncer)| bouncer).collect();
+            let come = walked(|q, r| island.at(q, r), ashore(&island), JUMP as i32, &throws);
+            for &(i, bouncer) in &island.thrown {
+                thrown += 1;
+                let p = &island.cloud.points[i];
+                let (q, r) = island.cloud.tile_at(p.x, p.y);
+                let middle = (q, r, island.at(q, r).top.level);
+                assert!(come.contains(&middle), "the {:?} at ({q}, {r}) on the island at {:?} is not come to by {bouncer:?}", p.kind, island.centre);
+                let level = |(q, r): (i32, i32)| island.at(q, r).top.level;
+                assert_eq!(level(bouncer.onto) - level(bouncer.tile) + OVERSHOT, bouncer.levels as i32);
+                assert!(level(bouncer.onto) - level(bouncer.tile) > JUMP as i32 && island.bouncers.contains(&bouncer));
+            }
+        }
+        assert!(thrown > 0, "nothing is thrown up to");
+    }
+
+    /// What is flown to is come to by no walk nor jump from the sea, no throw either, and by
     /// a flight: from a brow that is walked to, down the line to the point no steeper than a glider sinks, clear of every
     /// tile until it is over the point's own plateau.
     #[test]
@@ -2346,7 +2894,7 @@ mod tests {
                 let level = island.at(q, r).top.level;
                 (q, r, level)
             };
-            let climbed = walked(|q, r| island.at(q, r), ashore(&island), JUMP as i32);
+            let climbed = walked(|q, r| island.at(q, r), ashore(&island), JUMP as i32, &island.bouncers);
             for (p, (x, y, z)) in island.flights.iter().map(|&(i, from)| (&island.cloud.points[i], from)) {
                 flown += 1;
                 assert!(!climbed.contains(&level(p.x, p.y)), "the {:?} at ({:.0}, {:.0}) on the island at {:?} is climbed to", p.kind, p.x, p.y, island.centre);

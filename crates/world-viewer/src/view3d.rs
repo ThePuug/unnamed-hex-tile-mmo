@@ -516,7 +516,8 @@ fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32
 }
 
 /// The ways of the islands within the view, each leg a segment a little
-/// over the way's own height, and the flights, in the view's frame.
+/// over the way's own height, the flights, and each bouncer's throw to the
+/// tile it is laid for, straight up and then across, in the view's frame.
 fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
     let mut cells: Vec<(i32, i32)> = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]
         .into_iter()
@@ -538,6 +539,14 @@ fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
             lines.extend(way.windows(2).map(|leg| [place(leg[0]), place(leg[1])]));
         }
         lines.extend(island.flights.iter().map(|&(i, from)| (island.cloud.points[i], from)).map(|(p, from)| [place(from), place((p.x, p.y, p.z))]));
+        for bouncer in &island.bouncers {
+            let at = |(q, r): (i32, i32), up: i32| {
+                let ((x, y), level) = (common::hex_to_world(q - island.centre.0, r - island.centre.1), world.tile(q, r).ground.z);
+                place((x, y, (level + up) as f64))
+            };
+            let top = at(bouncer.tile, bouncer.levels as i32);
+            lines.extend([[at(bouncer.tile, 0), top], [top, at(bouncer.onto, 0)]]);
+        }
     }
     lines
 }

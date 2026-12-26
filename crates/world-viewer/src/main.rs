@@ -211,6 +211,16 @@ fn main() {
                     dot(ox + p.x + (x - p.x) * t, oy + p.y + (y - p.y) * t, 0, [250, 250, 250]);
                 }
             }
+            // What a bouncer throws up to, and the bouncer.
+            for bouncer in &island.bouncers {
+                let [foot, onto] = [bouncer.tile, bouncer.onto].map(|(q, r)| common::hex_to_world(q, r));
+                for t in (0..=8).map(|k| k as f64 / 8.0) {
+                    dot(foot.0 + (onto.0 - foot.0) * t, foot.1 + (onto.1 - foot.1) * t, 1, [255, 70, 200]);
+                }
+                dot(foot.0, foot.1, (2.0 / scale).ceil().max(2.0) as i64, [255, 0, 160]);
+                let stead = if island.thrown.iter().any(|(_, thrown)| thrown == bouncer) { ", where no way goes" } else { "" };
+                log::info!("A bouncer at {:?} throws {} levels up to {:?}{stead}", bouncer.tile, bouncer.levels, bouncer.onto);
+            }
             for p in &island.cloud.points {
                 let colour = match p.kind {
                     Kind::Peak => [255, 255, 255],
@@ -220,7 +230,7 @@ fn main() {
                 };
                 dot(ox + p.x, oy + p.y, (3.0 / scale).ceil().max(2.0) as i64, colour);
             }
-            log::info!("The island of cell {:?}: {} points, {} ways, {} flights", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len());
+            log::info!("The island of cell {:?}: {} points, {} ways, {} flights, {} bouncers", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len(), island.bouncers.len());
         }
     }
 

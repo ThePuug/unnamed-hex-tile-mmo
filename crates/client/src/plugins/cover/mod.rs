@@ -54,6 +54,8 @@ pub enum Kind {
     /// A blockade a player built, whatever its wood: stakes bristling
     /// every way, which a wall's do not
     Blockade,
+    /// What throws a player up a wall, whichever height it throws
+    Bouncer,
 }
 
 impl From<Content> for Kind {
@@ -122,6 +124,7 @@ const MODELS: &[(Kind, &str)] = &[
     (Kind::Pile(common::Material::Fibre), "models/fibre-pile.glb"),
     (Kind::Bundle, "models/bundle.glb"),
     (Kind::Blockade, "models/blockade.glb"),
+    (Kind::Bouncer, "models/bouncer.glb"),
 ];
 
 /// The yaw a model is drawn at to face `toward`, a place in
@@ -294,7 +297,7 @@ impl Kit {
     pub fn scale(kind: Kind, model_height: f32, growth: f32) -> f32 {
         let growth = growth.clamp(0.0, 1.0);
         match kind {
-            Kind::Den(..) | Kind::Hearth(..) | Kind::Raised(..) => 1.0,
+            Kind::Den(..) | Kind::Hearth(..) | Kind::Raised(..) | Kind::Bouncer => 1.0,
             _ if kind.is_pile() => 1.0,
             Kind::Brush | Kind::Reed => BRUSH_SMALL + (1.0 - BRUSH_SMALL) * growth,
             Kind::Boulder => common::cover::boulder_scale(growth),
@@ -508,7 +511,7 @@ impl Stood {
 /// Everything the tile `(q, r)` with `cover` stands, each handed to
 /// `stand` with its place measured from the centre of tile `from`: what
 /// grows at each site and each stump, each pile and boulder in its slot,
-/// and the construct or fixture on its centre. The one rule for what a
+/// and the bouncer, construct or fixture on its centre. The one rule for what a
 /// tile's cover is drawn as, whoever draws it.
 pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), mut stand: impl FnMut(Stood)) {
     let (dq, dr) = (q - from.0, r - from.1);
@@ -528,6 +531,11 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
         stand(Stood { at: boulder_center(dq, dr, k, &sway).into(), yaw: sway.yaw as f32, growth: common::cover::boulder_growth(cover, q, r, k), kind: Kind::Boulder, variation: sway.variation });
     }
     let centre = Vec2::from(flat_top_tile_center(dq, dr, 1.0));
+    // A bouncer stands on its tile's centre, where the physics has it
+    if cover.bouncer().is_some() {
+        let sway = common::boulder_sway(q, r, 0);
+        stand(Stood { at: centre, yaw: sway.yaw as f32, growth: 1.0, kind: Kind::Bouncer, variation: sway.variation });
+    }
     // A construct stands square on its tile's centre, its corners
     // the tile's, so a run of blockades meets edge to edge.
     if let Some(construct) = common::building::standing(cover) {
@@ -931,6 +939,19 @@ mod form_tests {
                 Some(x.abs().max(z.abs()))
             })
             .fold(0.0, f32::max)
+    }
+
+    /// A bouncer is drawn as wide as the physics has it, and low enough to
+    /// be come onto.
+    #[test]
+    fn a_bouncer_is_as_wide_as_it_throws() {
+        use common_bevy::systems::movement::{BOUNCER_RADIUS, WAIST};
+        for (k, prims) in positions("bouncer").iter().enumerate() {
+            let points = || prims.iter().flatten();
+            let wide = points().map(|v| v[0].hypot(v[2])).fold(0.0, f32::max);
+            let high = points().map(|v| v[1]).fold(0.0, f32::max);
+            assert!((wide - BOUNCER_RADIUS).abs() < 0.05 && high < WAIST, "bouncer {k} is {wide} wide and {high} high");
+        }
     }
 
     #[test]

@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn a_real_islands_herds_have_somewhere_to_go() {
         const MOST: u32 = 500;
-        let islands = Islands::new(world::WORLD_SEED);
+        let islands = Islands::new(world::WORLD_SEED, default());
         let read = |cloud: &world::island::Cloud| {
             let ground = |q: i32, r: i32| (islands.elevation_at(q, r), islands.elevation_at(q, r) < 0 || islands.cover_at(q, r).fullness() >= COVER_FULL);
             Country::read(cloud, 3, MOST, ground, |q, r| islands.habitat_at(q, r))
@@ -741,7 +741,7 @@ mod tests {
         use common_bevy::components::{heading::Heading, position::Position, ActorAttributes, AirTime, AttackRange, Turn};
 
         const TILES: usize = 90;
-        let islands = Islands::new(world::WORLD_SEED);
+        let islands = Islands::new(world::WORLD_SEED, default());
         let cloud = islands.cloud(islands.cells_about(0, 0, 1)[0]).unwrap();
         let ground = |q: i32, r: i32| (islands.elevation_at(q, r), islands.elevation_at(q, r) < 0 || islands.cover_at(q, r).fullness() >= COVER_FULL);
         let country = Country::read(&cloud, 3, 500, ground, |q, r| islands.habitat_at(q, r));

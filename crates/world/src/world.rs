@@ -9,6 +9,7 @@ use common::corner::{parted, Bend, Bends, CORNER_NEIGHBOURS};
 use common::den::Habitat;
 use common::exact::Exact;
 use common::grid::{Floor, Ground, Water};
+use common::throw::Bounds;
 use common::{Cover, HexLattice, Rock};
 
 use crate::island::{self, Cloud, Island, Spot, ISLAND_CELL};
@@ -50,6 +51,8 @@ pub struct World {
     seed: u64,
     lattice: HexLattice,
     drawn: bool,
+    /// What the bouncers are laid by in the clouds this world draws.
+    bounds: Bounds,
     clouds: DashMap<CellId, Cloud>,
     islands: DashMap<CellId, Arc<Island>>,
     tiles: DashMap<(i32, i32), Tile>,
@@ -66,7 +69,12 @@ impl World {
 
     /// The world under `seed` as one holds it who is sent its clouds.
     pub fn given(seed: u64) -> Self {
-        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
+        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
+    }
+
+    /// The same world, its bouncers laid by `bounds`.
+    pub fn bouncing(self, bounds: Bounds) -> Self {
+        World { bounds, ..self }
     }
 
     pub fn seed(&self) -> u64 {
@@ -79,7 +87,7 @@ impl World {
     pub fn cloud(&self, cell: CellId) -> Option<Cloud> {
         match self.clouds.get(&cell) {
             Some(held) => Some(held.clone()),
-            None if self.drawn => Cloud::drawn(&self.lattice, cell, self.seed),
+            None if self.drawn => Cloud::drawn(&self.lattice, cell, self.seed).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
             None => None,
         }
     }
@@ -418,5 +426,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xa49ca306dfa3ca77), ((1, 2), 0xe2c44a53dba37e04), ((-14, 3), 0x95ee3aed9ead4f3e)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x5b849e6054996b78), ((1, 2), 0xeb02fd282745d71b), ((-14, 3), 0x6151069b5037b92b)];
 }

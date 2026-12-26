@@ -231,6 +231,21 @@ settings! {
         id: 56, subject: Subject::Travel, advanced: false, hot: true, name: "Sprint Speed", unit: Unit::Percent, default: 140, range: (100, 300),
         says: "How fast a player goes on from a dash, against its run",
     },
+    /// How far the top of a wall is to walk to from its foot, at the least,
+    /// for a bouncer to stand there: the less, the more of them. A part of
+    /// what an island is solved from (`crate::throw::Bounds`), which a client
+    /// is sent with its cloud, and the world is drawn as the server starts.
+    BouncerWalk = Row {
+        id: 57, subject: Subject::Travel, advanced: false, hot: false, name: "Bouncer Walk", unit: Unit::Of("tiles"), default: crate::throw::Bounds::BUILT.far as i32, range: (100, 5000),
+        says: "How far the walk round a wall is for a bouncer up it",
+    },
+    /// The most levels a bouncer throws a player up, sent and drawn as
+    /// [`Setting::BouncerWalk`] is. It says which ways give way to one, and so
+    /// what the ground is.
+    BouncerHeight = Row {
+        id: 58, subject: Subject::Travel, advanced: false, hot: false, name: "Bouncer Height", unit: Unit::Of("levels"), default: crate::throw::Bounds::BUILT.high as i32, range: (5, crate::throw::MOST as i32),
+        says: "How high a bouncer throws at the most",
+    },
     /// A walker's pace through a tile one slot short of full, as a share
     /// of its own: the slowest it goes before the last refuses it.
     ThicketPace = Row {
