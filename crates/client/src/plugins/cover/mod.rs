@@ -538,6 +538,16 @@ impl Stood {
         CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation }
     }
 
+    /// It under rock, on a floor at height `y` with the roof at `roof`: hung
+    /// from that, grown from the one to the other, or standing.
+    pub fn under_rock(self, y: f32, roof: f32) -> CoverInstance {
+        match self.kind {
+            Kind::Stalactite => self.hung(roof, roof - y),
+            Kind::Pillar => self.spanning(y, roof - y),
+            _ => self.upright(y),
+        }
+    }
+
     /// It standing from a floor at height `y` up through the `air` to the roof.
     fn spanning(self, y: f32, air: f32) -> CoverInstance {
         CoverInstance { growth: air / common::cover::PILLAR_HEIGHT / PILLAR_SCALE[1], ..self.upright(y) }
@@ -649,11 +659,7 @@ pub fn place_cover(
             standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| {
                 let y = movement::surface_y_from(from, stood.at, floor, map);
                 let roof = movement::roof_y_under(from, stood.at, floor, map).unwrap_or(y);
-                out.push(match stood.kind {
-                    Kind::Stalactite => stood.hung(roof, roof - y),
-                    Kind::Pillar => stood.spanning(y, roof - y),
-                    _ => stood.upright(y),
-                });
+                out.push(stood.under_rock(y, roof));
             });
         }
     }
@@ -765,7 +771,8 @@ pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: 
         if t.kind.scattered() && v.height.max(v.width) * scale < tolerance(t.translation.xz()) {
             continue;
         }
-        let Some(cards) = &v.cards else {
+        // A card stands upright on its foot, so what hangs is its model.
+        let Some(cards) = v.cards.as_ref().filter(|_| t.kind != Kind::Stalactite) else {
             models.entry((t.kind, k)).or_default().push(draw::Placed {
                 instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far(),
                 reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,

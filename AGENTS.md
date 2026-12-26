@@ -265,10 +265,16 @@ the tiles is one mesh of its own tiles (`common_bevy::relief`): its
 regions merged and their outlines thinned only under a tolerance that
 grows from nothing at the tiles' edge, every corner placed by the corner
 rule (`common::corner::meet`). Through the strip the edge moves in before
-an island is drawn again, every tile is drawn as the tile mesh draws it,
-its corners bent as its are (`common::corner::Bend`),
+an island is drawn again, every tile is drawn by the tile mesh's own
+drawing of it (`common_bevy::summary_mesh::Tiles`), its corners bent as its
+are (`common::corner::Bend`),
 and nearer than that nothing is: the two are one surface wherever one
-hands over. A river or a lake is regions of its own, drawn as water, and
+hands over. What is drawn is the skin of the rock and not its top alone: a
+floor under rock and the rock over it are regions as the open ground is,
+and what an edge of one goes on to is `Skin::across`'s to say, which gives
+every edge two sides or the skin gapes. A hollow is closed whole, and only
+once it is narrower than the tolerance. A river or a lake is regions of its
+own, drawn as water, and
 water and ground never merge into each other. A corner of an outline is
 kept or not for both regions it bounds, and lit as one for both: a top by
 all the ground a walk apart there, a wall by `surface::banded` as a tile's

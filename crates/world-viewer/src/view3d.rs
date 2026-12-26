@@ -502,19 +502,22 @@ fn build(world: &World, centre: (i32, i32), radius: i32) -> Built {
 /// distance from `eye`, a place in the view's frame.
 fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32) -> Built {
     let started = Instant::now();
-    let mut grounds: HashMap<(i32, i32), (common::grid::Ground, Option<common::grid::Ground>)> = HashMap::new();
+    let mut tiles: HashMap<(i32, i32), world::Tile> = HashMap::new();
     for q in -radius..=radius {
         for r in (-radius).max(-q - radius)..=radius.min(-q + radius) {
-            let tile = world.tile(centre.0 + q, centre.1 + r);
-            grounds.insert((centre.0 + q, centre.1 + r), (tile.ground, tile.water.map(|water| water.surface)));
+            tiles.insert((centre.0 + q, centre.1 + r), world.tile(centre.0 + q, centre.1 + r));
         }
     }
     let read = started.elapsed().as_secs_f64();
-    let ranked = common_bevy::relief::rank(radius, |q, r| grounds.get(&(centre.0 + q, centre.1 + r)).copied());
+    let ranked = common_bevy::relief::rank(radius, |q, r| {
+        let tile = tiles.get(&(centre.0 + q, centre.1 + r))?;
+        Some(common_bevy::relief::Column { ground: tile.ground, water: tile.water.map(|water| water.surface), under: tile.under.iter().map(|(floor, _)| *floor).collect() })
+    });
     let ranking = started.elapsed().as_secs_f64() - read;
     let relief = ranked.mesh(eye, slope, (0.0, 0.0), &|_, _| common::corner::Bends::default(), &[]);
     let meshing = started.elapsed().as_secs_f64() - read - ranking;
-    let heights: HashMap<(i32, i32), i32> = grounds.iter().map(|(&tile, (ground, _))| (tile, ground.z)).collect();
+    let heights: HashMap<(i32, i32), i32> = tiles.iter().map(|(&at, tile)| (at, tile.ground.z)).collect();
+    let shut = relief.ground.shut.clone();
     let whole = |surface: common_bevy::relief::Surface| (surface.positions, surface.normals, [surface.indices, surface.faces].concat());
     let (ground, water) = (whole(relief.ground), whole(relief.water));
     let note = format!(
@@ -525,7 +528,7 @@ fn thinned(world: &World, centre: (i32, i32), radius: i32, eye: Vec2, slope: f32
         ground.2.len() / 3,
         water.2.len() / 3
     );
-    let region = Region { offset: Vec3::ZERO, ground, shut: Vec::new(), water: Some(water).filter(|water| !water.2.is_empty()) };
+    let region = Region { offset: Vec3::ZERO, ground, shut, water: Some(water).filter(|water| !water.2.is_empty()) };
     Built { level: 0, regions: vec![region], heights, lines: ways(world, centre, radius), seconds: started.elapsed().as_secs_f64(), note }
 }
 

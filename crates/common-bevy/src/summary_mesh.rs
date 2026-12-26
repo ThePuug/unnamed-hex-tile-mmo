@@ -238,226 +238,310 @@ pub fn build_summary_mesh_region(
         }
     }
 
-    let bias = level_depth_bias(radius);
-    let mut built = TileMesh { hollowed: hollow.is_some(), ..Default::default() };
-    // A corner vertex is shared by the cells that hold the same height
-    // there: all of them, but where the corner rule leaves the tiles a wall.
-    let mut corner_index: HashMap<((i32, i32), i64), u32> = HashMap::new();
+    let ground = |q: i32, r: i32| heights.get(&(q, r)).copied();
+    let under = |q: i32, r: i32| hollows.get(&(q, r)).map_or(&[][..], Vec::as_slice);
+    let mut tiles = Tiles::new(lattice, origin, level_depth_bias(radius), &ground, &under, bends);
+    for &cell in &region_cells {
+        tiles.open(cell, Parts::ALL)?;
+    }
+    for &cell in &region_cells {
+        for nth in 0..under(cell.0, cell.1).len() {
+            tiles.under(cell, nth, Parts::ALL)?;
+        }
+    }
+    let built = tiles.built;
+    let indices = [built.indices, built.faces].concat();
+    Some(SummaryMeshResult {
+        tri_count: indices.len() as u32 / 3,
+        positions: built.positions,
+        normals: built.normals,
+        shut: if hollow.is_some() { built.shut } else { Vec::new() },
+        falls: Vec::new(),
+        courses: Vec::new(),
+        indices,
+        fall_indices: Vec::new(),
+    })
+}
 
-    // The tile in a column that one with its feet on the level `feet`
-    // beside it meets, and where the rock over that begins: the column's
-    // own ground, or what is hollow under it where that opens at that
-    // height.
-    let met = |q: i32, r: i32, feet: i32| -> Option<(Ground, Option<Ground>)> {
-        let top = heights.get(&(q, r)).copied()?;
-        let under = hollows.get(&(q, r)).map_or(&[][..], Vec::as_slice);
-        Some(stood_under(top, under, feet).map_or((top, None), |floor| (floor.ground, Some(floor.roof))))
-    };
+/// What of a tile is drawn: its own ground, the rock over it, the faces down
+/// from its ground to what is lower beside it, and which of its sides, counted
+/// round it, those and the rock beside what is hollow are drawn toward.
+#[derive(Clone, Copy)]
+pub(crate) struct Parts {
+    pub ground: bool,
+    pub roof: bool,
+    pub faces: bool,
+    pub toward: [bool; 6],
+}
 
-    // A cell's own height at the corner it shares with two others.
-    let own_at = |own: Ground, a: Ground, b: Ground| -> Option<f32> {
-        let tiles = [Some(own), Some(a), Some(b)];
-        own_corner_z(tiles, tile_walks(tiles))
-    };
+impl Parts {
+    const ALL: Parts = Parts { ground: true, roof: true, faces: true, toward: [true; 6] };
+}
 
-    // The rock over a tile of `cell` standing at the level `z`, beginning
-    // at `roof`, at the corner it shares with two others: met by the
-    // corner rule with the rock over the tiles one standing there meets in
-    // them, as ground is with ground. What hangs from it, the front of a
-    // roof and the rock beside a hollow, ends on it.
-    let lid_at = |cell: (i32, i32), z: i32, roof: Ground, others: [(i32, i32); 2]| -> f32 {
-        let beside = |(q, r): (i32, i32)| if (q, r) == cell { Some(roof) } else { met(q, r, z).and_then(|(_, lid)| lid) };
+/// Tiles drawn each as itself: a fan to a tile, its corners met by the
+/// corner rule, and a face down each edge the rule leaves standing; and
+/// under the open ground, what is hollow as the faces of the rock about it.
+/// The tiles' own mesh is made of it, and the far ground where that hands
+/// over to it (`crate::relief`), so the two are one surface.
+pub(crate) struct Tiles<'a> {
+    lattice: SummaryLattice,
+    frame: qrz::Qrz,
+    bias: f32,
+    ground: &'a dyn Fn(i32, i32) -> Option<Ground>,
+    hollow: &'a dyn Fn(i32, i32) -> &'a [Floor],
+    bends: &'a dyn Fn(i32, i32) -> Bends,
+    /// The rock at a corner, where another says how it lies.
+    pub rock: Option<&'a dyn Fn((i32, i32), usize) -> Rc<Rock>>,
+    rocks: RefCell<HashMap<(i32, i32), Rc<Rock>>>,
+    /// A corner vertex is shared by the cells that hold the same height
+    /// there: all of them, but where the corner rule leaves the tiles a wall.
+    corners: HashMap<((i32, i32), i64), u32>,
+    pub built: TileMesh,
+}
+
+impl<'a> Tiles<'a> {
+    /// Tiles of `lattice` drawn in the frame of tile `frame`, `bias` under
+    /// where they stand: `ground` gives a cell's open ground, `hollow` the
+    /// tiles under it, highest first, and `bends` where its corners stand
+    /// off its hexagon's.
+    pub fn new(
+        lattice: SummaryLattice,
+        frame: qrz::Qrz,
+        bias: f32,
+        ground: &'a dyn Fn(i32, i32) -> Option<Ground>,
+        hollow: &'a dyn Fn(i32, i32) -> &'a [Floor],
+        bends: &'a dyn Fn(i32, i32) -> Bends,
+    ) -> Self {
+        Tiles { lattice, frame, bias, ground, hollow, bends, rock: None, rocks: RefCell::default(), corners: HashMap::new(), built: TileMesh::default() }
+    }
+
+    /// The tile in a column that one with its feet on the level `feet`
+    /// beside it meets, and where the rock over that begins: the column's
+    /// own ground, or what is hollow under it where that opens at that
+    /// height.
+    fn met(&self, (q, r): (i32, i32), feet: i32) -> Option<(Ground, Option<Ground>)> {
+        let top = (self.ground)(q, r)?;
+        Some(stood_under(top, (self.hollow)(q, r), feet).map_or((top, None), |floor| (floor.ground, Some(floor.roof))))
+    }
+
+    /// The rock over a tile of `cell` standing at the level `z`, beginning
+    /// at `roof`, at the corner it shares with two others: met by the
+    /// corner rule with the rock over the tiles one standing there meets in
+    /// them, as ground is with ground. What hangs from it, the front of a
+    /// roof and the rock beside a hollow, ends on it.
+    fn lid_at(&self, cell: (i32, i32), z: i32, roof: Ground, others: [(i32, i32); 2]) -> f32 {
+        let beside = |other: (i32, i32)| if other == cell { Some(roof) } else { self.met(other, z).and_then(|(_, lid)| lid) };
         let roofs = [Some(roof), beside(others[0]), beside(others[1])];
-        height_y(own_corner_z(roofs, tile_walks(roofs)).unwrap_or(roof.above(0))) - bias
-    };
-    // Where a face down the edge from corner `i` of `cell` to a tile that
-    // stands at `facing` ends at the highest, of the tiles `below` in its
-    // column: on the rock over the first whose air that tile stands in.
-    let lintel = |cell: (i32, i32), below: &[Floor], facing: Ground, i: usize| -> Option<(f32, f32)> {
-        let mouth = below.iter().find(|floor| facing.z < floor.roof.z)?;
-        let about = |k: usize| CORNER_NEIGHBOURS[k].map(|(dq, dr)| (cell.0 + dq, cell.1 + dr));
-        Some((lid_at(cell, mouth.ground.z, mouth.roof, about(i)), lid_at(cell, mouth.ground.z, mouth.roof, about((i + 1) % 6))))
-    };
+        height_y(own_corner_z(roofs, tile_walks(roofs)).unwrap_or(roof.above(0))) - self.bias
+    }
 
-    // The rock at corner `k` of `cell`: each column about it from under its
-    // lowest tile up to its ground, less the air over what is hollow there.
-    let rocks: RefCell<HashMap<(i32, i32), Rc<Rock>>> = RefCell::default();
-    let rock_at = |cell: (i32, i32), k: usize| -> Rc<Rock> {
+    /// Where a face down the edge from corner `i` of `cell` to a tile that
+    /// stands at `facing` ends at the highest, of the tiles `below` in its
+    /// column: on the rock over the first whose air that tile stands in.
+    fn lintel(&self, cell: (i32, i32), below: &[Floor], facing: Ground, i: usize) -> Option<(f32, f32)> {
+        let mouth = below.iter().find(|floor| facing.z < floor.roof.z)?;
+        let lid = |k: usize| self.lid_at(cell, mouth.ground.z, mouth.roof, about(cell, k));
+        Some((lid(i), lid((i + 1) % 6)))
+    }
+
+    /// The rock at corner `k` of `cell`: each column about it from under its
+    /// lowest tile up to its ground, less the air over what is hollow there.
+    fn rock_at(&self, cell: (i32, i32), k: usize) -> Rc<Rock> {
+        if let Some(rock) = self.rock {
+            return rock(cell, k);
+        }
         let gather = || {
-            let about = [(0, 0), CORNER_NEIGHBOURS[k][0], CORNER_NEIGHBOURS[k][1]].map(|(dq, dr)| (cell.0 + dq, cell.1 + dr));
+            let [a, b] = about(cell, k);
+            let columns = [cell, a, b];
             let spans = std::array::from_fn(|n| {
-                let (column, others) = (about[n], [about[(n + 1) % 3], about[(n + 2) % 3]]);
+                let (column, others) = (columns[n], [columns[(n + 1) % 3], columns[(n + 2) % 3]]);
                 let stands = |own: Ground| {
-                    let [a, b] = others.map(|(q, r)| met(q, r, own.z).map_or(own, |(ground, _)| ground));
-                    height_y(own_at(own, a, b).unwrap_or(own.above(0))) - bias
+                    let [a, b] = others.map(|other| self.met(other, own.z).map_or(own, |(ground, _)| ground));
+                    height_y(own_at(own, a, b).unwrap_or(own.above(0))) - self.bias
                 };
                 let mut from = f32::NEG_INFINITY;
                 let mut spans = Vec::new();
-                for floor in hollows.get(&column).into_iter().flatten().rev() {
+                for floor in (self.hollow)(column.0, column.1).iter().rev() {
                     spans.push((from, stands(floor.ground)));
-                    from = lid_at(column, floor.ground.z, floor.roof, others);
+                    from = self.lid_at(column, floor.ground.z, floor.roof, others);
                 }
-                spans.extend(heights.get(&column).map(|&top| (from, stands(top))));
+                spans.extend((self.ground)(column.0, column.1).map(|top| (from, stands(top))));
                 spans
             });
             // The tiles beside one another in turn, as a side of each has
             // the next.
             let faces = std::array::from_fn(|n| {
-                let ((q, r), (nq, nr)) = (about[n], about[(n + 1) % 3]);
-                Outline::new(Vec2::ZERO, bends(q, r)).toward((nq - q, nr - r)).map(|side| side.out)
+                let ((q, r), (nq, nr)) = (columns[n], columns[(n + 1) % 3]);
+                Outline::new(Vec2::ZERO, (self.bends)(q, r)).toward((nq - q, nr - r)).map(|side| side.out)
             });
             Rc::new(Rock { spans, faces })
         };
-        rocks.borrow_mut().entry(canonical_vertex_id(cell.0, cell.1, k)).or_insert_with(gather).clone()
-    };
-    // The bands of a face down the side from corner `i` of `cell`, from the
-    // heights of its top at its two ends to those of its foot.
-    let bands = |cell: (i32, i32), i: usize, top: (f32, f32), foot: (f32, f32)| -> Vec<Band> {
-        let ends = [rock_at(cell, i), rock_at(cell, (i + 1) % 6)];
+        self.rocks.borrow_mut().entry(canonical_vertex_id(cell.0, cell.1, k)).or_insert_with(gather).clone()
+    }
+
+    /// The bands of a face down the side from corner `i` of `cell`, from the
+    /// heights of its top at its two ends to those of its foot.
+    fn bands(&self, cell: (i32, i32), i: usize, top: (f32, f32), foot: (f32, f32)) -> Vec<Band> {
+        let ends = [self.rock_at(cell, i), self.rock_at(cell, (i + 1) % 6)];
         banded([(&ends[0], foot.0, top.0), (&ends[1], foot.1, top.1)])
-    };
-
-    for &cell in &region_cells {
-        // A corner is met with the tiles one standing here meets in the
-        // columns round it, which is how what is hollow there meets it.
-        let own = heights[&cell];
-        let beside = |q: i32, r: i32| if (q, r) == cell { Some(own) } else { met(q, r, own.z).map(|(ground, _)| ground) };
-        let fan = cell_fan(&lattice, cell, bends(cell.0, cell.1), origin, beside)?;
-        let below = hollows.get(&cell).map_or(&[][..], Vec::as_slice);
-
-        let corner_pos = fan_corners(&fan, bias);
-        let mut corner_idx = [0u32; 6];
-        for i in 0..6 {
-            // The cells that meet at a corner each work its height out in
-            // their own order, and agree to within a float's last bits.
-            let id = (canonical_vertex_id(cell.0, cell.1, i), (fan.corner_y[i] * 256.0).round() as i64);
-            corner_idx[i] = *corner_index.entry(id).or_insert_with(|| built.vertex(corner_pos[i], fan.corner_n[i], 0.0));
-        }
-        let centre = built.vertex(fan.outline.middle.extend(fan.centre_y - bias).xzy(), fan.centre_n, 0.0);
-        built.fan(centre, corner_idx, false);
-
-        // Walls: down each edge to a neighbour whose own corners there
-        // stand lower, from this cell's corners to the neighbour's: to
-        // its ground, or to what is hollow under it where this cell
-        // looks into that.
-        for i in 0..6 {
-            let j = (i + 1) % 6;
-            let at = |d: (i32, i32)| beside(cell.0 + d.0, cell.1 + d.1);
-            let (Some(facing), Some(zi), Some(zj)) = (at(CORNER_NEIGHBOURS[i][0]), at(CORNER_NEIGHBOURS[i][1]), at(CORNER_NEIGHBOURS[j][0])) else { continue };
-            let low = (own_at(facing, own, zi)?, own_at(facing, zj, own)?);
-            let Some((bot0, bot1, n)) = face_down((corner_pos[i], corner_pos[j]), low, lintel(cell, below, facing, i), bias) else { continue };
-            let bands = bands(cell, i, (corner_pos[i].y, corner_pos[j].y), (bot0.y, bot1.y));
-            built.face([(corner_pos[i], 0.0), (corner_pos[j], 0.0), (bot1, 0.0), (bot0, 0.0)], &bands, n, false);
-        }
     }
 
-    // What is hollow under the region's cells, drawn as the faces of the
-    // rock about it: each tile's floor as the ground is drawn, the rock
-    // over it from beneath, and the rock beside it where no tile it meets
-    // in that column leaves the way open.
-    for (&cell, column) in region_cells.iter().filter_map(|cell| Some((cell, hollows.get(cell)?))) {
-        for &Floor { ground, roof, .. } in column {
-            // The tile one standing on this floor meets in the column
-            // `d` off, and where the rock over that begins.
-            let near = |d: (i32, i32)| met(cell.0 + d.0, cell.1 + d.1, ground.z);
-            // The level the rock over the tile at `level` in that column
-            // goes up to: that of the next tile up, whose own face it is
-            // where it stands under this one's roof, with the air over it
-            // open to this tile.
-            let tops = |d: (i32, i32), level: i32| {
-                let beside = (cell.0 + d.0, cell.1 + d.1);
-                let floors = hollows.get(&beside).into_iter().flatten().map(|floor| floor.ground.z);
-                floors.chain(heights.get(&beside).map(|top| top.z)).filter(|&z| z > level).min()
-            };
-            let fan = cell_fan(&lattice, cell, bends(cell.0, cell.1), origin, |q, r| if (q, r) == cell { Some(ground) } else { met(q, r, ground.z).map(|(floor, _)| floor) })?;
-            let corner = fan_corners(&fan, bias);
-            // The sky is shut out whole at the tile's middle, and at a
-            // corner by as many of the three tiles round it as stand
-            // under rock, so the light reaches a tile in at a mouth.
-            let shut: [f32; 6] = std::array::from_fn(|i| {
-                let roofed = |d: (i32, i32)| near(d).is_none_or(|(there, lid)| lid.is_some() || there.z >= roof.z);
-                (1 + CORNER_NEIGHBOURS[i].iter().filter(|&&d| roofed(d)).count()) as f32 / 3.0
+    /// The fan of a tile of `cell` standing at `own`, met with the tiles
+    /// one standing there meets in the columns round it, which is how what
+    /// is hollow there meets it.
+    fn fan_of(&self, cell: (i32, i32), own: Ground) -> Option<Fan> {
+        let beside = |q: i32, r: i32| if (q, r) == cell { Some(own) } else { self.met((q, r), own.z).map(|(ground, _)| ground) };
+        cell_fan(&self.lattice, cell, (self.bends)(cell.0, cell.1), self.frame, beside)
+    }
+
+    /// The face down side `i` of a tile of `cell` standing at `own`, its
+    /// corners there at `top`, to the lower tile it meets across it: to its
+    /// ground, or to what is hollow under it where this one looks into that;
+    /// and no further than the rock over one of the tiles `below` this one
+    /// that the other looks into. Its feet and the way it faces, none where
+    /// nothing lower lies there.
+    fn face_from(&self, cell: (i32, i32), own: Ground, below: &[Floor], i: usize, top: (Vec3, Vec3)) -> Option<Option<(Vec3, Vec3, Vec3)>> {
+        let j = (i + 1) % 6;
+        let at = |(dq, dr): (i32, i32)| self.met((cell.0 + dq, cell.1 + dr), own.z).map(|(ground, _)| ground);
+        let (Some(facing), Some(zi), Some(zj)) = (at(CORNER_NEIGHBOURS[i][0]), at(CORNER_NEIGHBOURS[i][1]), at(CORNER_NEIGHBOURS[j][0])) else { return Some(None) };
+        let low = (own_at(facing, own, zi)?, own_at(facing, zj, own)?);
+        Some(face_down(top, low, self.lintel(cell, below, facing, i), self.bias))
+    }
+
+    /// Draws the open ground of `cell`. None while a cell it reads is
+    /// absent.
+    pub fn open(&mut self, cell: (i32, i32), parts: Parts) -> Option<()> {
+        let own = (self.ground)(cell.0, cell.1)?;
+        let fan = self.fan_of(cell, own)?;
+        let corner = fan_corners(&fan, self.bias);
+        if parts.ground {
+            let corners = std::array::from_fn(|i| {
+                // The cells that meet at a corner each work its height out in
+                // their own order, and agree to within a float's last bits.
+                let id = (canonical_vertex_id(cell.0, cell.1, i), (fan.corner_y[i] * 256.0).round() as i64);
+                *self.corners.entry(id).or_insert_with(|| self.built.vertex(corner[i], fan.corner_n[i], 0.0))
             });
-            let mut own = |p: Vec3, n: Vec3, shut: f32| built.vertex(p, n, shut);
-
-            let centre = own(fan.outline.middle.extend(fan.centre_y - bias).xzy(), fan.centre_n, 1.0);
-            let floor: [u32; 6] = std::array::from_fn(|i| own(corner[i], fan.corner_n[i], shut[i]));
-            let about = |i: usize| CORNER_NEIGHBOURS[i].map(|(dq, dr)| (cell.0 + dq, cell.1 + dr));
-            let lid: [Vec3; 6] = std::array::from_fn(|i| Vec3::new(corner[i].x, lid_at(cell, ground.z, roof, about(i)), corner[i].z));
-            let middle = own(fan.outline.middle.extend(height_y(roof.above(0)) - bias).xzy(), Vec3::NEG_Y, 1.0);
-            let over: [u32; 6] = std::array::from_fn(|i| own(lid[i], Vec3::NEG_Y, shut[i]));
-            built.fan(centre, floor, false);
-            built.fan(middle, over, true);
-
-            // Whether rock stands toward the column `d` off, from the floor
-            // up or from the rock over the tile there.
-            let rock = |d: (i32, i32)| near(d).is_some_and(|(there, lid)| there.z >= roof.z || lid.is_some_and(|lower| lower.z < roof.z && tops(d, there.z).is_some_and(|top| top >= roof.z)));
-            let deeper: Vec<Floor> = column.iter().copied().filter(|floor| floor.ground.z < ground.z).collect();
-            for i in 0..6 {
-                let j = (i + 1) % 6;
-                let Some((there, lid_there)) = near(CORNER_NEIGHBOURS[i][0]) else { continue };
-                let (a, b) = (corner[i], corner[j]);
-                // The face down to a tile that stands lower, as the open
-                // ground's is drawn.
-                let at = |d: (i32, i32)| near(d).map(|(floor, _)| floor);
-                if let (Some(facing), Some(zi), Some(zj)) = (at(CORNER_NEIGHBOURS[i][0]), at(CORNER_NEIGHBOURS[i][1]), at(CORNER_NEIGHBOURS[j][0])) {
-                    let low = (own_at(facing, ground, zi)?, own_at(facing, zj, ground)?);
-                    if let Some((low_a, low_b, n)) = face_down((a, b), low, lintel(cell, &deeper, there, i), bias) {
-                        built.face([(a, shut[i]), (b, shut[j]), (low_b, shut[j]), (low_a, shut[i])], &bands(cell, i, (a.y, b.y), (low_a.y, low_b.y)), n, false);
-                    }
-                }
-                // Rock from the floor up where the tile met stands in the
-                // roof or over it; else from the rock over that tile, where
-                // it begins lower than this one's and goes up to it.
-                let [(beside, past_a), (_, past_b)] = [(about(i)[0], about(i)[1]), (about(j)[1], about(j)[0])];
-                if !rock(CORNER_NEIGHBOURS[i][0]) {
-                    continue;
-                }
-                let (foot_a, foot_b) = match lid_there {
-                    Some(lower) if there.z < roof.z => (lid_at(beside, there.z, lower, [cell, past_a]), lid_at(beside, there.z, lower, [cell, past_b])),
-                    _ => (a.y, b.y),
-                };
-                if lid[i].y <= foot_a + 1e-4 && lid[j].y <= foot_b + 1e-4 {
-                    continue;
-                }
-                let inward = (a - b).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
-                let bands = bands(cell, i, (lid[i].y, lid[j].y), (foot_a, foot_b));
-                built.face([(lid[i], shut[i]), (lid[j], shut[j]), (Vec3::new(b.x, foot_b, b.z), shut[j]), (Vec3::new(a.x, foot_a, a.z), shut[i])], &bands, inward, true);
-            }
+            let centre = self.built.vertex(fan.outline.middle.extend(fan.centre_y - self.bias).xzy(), fan.centre_n, 0.0);
+            self.built.fan(centre, corners, false);
         }
+        let below = (self.hollow)(cell.0, cell.1);
+        for i in (0..6).filter(|&i| parts.faces && parts.toward[i]) {
+            let (a, b) = (corner[i], corner[(i + 1) % 6]);
+            let Some((low_a, low_b, n)) = self.face_from(cell, own, below, i, (a, b))? else { continue };
+            let bands = self.bands(cell, i, (a.y, b.y), (low_a.y, low_b.y));
+            self.built.face([(a, 0.0), (b, 0.0), (low_b, 0.0), (low_a, 0.0)], &bands, n, false);
+        }
+        Some(())
     }
 
-    Some(SummaryMeshResult {
-        tri_count: built.indices.len() as u32 / 3,
-        positions: built.positions,
-        normals: built.normals,
-        shut: built.shut,
-        falls: Vec::new(),
-        courses: Vec::new(),
-        indices: built.indices,
-        fall_indices: Vec::new(),
-    })
+    /// Draws the `nth` tile under the ground of `cell`, highest first, as
+    /// the faces of the rock about it: its floor as the ground is drawn, the
+    /// rock over it from beneath, and the rock beside it where no tile it
+    /// meets in that column leaves the way open. None while a cell it reads
+    /// is absent.
+    pub fn under(&mut self, cell: (i32, i32), nth: usize, parts: Parts) -> Option<()> {
+        let column = (self.hollow)(cell.0, cell.1);
+        let Floor { ground, roof, .. } = column[nth];
+        // The tile one standing on this floor meets in the column `d` off,
+        // and where the rock over that begins.
+        let near = |tiles: &Self, d: (i32, i32)| tiles.met((cell.0 + d.0, cell.1 + d.1), ground.z);
+        // The level the rock over the tile at `level` in that column goes up
+        // to: that of the next tile up, whose own face it is where it stands
+        // under this one's roof, with the air over it open to this tile.
+        let tops = |tiles: &Self, d: (i32, i32), level: i32| {
+            let (q, r) = (cell.0 + d.0, cell.1 + d.1);
+            let floors = (tiles.hollow)(q, r).iter().map(|floor| floor.ground.z);
+            floors.chain((tiles.ground)(q, r).map(|top| top.z)).filter(|&z| z > level).min()
+        };
+        let fan = self.fan_of(cell, ground)?;
+        let corner = fan_corners(&fan, self.bias);
+        // The sky is shut out whole at the tile's middle, and at a corner by
+        // as many of the three tiles round it as stand under rock, so the
+        // light reaches a tile in at a mouth.
+        let shut: [f32; 6] = std::array::from_fn(|i| {
+            let roofed = |d: (i32, i32)| near(self, d).is_none_or(|(there, lid)| lid.is_some() || there.z >= roof.z);
+            (1 + CORNER_NEIGHBOURS[i].iter().filter(|&&d| roofed(d)).count()) as f32 / 3.0
+        });
+        let lid: [Vec3; 6] = std::array::from_fn(|i| Vec3::new(corner[i].x, self.lid_at(cell, ground.z, roof, about(cell, i)), corner[i].z));
+        if parts.ground {
+            let centre = self.built.vertex(fan.outline.middle.extend(fan.centre_y - self.bias).xzy(), fan.centre_n, 1.0);
+            let floor = std::array::from_fn(|i| self.built.vertex(corner[i], fan.corner_n[i], shut[i]));
+            self.built.fan(centre, floor, false);
+        }
+        if parts.roof {
+            let middle = self.built.vertex(fan.outline.middle.extend(height_y(roof.above(0)) - self.bias).xzy(), Vec3::NEG_Y, 1.0);
+            let over = std::array::from_fn(|i| self.built.vertex(lid[i], Vec3::NEG_Y, shut[i]));
+            self.built.fan(middle, over, true);
+        }
+
+        // Whether rock stands toward the column `d` off, from the floor up
+        // or from the rock over the tile there.
+        let rock = |tiles: &Self, d: (i32, i32)| near(tiles, d).is_some_and(|(there, lid)| there.z >= roof.z || lid.is_some_and(|lower| lower.z < roof.z && tops(tiles, d, there.z).is_some_and(|top| top >= roof.z)));
+        let deeper = &column[nth + 1..];
+        for i in (0..6).filter(|&i| parts.toward[i]) {
+            let j = (i + 1) % 6;
+            let Some((there, lid_there)) = near(self, CORNER_NEIGHBOURS[i][0]) else { continue };
+            let (a, b) = (corner[i], corner[j]);
+            // The face down to a tile that stands lower, as the open
+            // ground's is drawn.
+            if parts.faces {
+                if let Some((low_a, low_b, n)) = self.face_from(cell, ground, deeper, i, (a, b))? {
+                    let bands = self.bands(cell, i, (a.y, b.y), (low_a.y, low_b.y));
+                    self.built.face([(a, shut[i]), (b, shut[j]), (low_b, shut[j]), (low_a, shut[i])], &bands, n, false);
+                }
+            }
+            // Rock from the floor up where the tile met stands in the roof
+            // or over it; else from the rock over that tile, where it begins
+            // lower than this one's and goes up to it.
+            let [(beside, past_a), (_, past_b)] = [(about(cell, i)[0], about(cell, i)[1]), (about(cell, j)[1], about(cell, j)[0])];
+            if !rock(self, CORNER_NEIGHBOURS[i][0]) {
+                continue;
+            }
+            let (foot_a, foot_b) = match lid_there {
+                Some(lower) if there.z < roof.z => (self.lid_at(beside, there.z, lower, [cell, past_a]), self.lid_at(beside, there.z, lower, [cell, past_b])),
+                _ => (a.y, b.y),
+            };
+            if lid[i].y <= foot_a + 1e-4 && lid[j].y <= foot_b + 1e-4 {
+                continue;
+            }
+            let inward = (a - b).normalize_or_zero().cross(Vec3::NEG_Y).normalize_or_zero();
+            let bands = self.bands(cell, i, (lid[i].y, lid[j].y), (foot_a, foot_b));
+            self.built.face([(lid[i], shut[i]), (lid[j], shut[j]), (Vec3::new(b.x, foot_b, b.z), shut[j]), (Vec3::new(a.x, foot_a, a.z), shut[i])], &bands, inward, true);
+        }
+        Some(())
+    }
+}
+
+/// The two cells that share corner `k` of `cell` with it.
+fn about(cell: (i32, i32), k: usize) -> [(i32, i32); 2] {
+    CORNER_NEIGHBOURS[k].map(|(dq, dr)| (cell.0 + dq, cell.1 + dr))
+}
+
+/// A cell's own height at the corner it shares with two others.
+fn own_at(own: Ground, a: Ground, b: Ground) -> Option<f32> {
+    let tiles = [Some(own), Some(a), Some(b)];
+    own_corner_z(tiles, tile_walks(tiles))
 }
 
 /// The tile under the ground `top` of its column that one with its feet on
 /// the level `feet` beside the column meets, of those there, `under`; none
 /// where that is the ground itself.
-fn stood_under(top: Ground, under: &[Floor], feet: i32) -> Option<&Floor> {
+pub(crate) fn stood_under(top: Ground, under: &[Floor], feet: i32) -> Option<&Floor> {
     let tiles = std::iter::once((top.z, None)).chain(under.iter().map(|floor| (floor.ground.z, Some(floor.roof.z))));
     let level = common::grid::stood(tiles, feet).filter(|&level| level != top.z)?;
     under.iter().find(|floor| floor.ground.z == level)
 }
 
-/// The tiles' mesh as it is built: its vertices, each with how far rock
-/// shuts the sky out of it where the mesh draws what is hollow, and its
-/// triangles.
+/// Tiles as a mesh: its vertices, each with the way it faces and how far
+/// rock shuts the sky out of it, the triangles of their tops, and those of
+/// the faces between them.
 #[derive(Default)]
-struct TileMesh {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    shut: Vec<f32>,
-    indices: Vec<u32>,
-    hollowed: bool,
+pub(crate) struct TileMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub shut: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub faces: Vec<u32>,
 }
 
 impl TileMesh {
@@ -465,9 +549,7 @@ impl TileMesh {
     fn vertex(&mut self, p: Vec3, n: Vec3, shut: f32) -> u32 {
         self.positions.push(p.to_array());
         self.normals.push(n.to_array());
-        if self.hollowed {
-            self.shut.push(shut);
-        }
+        self.shut.push(shut);
         (self.positions.len() - 1) as u32
     }
 
@@ -494,7 +576,7 @@ impl TileMesh {
                 let (place, shut) = up(foot, top, share);
                 self.vertex(place, looks, shut)
             });
-            self.indices.extend(if inward { [at[0], at[2], at[1], at[0], at[3], at[2]] } else { [at[0], at[1], at[2], at[0], at[2], at[3]] });
+            self.faces.extend(if inward { [at[0], at[2], at[1], at[0], at[3], at[2]] } else { [at[0], at[1], at[2], at[0], at[2], at[3]] });
         }
     }
 }

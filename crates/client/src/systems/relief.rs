@@ -22,7 +22,7 @@ use common::Cover;
 use common_bevy::den::{cleared_cover, cleared_ground, OPEN};
 use common_bevy::geometry::flat_top_tile_center;
 use common_bevy::place::Place;
-use common_bevy::relief::{rank, tolerance, Ranked, Surface};
+use common_bevy::relief::{rank, tolerance, Column, Foothold, Ranked, Surface};
 use common_bevy::resources::map::Map;
 use common_bevy::summary::{level_depth_bias, reach_wu, LOD_LEVELS, TILES_REACH_WU};
 use common_bevy::summary_mesh::LevelSurface;
@@ -30,7 +30,7 @@ use world::CellId;
 use qrz::Qrz;
 use world::island::Cloud;
 
-use crate::plugins::cover::{self, draw::RegionCover, CoverInstance, CoverKit};
+use crate::plugins::cover::{self, draw::RegionCover, CoverInstance, CoverKit, Kind};
 use crate::resources::{RenderOrigin, TerrainMaterial, TerrainMaterialAsset};
 use crate::systems::{far::Solved, places::Places};
 
@@ -71,11 +71,11 @@ const PAST_SHORE: i32 = 24;
 #[derive(Component)]
 pub struct ReliefMesh;
 
-/// What stands on an island: the tile each thing stands on, by its place
+/// What stands on an island: what each thing is on, its tile by its place
 /// from the island's centre, and how it stands there, from that centre.
 #[derive(Clone, Default)]
 struct Standing {
-    tiles: Vec<(i32, i32)>,
+    tiles: Vec<((i32, i32), Foothold)>,
     stand: Vec<CoverInstance>,
 }
 
@@ -177,21 +177,29 @@ fn read_radius(cloud: &Cloud) -> i32 {
 }
 
 /// The island of `cell` read from the world and ranked: every tile
-/// within `radius` of `centre` that is the island's own, its ground and
-/// the water over it, and sea for the rest; and what the world grew on it.
+/// within `radius` of `centre` that is the island's own, its ground, what
+/// is hollow under it and the water over each, and sea for the rest; and
+/// what the world grew and built up on it.
 fn read(world: &world::World, cell: CellId, centre: (i32, i32), radius: i32) -> (Ranked, Standing) {
-    let mut covered = Vec::new();
+    let (mut covered, mut beneath) = (Vec::new(), Vec::new());
     let ranked = rank(radius, |q, r| {
         let at = (centre.0 + q, centre.1 + r);
         let tile = (world.cell_of(at.0, at.1) == Some(cell)).then(|| world.known(at.0, at.1)).flatten()?;
         if !tile.cover.is_empty() {
             covered.push(((q, r), tile.cover));
         }
-        Some((tile.ground, tile.water.map(|water| water.surface)))
+        let under = tile.under.into_iter().enumerate().map(|(nth, (floor, cover))| {
+            if !cover.is_empty() {
+                beneath.push(((q, r), nth as u8, cover));
+            }
+            floor
+        });
+        Some(Column { ground: tile.ground, water: tile.water.map(|water| water.surface), under: under.collect() })
     });
     let standing = on_surface(&ranked, centre, |surface| {
         let mut standing = Standing::default();
         standing.covered(centre, covered, surface);
+        standing.beneath(centre, beneath, &ranked);
         standing
     });
     (ranked, standing)
@@ -215,8 +223,21 @@ impl Standing {
             let at = (centre.0 + q, centre.1 + r);
             cover::standing_on(cover, at, centre, |stood| {
                 let (y, _) = surface.on(at, stood.at).expect("every tile about it is read, or sea");
-                self.tiles.push((q, r));
+                self.tiles.push(((q, r), Foothold::Open));
                 self.stand.push(stood.upright(y));
+            });
+        }
+    }
+
+    /// Adds what each of `covers` stands on the so-manieth tile under the
+    /// ground of its column, or hangs from the rock over that, as the tiles
+    /// have it.
+    fn beneath(&mut self, centre: (i32, i32), covers: impl IntoIterator<Item = ((i32, i32), u8, Cover)>, ranked: &Ranked) {
+        for (tile, nth, cover) in covers {
+            cover::standing_on(cover, (centre.0 + tile.0, centre.1 + tile.1), centre, |stood| {
+                let [y, roof] = [Foothold::Floor(nth), Foothold::Roof(nth)].map(|on| ranked.stands_at(tile, on, stood.at));
+                self.tiles.push((tile, if stood.kind == Kind::Stalactite { Foothold::Roof(nth) } else { Foothold::Floor(nth) }));
+                self.stand.push(stood.under_rock(y, roof));
             });
         }
     }
@@ -238,7 +259,8 @@ fn settled(grown: &Standing, places: &[(Qrz, Place)], world: &world::World, cent
         }
     }
     let mut standing = Standing::default();
-    for (&tile, &stood) in grown.tiles.iter().zip(&grown.stand).filter(|(tile, _)| !covers.contains_key(tile)) {
+    // What lies under the ground there is as it was.
+    for (&tile, &stood) in grown.tiles.iter().zip(&grown.stand).filter(|((tile, on), _)| *on != Foothold::Open || !covers.contains_key(tile)) {
         standing.tiles.push(tile);
         standing.stand.push(stood);
     }
@@ -247,7 +269,7 @@ fn settled(grown: &Standing, places: &[(Qrz, Place)], world: &world::World, cent
         for (at, place) in places {
             let Place::Den(look) = place else { continue };
             for ((q, r), piece) in cover::den_pieces(*at, *look, Qrz { q: centre.0, r: centre.1, z: 0 }, map, |_, stands| surface.at(stands)) {
-                standing.tiles.push((q - centre.0, r - centre.1));
+                standing.tiles.push(((q - centre.0, r - centre.1), Foothold::Open));
                 standing.stand.push(piece);
             }
         }
@@ -387,7 +409,7 @@ pub fn draw(
                 // Each goes with the ground under it, where that is
                 // drawn off its own height.
                 let raised = standing.stand.iter().zip(&relief.raised).map(|(&stood, raised)| CoverInstance { translation: stood.translation + Vec3::Y * *raised, ..stood });
-                let placed = standing.tiles.iter().copied().zip(raised);
+                let placed = standing.tiles.iter().map(|&(tile, _)| tile).zip(raised);
                 Drawn {
                     cover: cover::far_cover(placed, &kit, cell, |at| tolerance(eye, SLOPE, STRIP_WU.1, at)),
                     ground: ground_mesh(&relief.ground),
@@ -406,10 +428,12 @@ fn sunk(surface: &Surface) -> (Vec<[f32; 3]>, Vec<u32>) {
 }
 
 /// The mesh the terrain's material draws of an island's ground, morphing
-/// nowhere.
+/// nowhere, with how far rock shuts the sky out of each vertex as the tiles'
+/// mesh carries it (`common_bevy::summary_mesh::SummaryMeshResult::ground_uv`).
 fn ground_mesh(ground: &Surface) -> Mesh {
     let (positions, indices) = sunk(ground);
-    crate::systems::world::build_bevy_mesh(&positions, &ground.normals, &[], &indices, true)
+    let shut: Vec<[f32; 2]> = ground.shut.iter().map(|&shut| [0.0, shut]).collect();
+    crate::systems::world::build_bevy_mesh(&positions, &ground.normals, &shut, &indices, true)
 }
 
 /// The mesh the water's material draws of an island's rivers and lakes:
@@ -425,11 +449,11 @@ fn water_mesh(water: &Surface) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::cover::Kind;
 
     /// What an island stands is its tiles' own, every tree, bush, boulder
-    /// and bouncer of them, each on the tile it stands on and no higher or
-    /// lower than a walk from its middle.
+    /// and bouncer of them and all that water built under its ground, each on
+    /// the tile it stands on, or under it, and no higher or lower than a walk
+    /// from its middle.
     #[test]
     fn an_island_stands_all_its_tiles_do() {
         let world = world::World::new(world::WORLD_SEED);
@@ -438,12 +462,13 @@ mod tests {
         let cloud = world.cloud(cell).expect("its cloud");
         let (centre, radius) = (cloud.centre, read_radius(&cloud));
         let (_, standing) = read(&world, cell, centre, radius);
-        let (mut grown, mut lain, mut throwing) = (0, 0, 0);
+        let (mut grown, mut lain, mut throwing, mut built) = (0, 0, 0, 0);
         for q in -radius..=radius {
             for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
                 let (q, r) = (centre.0 + q, centre.1 + r);
                 if world.cell_of(q, r) == Some(cell) {
-                    let cover = world.tile(q, r).cover;
+                    let (cover, under) = (world.tile(q, r).cover, world.tile(q, r).under);
+                    built += under.iter().flat_map(|(_, cover)| (0..common::TILE_SLOTS as usize).map(|k| cover.content(k))).filter(|content| *content != common::Content::Empty).count();
                     grown += cover.filled().count();
                     lain += cover.boulders().count();
                     throwing += cover.bouncer().is_some() as usize;
@@ -455,11 +480,18 @@ mod tests {
         assert!(trees > 0 && bushes > 0 && trees + bushes == grown, "{trees} trees and {bushes} bushes stand of {grown}");
         assert!(lain > 0 && boulders == lain, "{boulders} boulders lie of {lain}");
         assert!(throwing > 0 && bouncers == throwing, "{bouncers} bouncers stand of {throwing}");
-        assert_eq!(standing.stand.len(), grown + lain + throwing);
+        assert!(built > 0);
+        assert_eq!(standing.stand.len(), grown + lain + throwing + built);
         assert_eq!(standing.tiles.len(), standing.stand.len());
-        for (&(q, r), stood) in standing.tiles.iter().zip(&standing.stand) {
+        for (&((q, r), on), stood) in standing.tiles.iter().zip(&standing.stand) {
             let (x, z) = flat_top_tile_center(q, r, 1.0);
-            let ground = common_bevy::surface::height_y(world.tile(centre.0 + q, centre.1 + r).ground.above(0));
+            let tile = world.tile(centre.0 + q, centre.1 + r);
+            let on = match on {
+                Foothold::Open => tile.ground,
+                Foothold::Floor(nth) => tile.under[nth as usize].0.ground,
+                Foothold::Roof(nth) => tile.under[nth as usize].0.roof,
+            };
+            let ground = common_bevy::surface::height_y(on.above(0));
             assert!(stood.translation.xz().distance(Vec2::new(x, z)) < 1.0, "a {:?} of ({q}, {r}) off its tile", stood.kind);
             assert!((stood.translation.y - ground).abs() <= common::grid::RISE as f32, "a {:?} at ({q}, {r}) stands {} over its ground", stood.kind, stood.translation.y - ground);
         }
@@ -480,16 +512,17 @@ mod tests {
         let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE as f32));
         // A den where a tree stands, and a hub far enough off to share none of its ground
         let tree = grown.stand.iter().position(|stood| stood.kind == Kind::Pine).or_else(|| grown.stand.iter().position(|stood| stood.kind == Kind::Deciduous)).expect("a tree");
-        let den = Qrz { q: centre.0 + grown.tiles[tree].0, r: centre.1 + grown.tiles[tree].1, z: 0 };
+        let ((tq, tr), _) = grown.tiles[tree];
+        let den = Qrz { q: centre.0 + tq, r: centre.1 + tr, z: 0 };
         let look = DenLook { archetype: EnemyArchetype::ALL[0], seed: 0, yaw: 0.7, cleared: false };
-        let hub = *grown.tiles.iter().find(|tile| (tile.0 - grown.tiles[tree].0).abs() > 60).expect("a tree far from the den");
+        let (hub, _) = *grown.tiles.iter().find(|((q, _), on)| *on == Foothold::Open && (q - tq).abs() > 60).expect("a tree far from the den");
         let hearth = Qrz { q: centre.0 + hub.0, r: centre.1 + hub.1, z: 0 };
         let laid = common::building::Construct { kind: common::building::Kind::Hearth, of: common::gathering::Material::Limestone }.raised(Cover::NONE).unwrap();
         let places = [(den, Place::Den(look)), (hearth, Place::Hub(vec![(0, 0, laid), (1, 0, Cover::NONE)]))];
         let standing = settled(&grown, &places, &world, centre, &ranked, &map);
 
         assert_eq!(standing.tiles.len(), standing.stand.len());
-        let on = |standing: &Standing, tile: (i32, i32)| standing.tiles.iter().zip(&standing.stand).filter(|(on, _)| **on == tile).map(|(_, stood)| stood.kind).collect::<Vec<_>>();
+        let on = |standing: &Standing, tile: (i32, i32)| standing.tiles.iter().zip(&standing.stand).filter(|((on, _), _)| *on == tile).map(|(_, stood)| stood.kind).collect::<Vec<_>>();
         assert_eq!(on(&standing, hub), [Kind::Hearth(common::gathering::Material::Limestone)]);
         assert!(on(&standing, (hub.0 + 1, hub.1)).is_empty());
         assert_eq!(standing.stand.iter().filter(|stood| matches!(stood.kind, Kind::Den(..))).count(), look.pieces().len());
@@ -498,7 +531,7 @@ mod tests {
             assert_eq!(trees(&standing, (tile.q - centre.0, tile.r - centre.1)), 0, "the wood stands {ring} from the den");
         }
         let changed: std::collections::HashSet<(i32, i32)> = cleared_ground(den, &look).map(|(tile, _)| (tile.q - centre.0, tile.r - centre.1)).chain([hub, (hub.0 + 1, hub.1)]).collect();
-        let elsewhere = |standing: &Standing| standing.tiles.iter().filter(|tile| !changed.contains(tile)).count();
+        let elsewhere = |standing: &Standing| standing.tiles.iter().filter(|(tile, _)| !changed.contains(tile)).count();
         assert_eq!(elsewhere(&standing), elsewhere(&grown));
     }
 
