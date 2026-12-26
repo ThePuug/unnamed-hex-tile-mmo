@@ -790,9 +790,8 @@ for a Leap, whichever way it goes, and for a blow that springs its user clear â€
 `client::systems::animator::Clips` finds each by name from
 `Gltf::named_animations` when the scene is ready, so a new clip is a new
 name and an actor lacking one has no node for it: a Frenzy or a heavy blow it
-lacks plays its `attack`, a Clash lacking its `parry` its `counter`
-(`Clip::stand_in`). A clip that lands a blow declares its `strike`, the moment
-it meets what it hits, and `animator::play_abilities` plays the wind-up
+lacks plays its `attack` (`Clip::stand_in`). A clip that lands a blow declares
+its `strike`, the moment it meets what it hits, and `animator::play_abilities` plays the wind-up
 against the activation so the strike falls as it ends; a clip declaring
 none plays as authored. The actor holds its `Gltf` root (`animator::Rig`) from spawn or the names are gone by then. A
 jump clip never rises: the armature node's `animgen` extras declare

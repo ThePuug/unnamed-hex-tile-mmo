@@ -145,9 +145,9 @@ impl Clip {
     }
 
     /// The one-shot an ability plays: a strike and a rune cut ahead the
-    /// attack, a block the parry or the counter, a move the disengage,
-    /// whichever way it goes, and a Frenzy its own. A stance plays none:
-    /// what it leaves on its user shows it.
+    /// attack, a block the parry, whatever the off hand holds, a move the
+    /// disengage, whichever way it goes, and a Frenzy its own. A stance plays
+    /// none: what it leaves on its user shows it.
     pub fn of(ability: AbilityType) -> Option<Clip> {
         match ability {
             AbilityType::Overpower | AbilityType::Punish | AbilityType::Backstab
@@ -157,10 +157,9 @@ impl Clip {
             AbilityType::Drag | AbilityType::Empower | AbilityType::Distract | AbilityType::Push
             | AbilityType::SharpenedBlades | AbilityType::Ward => Some(Clip::Attack),
             AbilityType::Frenzy => Some(Clip::Frenzy),
-            AbilityType::Counter => Some(Clip::Counter),
             AbilityType::Leap => Some(Clip::Disengage),
             AbilityType::PerfectStride | AbilityType::Bloodlust | AbilityType::Brace | AbilityType::Surge | AbilityType::Vigil | AbilityType::Lurk => None,
-            AbilityType::Clash => Some(Clip::Parry),
+            AbilityType::Clash | AbilityType::Counter | AbilityType::Parry => Some(Clip::Parry),
             AbilityType::Sidestep | AbilityType::Pounce => Some(Clip::Disengage),
             AbilityType::Yank => Some(Clip::Counter),
             // A swing goes out, comes back and goes out again
@@ -170,7 +169,6 @@ impl Clip {
             AbilityType::Slam => Some(Clip::Slam),
             AbilityType::Backcut => Some(Clip::Counter),
             AbilityType::Flurry => Some(Clip::Frenzy),
-            AbilityType::Parry => Some(Clip::Parry),
         }
     }
 
@@ -182,13 +180,12 @@ impl Clip {
     }
 
     /// What an actor whose asset lacks this one-shot plays instead: a
-    /// Frenzy and a heavy blow fall back to the attack, a slam to the heavy blow, a sweep that blocks to the counter.
+    /// Frenzy and a heavy blow fall back to the attack, a slam to the heavy blow.
     /// A Leap has none, drawn by its displacement alone.
     fn stand_in(self) -> Option<Clip> {
         match self {
             Clip::Frenzy | Clip::Heavy => Some(Clip::Attack),
             Clip::Slam => Some(Clip::Heavy),
-            Clip::Parry => Some(Clip::Counter),
             _ => None,
         }
     }
@@ -1073,15 +1070,19 @@ mod tests {
         }
     }
 
-    /// What the file of a body names its animations.
-    fn names_in(body: &str) -> Vec<String> {
+    /// What the file of a body says is in it.
+    fn file_of(body: &str) -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../assets/actors/{body}-basic.glb"));
         let file = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         // Behind the file's header, the length of its JSON, a word saying it
         // is that, and the JSON
         let length = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
-        let json: serde_json::Value = serde_json::from_slice(&file[20..20 + length]).unwrap();
-        json["animations"].as_array().unwrap().iter().map(|clip| clip["name"].as_str().unwrap().to_owned()).collect()
+        serde_json::from_slice(&file[20..20 + length]).unwrap()
+    }
+
+    /// What the file of a body names its animations.
+    fn names_in(body: &str) -> Vec<String> {
+        file_of(body)["animations"].as_array().unwrap().iter().map(|clip| clip["name"].as_str().unwrap().to_owned()).collect()
     }
 
     /// A clip that goes by another name in the asset is played by none, and
@@ -1100,6 +1101,19 @@ mod tests {
                 let clip = Clip::of(blow).unwrap();
                 assert!(names.iter().any(|name| name == clip.name()), "{creature:?} plays no {} for its {blow:?}: {names:?}", clip.name());
             }
+        }
+    }
+
+    /// A block has no stand-in, so a people whose file lacks the clip stands
+    /// still behind one; and one that declares no strike is shown from its
+    /// start, and is up only as the parry ends.
+    #[test]
+    fn every_people_blocks_from_the_press() {
+        for people in common::look::PEOPLES {
+            let (names, file) = (names_in(people.body), file_of(people.body));
+            assert!(names.iter().any(|name| name == Clip::Parry.name()), "{}: {names:?}", people.body);
+            let strike = file["nodes"].as_array().unwrap().iter().find_map(|node| node.pointer("/extras/animgen/parry/strike"));
+            assert!(strike.is_some_and(|strike| strike.is_number()), "{}: {strike:?}", people.body);
         }
     }
 
