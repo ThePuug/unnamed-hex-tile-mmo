@@ -9,6 +9,8 @@ pub mod band;
 pub mod banks;
 pub mod credits;
 pub mod cue;
+#[cfg(feature = "fetch")]
+pub mod fetch;
 pub mod hall;
 pub mod improv;
 pub mod ladder;

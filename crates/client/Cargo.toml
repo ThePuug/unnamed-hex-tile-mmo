@@ -20,7 +20,7 @@ trace_chrome = ["bevy/trace_chrome"]
 common = { path = "../common" }
 world = { path = "../world" }
 common-bevy = { path = "../common-bevy" }
-music = { path = "../music" }
+music = { path = "../music", features = ["fetch"] }
 user-data = { path = "../user-data" }
 voice = { path = "../voice" }
 bevy = { version = "0.20", features = ["dds"] }
@@ -39,8 +39,6 @@ chrono = "0"
 renet = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = "3"
-sha2 = "0.10"
 
 # The window's own messages, to keep Windows' window menu off the Alt key
 # (`plugins::window_menu`).

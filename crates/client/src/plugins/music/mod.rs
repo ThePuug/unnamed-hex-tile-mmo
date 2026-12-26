@@ -11,7 +11,7 @@
 //! player does: a track at a seed of its own, rendered on a thread of its own
 //! while the last one rests. GeneralUser GS ships in the game's assets;
 //! the sampled banks are fetched on the first run that lacks them
-//! (`fetch`).
+//! (`music::fetch`).
 //! A play waits for its rest and for its render, whichever is longer, so
 //! the rest is never cut short. A piece plays at the loudness its render
 //! sets, scaled by the player's music volume: the loudness the piece
@@ -19,10 +19,10 @@
 //!
 //! No GeneralUser, no music: the client says so once and stays silent.
 
-mod fetch;
 pub mod take;
 
 use std::{
+    cell::Cell,
     ops::RangeInclusive,
     path::PathBuf,
     sync::{
@@ -39,6 +39,7 @@ use bevy::{
 use music::{
     band::{self, Band},
     banks,
+    fetch::{fetch, Fetching},
     pieces::{Params, Setting, Style, TRACKS},
     render::{self, Bank, SAMPLE_RATE},
     SEEDS,
@@ -200,7 +201,7 @@ fn fetch_lacking(bank: &Bank) -> Option<Receiver<PathBuf>> {
     let (tell, fetched) = mpsc::channel();
     std::thread::Builder::new()
         .name("music banks".into())
-        .spawn(move || match fetch::fetch(&folder) {
+        .spawn(move || match fetch(&folder, telling()) {
             Ok(()) => {
                 let _ = tell.send(folder);
             }
@@ -208,6 +209,25 @@ fn fetch_lacking(bank: &Bank) -> Option<Receiver<PathBuf>> {
         })
         .expect("a thread to fetch on");
     Some(fetched)
+}
+
+/// Says how far a fetch has come, a line to each tenth of the download and
+/// one as it unpacks.
+fn telling() -> impl Fn(Fetching) {
+    let told = Cell::new(0);
+    move |at| match at {
+        Fetching::Downloading { done, total } => {
+            let tenth = done * 10 / total.max(1);
+            if tenth > told.replace(tenth) {
+                info!("music: fetching {}, {}% of {} MB", banks::RELEASE, tenth * 10, total >> 20);
+            }
+        }
+        Fetching::Unpacking { .. } => {
+            if told.replace(u64::MAX) != u64::MAX {
+                info!("music: unpacking {}", banks::RELEASE);
+            }
+        }
+    }
 }
 
 /// Takes what the composer finished, and while resting asks it for the

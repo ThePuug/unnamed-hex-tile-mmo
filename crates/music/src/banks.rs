@@ -17,6 +17,11 @@ use sevenz_rust2::{ArchiveReader, Password};
 pub const RELEASE: &str = "music-banks-v5";
 pub const RELEASE_SHA256: &str = "b39cb037c1202601ce4d793fc278e15c04c426e23c522c338dd54db0d0f822ba";
 
+/// How large that archive is, and the banks once unpacked, as a listener is
+/// told before fetching them.
+pub const RELEASE_SIZE: &str = "483 MB";
+pub const UNPACKED_SIZE: &str = "1.6 GB";
+
 /// Where `RELEASE`'s archive is published.
 pub fn release_url() -> String {
     format!("https://github.com/ThePuug/unnamed-hex-tile-mmo/releases/download/{RELEASE}/{RELEASE}.7z")
@@ -45,6 +50,9 @@ pub fn folder() -> Option<PathBuf> {
 pub fn install(archive: &Path, folder: &Path, progress: impl Fn(u64, u64)) -> Result<(), String> {
     let name = archive.file_name().map_or_else(|| archive.display().to_string(), |n| n.to_string_lossy().into_owned());
     let mut reader = ArchiveReader::open(archive, Password::empty()).map_err(|e| format!("{name}: {e}"))?;
+    // Each thread past the first holds a stretch of the archive whole as it
+    // unpacks it: gigabytes, where a phone's program is stopped for one.
+    reader.set_thread_count(1);
     let entries = &reader.archive().files;
     let mut missing: Vec<&str> = VOICES.iter().map(|v| v.file).filter(|f| !entries.iter().any(|e| e.name == *f)).collect();
     missing.sort();
