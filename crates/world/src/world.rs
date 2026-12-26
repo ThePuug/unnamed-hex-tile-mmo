@@ -20,8 +20,9 @@ use crate::CellId;
 pub struct Tile {
     /// Its ground, open to the sky: the sea's floor where the sea lies.
     pub ground: Ground,
-    /// The tiles under it in its column, highest first.
-    pub under: Vec<Floor>,
+    /// The tiles under it in its column, highest first, each with what stands
+    /// in its slots.
+    pub under: Vec<(Floor, Cover)>,
     /// The water over it: the sea's, over ground below nought, a river's
     /// or a lake's.
     pub water: Option<Water>,
@@ -177,7 +178,10 @@ impl World {
                 } else {
                     Tile {
                         ground,
-                        under: column.under.iter().map(|floor| (lies(&floor.spot), through(floor.roof, floor.lid))).map(|((ground, water), roof)| Floor { ground, roof, water }).collect(),
+                        under: column.under.iter().map(|floor| {
+                            let (ground, water) = lies(&floor.spot);
+                            (Floor { ground, roof: through(floor.roof, floor.lid), water }, island.cover_under(q, r, floor))
+                        }).collect(),
                         water,
                         cover: island.cover_at(q, r, &column.top),
                         road: column.top.road,
@@ -426,5 +430,5 @@ mod tests {
 
     /// The islands the world is known by, and what each comes to. A way
     /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x5b849e6054996b78), ((1, 2), 0xeb02fd282745d71b), ((-14, 3), 0x6151069b5037b92b)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x02b67e4940b39032), ((1, 2), 0x2175c27cc49ee8dc), ((-14, 3), 0xb9f04ac38acc5579)];
 }

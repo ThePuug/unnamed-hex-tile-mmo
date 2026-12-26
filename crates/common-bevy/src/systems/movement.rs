@@ -1691,8 +1691,10 @@ pub const WAIST: f32 = 0.72;
 
 /// How wide and how tall the solid object in slot `k` of tile `(q, r)`
 /// stands, as it is drawn: a tree by its form and growth, a stump by its
-/// tree's, a boulder by its size. None for what is not solid, or names no
-/// object from its slot: the second slot a tree spans.
+/// tree's, a boulder or a stalagmite by its size. None for what is not solid,
+/// or names no object from its slot: the second slot a tree spans; nor for a
+/// pillar, as tall as its roof is high, which its cover does not say
+/// ([`Footprint::of`]).
 pub fn solid_extent(cover: common::Cover, q: i32, r: i32, k: usize) -> Option<(f32, f32)> {
     let content = cover.content(k);
     match content {
@@ -1707,6 +1709,10 @@ pub fn solid_extent(cover: common::Cover, q: i32, r: i32, k: usize) -> Option<(f
         common::Content::Boulder => {
             let scale = common::cover::boulder_scale(common::cover::boulder_growth(cover, q, r, k));
             Some((common::cover::BOULDER_RADIUS * scale, common::cover::BOULDER_HEIGHT * scale))
+        }
+        common::Content::Stalagmite => {
+            let scale = common::cover::drip_scale(common::cover::STALAGMITE_SCALE, common::cover::drip_growth(q, r, k));
+            Some((common::cover::STALAGMITE_RADIUS * scale, common::cover::STALAGMITE_HEIGHT * scale))
         }
         _ => None,
     }
@@ -1732,10 +1738,16 @@ struct Footprint {
 
 impl Footprint {
     /// What stands in slot `k` of the tile at `floor`, read from `tile`:
-    /// none where [`solid_extent`] names nothing.
+    /// none where [`solid_extent`] names nothing, and a pillar by the air it
+    /// stands in.
     fn of(tile: Qrz, floor: Qrz, k: usize, map: &Map) -> Option<Footprint> {
         let cover = map.cover_on(floor);
-        let (radius, height) = solid_extent(cover, floor.q, floor.r, k)?;
+        let (radius, height) = if cover.content(k) == common::Content::Pillar {
+            let air = (map.roof_over(floor)?.above(floor.z) - map.ground_of(floor).above(floor.z)) * map.rise();
+            (common::cover::PILLAR_RADIUS * air / common::cover::PILLAR_HEIGHT, air)
+        } else {
+            solid_extent(cover, floor.q, floor.r, k)?
+        };
         let (x, z) = crate::geometry::slot_point(cover, (floor.q, floor.r), k, (tile.q, tile.r));
         Some(Footprint { centre: Vec2::new(x, z), radius: radius + WALKER_RADIUS, floor, height })
     }
@@ -4629,7 +4641,7 @@ mod tests {
                 map.set_water(at, tile.water);
                 map.set_fine(at, tile.ground.fine);
                 map.set_bends(q, r, tiles.bends(q, r));
-                for floor in tile.under {
+                for (floor, _) in tile.under {
                     map.insert_under(q, r, floor, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
                 }
             }

@@ -818,14 +818,14 @@ fn receive(
     registry: Res<Islands>,
     mut keeper: ResMut<Keeper>,
 ) {
-    // A tile as the world made it: the open ground with its cover, a
-    // tile under it bare, and none where the column has no tile at that
-    // level.
+    // A tile as the world made it, the open ground or one under it: its cover
+    // and whether it is the open one, and none where the column has no tile at
+    // that level.
     let generated = |tile: Qrz| {
         if registry.ground_at(tile.q, tile.r).z == tile.z {
             Some((registry.cover_at(tile.q, tile.r), true))
         } else {
-            registry.under_at(tile.q, tile.r).iter().any(|floor| floor.ground.z == tile.z).then_some((common::Cover::NONE, false))
+            registry.under_at(tile.q, tile.r).into_iter().find(|(floor, _)| floor.ground.z == tile.z).map(|(_, cover)| (cover, false))
         }
     };
     for (chunks, mut task) in std::mem::take(&mut keeper.recalls) {

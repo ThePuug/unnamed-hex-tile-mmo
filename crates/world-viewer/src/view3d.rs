@@ -59,6 +59,10 @@ struct Cli {
     /// How far it stands from what it looks at, in world units.
     #[arg(long, default_value_t = 260.0)]
     distance: f32,
+    /// The camera looking from the start at the lowest floor under the rock
+    /// where one lies, and not at the ground over it.
+    #[arg(long)]
+    under: bool,
     /// Take the first view to this PNG and exit.
     #[arg(long)]
     shot: Option<PathBuf>,
@@ -119,6 +123,9 @@ struct View {
     water: bool,
     faces: bool,
     lines: bool,
+    /// Whether the camera looks at the lowest floor of a column, under its
+    /// ground.
+    under: bool,
     built: HashMap<i64, Built>,
     pending: Option<i64>,
     /// When the asked-for build was asked for, and why, for the timings.
@@ -175,6 +182,7 @@ pub fn run(args: Vec<String>) {
         water: !cli.no_water,
         faces: cli.faces,
         lines: cli.lines,
+        under: cli.under,
         built: HashMap::new(),
         pending: None,
         asked: Some((launched, "launch")),
@@ -227,7 +235,8 @@ fn setup(mut commands: Commands) {
 }
 
 /// The switches: 1 the tiles, 0 the far ground from where the camera
-/// stands, X the sea, C faces, L the ways, P a screenshot.
+/// stands, X the sea, C faces, L the ways, U the floors under the ground to
+/// look at, P a screenshot.
 fn keys(input: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
     if input.just_pressed(KeyCode::Digit1) {
         view.level = 1;
@@ -245,6 +254,9 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mut commands: 
     }
     if input.just_pressed(KeyCode::KeyL) {
         view.lines = !view.lines;
+    }
+    if input.just_pressed(KeyCode::KeyU) {
+        view.under = !view.under;
     }
     if input.just_pressed(KeyCode::KeyP) {
         let path = PathBuf::from(format!("proofs/world-viewer/view3d-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())));
@@ -299,7 +311,9 @@ fn orbit(
     // The focus rides the ground shown under it.
     if let Some(b) = view.built.get(&view.level) {
         if let Some(z) = height_under(b, view.centre, orbit.focus.xz()) {
-            orbit.focus.y = height_y(z as f32);
+            let (q, r) = summary_lattice(0).cell_from(view.centre, orbit.focus.xz());
+            let floor = view.under.then(|| view.world.tile(q, r).under.last().map(|(floor, _)| floor.ground.z)).flatten();
+            orbit.focus.y = height_y(floor.unwrap_or(z) as f32);
         }
     }
     let pitch = orbit.pitch.to_radians();
@@ -455,7 +469,7 @@ fn build(world: &World, centre: (i32, i32), radius: i32) -> Built {
         let tile = world.tile(q, r);
         grounds.insert((q, r), tile.ground);
         if !tile.under.is_empty() {
-            hollows.insert((q, r), tile.under);
+            hollows.insert((q, r), tile.under.into_iter().map(|(floor, _)| floor).collect());
         }
         if let Some(water) = tile.water.filter(|_| tile.ground.z > 0) {
             waters.insert((q, r), water);
@@ -538,7 +552,7 @@ fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
         for way in &island.ways {
             lines.extend(way.windows(2).map(|leg| [place(leg[0]), place(leg[1])]));
         }
-        lines.extend(island.flights.iter().map(|&(i, from)| (island.cloud.points[i], from)).map(|(p, from)| [place(from), place((p.x, p.y, p.z))]));
+        lines.extend(island.flights.iter().map(|&(i, from)| (island.points()[i], from)).map(|(p, from)| [place(from), place((p.x, p.y, p.z))]));
         for bouncer in &island.bouncers {
             let at = |(q, r): (i32, i32), up: i32| {
                 let ((x, y), level) = (common::hex_to_world(q - island.centre.0, r - island.centre.1), world.tile(q, r).ground.z);
@@ -594,7 +608,7 @@ fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
         let runs = water.way().map_or("still".to_string(), |(x, z)| format!("running {:.0} degrees from north", x.atan2(-z).to_degrees().rem_euclid(360.0)));
         format!("water at {} ({:+.2}), {runs}", water.surface.z, water.surface.fine as f64 / common::grid::Ground::FINE)
     };
-    for floor in &tile.under {
+    for (floor, _) in &tile.under {
         out.push_str(&format!("  under it a floor at {}, rock from {}{}\n", floor.ground.z, floor.roof.z, floor.water.map_or(String::new(), |water| format!(", {}", wet(water)))));
     }
     if let Some(water) = tile.water {

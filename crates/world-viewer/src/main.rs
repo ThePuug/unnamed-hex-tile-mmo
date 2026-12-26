@@ -205,7 +205,7 @@ fn main() {
             }
             // What is flown to, and the line there from where one leaves.
             for &(i, (x, y, _)) in &island.flights {
-                let p = &island.cloud.points[i];
+                let p = &island.points()[i];
                 let steps = ((x - p.x).hypot(y - p.y) / scale).ceil().max(1.0) as usize;
                 for t in (0..=steps).filter(|k| k / 4 % 2 == 0).map(|k| k as f64 / steps as f64) {
                     dot(ox + p.x + (x - p.x) * t, oy + p.y + (y - p.y) * t, 0, [250, 250, 250]);
@@ -221,7 +221,17 @@ fn main() {
                 let stead = if island.thrown.iter().any(|(_, thrown)| thrown == bouncer) { ", where no way goes" } else { "" };
                 log::info!("A bouncer at {:?} throws {} levels up to {:?}{stead}", bouncer.tile, bouncer.levels, bouncer.onto);
             }
-            for p in &island.cloud.points {
+            // The chambers in the rock: the most each goes to, and its landing.
+            for chamber in island.halls.iter().flat_map(|hall| &hall.chambers) {
+                let p = &chamber.landing;
+                let steps = (2.0 * std::f64::consts::PI * chamber.wide / scale).ceil() as usize;
+                for turn in (0..steps).map(|k| 2.0 * std::f64::consts::PI * k as f64 / steps as f64) {
+                    dot(ox + p.x + chamber.wide * turn.cos(), oy + p.y + chamber.wide * turn.sin(), 0, [150, 60, 220]);
+                }
+                dot(ox + p.x, oy + p.y, (2.0 / scale).ceil().max(2.0) as i64, [150, 60, 220]);
+                log::info!("A chamber at {:?}, its floor at level {:.0}, {:.0} tiles wide and {:.0} levels high", island.cloud.tile_at(p.x, p.y), p.z, 2.0 * chamber.wide, chamber.tall);
+            }
+            for p in island.points() {
                 let colour = match p.kind {
                     Kind::Peak => [255, 255, 255],
                     Kind::Landing => [245, 215, 60],
@@ -230,7 +240,7 @@ fn main() {
                 };
                 dot(ox + p.x, oy + p.y, (3.0 / scale).ceil().max(2.0) as i64, colour);
             }
-            log::info!("The island of cell {:?}: {} points, {} ways, {} flights, {} bouncers", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len(), island.bouncers.len());
+            log::info!("The island of cell {:?}: {} points, {} ways, {} flights, {} bouncers, {} caverns", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len(), island.bouncers.len(), island.cloud.caverns.len());
         }
     }
 

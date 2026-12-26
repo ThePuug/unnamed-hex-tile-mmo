@@ -680,8 +680,10 @@ summary, a teleport, where rain falls. Whatever stands or moves at a
 height asks by its height, or a walker under a roof is put on it. What
 stands or lies on a tile is that tile's (`Map::cover_on`), kept and
 sent by `(q, r, z)`: a pile laid under a roof lies on the floor there.
-What the world grows and what is built, a hub, a den, a construct,
-stand on open ground alone and are named by their column.
+What is built, a hub, a den, a construct, stands on open ground alone and is
+named by its column. So does what the world grows but dripstone, which is the
+cover of a hall's floor (`Island::cover_under`): whatever asks what the world
+made of a tile asks it of floors too, or lays bare ground over that.
 
 **Outlines.** Where a tile's corners stand is its `Bends`, found by the
 solver (`Island::bend`), sent with its chunk and kept with its column, one
@@ -714,6 +716,32 @@ where a walker can step up by it to one undoes it. A drawn
 point is never moved or changed; how many are drawn and how their heights
 spread are the composer's. What comes and goes, a den or a hub, is in no
 cloud (**Places**). `design/islands.md` in the internal repo is the spec.
+
+**Caverns.** A cavern is a few chambers of its own in the island's cloud
+(`Cloud::caverns`), each a landing with a width, a height and a roof, and those
+landings are points only under the rock: a point of `Cloud::points` owns the
+open ground nearest it, and would open the chamber to the sky. There is rock
+over every one by how it is solved and never by where it was drawn: the land's,
+where that stands over all its landings, and where it does not its own, a hill
+highest over one chamber, a point of the open ground, and falling from there
+(`Cavern::held`). Whether a hall is shut but for its ways or open at a side is
+what that hill and the points beside it leave of its walls, and is written
+nowhere. So the open ground's points are `Island::points`, more than the
+cloud's, and `flights` and `thrown` count into those. Chambers that meet, of one
+cavern or two, are one `island::Hall`, with one wall (`Hall::lid`): a wall or a
+roof worked out for a chamber alone leaves needles where two cross. Its floor is
+a `Stretch` of ground as the open ground is, by the same flats, plateaus and
+ledges, with the ways in it ground of it: a rule for how ground stands is
+written over a `Stretch`, or it holds in one and not the other. Every floor in
+the rock, a way's or a hall's, is `bored`, which is where water ends. A way
+passes over a chamber only with a headroom and rock between the two
+(`Hall::parts`), and one in it keeps to its floor (`Hall::clear`). A stalactite
+is its floor's cover as a stalagmite is, in no one's way, and drawn from the
+roof down (`cover::Stood::hung`) with its model turned over; a pillar is as tall
+and as thick as the air it stands in says, so whatever asks its size asks the
+map for its roof (`Footprint::of`). Dens, herds and hubs know nothing of caverns
+yet: they are named by their column and stand on the open ground, so one put in
+a cavern stands on the hill over it.
 
 **Bouncers.** A bouncer is a tile's cover (`Content::Bouncer`) that says how
 many levels up it throws, and `common::throw` is the one arc the world lays

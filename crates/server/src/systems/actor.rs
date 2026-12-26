@@ -190,9 +190,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> TerrainCh
         let qrz = Qrz { q, r, z };
         let typ = EntityType::Decorator(Decorator { cover, is_solid: true });
         tiles.push((qrz, typ, water, ground.fine));
-        // Ground under ground is bare: the world grows nothing there.
-        let bare = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true });
-        under.extend(registry.under_at(q, r).into_iter().map(|floor| (tiles.len() as u16 - 1, floor, bare)));
+        under.extend(registry.under_at(q, r).into_iter().map(|(floor, cover)| (tiles.len() as u16 - 1, floor, EntityType::Decorator(Decorator { cover, is_solid: true }))));
         let bent = registry.bends_at(q, r);
         if !bent.is_none() {
             bends.push((tiles.len() as u16 - 1, bent));

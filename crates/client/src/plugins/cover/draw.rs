@@ -143,10 +143,12 @@ pub enum StandKey {
 }
 
 /// One thing on its way into a part: its instance, how far any of it
-/// stands up or out from its foot, and the patch it goes in.
+/// stands up or out from its foot, whether it hangs down from there and not
+/// up, and the patch it goes in.
 pub struct Placed {
     pub instance: Instance,
     pub reach: f32,
+    pub hangs: bool,
     pub patch: (i32, i32),
 }
 
@@ -178,13 +180,15 @@ impl CoverPart {
     }
 }
 
-/// The box `placed` stand in, from each one's foot up and about it.
+/// The box `placed` stand in, from each one's foot up, or down where it
+/// hangs, and about it.
 fn boxed(placed: &[Placed]) -> Aabb {
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-    for Placed { instance, reach, .. } in placed {
+    for Placed { instance, reach, hangs, .. } in placed {
         let [x, y, z, _] = instance.pos_scale;
-        lo = lo.min(Vec3::new(x - reach, y, z - reach));
-        hi = hi.max(Vec3::new(x + reach, y + reach, z + reach));
+        let (down, up) = if *hangs { (*reach, 0.0) } else { (0.0, *reach) };
+        lo = lo.min(Vec3::new(x - reach, y - down, z - reach));
+        hi = hi.max(Vec3::new(x + reach, y + up, z + reach));
     }
     Aabb::from_min_max(lo, hi)
 }
@@ -1208,7 +1212,7 @@ mod tests {
     fn a_part_lies_patch_by_patch() {
         let placed = (0..200i32).map(|i| {
             let at = Vec3::new((i * 37 % 101) as f32, (i % 7) as f32, (i * 53 % 97) as f32);
-            Placed { instance: Instance::card(at, 0.0, 1.0, i as u32, 3.0), reach: 1.0 + (i % 3) as f32, patch: (at.x as i32 / 20, at.z as i32 / 20) }
+            Placed { instance: Instance::card(at, 0.0, 1.0, i as u32, 3.0), reach: 1.0 + (i % 3) as f32, hangs: false, patch: (at.x as i32 / 20, at.z as i32 / 20) }
         });
         let part = CoverPart::new(StandKey::Model(Kind::Pine, 0), Handle::default(), None, placed.collect());
         let mut named: Vec<u32> = part.instances.iter().map(|i| i.turn[0] as u32).collect();

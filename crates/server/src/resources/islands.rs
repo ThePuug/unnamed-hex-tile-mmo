@@ -29,8 +29,9 @@ impl Islands {
         self.world.tile(q, r).water
     }
 
-    /// The tiles under a column's ground, highest first.
-    pub fn under_at(&self, q: i32, r: i32) -> Vec<common::grid::Floor> {
+    /// The tiles under a column's ground, highest first, each with what stands
+    /// in its slots.
+    pub fn under_at(&self, q: i32, r: i32) -> Vec<(common::grid::Floor, Cover)> {
         self.world.tile(q, r).under
     }
 

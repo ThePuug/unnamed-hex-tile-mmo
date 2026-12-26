@@ -64,6 +64,15 @@ pub enum Content {
     /// ([`crate::throw`]): in no one's way, and the tile no one's to build
     /// on.
     Bouncer(u8),
+    /// Stone water has built up off the floor of a cavern, in a walker's way
+    /// as a boulder is.
+    Stalagmite,
+    /// Stone let down from the rock over a cavern's floor, hung over the slot
+    /// and in no one's way.
+    Stalactite,
+    /// The two grown into one, from a cavern's floor to its roof, in a walker's
+    /// way.
+    Pillar,
 }
 
 impl Content {
@@ -72,7 +81,7 @@ impl Content {
     pub fn slots(self) -> u8 {
         match self {
             Content::Empty | Content::Spanned | Content::Filled => 0,
-            Content::Brush | Content::Reed | Content::Boulder | Content::PineStump | Content::DeciduousStump | Content::Wagon | Content::Raising(..) | Content::AnnexBegun | Content::Bouncer(_) => 1,
+            Content::Brush | Content::Reed | Content::Boulder | Content::PineStump | Content::DeciduousStump | Content::Wagon | Content::Raising(..) | Content::AnnexBegun | Content::Bouncer(_) | Content::Stalagmite | Content::Stalactite | Content::Pillar => 1,
             Content::Hearth(_) | Content::Blockade(_) | Content::Stakes | Content::Storehouse | Content::Tent | Content::Post | Content::PostEmpty => TILE_SLOTS,
             Content::Pavilion | Content::House | Content::Tenement | Content::Annex => TILE_SLOTS,
             Content::Pile(_) | Content::Bundle => 1,
@@ -82,10 +91,10 @@ impl Content {
 
     /// Whether the slot stands in a walker's way: a tree's two do, a
     /// boulder's and a stump's do, and every slot of a hearth, a
-    /// blockade or stakes; brush's, a reed's, a pile's and a bouncer's do
-    /// not.
+    /// blockade or stakes; brush's, a reed's, a pile's, a bouncer's and what
+    /// hangs over one do not.
     pub fn is_solid(self) -> bool {
-        !matches!(self, Content::Empty | Content::Brush | Content::Reed | Content::Raising(..) | Content::AnnexBegun | Content::Bouncer(_)) && !self.is_pile()
+        !matches!(self, Content::Empty | Content::Brush | Content::Reed | Content::Raising(..) | Content::AnnexBegun | Content::Bouncer(_) | Content::Stalactite) && !self.is_pile()
     }
 
     /// Whether it is a pile lying there, of a material or of a piece in a
@@ -120,6 +129,9 @@ impl Content {
             Content::Reed => 16,
             Content::Pile(Material::Fibre) => 17,
             Content::Bundle => 18,
+            Content::Stalagmite => 19,
+            Content::Stalactite => 20,
+            Content::Pillar => 21,
             Content::Filled => 13,
             Content::Hearth(of) => HEARTH_BITS | of.id() as u64,
             Content::Blockade(of) => BLOCKADE_BITS | of.id() as u64,
@@ -172,6 +184,9 @@ impl Content {
             16 => Content::Reed,
             17 => Content::Pile(Material::Fibre),
             18 => Content::Bundle,
+            19 => Content::Stalagmite,
+            20 => Content::Stalactite,
+            21 => Content::Pillar,
             96 => Content::Tent,
             97 => Content::Stakes,
             98 => Content::Wagon,
@@ -366,6 +381,33 @@ pub fn boulder_scale(growth: f32) -> f32 {
     BOULDER_SMALL + (BOULDER_LARGE - BOULDER_SMALL) * growth.clamp(0.0, 1.0)
 }
 
+/// The least and the most a stalagmite and a stalactite stand, as shares of
+/// their models.
+pub const STALAGMITE_SCALE: [f32; 2] = [0.35, 1.9];
+pub const STALACTITE_SCALE: [f32; 2] = [0.4, 2.4];
+
+/// A stalagmite's half-width and height and a stalactite's length at their
+/// models' own scale, as [`BOULDER_RADIUS`] is a boulder's.
+pub const STALAGMITE_RADIUS: f32 = 0.45;
+pub const STALAGMITE_HEIGHT: f32 = 1.6;
+pub const STALACTITE_LENGTH: f32 = 2.25;
+
+/// A pillar's half-width at its foot and its height at its model's own scale. It
+/// stands from floor to roof, so the air between says the scale it is at.
+pub const PILLAR_RADIUS: f32 = 0.45;
+pub const PILLAR_HEIGHT: f32 = 4.0;
+
+/// How far what water built in slot `k` of tile `(q, r)` has grown, 0 to 1:
+/// most of it small.
+pub fn drip_growth(q: i32, r: i32, k: usize) -> f32 {
+    (boulder_sway(q, r, k).growth as f32).powi(4)
+}
+
+/// The scale one `growth` of the way grown stands at, of those in `span`.
+pub fn drip_scale([small, large]: [f32; 2], growth: f32) -> f32 {
+    small + (large - small) * growth.clamp(0.0, 1.0)
+}
+
 /// A hash of a slot and a channel: exact in the integers, so a tile a
 /// million tiles out sways as one at the origin would.
 fn mix(q: i32, r: i32, k: usize, channel: u64) -> u64 {
@@ -508,6 +550,17 @@ impl Cover {
     /// This cover with a boulder in slot `k`.
     pub fn with_boulder(self, k: usize) -> Cover {
         self.with_content(k, Content::Boulder)
+    }
+
+    /// This cover with a stalagmite in slot `k`, or a stalactite where it
+    /// `hangs`.
+    pub fn with_drip(self, k: usize, hangs: bool) -> Cover {
+        self.with_content(k, if hangs { Content::Stalactite } else { Content::Stalagmite })
+    }
+
+    /// This cover with a pillar in slot `k`.
+    pub fn with_pillar(self, k: usize) -> Cover {
+        self.with_content(k, Content::Pillar)
     }
 
     /// This cover with no boulder in slot `k`; what else stands there

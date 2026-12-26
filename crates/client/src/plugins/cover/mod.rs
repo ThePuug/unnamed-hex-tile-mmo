@@ -26,6 +26,7 @@ use serde::Deserialize;
 use common::{Content, TILE_SLOTS};
 use common_bevy::geometry::{boulder_center, flat_top_tile_center, slot_center};
 use common_bevy::surface::height_y;
+use common_bevy::systems::movement;
 use common_bevy::summary_mesh::MeshRegionKey;
 
 /// What stands on the ground and is drawn: what grows at a site or the
@@ -56,6 +57,13 @@ pub enum Kind {
     Blockade,
     /// What throws a player up a wall, whichever height it throws
     Bouncer,
+    /// Stone built up off a cavern's floor
+    Stalagmite,
+    /// Stone hung from a cavern's roof: its model stands on its root and is
+    /// drawn turned over
+    Stalactite,
+    /// The two grown into one, drawn from a cavern's floor to its roof
+    Pillar,
 }
 
 impl From<Content> for Kind {
@@ -84,6 +92,16 @@ impl Kind {
         match content {
             Content::Pile(of) => Some(Kind::Pile(of)),
             Content::Bundle => Some(Kind::Bundle),
+            _ => None,
+        }
+    }
+
+    /// What water built that `content` draws as.
+    fn drip(content: Content) -> Option<Kind> {
+        match content {
+            Content::Stalagmite => Some(Kind::Stalagmite),
+            Content::Stalactite => Some(Kind::Stalactite),
+            Content::Pillar => Some(Kind::Pillar),
             _ => None,
         }
     }
@@ -125,6 +143,9 @@ const MODELS: &[(Kind, &str)] = &[
     (Kind::Bundle, "models/bundle.glb"),
     (Kind::Blockade, "models/blockade.glb"),
     (Kind::Bouncer, "models/bouncer.glb"),
+    (Kind::Stalagmite, "models/stalagmite.glb"),
+    (Kind::Stalactite, "models/stalactite.glb"),
+    (Kind::Pillar, "models/pillar.glb"),
 ];
 
 /// The yaw a model is drawn at to face `toward`, a place in
@@ -301,6 +322,9 @@ impl Kit {
             _ if kind.is_pile() => 1.0,
             Kind::Brush | Kind::Reed => BRUSH_SMALL + (1.0 - BRUSH_SMALL) * growth,
             Kind::Boulder => common::cover::boulder_scale(growth),
+            Kind::Stalagmite => common::cover::drip_scale(common::cover::STALAGMITE_SCALE, growth),
+            Kind::Stalactite => common::cover::drip_scale(common::cover::STALACTITE_SCALE, growth),
+            Kind::Pillar => common::cover::drip_scale(PILLAR_SCALE, growth),
             _ => common::cover::tree_scale(model_height, growth),
         }
     }
@@ -506,7 +530,28 @@ impl Stood {
     pub fn upright(self, y: f32) -> CoverInstance {
         CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation }
     }
+
+    /// It standing from a floor at height `y` up through the `air` to the roof.
+    fn spanning(self, y: f32, air: f32) -> CoverInstance {
+        CoverInstance { growth: air / common::cover::PILLAR_HEIGHT / PILLAR_SCALE[1], ..self.upright(y) }
+    }
+
+    /// It hung from a roof at height `y`, its root a little in the rock, no
+    /// longer than leaves [`HEADWAY`] of the `air` under it.
+    fn hung(self, y: f32, air: f32) -> CoverInstance {
+        let [small, large] = common::cover::STALACTITE_SCALE;
+        let most = ((air - HEADWAY) / common::cover::STALACTITE_LENGTH - small) / (large - small);
+        CoverInstance { tilt: Quat::from_rotation_x(std::f32::consts::PI), growth: self.growth.min(most.max(0.0)), ..self.upright(y + 0.05) }
+    }
 }
+
+/// The scales a pillar is drawn at, from no air between its floor and its roof
+/// to more than one stands in: its growth is how far up it stands of that.
+const PILLAR_SCALE: [f32; 2] = [0.0, 8.0];
+
+/// How much air is left under what hangs from a roof, in world units: a
+/// player's height and a jump.
+const HEADWAY: f32 = 3.4;
 
 /// Everything the tile `(q, r)` with `cover` stands, each handed to
 /// `stand` with its place measured from the centre of tile `from`: what
@@ -529,6 +574,12 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
     for k in cover.boulders() {
         let sway = common::boulder_sway(q, r, k);
         stand(Stood { at: boulder_center(dq, dr, k, &sway).into(), yaw: sway.yaw as f32, growth: common::cover::boulder_growth(cover, q, r, k), kind: Kind::Boulder, variation: sway.variation });
+    }
+    // What water built stands in its slot as a boulder does, or hangs over it
+    for k in 0..TILE_SLOTS as usize {
+        let Some(kind) = Kind::drip(cover.content(k)) else { continue };
+        let sway = common::boulder_sway(q, r, k);
+        stand(Stood { at: boulder_center(dq, dr, k, &sway).into(), yaw: sway.yaw as f32, growth: common::cover::drip_growth(q, r, k), kind, variation: sway.variation });
     }
     let centre = Vec2::from(flat_top_tile_center(dq, dr, 1.0));
     // A bouncer stands on its tile's centre, where the physics has it
@@ -561,10 +612,10 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
 /// filled site, stump, pile and boulder slot of every tile of the region,
 /// standing on the drawn surface at its slot, from the region's origin
 /// tile; and what lies on a tile under the ground, on that tile's own
-/// floor. Reads the map's covers and the ground's heights and nothing
-/// else, so it runs where the ground is built; a tile not yet streamed in
-/// stands nothing, and a tree at the rim, where a tile beside its own is
-/// not there yet, stands at its tile's own height.
+/// floor, or hung from the rock over it. Reads the map's covers and the
+/// ground's heights and nothing else, so it runs where the ground is built;
+/// a tile not yet streamed in stands nothing, and a tree at the rim, where a
+/// tile beside its own is not there yet, stands at its tile's own height.
 pub fn place_cover(
     region_key: MeshRegionKey,
     map: &common_bevy::resources::map::Map,
@@ -583,11 +634,20 @@ pub fn place_cover(
                 out.push(stood.upright(y));
             });
         }
-        // What lies under rock stands at its floor's own height: the
-        // surface here is the open ground's.
+        // What lies under rock stands on its own floor, or hangs from the
+        // rock over that, each as it is drawn: the surface here is the open
+        // ground's.
+        let from = qrz::Qrz { z: 0, ..origin };
         for floor in map.column(q, r).into_iter().skip(1) {
-            let y = height_y(map.ground_of(floor).above(0));
-            standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| out.push(stood.upright(y)));
+            standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| {
+                let y = movement::surface_y_from(from, stood.at, floor, map);
+                let roof = movement::roof_y_under(from, stood.at, floor, map).unwrap_or(y);
+                out.push(match stood.kind {
+                    Kind::Stalactite => stood.hung(roof, roof - y),
+                    Kind::Pillar => stood.spanning(y, roof - y),
+                    _ => stood.upright(y),
+                });
+            });
         }
     }
     out
@@ -660,7 +720,7 @@ fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> Vec<draw::CoverPart> 
         let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
         parts.entry((t.kind, k)).or_default().push(draw::Placed {
             instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale),
-            reach: v.height.max(v.width) * scale,
+            reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,
             patch: (0, 0),
         });
     }
@@ -696,14 +756,14 @@ pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: 
         let Some(cards) = &v.cards else {
             models.entry((t.kind, k)).or_default().push(draw::Placed {
                 instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far(),
-                reach: v.height.max(v.width) * scale,
+                reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,
                 patch: patches.cell_id(q, r),
             });
             continue;
         };
         parts.entry(cards.texture.id()).or_insert_with(|| (cards.clone(), Vec::new())).1.push(draw::Placed {
             instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale),
-            reach: cards.side.height.max(cards.side.width) * scale,
+            reach: cards.side.height.max(cards.side.width) * scale, hangs: false,
             patch: patches.cell_id(q, r),
         });
     }
@@ -787,6 +847,38 @@ mod tests {
             }
             assert!(front.abs_diff_eq(Vec3::new(x, 0.0, z).normalize(), 1e-4), "{toward}: {front:?}");
         }
+    }
+
+    /// On a floor under rock a stalagmite stands on the floor and a stalactite
+    /// hangs from the roof, point down and clear of who walks under it, and a
+    /// pillar reaches from the one to the other.
+    #[test]
+    fn what_water_built_stands_and_hangs_in_a_cavern() {
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let key = MeshRegionKey { r: 0, mn: 0, mm: 0 };
+        let mut hung = 0;
+        for (q, r) in common_bevy::summary::mesh_region_lattice().tiles_in_cell((0, 0)) {
+            map.insert(Qrz { q, r, z: 30 }, EntityType::Decorator(Decorator { cover: Cover::NONE, is_solid: true }));
+            let cover = Cover::NONE.with_drip(1, false).with_drip(4, true).with_pillar(2);
+            let floor = common::grid::Floor { ground: 2.into(), roof: 12.into(), water: None };
+            map.insert_under(q, r, floor, EntityType::Decorator(Decorator { cover, is_solid: true }));
+        }
+        for t in place_cover(key, &map, &|q, r| map.ground_at(q, r)) {
+            let tip = t.translation + t.tilt * Vec3::Y * common::cover::STALACTITE_LENGTH * Kit::scale(t.kind, 1.0, t.growth);
+            if t.kind == Kind::Stalactite {
+                hung += 1;
+                assert!((t.translation.y - height_y(12.0)).abs() < 0.2, "its root is off the roof: {:?}", t.translation);
+                assert!(tip.y < t.translation.y && tip.y >= height_y(2.0) + HEADWAY - 1e-3 || t.growth == 0.0, "it hangs to {} over a floor at {}", tip.y, height_y(2.0));
+            } else {
+                if t.kind == Kind::Pillar {
+                    let top = t.translation.y + common::cover::PILLAR_HEIGHT * Kit::scale(t.kind, 1.0, t.growth);
+                    assert!((top - height_y(12.0)).abs() < 1e-3, "a pillar up to {top} under a roof at {}", height_y(12.0));
+                }
+                assert!(matches!(t.kind, Kind::Stalagmite | Kind::Pillar) && t.tilt == Quat::IDENTITY);
+                assert!((t.translation.y - height_y(2.0)).abs() < 1e-4);
+            }
+        }
+        assert!(hung > 0);
     }
 
     #[test]
@@ -952,6 +1044,15 @@ mod form_tests {
             let high = points().map(|v| v[1]).fold(0.0, f32::max);
             assert!((wide - BOUNCER_RADIUS).abs() < 0.05 && high < WAIST, "bouncer {k} is {wide} wide and {high} high");
         }
+    }
+
+    #[test]
+    fn what_water_built_is_as_large_as_its_models() {
+        let most = |model: &str, of: fn(&[f32; 3]) -> f32| positions(model).iter().flatten().flatten().map(of).fold(0.0, f32::max);
+        let near = |said: f32, is: f32| (said / is - 1.0).abs() < 0.25;
+        assert!(near(common::cover::STALAGMITE_HEIGHT, most("stalagmite", |p| p[1])));
+        assert!(near(common::cover::STALACTITE_LENGTH, most("stalactite", |p| p[1])));
+        assert!(common::cover::STALAGMITE_RADIUS < most("stalagmite", |p| p[0].hypot(p[2])));
     }
 
     #[test]
