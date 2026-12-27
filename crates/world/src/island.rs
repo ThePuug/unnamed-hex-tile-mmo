@@ -1304,10 +1304,11 @@ fn stood(brow: &Stood, by: &[Stood], ground: High, out: f64, height: impl Fn(f64
         if stood.stands <= ground.stands {
             break;
         }
-        // No face is wider than this: past it the nearer has all.
+        // No face is wider than this: past it, whichever way its edges are moved, the
+        // nearer has all.
         let apart = (brow.x - foot.x).span(brow.y - foot.y).max(1e-9);
         let up = up(brow, foot, apart);
-        let come = if 2.0 * (up.abs() - out) >= WIDEST.min(SLOPE * apart) { f64::from(up > 0.0) } else { share(brow, foot) };
+        let come = if 2.0 * (up.abs() - out.abs()) >= WIDEST.min(SLOPE * apart) { f64::from(up > 0.0) } else { share(brow, foot) };
         let low = height(foot.z);
         let down = High { stands: low.stands + come * (top.stands - low.stands), plain: low.plain + come * (top.plain - low.plain) };
         if down.stands < stood.stands {
