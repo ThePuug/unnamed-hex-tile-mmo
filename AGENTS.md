@@ -792,8 +792,12 @@ the cloud (`Cloud::bounds`), which the server draws by `Setting::BouncerWalk`
 and `Setting::BouncerHeight`, and the client reads those settings nowhere. How
 far a walk is, is told from the land a few tiles apart (`island::Walks`) and
 never from the tiles: an island's take longer to read than all the rest of it
-to solve, and only those by a throw are read. Nothing grows on the way one
-throws.
+to solve, and only those by a throw are read, and a hall's, which are few. The
+floor of each hall is a ground of its own there beside the open one, joined to it
+by the tunnels and where the hall is open at a side, so one rule lays them all.
+What stands on which floor is told by the level as well as the tile
+(`Bouncer::level`, `Island::bare`), or one in a hall stands on the hill over it
+too. Nothing grows on the way one throws, and in a hall nothing hangs over it.
 
 **NNTree.** `common-bevy/plugins/nntree.rs` wraps `RTree<NearestNeighbor>` keyed
 on `Loc`. Membership is automatic — `on_add`/`on_remove` hooks plus re-insert on

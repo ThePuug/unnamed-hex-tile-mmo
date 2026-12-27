@@ -4636,13 +4636,25 @@ mod tests {
 
     /// Every bouncer the world lays throws one who runs over it toward the
     /// flat it is laid for up onto that flat, or a ledge over it, over the
-    /// ground as the world has it.
+    /// ground as the world has it, and in the halls under their roofs. Few stand in
+    /// those by the walk they are laid by, so there it is a shorter one.
     #[test]
     fn every_bouncer_the_world_lays_is_made() {
         let tiles = world::World::new(world::WORLD_SEED);
         let islands: Vec<_> = (0..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter_map(|cell| tiles.island(cell)).collect();
+        let made = flown(&tiles, islands.iter().flat_map(|island| &island.bouncers));
+        assert!(made > 10, "{made} throws");
+        let near = world::World::new(world::WORLD_SEED).bouncing(common::throw::Bounds { far: 50, ..Default::default() });
+        let islands: Vec<_> = [(3, -3), (15, 7), (10, 10), (13, 10)].into_iter().filter_map(|cell| near.island(cell)).collect();
+        let made = flown(&near, islands.iter().flat_map(|island| &island.bouncers).filter(|bouncer| near.tile(bouncer.tile.0, bouncer.tile.1).ground.z != bouncer.level));
+        assert!(made > 3, "{made} throws in the halls");
+    }
+
+    /// Flies the throw of each of `bouncers` over the ground of `tiles` and says how
+    /// many there were, each of which must come up.
+    fn flown<'a>(tiles: &world::World, bouncers: impl Iterator<Item = &'a world::island::Bouncer>) -> usize {
         let (mut made, mut missed) = (0, Vec::new());
-        for bouncer in islands.iter().flat_map(|island| &island.bouncers) {
+        for bouncer in bouncers {
             let map = create_test_map();
             for (q, r) in (-16..=16).flat_map(|dq| (-16..=16).map(move |dr| (bouncer.tile.0 + dq, bouncer.tile.1 + dr))) {
                 let tile = tiles.tile(q, r);
@@ -4651,11 +4663,11 @@ mod tests {
                 map.set_water(at, tile.water);
                 map.set_fine(at, tile.ground.fine);
                 map.set_bends(q, r, tiles.bends(q, r));
-                for (floor, _) in tile.under {
-                    map.insert_under(q, r, floor, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
+                for (floor, cover) in tile.under {
+                    map.insert_under(q, r, floor, EntityType::Decorator(Decorator { cover, is_solid: true }));
                 }
             }
-            let level = |(q, r): (i32, i32)| map.get_by_qr(q, r).expect("a tile").0.z;
+            let lands = bouncer.level + bouncer.levels as i32 - common::grid::JUMP as i32;
             // It aims past the edge it is thrown to, not at it.
             let past = (2 * bouncer.onto.0 - bouncer.tile.0, 2 * bouncer.onto.1 - bouncer.tile.1);
             let toward = |input: &MovementInput| {
@@ -4663,12 +4675,12 @@ mod tests {
                 let to: Vec3 = map.convert(Qrz { q: dq, r: dr, z: 0 }) - input.position.offset;
                 Heading::from_degrees(to.x.atan2(-to.z).to_degrees())
             };
-            let feet = Qrz { q: bouncer.tile.0, r: bouncer.tile.1, z: level(bouncer.tile) + 1 };
+            let feet = Qrz { q: bouncer.tile.0, r: bouncer.tile.1, z: bouncer.level + 1 };
             let mut input = MovementInput { position: Position::at_tile(feet), ..walking(Heading::NORTH, true) };
             let (mut ms, mut come) = (0, false);
             while ms < 125 || !input.airtime.grounded() {
                 let over = input.position.reached(&map);
-                come |= level((over.q, over.r)) + 1 >= level(bouncer.onto);
+                come |= map.stood(Qrz { z: lands + 1, ..over }).is_some_and(|floor| floor.z + 1 >= lands);
                 // It runs on over the top.
                 if !come {
                     input.heading = toward(&input);
@@ -4680,11 +4692,12 @@ mod tests {
             }
             made += 1;
             let stands = map.stood(input.position.reached(&map)).map(|floor| floor.z);
-            if stands.is_none_or(|stands| stands + 1 < level(bouncer.onto)) {
-                missed.push(format!("{bouncer:?} from {} to {} lets one down at {stands:?} on {:?} after {ms} ms", feet.z - 1, level(bouncer.onto), input.position.tile));
+            if stands.is_none_or(|stands| stands + 1 < lands) {
+                missed.push(format!("{bouncer:?} to {lands} lets one down at {stands:?} on {:?} after {ms} ms", input.position.tile));
             }
         }
-        assert!(made > 10 && missed.is_empty(), "{} of {made} throws miss:\n{}", missed.len(), missed.join("\n"));
+        assert!(missed.is_empty(), "{} of {made} throws miss:\n{}", missed.len(), missed.join("\n"));
+        made
     }
 
     /// A player runs further in a throw than the world lays bouncers by.

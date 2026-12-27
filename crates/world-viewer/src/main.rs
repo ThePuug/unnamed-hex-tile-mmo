@@ -219,7 +219,7 @@ fn main() {
                 }
                 dot(foot.0, foot.1, (2.0 / scale).ceil().max(2.0) as i64, [255, 0, 160]);
                 let stead = if island.thrown.iter().any(|(_, thrown)| thrown == bouncer) { ", where no way goes" } else { "" };
-                log::info!("A bouncer at {:?} throws {} levels up to {:?}{stead}", bouncer.tile, bouncer.levels, bouncer.onto);
+                log::info!("A bouncer at {:?}, level {}, throws {} levels up to {:?}{stead}", bouncer.tile, bouncer.level, bouncer.levels, bouncer.onto);
             }
             // The chambers in the rock: the most each goes to, and its landing.
             for chamber in island.halls.iter().flat_map(|hall| &hall.chambers) {

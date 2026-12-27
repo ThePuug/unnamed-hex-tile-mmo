@@ -460,7 +460,7 @@ mod tests {
     use super::*;
 
     /// What an island stands is its tiles' own, every tree, bush, boulder
-    /// and bouncer of them and all that water built under its ground, each on
+    /// and bouncer of them and all that stands under its ground, each on
     /// the tile it stands on, or under it, and no higher or lower than a walk
     /// from its middle.
     #[test]
@@ -471,12 +471,13 @@ mod tests {
         let cloud = world.cloud(cell).expect("its cloud");
         let (centre, radius) = (cloud.centre, read_radius(&cloud));
         let (_, standing) = read(&world, cell, centre, radius);
-        let (mut grown, mut lain, mut throwing, mut built) = (0, 0, 0, 0);
+        let (mut grown, mut lain, mut throwing, mut built, mut within) = (0, 0, 0, 0, 0);
         for q in -radius..=radius {
             for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
                 let (q, r) = (centre.0 + q, centre.1 + r);
                 if world.cell_of(q, r) == Some(cell) {
                     let (cover, under) = (world.tile(q, r).cover, world.tile(q, r).under);
+                    within += under.iter().filter(|(_, cover)| cover.bouncer().is_some()).count();
                     built += under.iter().flat_map(|(_, cover)| (0..common::TILE_SLOTS as usize).map(|k| cover.content(k))).filter(|content| *content != common::Content::Empty).count();
                     grown += cover.filled().count();
                     lain += cover.boulders().count();
@@ -488,7 +489,7 @@ mod tests {
         let (trees, bushes, boulders, bouncers) = (of(&[Kind::Pine, Kind::Deciduous]), of(&[Kind::Brush]), of(&[Kind::Boulder]), of(&[Kind::Bouncer]));
         assert!(trees > 0 && bushes > 0 && trees + bushes == grown, "{trees} trees and {bushes} bushes stand of {grown}");
         assert!(lain > 0 && boulders == lain, "{boulders} boulders lie of {lain}");
-        assert!(throwing > 0 && bouncers == throwing, "{bouncers} bouncers stand of {throwing}");
+        assert!(throwing > 0 && bouncers == throwing + within, "{bouncers} bouncers stand of {throwing} and {within} in halls");
         assert!(built > 0);
         assert_eq!(standing.stand.len(), grown + lain + throwing + built);
         assert_eq!(standing.tiles.len(), standing.stand.len());
