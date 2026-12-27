@@ -53,10 +53,12 @@
 //! tall ([`TREAD`]), so no hollow among them holds a walker, and rolls
 //! unstepped along a line and in sloped
 //! country, the ledges shrinking into it ([`MELT`]). A face is cut whole
-//! into a few slabs of one height ([`FACE`]) from the ledge at its foot
+//! into a few slabs ([`FACE`]) from the ledge at its foot
 //! to the ledge at its brow, each with a bench before the next
-//! ([`LEDGE`]), and sheer where it has room for none; in sloped country
-//! it is as wide as a slope ([`SLOPE`]) and is left to slope where that
+//! ([`LEDGE`]), and sheer where it has room for none. A bench is level, and
+//! ends where the wall goes over to benches higher or lower ([`STRETCH`]), so
+//! few ring a hill whole. In sloped country a face
+//! is as wide as a slope ([`SLOPE`]) and is left to slope where that
 //! is walked. In stretches the land has **brows**: every face's edge
 //! stands further out than it lies ([`JUT`]), the land beneath it a
 //! tile of its own under the slab's where it has the room ([`SPAN`])
@@ -314,16 +316,20 @@ const WIDEST: f64 = 12.0;
 /// further past that line than half of what the one is further off.
 const REACHES: f64 = WIDEST + 2.0 * JUT;
 
-/// How many slabs a face is cut toward: each stands the power of two
-/// nearest that share of the face's height, none shorter than a jump nor
-/// taller than [`RISER`] levels. A few tall slabs read as blocks; many
-/// short ones read as rings round a hill.
+/// How many slabs a face is cut toward: as many as would each stand the power of
+/// two nearest that share of the face's height, no shorter than a jump nor
+/// taller than [`RISER`] levels, were they of one height. A few tall slabs read as
+/// blocks; many short ones read as rings round a hill.
 const FACE: f64 = 3.0;
 const RISER: f64 = 16.0;
 
 /// The narrowest bench a face keeps between two slabs, in tiles: a face
 /// too close for it stands in fewer, and sheer where it has room for none.
 const LEDGE: f64 = 3.0;
+
+/// How long a stretch of wall is whose benches lie to one side of an even
+/// share of its height, in tiles, about.
+const STRETCH: f64 = 45.0;
 
 /// How far a slab's top juts past its foot at the most, in tiles, and how
 /// thick it is at its edge, in levels. How wide a stretch of brows is, in
@@ -564,6 +570,7 @@ mod noise {
     pub const RAGGED: u64 = 15;
     pub const HANGS: u64 = 16;
     pub const DRIPS: u64 = 17;
+    pub const BENCHES: u64 = 0x6265_6e63_0000;
 }
 
 /// What a point of the cloud is.
@@ -1291,7 +1298,7 @@ fn stood(brow: &Stood, by: &[Stood], ground: High, out: f64, height: impl Fn(f64
 
 /// The land at a place among the plateaus `by` it, standing in `treads`:
 /// its plateau, standing in low ledges that wander, or as it rolls in
-/// sloped country. A face stands in slabs of one height from the ledge at
+/// sloped country. A face stands in slabs from the ledge at
 /// its foot to the ledge at its brow, so it meets both; in sloped country
 /// it is as wide as a slope and is left to slope where that is walked.
 /// Every slab's edge stands `out` tiles further down its face than it
@@ -1332,11 +1339,12 @@ fn slabs(by: &[Stood], treads: &Treads, land: High, jut: f64) -> Vec<High> {
 
 /// How the land stands in ledges at a place: how far the country there
 /// has risen from sloped, nought, to stepped, one, how far its ledges'
-/// edges wander, and how far the ground rolls.
+/// edges wander, how far the ground rolls, and the seed its benches are told by.
 struct Treads {
     risen: f64,
     wander: f64,
     roll: f64,
+    seed: u64,
 }
 
 impl Treads {
@@ -1371,7 +1379,20 @@ impl Treads {
             return level;
         }
         let slabs = face.slabs(brow.z - foot.z);
-        level + face.cut * ((slabs * face.come(face.cut * out)).round() / slabs - level)
+        level + face.cut * (self.bench((slabs * face.come(face.cut * out)).round(), slabs, brow.z - foot.z, foot) - level)
+    }
+
+    /// How far up a face falling `fall` levels to `foot` in so many `slabs` the top of
+    /// the `k`th stands. Each bench is as far over an even share of the face or under
+    /// it as leaves no slab lower than [`WALL`], and which of the two is told by the
+    /// stretch of the wall: cut evenly, a hill on level ground is ringed by its benches.
+    fn bench(&self, k: f64, slabs: f64, fall: f64, foot: &Stood) -> f64 {
+        if k <= 0.0 || k >= slabs {
+            return k / slabs;
+        }
+        let off = ((1.0 - WALL * slabs / fall) / 2.0).max(0.0);
+        let over = simplex_2d(foot.x / STRETCH, foot.y / STRETCH, self.seed ^ noise::BENCHES ^ k as u64) > 0.0;
+        (k + if over { off } else { -off }) / slabs
     }
 }
 
@@ -2217,7 +2238,7 @@ impl Island {
         // Sloped country comes on over a margin, its ledges' risers
         // shrinking into it and its faces widening.
         let wander = WANDER * (simplex_2d(x / 45.0, y / 45.0, self.seed ^ noise::WANDER[0]) + 0.2 * simplex_2d(x / 12.0, y / 12.0, self.seed ^ noise::WANDER[1]));
-        Treads { risen: self.risen((x, y)), wander, roll }
+        Treads { risen: self.risen((x, y)), wander, roll, seed: self.seed }
     }
 
     /// How far the country at a place has risen from sloped, nought, to
