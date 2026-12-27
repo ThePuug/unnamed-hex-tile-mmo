@@ -2349,12 +2349,13 @@ impl Island {
         // ground: the first there is, and under no hall.
         let mut whole = true;
         for (floor, air) in self.hollows((x, y)) {
-            // The rock over a way may be a level thin, and over a room is as
-            // thick as a slab's: where it would not be, no room is.
+            // The rock over a way may be a level thin where its headroom leaves
+            // it no more, and else is as thick as a slab's: over a room where
+            // it would not be, no room is.
             let rock = if floor.road { 1 } else { THICK };
             if over.level - floor.level >= HEADROOM + rock {
-                let roof = (floor.level + HEADROOM + air.round() as i32).min(over.level - rock);
-                let lid = (floor.surface + HEADROOM as f64 + air).min(over.surface - rock as f64);
+                let roof = (floor.level + HEADROOM + air.round() as i32).min(over.level - THICK).max(floor.level + HEADROOM);
+                let lid = (floor.surface + HEADROOM as f64 + air).min(over.surface - THICK as f64).max(floor.surface + HEADROOM as f64);
                 under.push(Floor { spot: floor, roof, lid, bored: true });
                 whole = false;
                 over = floor;
