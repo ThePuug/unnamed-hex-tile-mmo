@@ -112,9 +112,8 @@ impl Default for TerrainOrigin {
     }
 }
 
-/// Terrain material extension: elevation colour in the fragment shader,
-/// grass over the ramp's green band and scree over its mountain band on
-/// the tops, stone on the faces, atmospheric fade from the view position,
+/// Terrain material extension: the shore's sand and past it grass on the
+/// tops, stone on the faces, atmospheric fade from the view position,
 /// and the band cut. The shaders are shared; the cut is per material, one
 /// material per LoD level.
 ///
@@ -137,10 +136,6 @@ pub struct TerrainExtension {
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     pub cliff: Handle<Image>,
-    /// `assets/textures/mountain-scree.dds`, on tile tops over world XZ.
-    #[texture(105, dimension = "2d_array")]
-    #[sampler(106)]
-    pub scree: Handle<Image>,
     #[uniform(110)]
     pub origin: TerrainOrigin,
     /// The land's horizons (`plugins::horizon::HorizonCells`).
@@ -298,7 +293,6 @@ pub struct TerrainMaterial {
     pub by_level: HashMap<u32, Handle<TerrainMaterialAsset>>,
     grass: Handle<Image>,
     cliff: Handle<Image>,
-    scree: Handle<Image>,
     horizon: Handle<Image>,
 }
 
@@ -325,7 +319,6 @@ impl FromWorld for TerrainMaterial {
             by_level: HashMap::new(),
             grass: repeating("textures/grass-plain.dds"),
             cliff: repeating("textures/cliff-stone.dds"),
-            scree: repeating("textures/mountain-scree.dds"),
             horizon,
         }
     }
@@ -351,7 +344,6 @@ impl TerrainMaterial {
                     extension: TerrainExtension {
                         grass: self.grass.clone(),
                         cliff: self.cliff.clone(),
-                        scree: self.scree.clone(),
                         horizon: self.horizon.clone(),
                         ..default()
                     },

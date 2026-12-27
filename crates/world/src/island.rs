@@ -481,8 +481,8 @@ const SCATTER: f64 = 0.08;
 const RANGE: f64 = 70.0;
 const WATERSIDE: f64 = 16.0;
 
-/// The level hard rock begins at, underfoot.
-const HARD: i32 = 30;
+/// The level the heights begin at, to what might den there.
+const HIGH: i32 = 30;
 
 /// The share of landings and crags whose land is wooded; how far a
 /// wood spreads from its point at the least and the most, in tiles; and
@@ -509,10 +509,10 @@ const OPEN: f64 = 0.025;
 /// tiles: its own width.
 const ROOTS: f64 = 0.12;
 
-/// The lowest level anything grows at, over the sand, and the levels
-/// between which the trees turn from deciduous to pine.
-const SOIL: i32 = 5;
-const PINES: [f64; 2] = [20.0, 50.0];
+/// The lowest level anything grows at, over the shore's sand, and the share
+/// of the trees that are pines, the rest deciduous: the same at any height.
+const SOIL: i32 = 3;
+const PINES: f64 = 0.5;
 
 /// How many springs an island has, fewest and most, how high one rises,
 /// lowest and highest, in levels, and how wide the level ground about it
@@ -1672,7 +1672,7 @@ impl Cloud {
             let (bx, by) = bent(ox + x, oy + y, seed);
             (bx - ox, by - oy)
         };
-        let rock = if h(draw::ROCK) < 0.5 { Rock::Sandstone } else { Rock::Limestone };
+        let rock = [Rock::Sandstone, Rock::Limestone, Rock::Basement][(h(draw::ROCK) * 3.0) as usize];
         let (points, caverns, shore) = compose(&h, &near, &bent);
         Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, rock, points, caverns, shore, bounds: throw::Bounds::default() })
     }
@@ -2901,7 +2901,7 @@ impl Island {
             let bouncer = Bouncer { tile, level, onto, levels: levels as u8 };
             let flat = self.flat(of_hall.map_or(&self.open, |hall| &hall.floor), self.local(tile.0, tile.1));
             let open = flat.is_none() && read.look(ground.on, tile).is_some_and(|footed| !footed.road) && near(tile, 1).all(|beside| read.level(ground.on, beside) == Some(level));
-            let bare = |(q, r): (i32, i32)| of_hall.is_some() || self.stones(q, r, 0).is_empty();
+            let bare = |(q, r): (i32, i32)| of_hall.is_some() || self.stones(q, r).is_empty();
             (open && self.carries(&bouncer, ground.on, read) && near(tile, 1).chain(self.over(&bouncer)).all(bare)).then_some(bouncer)
         })
     }
@@ -2955,15 +2955,9 @@ impl Island {
         true
     }
 
-    /// The rock at the surface of ground at `level`: soft by the shore,
-    /// the island's own over most of it, and the hard rock under it all
-    /// on its heights.
-    pub fn rock_at(&self, level: i32) -> Rock {
-        match level {
-            ..8 => Rock::Shale,
-            8..30 => self.rock,
-            _ => Rock::Basement,
-        }
+    /// The rock it is of, from its shore to its tops.
+    pub fn rock(&self) -> Rock {
+        self.rock
     }
 
     /// How thick a wood stands over each tile a wood comes to, whole at
@@ -3018,19 +3012,18 @@ impl Island {
             return bouncer;
         }
         let (x, y) = self.local(q, r);
-        let cover = self.stones(q, r, spot.level);
+        let cover = self.stones(q, r);
         if self.bare.contains(&(q, r, spot.level)) || spot.level < SOIL || self.flat(&self.open, (x, y)).is_some() {
             return cover;
         }
         let thick = self.woods.get_or_init(|| self.wooded()).get(&(q, r)).map_or(OPEN, |thick| thick.max(OPEN));
-        let pines = (spot.level as f64 - PINES[0]) / (PINES[1] - PINES[0]);
         (0..SITES.len()).fold(cover, |cover, k| {
             let draw = |of: u64| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::GROWTH, 3 * k as u64 + of);
             let growth = if draw(0) >= GROWN * thick {
                 return cover;
             } else if draw(1) >= TREES {
                 Content::Brush
-            } else if draw(2) < pines {
+            } else if draw(2) < PINES {
                 Content::Pine
             } else {
                 Content::Deciduous
@@ -3119,20 +3112,19 @@ impl Island {
         })
     }
 
-    /// The boulders of the crags on the tile at (q, r), at `level`: every
-    /// slot at a crag's core, thinning to none at its edge.
-    fn stones(&self, q: i32, r: i32, level: i32) -> Cover {
+    /// The boulders of the crags on the tile at (q, r): every slot at a crag's core, thinning to none at its edge.
+    fn stones(&self, q: i32, r: i32) -> Cover {
         let (x, y) = self.local(q, r);
         let crags = self.cloud.points.iter().filter(|p| p.kind == Kind::Crag);
         let near = crags.map(|p| 1.0 - (p.x - x).span(p.y - y) / p.wide).fold(0.0, f64::max);
         let share = smoothstep((near - SCATTER) / (CRAG_CORE - SCATTER));
         let slots = (0..TILE_SLOTS as usize).filter(|&k| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::BOULDERS, k as u64) < share);
         let cover = slots.fold(Cover::NONE, |cover, k| cover.with_boulder(k));
-        if cover.is_empty() { cover } else { cover.with_rock(self.rock_at(level)) }
+        if cover.is_empty() { cover } else { cover.with_rock(self.rock) }
     }
 
     /// What the ground at a tile is to what might den there: a river's
-    /// where one runs near, or the hard rock of the heights, or a range's
+    /// where one runs near, or the heights, or a range's
     /// where a peak stands near, or open land.
     pub fn habitat(&self, q: i32, r: i32) -> Habitat {
         let (x, y) = self.local(q, r);
@@ -3143,7 +3135,7 @@ impl Island {
         });
         if waterside {
             Habitat::River
-        } else if self.at(q, r).top.level >= HARD {
+        } else if self.at(q, r).top.level >= HIGH {
             Habitat::Rock
         } else if peaks.any(|p| (p.x - x).span(p.y - y) <= RANGE) {
             Habitat::Range

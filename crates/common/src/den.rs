@@ -13,7 +13,7 @@ pub enum Habitat {
     Scrub,
     /// On a range, the high ground its wedge raises
     Range,
-    /// On hard rock, harder than limestone
+    /// On the heights
     Rock,
     /// Land none of the others holds
     Open,

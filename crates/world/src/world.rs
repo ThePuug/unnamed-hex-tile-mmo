@@ -185,7 +185,7 @@ impl World {
                         water,
                         cover: island.cover_at(q, r, &column.top),
                         road: column.top.road,
-                        rock: Some(island.rock_at(column.top.level)),
+                        rock: Some(island.rock()),
                     }
                 }
             }
@@ -429,5 +429,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xbafe00da1f4e737f), ((1, 2), 0xc171f5d6a95d902a), ((-14, 3), 0xc3826b7c77ee827b)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xd8f55c4b7be95439), ((1, 2), 0x450d8adc15c30817), ((-14, 3), 0xa659792f897a0707)];
 }
