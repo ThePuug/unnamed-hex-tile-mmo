@@ -51,8 +51,12 @@ pub fn lowered_at(bounds: &Aabb, at: Vec3A, eye: Vec3) -> Aabb {
 /// Bounds in `frame`, lowered to hold what they hold once it is drawn from
 /// `eye`: stretched down the world's vertical, wherever the frame turns it
 /// and whatever the frame's scale, by the least and the most its corners
-/// drop.
+/// drop. A frame of no size has no measure to stretch them in, and leaves them.
 pub fn lowered(bounds: &Aabb, frame: &Affine3A, eye: Vec3) -> Aabb {
+    let inverse = frame.matrix3.inverse();
+    if !inverse.is_finite() {
+        return *bounds;
+    }
     let centre = frame.transform_point3a(bounds.center);
     let away = Vec2::new(centre.x - eye.x, centre.z - eye.z).length();
     // No corner lies further over the ground from the middle than its
@@ -63,7 +67,7 @@ pub fn lowered(bounds: &Aabb, frame: &Affine3A, eye: Vec3) -> Aabb {
         + flat(frame.matrix3.z_axis) * bounds.half_extents.z;
     let (near, far) = drops(away, wide);
     // The world's up, a unit of it, in the frame's own measure.
-    let up = frame.matrix3.inverse() * Vec3A::Y;
+    let up = inverse * Vec3A::Y;
     Aabb {
         center: bounds.center - up * (0.5 * (near + far)),
         half_extents: bounds.half_extents + up.abs() * (0.5 * (far - near)),
@@ -173,5 +177,16 @@ mod tests {
         // And told in the world, they are the same bounds
         let at = lowered_at(&bounds, Vec3A::new(20_000.0, 0.0, 0.0), Vec3::ZERO);
         assert!(at.center.abs_diff_eq(lowered.center + Vec3A::new(20_000.0, 0.0, 0.0), 1e-2) && at.half_extents.abs_diff_eq(lowered.half_extents, 1e-2));
+    }
+
+    /// What is drawn at no size for a while, a glint gone out, has no measure to be
+    /// lowered in, and is seen again once it has one.
+    #[test]
+    fn what_has_no_size_keeps_its_bounds() {
+        let flat = Aabb { center: Vec3A::new(0.0, 1.0, 0.0), half_extents: Vec3A::ONE };
+        let eye = Vec3::new(500.0, 0.0, 0.0);
+        let sized = |scale: f32| lowered(&flat, &Affine3A::from_scale(Vec3::splat(scale)), eye);
+        assert_eq!(sized(0.0), flat);
+        assert!(sized(0.1).center.is_finite() && sized(0.1).center.y < flat.center.y);
     }
 }
