@@ -13,6 +13,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use bevy::math::Vec3;
+use common::Biome;
 
 use crate::systems::{Date, DAY_MS, HOUR_MS};
 
@@ -219,8 +220,15 @@ fn morning(ms: u128) -> f64 {
 /// The height precipitation turns to snow at, in z-levels: at the sea in
 /// the depth of Freeze, on the high peaks alone at the height of Blaze.
 /// The warmth turns once over the four seasons, warmest in the middle of
-/// Blaze; a leap season holds the cold the year turns at.
-pub fn snow_line(ms: u128) -> f32 {
+/// Blaze; a leap season holds the cold the year turns at. It is snow all the year on
+/// a snow island and never on a dry one: a season moves an island of any other
+/// `biome`, and the open sea.
+pub fn snow_line(ms: u128, biome: Option<Biome>) -> f32 {
+    match biome {
+        Some(Biome::Snow) => return f32::NEG_INFINITY,
+        Some(Biome::Savanna | Biome::Desert | Biome::Cinder) => return f32::INFINITY,
+        Some(Biome::Meadow | Biome::Marsh | Biome::Pinewood) | None => {}
+    }
     let seasons = 4.0 * Date::turned(ms);
     let warmth = (FRAC_PI_2 * (seasons - 1.5)).cos();
     (SNOW_LINE_MID + SNOW_LINE_SWING * warmth) as f32
@@ -540,12 +548,22 @@ mod tests {
     /// Snow lies lowest in Freeze and highest in Blaze.
     #[test]
     fn the_snow_line_follows_the_year() {
+        let snow_line = |ms: u128| snow_line(ms, Some(Biome::Meadow));
         let line = |season: u128| snow_line(MARCH + season * SEASON_MS + SEASON_MS / 2);
         assert!(line(1) > line(0) && line(0) > line(3), "Blaze {}, Thaw {}, Freeze {}", line(1), line(0), line(3));
         assert!(line(3) < 0.0, "snow to the sea in Freeze");
         let april = MARCH + 5 * SEASON_MS;
         assert!((snow_line(april - 1) - snow_line(april)).abs() < 1e-3, "the year turns without a step, a leap season or none");
         assert!((snow_line(april - SEASON_MS - 1) - snow_line(april - SEASON_MS)).abs() < 1e-3);
+    }
+
+    /// No season brings rain to a snow island's shore, nor snow to a desert's peaks.
+    #[test]
+    fn no_season_makes_one_biome_another() {
+        for season in 0..5 {
+            let line = |biome| snow_line(MARCH + season * SEASON_MS + SEASON_MS / 2, Some(biome));
+            assert!(line(Biome::Snow) < 0.0 && line(Biome::Desert) > 1_000.0, "season {season}");
+        }
     }
 
     /// The wind wraps whole lattice cells: the drift a period carries is

@@ -30,7 +30,7 @@ use crate::{
     components::Viewed,
     plugins::diagnostics::{DiagnosticsState, WeatherHold},
     resources::{RenderOrigin, Server},
-    systems::closeup::CloseupCamera,
+    systems::{closeup::CloseupCamera, far::Solved},
 };
 
 /// Bolts and fireballs the sky draws at once.
@@ -540,7 +540,7 @@ fn strokes(age_ms: f32, seed: u32) -> f32 {
 }
 
 /// Lays the box of drops about the view and lets it fall: rain or snow as
-/// the ground the viewed actor stands on is over the snow line or under
+/// the ground the viewed actor stands on is over its island's snow line or under
 /// it, as many drops as the weather over the camera rains.
 #[allow(clippy::too_many_arguments)]
 fn fall(
@@ -548,7 +548,7 @@ fn fall(
     server: Res<Server>,
     diagnostics: Res<DiagnosticsState>,
     (origin, tiles): (Res<RenderOrigin>, Res<Map>),
-    weather: Res<SkyWeather>,
+    (weather, solved): (Res<SkyWeather>, Res<Solved>),
     camera: Query<(&Transform, &DistanceFog), (With<Camera3d>, Without<CloseupCamera>)>,
     viewed: Query<&Loc, With<Viewed>>,
     precipitation: Query<&MeshMaterial3d<PrecipitationMaterial>, With<Precipitation>>,
@@ -559,8 +559,9 @@ fn fall(
     let wall_ms = server.wall(server.now(time.elapsed().as_millis()));
     let snow = forecast(diagnostics.weather, wall_ms).1
         .unwrap_or_else(|| {
-            let ground = viewed.single().map_or(camera.translation.y / RISE, |loc| loc.z as f32);
-            ground > weather::snow_line(wall_ms)
+            let Ok(at) = viewed.single() else { return camera.translation.y / RISE > weather::snow_line(wall_ms, None) };
+            let biome = solved.0.cell_of(at.q, at.r).and_then(|cell| solved.0.biome(cell));
+            at.z as f32 > weather::snow_line(wall_ms, biome)
         });
 
     let ahead = camera.forward().as_vec3().with_y(0.0).normalize_or_zero() * BOX_AHEAD;
