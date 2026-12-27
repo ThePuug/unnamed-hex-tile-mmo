@@ -139,7 +139,7 @@
 //!
 //! The sea is the ground below zero, with its surface at zero.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
@@ -821,6 +821,11 @@ impl Column {
     /// comes to.
     fn tiles(&self) -> impl Iterator<Item = Floor> + '_ {
         std::iter::once(Floor { spot: self.top, roof: i32::MAX, lid: f64::INFINITY, bored: false }).chain(self.under.iter().copied())
+    }
+
+    /// Whether rock stands in it at the level `z`, and no air.
+    fn rock(&self, z: i32) -> bool {
+        z <= self.top.level && !self.under.iter().any(|floor| (floor.spot.level + 1..=floor.roof).contains(&z))
     }
 
     /// The level water runs over its tile `k` at, counted from the top:
@@ -2176,12 +2181,70 @@ impl Island {
     /// such way, or under it, that way is open to the sky and its floor is
     /// the ground; a way too near under another has no floor of its own
     /// there.
+    ///
+    /// No rock by the air of a hall is thinner than three tiles about a corner:
+    /// where the land, or a higher slab of the roof, cuts a slab or a wall to a
+    /// strip, it would hang as posts a tile wide, or stand in the opening as
+    /// bars. A roof is raised to the lowest rock over it that two tiles beside
+    /// it and beside each other have too, and which they then keep as well; and
+    /// over that, or where nothing is hollow yet, a bar with a headroom of air
+    /// beside it is a window, its sill the rock it stood on.
     fn dry(&self, q: i32, r: i32) -> Column {
-        self.lies(self.local(q, r))
+        let place = self.local(q, r);
+        let mut column = self.lies(place);
+        let hollow = column.under.iter().any(|floor| floor.bored);
+        if !hollow && !self.halls.iter().any(|hall| hall.over(place).is_some()) {
+            return column;
+        }
+        // Read as they are asked for: most rock runs on, and two sides tell.
+        let round: [OnceCell<Column>; 6] = Default::default();
+        let side = |k: usize| round[k % 6].get_or_init(|| self.lies(self.local(q + DIRECTIONS[k % 6].0, r + DIRECTIONS[k % 6].1)));
+        let held = |z: i32| (0..6).any(|k| side(k).rock(z) && side(k + 1).rock(z));
+        let by_air = |z: i32| (0..6).any(|k| side(k).under.iter().any(|floor| floor.bored && (floor.spot.level + 1..=floor.roof).contains(&z)));
+        let mut over = column.top.level;
+        let mut windows = Vec::new();
+        for floor in &mut column.under {
+            let mut foot = floor.roof;
+            if floor.bored {
+                foot = (floor.roof..over - THICK).find(|&roof| held(roof + 1)).unwrap_or(floor.roof.max(over - THICK));
+                if foot > floor.roof {
+                    (floor.roof, floor.lid) = (foot, foot as f64);
+                }
+            }
+            windows.extend(Self::windows(foot, over - THICK, |z| !held(z) && by_air(z)));
+            over = floor.spot.level;
+        }
+        // A wall is looked over from as low as a hall lies beside it.
+        if let Some(low) = (0..6).filter(|_| !hollow).flat_map(|k| side(k).under.iter()).filter(|floor| floor.bored).map(|floor| floor.spot.level).min() {
+            windows.extend(Self::windows(low, over - THICK, |z| !held(z) && by_air(z)));
+        }
+        column.under.extend(windows);
+        column.under.sort_by_key(|floor| Reverse(floor.spot.level));
+        column
+    }
+
+    /// The windows in the rock over the level `foot` and up to `most`: each
+    /// run of levels there that is `thin`, with a headroom or more of them.
+    fn windows(foot: i32, most: i32, thin: impl Fn(i32) -> bool) -> Vec<Floor> {
+        let mut windows = Vec::new();
+        let mut sill = None;
+        for z in foot + 1..=most + 1 {
+            match (sill, z <= most && thin(z)) {
+                (None, true) => sill = Some(z - 1),
+                (Some(level), false) => {
+                    if z - 1 - level >= HEADROOM {
+                        windows.push(Floor { spot: Spot::land(level as f64), roof: z - 1, lid: (z - 1) as f64, bored: true });
+                    }
+                    sill = None;
+                }
+                _ => {}
+            }
+        }
+        windows
     }
 
     /// The column at a place, any place, as [`Island::dry`] has it at a
-    /// tile's middle.
+    /// tile's middle, but for the thin rock that takes out.
     fn lies(&self, (x, y): (f64, f64)) -> Column {
         let near = Self::beside(&self.lanes, (x, y), ROAD + SHOULDER);
         let (land, slab) = match self.land((x, y)) {
@@ -2560,7 +2623,7 @@ impl Island {
         let share = DRIPS[0] + (DRIPS[1] - DRIPS[0]) * wet;
         // Whether the floor beside it falls away anywhere: the tile one here
         // steps or drops to.
-        let edge = std::cell::OnceCell::new();
+        let edge = OnceCell::new();
         let falls = |(dq, dr): (i32, i32)| {
             let beside = self.dry(q + dq, r + dr);
             let met = beside.tiles().find(|there| there.spot.level <= level + 1 && there.roof > level);
@@ -3374,15 +3437,19 @@ mod tests {
                     assert!(crowded || stands.is_some_and(|(_, floor)| walked.contains(&(q, r, floor.spot.level))), "no walk to the landing at ({q}, {r}, {:.0}) in a cavern on the island at {:?}", p.z, island.centre);
                     *if stands.is_some_and(|(k, _)| k > 0) { &mut within } else { &mut open } += 1;
                 }
-                // Round each landing the hall is hollow, its rock whole, and no
-                // needle of rock a tile wide stands in one.
+                // Round each landing the hall is hollow and its rock whole, and
+                // nothing hangs from that thinner than three tiles about a
+                // corner but a slab.
                 for chamber in &hall.chambers {
                     let (q, r) = island.cloud.tile_at(chamber.landing.x, chamber.landing.y);
                     let floors = near((q, r), chamber.wide as i32).filter_map(|(q, r)| {
                         let column = island.at(q, r);
                         let k = column.under.iter().position(|floor| !floor.spot.road && floor.bored)?;
                         let over = if k == 0 { column.top.level } else { column.under[k - 1].spot.level };
-                        assert!(column.under[k].roof + THICK <= over + 1, "the rock over ({q}, {r}) is thin");
+                        let roof = column.under[k].roof;
+                        assert!(roof + THICK <= over + 1, "the rock over ({q}, {r}) is thin");
+                        let round = DIRECTIONS.map(|(dq, dr)| island.at(q + dq, r + dr).rock(roof + 1));
+                        assert!(roof + THICK >= over || (0..6).any(|k| round[k] && round[(k + 1) % 6]), "a post hangs at ({q}, {r}) from {over} to {roof}");
                         Some((q, r))
                     });
                     assert!(floors.count() > 40, "no room in the rock at ({q}, {r})");
@@ -3390,6 +3457,18 @@ mod tests {
             }
         }
         assert!(within > 10 * open, "{within} landings in the rock and {open} not");
+    }
+
+    /// Thin rock is a window where a headroom of it lies between the foot and
+    /// the slab that is to stay, on the rock under it, and no window where there
+    /// is less.
+    #[test]
+    fn a_window_has_a_headroom_and_a_sill() {
+        let thin = |runs: &'static [(i32, i32)]| move |z: i32| runs.iter().any(|&(from, to)| (from..=to).contains(&z));
+        let opened = |foot: i32, most: i32, runs| Island::windows(foot, most, thin(runs)).iter().map(|window| (window.spot.level, window.roof)).collect::<Vec<_>>();
+        assert_eq!(opened(0, 40, &[(5, 10), (14, 18), (20, 60)]), [(4, 10), (19, 40)]);
+        assert_eq!(opened(3, 40, &[(0, 9)]), [(3, 9)]);
+        assert_eq!(opened(3, 8, &[(0, 60)]), []);
     }
 
     /// Some halls are shut in the rock but for the ways into them, and some are

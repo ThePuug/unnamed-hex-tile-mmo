@@ -735,7 +735,11 @@ what that hill and the points beside it leave of its walls, and is written
 nowhere. So the open ground's points are `Island::points`, more than the
 cloud's, and `flights` and `thrown` count into those. Chambers that meet, of one
 cavern or two, are one `island::Hall`, with one wall (`Hall::lid`): a wall or a
-roof worked out for a chamber alone leaves needles where two cross. Its floor is
+roof worked out for a chamber alone leaves needles where two cross. And no rock
+by a hall's air is thinner than three tiles about a corner (`Island::dry`): what
+the land's edge cuts thinner is no roof and no wall, or it hangs as posts a tile
+wide and stands as bars in the mouths. So a column is read by `dry`, with the
+ring beside it, and never by `lies`, which has that rock in it. Its floor is
 a `Stretch` of ground as the open ground is, by the same flats, plateaus and
 ledges, with the ways in it ground of it: a rule for how ground stands is
 written over a `Stretch`, or it holds in one and not the other. Every floor in
