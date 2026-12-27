@@ -724,8 +724,12 @@ slopes, its terraces and the ledges melted along it are read off the plateaus by
 place (`island::off_line`), in the plan the outlines stray in (`island::strayed`):
 the tree is laid in that plan, and what is read where it lies, a tunnel, a flat, a
 chamber, is not. A point nothing has the room to come to makes no ground
-(`Island::left`), and no line goes on from one under a lake. What
-joins a point may be a flight as well, a glide
+(`Island::left`), and no line goes on from one under a lake. The plan is drawn
+with lines and a tile is one height, so what is drawn thinner than a tile comes to
+a tile here and none beside it, a hole or a piece of rock in the air: the tiles are
+grown, each from one beside it (`Island::grow`), and whatever asks what stands at a
+tile asks `dry` or `at` and never `drawn`, which knows nothing of the tile beside.
+What joins a point may be a flight as well, a glide
 from higher ground with no way up (`Island::flights`), whichever asks the
 least, so no point is drawn to be flown to; and a line that turns
 up to a point nothing goes on from gives way to a bouncer (`Island::thrown`). Ground laid
@@ -752,8 +756,8 @@ cavern or two, are one `island::Hall`, with one wall (`Hall::lid`): a wall or a
 roof worked out for a chamber alone leaves needles where two cross. And no rock
 by a hall's air is thinner than three tiles about a corner (`Island::dry`): what
 the land's edge cuts thinner is no roof and no wall, or it hangs as posts a tile
-wide and stands as bars in the mouths. So a column is read by `dry`, with the
-ring beside it, and never by `lies`, which has that rock in it. Its floor is
+wide and stands as bars in the mouths. So a column is drawn with the
+ring beside it, and never read by `lies`, which has that rock in it. Its floor is
 a `Stretch` of ground as the open ground is, by the same flats, plateaus and
 ledges, about its landings and the tunnels in it as that is about the tree: a rule for how ground stands is
 written over a `Stretch`, or it holds in one and not the other. A landing drawn so

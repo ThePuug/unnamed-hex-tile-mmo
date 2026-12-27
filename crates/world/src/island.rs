@@ -70,6 +70,13 @@
 //! So whatever the world holds is a point the solver resolved, come to
 //! like any other, and nothing is laid over the solved ground.
 //!
+//! **Tiles.** The plan is drawn with lines, and a tile is one height. What is drawn
+//! thinner than a tile, where terraces, ledges or slabs run out between others, comes
+//! to a tile here and to none beside it. So no tile stands by its own place in the plan
+//! alone ([`Island::drawn`]): the tiles are grown, each from one beside it
+//! ([`Island::grow`]), ground from ground that is walked out of and rock from rock that
+//! stands, and what is drawn too thin to be grown on to is not there.
+//!
 //! **Flights.** A point is joined by a flight as well: glided to from
 //! higher ground, with no way up to it. A flight asks as much as it is
 //! long, and is taken where that is the least asked, so what is flown to
@@ -244,6 +251,16 @@ const INSHORE: f64 = 0.85;
 /// shore lies, everywhere along it: what lies nearer is the sea's bed.
 const INLAND: f64 = 1.06;
 
+/// How many tiles past the places that draw the shore the island is grown from:
+/// past where its outline bends to.
+const EDGED: i32 = 12;
+
+/// How many tiles apart it is told whether the ground is open, and how far off a
+/// wall stands for it to be, in tiles: further than the tiles lie that are told by
+/// one place, and those beside them.
+const TOLD: i32 = 3;
+const OPENED: f64 = 4.5;
+
 /// How many points draw the shore.
 const SHORE: usize = 60;
 
@@ -311,6 +328,12 @@ const WALKED: f64 = 0.6;
 const BAND: f64 = 0.18;
 const SLOPE: f64 = 0.7;
 const WIDEST: f64 = 12.0;
+
+/// How much further off than the nearest a plateau may lie and still tell in the
+/// ground at a place, in tiles: a face stands about the line midway between two, as
+/// far to either side as half of it is across and its edge juts, and a place lies no
+/// further past that line than half of what the one is further off.
+const REACHES: f64 = WIDEST + 2.0 * JUT;
 
 /// How many slabs a face is cut toward: each stands the power of two
 /// nearest that share of the face's height, none shorter than a jump nor
@@ -788,8 +811,8 @@ impl Slope {
 }
 
 /// A plateau by a place: the spot of its run the place lies nearest, the
-/// height there, how far off it is, whether a wall stands round it, and whether
-/// it is walked along.
+/// height there, how far off it is, whether a wall stands round it, whether
+/// it is walked along, and which of the ground's runs it is.
 #[derive(Clone, Copy)]
 struct Stood {
     x: f64,
@@ -798,6 +821,7 @@ struct Stood {
     far: f64,
     walled: bool,
     tree: bool,
+    run: u32,
 }
 
 /// The land at a place: its height, whether a line of the tree runs over it, and
@@ -1066,9 +1090,8 @@ impl Ground {
             let (low, high) = ends().map(|site| of(&site)).fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| (low.min(at), high.max(at)));
             ((low - past) / PLOT).floor() as i32..=((high + past) / PLOT).floor() as i32
         };
-        // A place in a bucket lies within half across it of its centre,
-        // and reads no plateau three faces further off than its nearest.
-        let reach = PLOT * std::f64::consts::SQRT_2 + 3.0 * WIDEST;
+        // A place in a bucket lies within half across it of its centre.
+        let reach = PLOT * std::f64::consts::SQRT_2 + REACHES;
         let mut buckets = HashMap::new();
         for bx in span(|site| site.x) {
             for by in span(|site| site.y) {
@@ -1081,11 +1104,12 @@ impl Ground {
         Ground { runs, buckets }
     }
 
-    /// Whether nothing by a place runs down to the sea's floor, so land stands there
-    /// clear of the sea.
+    /// Whether a place lies inside the shore of all by it that runs down to the sea's
+    /// floor, so land stands there clear of the sea.
     fn inland(&self, x: f64, y: f64) -> bool {
         let found = self.buckets.get(&((x / PLOT).floor() as i32, (y / PLOT).floor() as i32));
-        found.is_some_and(|found| found.iter().map(|&k| &self.runs[k as usize]).all(|run| run.from.z.min(run.to.z) >= STRAND))
+        let inside = |run: &Run| (x - run.from.x) * (run.to.x - run.from.x) + (y - run.from.y) * (run.to.y - run.from.y) <= 0.0;
+        found.is_some_and(|found| found.iter().map(|&k| &self.runs[k as usize]).all(|run| run.to.z >= STRAND || inside(run)))
     }
 
     /// The plateaus by a place, nearest first: every one whose face the
@@ -1093,8 +1117,8 @@ impl Ground {
     /// it is read, off the cloud's last site, where the sea's floor lies level.
     fn by(&self, x: f64, y: f64) -> Vec<Stood> {
         let Some(found) = self.buckets.get(&((x / PLOT).floor() as i32, (y / PLOT).floor() as i32)) else { return Vec::new() };
-        let mut by: Vec<Stood> = found.iter().map(|&k| self.runs[k as usize].by(x, y)).collect();
-        let reach = by.iter().map(|stood| stood.far).fold(f64::INFINITY, f64::min) + 3.0 * WIDEST;
+        let mut by: Vec<Stood> = found.iter().map(|&k| Stood { run: k, ..self.runs[k as usize].by(x, y) }).collect();
+        let reach = by.iter().map(|stood| stood.far).fold(f64::INFINITY, f64::min) + REACHES;
         by.retain(|stood| stood.far <= reach);
         by.sort_by(|a, b| a.far.total_cmp(&b.far));
         by
@@ -1160,6 +1184,21 @@ impl Run {
         Run { tree: true, ..Run::between(Site::at((from.0, from.1, z)), Site::at((to.0, to.1, z))) }
     }
 
+    /// The heights it lies between within `about` tiles of a place, along it and as
+    /// it closes into a cliff.
+    fn between_about(&self, (x, y): (f64, f64), about: f64) -> [f64; 2] {
+        let (dx, dy) = (self.to.x - self.from.x, self.to.y - self.from.y);
+        let long = dx.span(dy).max(1e-9);
+        let on = ((x - self.from.x) * dx + (y - self.from.y) * dy) / long;
+        let ends = [on - about, on + about].map(|on| on.clamp(0.0, long));
+        let far = off_leg((x, y), (self.from.x, self.from.y), (self.to.x, self.to.y)).0 + about;
+        let [a, b] = ends.map(|on| match self.slope {
+            Some(slope) => slope.at(slope.gone + on, far),
+            None => self.from.z + (self.to.z - self.from.z) * on / long,
+        });
+        [a.min(b), a.max(b)]
+    }
+
     /// The plateau of this run by a place.
     fn by(&self, x: f64, y: f64) -> Stood {
         let (dx, dy) = (self.to.x - self.from.x, self.to.y - self.from.y);
@@ -1167,7 +1206,7 @@ impl Run {
         let (sx, sy) = (self.from.x + dx * along, self.from.y + dy * along);
         let far = (x - sx).span(y - sy);
         let z = self.slope.map_or(self.from.z + (self.to.z - self.from.z) * along, |slope| slope.at(slope.gone + along * dx.span(dy), far));
-        Stood { x: sx, y: sy, z, far, walled: self.from.walled, tree: self.tree }
+        Stood { x: sx, y: sy, z, far, walled: self.from.walled, tree: self.tree, run: 0 }
     }
 }
 
@@ -1553,6 +1592,8 @@ pub struct Island {
     rock: Rock,
     /// The legs of its tunnels, by the buckets they reach.
     burrows: HashMap<(i32, i32), Vec<[Site; 2]>>,
+    /// The columns that grew otherwise than they are drawn ([`Island::grow`]).
+    grown: HashMap<(i32, i32), Column>,
     /// The water over its tiles, by the tile.
     water: HashMap<Place, Over>,
     /// The level of each tile of a way that comes down to a ford.
@@ -1646,6 +1687,10 @@ impl Island {
                 settled.wet.extend(under);
                 continue;
             }
+            // Its tiles are grown once the rest is settled, and the water poured again
+            // over what they came to be.
+            island.grown = island.grow();
+            island.water = island.flooded();
             island.fords = island.forded();
             let mut walks = Walks::of(&island);
             let mut read = Read { island: &island, tiles: HashMap::new() };
@@ -1979,7 +2024,7 @@ impl Island {
         };
         let ways = tunnels.into_iter().chain(steps.iter().map(|steps| strides(&told(steps)).iter().map(lie).collect())).collect();
         let open = Stretch::of(open, ground, &[]);
-        Some((Island { centre, cell, seed, cloud, open, halls, ways, left, flights, thrown: Vec::new(), bouncers: Vec::new(), bare: HashSet::new(), rock, burrows: bucketed(legs), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() }, thrown, through))
+        Some((Island { centre, cell, seed, cloud, open, halls, ways, left, flights, thrown: Vec::new(), bouncers: Vec::new(), bare: HashSet::new(), rock, burrows: bucketed(legs), grown: HashMap::new(), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() }, thrown, through))
     }
 
     /// Whether a lake lies over a point, deeper than is waded: no line goes on
@@ -2092,7 +2137,11 @@ impl Island {
         // in them, with room for a ledge and what rounds to it: told by those,
         // one would be open at a tile here and there where its ledges leave it
         // the room.
-        for high in if jut > 0.0 { slabs(&by, &treads, land, jut) } else { Vec::new() } {
+        // None does where the highest stands too low over the land for one, and the
+        // land is as high as that.
+        let highest = if jut > 0.0 { treads.stands(&by, jut) } else { land };
+        let slabs = if highest.stands - land.stands > SPAN { slabs(&by, &treads, land, jut) } else { vec![highest] };
+        for high in slabs {
             let top = open.last_mut().map_or(&mut land, |(_, top)| top);
             if high.plain - top.plain > SPAN + TREAD {
                 open.push((high, high));
@@ -2362,7 +2411,164 @@ impl Island {
         Column { top: self.wet((q, r, 0), dry.top), under }
     }
 
-    /// The column at (q, r) with no water over it: its ground, a way's
+    /// The columns of the island that grow otherwise than they are drawn.
+    ///
+    /// The plan is drawn with lines and a tile is one height, so what is drawn
+    /// thinner than a tile comes to a tile here and none beside it. So no tile stands
+    /// by its own place in the plan alone: each grows from the one beside it. Rock is
+    /// rock where it grows on from rock that stands, and ground is the plateau's it
+    /// is drawn on where it grows on from a tile of the island that is walked out of,
+    /// one it is no more than a jump up to. Ground that comes to a tile from no side
+    /// so is not there: the tile grows with the lowest ground beside it, as a tile of
+    /// that. And air in the rock that nothing opens to is rock.
+    fn grow(&self) -> HashMap<(i32, i32), Column> {
+        let tile = |&(x, y): &(f64, f64)| self.cloud.tile_at(x, y);
+        let span = |of: fn((i32, i32)) -> i32| {
+            let ends = || self.cloud.shore.iter().map(tile).map(of);
+            (ends().min().unwrap_or(0) - EDGED, ends().max().unwrap_or(0) + EDGED)
+        };
+        let ((lq, hq), (lr, hr)) = (span(|tile| tile.0), span(|tile| tile.1));
+        let (wide, deep) = ((hq - lq + 1) as usize, (hr - lr + 1) as usize);
+        let place = |at: usize| (lq + (at / deep) as i32, lr + (at % deep) as i32);
+        let beside = |at: usize| {
+            let (q, r) = ((at / deep) as i32, (at % deep) as i32);
+            DIRECTIONS.into_iter().map(move |(dq, dr)| (q + dq, r + dr)).filter(move |&(q, r)| (0..wide as i32).contains(&q) && (0..deep as i32).contains(&r)).map(move |(q, r)| q as usize * deep + r as usize)
+        };
+        // Much of an island is ground no wall stands near, where all is as it is drawn
+        // and joined, and so is whatever tile lies beside it: it is told a few tiles
+        // apart, and none of it is read.
+        let told = (wide / TOLD as usize + 1, deep / TOLD as usize + 1);
+        let level: Vec<bool> = (0..told.0 * told.1).map(|k| self.level_about(self.local(lq + TOLD * (k / told.1) as i32, lr + TOLD * (k % told.1) as i32))).collect();
+        let plain = |at: usize| {
+            let [q, r] = [at / deep, at % deep].map(|at| (at + TOLD as usize / 2) / TOLD as usize);
+            q < told.0 && r < told.1 && level[q * told.1 + r]
+        };
+        let plain: Vec<bool> = (0..wide * deep).map(plain).collect();
+        let mut columns: Vec<Column> = (0..wide * deep).map(|at| match plain[at] {
+            true => Column { top: Spot::land(0.0), under: Vec::new() },
+            false => self.drawn(place(at).0, place(at).1),
+        }).collect();
+        let mut grown = HashSet::new();
+
+        // The rock, out from what every column stands on.
+        let runs = |column: &Column| column.under.len() + 1;
+        let run = |column: &Column, k: usize| (column.under.get(k).map_or(i32::MIN, |next| next.roof + 1), if k == 0 { column.top.level } else { column.under[k - 1].spot.level });
+        let mut stands: Vec<u32> = columns.iter().map(|column| 1 << (runs(column) - 1)).collect();
+        let mut on: Vec<(usize, usize)> = (0..columns.len()).filter(|&at| runs(&columns[at]) > 1).flat_map(|at| beside(at).map(|side| (side, runs(&columns[side]) - 1)).chain([(at, runs(&columns[at]) - 1)]).collect::<Vec<_>>()).collect();
+        while let Some((at, k)) = on.pop() {
+            let (low, high) = run(&columns[at], k);
+            for side in beside(at).filter(|&side| runs(&columns[side]) > 1) {
+                for j in 0..runs(&columns[side]) {
+                    let (from, to) = run(&columns[side], j);
+                    if stands[side] >> j & 1 == 0 && from <= high && to >= low {
+                        stands[side] |= 1 << j;
+                        on.push((side, j));
+                    }
+                }
+            }
+        }
+        for (at, column) in columns.iter_mut().enumerate().filter(|(at, column)| stands[*at] + 1 != 1 << runs(column)) {
+            for k in (0..runs(column) - 1).rev().filter(|k| stands[at] >> k & 1 == 0) {
+                if k == 0 {
+                    column.top = column.under.remove(0).spot;
+                } else {
+                    let over = column.under.remove(k - 1);
+                    (column.under[k - 1].roof, column.under[k - 1].lid) = (over.roof, over.lid);
+                }
+            }
+            grown.insert(at);
+        }
+
+        // The ground, back from the sea.
+        let floors = |column: &Column| column.under.len() + 1;
+        let floor = |column: &Column, k: usize| if k == 0 { (column.top, i32::MAX) } else { (column.under[k - 1].spot, column.under[k - 1].roof) };
+        let foot = |spot: &Spot| if spot.sea() { 0 } else { spot.level };
+        let mut joined: Vec<u32> = columns.iter().zip(&plain).enumerate().map(|(at, (column, &open))| if open { u32::MAX } else { u32::from(column.top.sea() || beside(at).any(|side| plain[side])) }).collect();
+        let mut out: Vec<(usize, usize)> = (0..columns.len()).filter(|&at| joined[at] == 1).map(|at| (at, 0)).collect();
+        let mut shut: BinaryHeap<Reverse<(i32, usize, usize, usize, usize)>> = BinaryHeap::new();
+        loop {
+            while let Some((at, k)) = out.pop() {
+                let (here, over) = floor(&columns[at], k);
+                for side in beside(at) {
+                    for j in 0..floors(&columns[side]) {
+                        let (there, roof) = floor(&columns[side], j);
+                        if joined[side] >> j & 1 == 1 || foot(&here).max(foot(&there)) >= over.min(roof) {
+                            continue;
+                        }
+                        if foot(&here) - foot(&there) <= JUMP as i32 {
+                            joined[side] |= 1 << j;
+                            out.push((side, j));
+                        } else {
+                            shut.push(Reverse((foot(&here), side, j, at, k)));
+                        }
+                    }
+                }
+            }
+            // What is come to from nowhere grows with the lowest beside it.
+            let Some(Reverse((_, side, j, at, k))) = shut.pop() else { break };
+            if joined[side] >> j & 1 == 1 {
+                continue;
+            }
+            let spot = Spot { road: false, ..floor(&columns[at], k).0 };
+            grown.insert(side);
+            match j.checked_sub(1).map(|j| &mut columns[side].under[j]) {
+                None => columns[side].top = spot,
+                Some(under) if under.roof - spot.level >= HEADROOM => under.spot = spot,
+                // No one has the room to stand there: it is rock.
+                Some(_) => continue,
+            }
+            joined[side] |= 1 << j;
+            out.push((side, j));
+        }
+        for (at, column) in columns.iter_mut().enumerate() {
+            for k in (1..floors(column)).rev().filter(|k| joined[at] >> k & 1 == 0) {
+                column.under.remove(k - 1);
+                grown.insert(at);
+            }
+        }
+        grown.into_iter().map(|at| (place(at), columns[at].clone())).collect()
+    }
+
+    /// Whether the ground is open for [`OPENED`] tiles about a place, or all sea: no
+    /// wall of its plateaus comes so near, up or down, nor the edge of a flat, a hall
+    /// or a tunnel.
+    fn level_about(&self, (x, y): (f64, f64)) -> bool {
+        // The sea lies over the ground where that is read unstrayed.
+        if !self.open.ground.inland(x, y) {
+            let by = self.open.ground.by(x, y);
+            if lain(&by) < -DEPTH / 2.0 {
+                return true;
+            }
+            if by.iter().any(|stood| stood.far < by[0].far + 2.0 * OPENED && self.open.ground.runs[stood.run as usize].to.z < 0.0) {
+                return false;
+            }
+        }
+        let flats = || self.points().iter().map(|p| ((p.x - x).span(p.y - y), p.wide)).all(|(far, wide)| far + OPENED < wide * EDGE[0] || far - OPENED > wide * EDGE[1]);
+        let halls = || self.halls.iter().flat_map(|hall| &hall.chambers).all(|chamber| chamber.within((x, y)) < -FRAYED - BLENT - OPENED);
+        let tunnels = || self.burrows.values().flatten().all(|[a, b]| off_leg((x, y), (a.x, a.y), (b.x, b.y)).0 > ROAD + OPENED);
+        if !flats() || !halls() || !tunnels() {
+            return false;
+        }
+        let by = self.by(&self.open, (x, y));
+        let treads = self.treads((x, y), self.roll((x, y))).by_line(&by);
+        let [low, here, high] = [-OPENED, 0.0, OPENED + self.jut((x, y), &by).max(0.0)].map(|out| treads.stands(&by, out));
+        let walled = |low: f64, high: f64| high - here.stands > JUMP as f64 || here.stands - low > JUMP as f64;
+        let sloped = |stood: &Stood| {
+            let run = &self.open.ground.runs[stood.run as usize];
+            run.slope.is_some() && stood.far < by[0].far + 2.0 * OPENED && {
+                let [low, high] = run.between_about(strayed((x, y), self.seed), OPENED);
+                high - here.plain > JUMP as f64 || here.plain - low > JUMP as f64
+            }
+        };
+        !walled(low.stands, high.stands) && !by.iter().any(sloped)
+    }
+
+    /// The column at (q, r) with no water over it, as it grew ([`Island::grow`]).
+    fn dry(&self, q: i32, r: i32) -> Column {
+        self.grown.get(&(q, r)).cloned().unwrap_or_else(|| self.drawn(q, r))
+    }
+
+    /// The column at (q, r) as the plan has it: its ground, a way's
     /// where one runs over it, and under it the land beneath a brow, the floors of
     /// the tunnels that pass there and of the halls
     /// ([`Island::hollows`]), each with its
@@ -2380,7 +2586,7 @@ impl Island {
     /// it and beside each other have too, and which they then keep as well; and
     /// over that, or where nothing is hollow yet, a bar with a headroom of air
     /// beside it is a window, its sill the rock it stood on.
-    fn dry(&self, q: i32, r: i32) -> Column {
+    fn drawn(&self, q: i32, r: i32) -> Column {
         let place = self.local(q, r);
         let mut column = self.lies(place);
         let hollow = column.under.iter().any(|floor| floor.bored);
@@ -4023,19 +4229,16 @@ mod tests {
     }
 
     /// Whoever stands anywhere on an island gets off it to the sea, by steps down
-    /// and no more than a jump up, but for a hole here and there where three
-    /// terraces meet at a corner thinner than a tile. So no ground is made that
-    /// nothing joins. On the last two a cavern's hill and a landing's flat stand
-    /// among higher points.
+    /// and no more than a jump up, and every piece of rock goes on to what stands. So
+    /// no ground is made that nothing joins, and none hangs in the air. On the last
+    /// two a cavern's hill and a landing's flat stand among higher points.
     #[test]
-    fn no_ground_is_shut_in() {
+    fn no_ground_is_shut_in_and_no_rock_hangs() {
         let crowded = [(14, 9), (11, 10)].into_iter().filter_map(|cell| Island::of(&HexLattice::new(ISLAND_CELL), cell, crate::WORLD_SEED));
         for island in islands().chain(crowded) {
-            let tiles: HashMap<(i32, i32), Vec<(i32, i32)>> = near(island.centre, REACH)
-                .map(|(q, r)| ((q, r), island.at(q, r).tiles().map(|floor| (footing(&floor.spot), floor.roof)).collect()))
-                .collect();
-            let sea = |at: &(i32, i32)| island.at(at.0, at.1).top.sea();
-            let mut out: HashSet<Place> = tiles.keys().filter(|at| sea(at)).map(|&(q, r)| (q, r, 0)).collect();
+            let columns: HashMap<(i32, i32), Column> = near(island.centre, REACH).map(|(q, r)| ((q, r), island.at(q, r))).collect();
+            let tiles: HashMap<(i32, i32), Vec<(i32, i32)>> = columns.iter().map(|(&at, column)| (at, column.tiles().map(|floor| (footing(&floor.spot), floor.roof)).collect())).collect();
+            let mut out: HashSet<Place> = columns.iter().filter(|(_, column)| column.top.sea()).map(|(&(q, r), _)| (q, r, 0)).collect();
             let mut queue: Vec<Place> = out.iter().copied().collect();
             let beside = |(q, r, _): Place| DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr)).into_iter().flat_map(|at| tiles.get(&at).into_iter().flatten().enumerate().map(move |(k, &floor)| ((at.0, at.1, k), floor)));
             while let Some(here) = queue.pop() {
@@ -4047,7 +4250,27 @@ mod tests {
                 }
             }
             let shut: Vec<Place> = tiles.iter().flat_map(|(&(q, r), floors)| (0..floors.len()).map(move |k| (q, r, k))).filter(|place| !out.contains(place)).collect();
-            assert!(shut.len() < 10, "{} tiles are shut in on the island at {:?}: {:?}", shut.len(), island.centre, &shut[..shut.len().min(10)]);
+assert!(shut.is_empty(), "{} tiles are shut in on the island at {:?}: {:?}", shut.len(), island.centre, &shut[..shut.len().min(10)]);
+            // Each column's runs of rock, from the first level to the last, the
+            // lowest first.
+            let runs: HashMap<(i32, i32), Vec<(i32, i32)>> = columns.iter().map(|(&at, column)| {
+                let run = |k: usize, floor: Floor| (column.under.get(k).map_or(i32::MIN, |under| under.roof + 1), floor.spot.level);
+                (at, column.tiles().enumerate().map(|(k, floor)| run(k, floor)).collect::<Vec<_>>().into_iter().rev().collect())
+            }).collect();
+            let mut stands: HashSet<Place> = runs.keys().map(|&(q, r)| (q, r, 0)).collect();
+            let mut queue: Vec<Place> = stands.iter().copied().collect();
+            while let Some((q, r, k)) = queue.pop() {
+                let (low, high) = runs[&(q, r)][k];
+                for (side, runs) in DIRECTIONS.iter().map(|d| (q + d.0, r + d.1)).filter_map(|side| Some((side, runs.get(&side)?))) {
+                    for (j, _) in runs.iter().enumerate().filter(|(_, run)| run.0 <= high && run.1 >= low) {
+                        if stands.insert((side.0, side.1, j)) {
+                            queue.push((side.0, side.1, j));
+                        }
+                    }
+                }
+            }
+            let hangs = runs.iter().flat_map(|(&(q, r), runs)| (0..runs.len()).map(move |k| (q, r, k))).find(|run| !stands.contains(run));
+            assert!(hangs.is_none(), "rock hangs in the air at {hangs:?} on the island at {:?}", island.centre);
         }
     }
 
@@ -4116,7 +4339,7 @@ mod tests {
     }
 
     /// Under a brow as in the open, every plateau whose slab comes out over a
-    /// place has its rock there, one that stands lower than another too, and
+    /// place has its rock drawn there, one that stands lower than another too, and
     /// some lie open under a higher slab.
     #[test]
     fn every_slab_over_a_place_is_there() {
@@ -4130,7 +4353,7 @@ mod tests {
                 if tunnels || jut <= 0.0 || island.flat(&island.open, place).is_some() || island.halls.iter().any(|hall| hall.over(place).is_some()) {
                     continue;
                 }
-                let column = island.dry(q, r);
+                let column = island.drawn(q, r);
                 let treads = island.treads(place, island.roll(place)).by_line(&by);
                 let nothing = High { stands: f64::NEG_INFINITY, plain: f64::NEG_INFINITY };
                 for brow in by.iter().filter(|_| !column.top.sea()) {
