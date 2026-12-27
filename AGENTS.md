@@ -797,7 +797,9 @@ whatever else rises further than a jump needs the same. Where they stand is
 the solve's (`Island::bouncers`), the same on both sides as the ground is, and
 some stand where a way would (`Island::thrown`). So what they are laid by is in
 the cloud (`Cloud::bounds`), which the server draws by `Setting::BouncerWalk`
-and `Setting::BouncerHeight`, and the client reads those settings nowhere. How
+and `Setting::BouncerHeight`, and the client reads those settings nowhere. The
+foot of a wall must be ground that is come to, and nothing is asked of its top: a
+bouncer is for what the ways do not reach, what is flown to among it. How
 far a walk is, is told from the land a few tiles apart (`island::Walks`) and
 never from the tiles: an island's take longer to read than all the rest of it
 to solve, and only those by a throw are read, and a hall's, which are few. The
