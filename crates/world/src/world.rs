@@ -10,7 +10,7 @@ use common::den::Habitat;
 use common::exact::Exact;
 use common::grid::{Floor, Ground, Water};
 use common::throw::Bounds;
-use common::{Cover, HexLattice, Rock};
+use common::{Biome, Cover, HexLattice, Rock};
 
 use crate::island::{self, Cloud, Island, Spot, ISLAND_CELL};
 use crate::CellId;
@@ -90,6 +90,15 @@ impl World {
             Some(held) => Some(held.clone()),
             None if self.drawn => Cloud::drawn(&self.lattice, cell, self.seed).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
             None => None,
+        }
+    }
+
+    /// The biome of the island seated in `cell`: none where [`World::cloud`] gives
+    /// none.
+    pub fn biome(&self, cell: CellId) -> Option<Biome> {
+        match self.clouds.get(&cell) {
+            Some(held) => Some(held.biome),
+            None => self.cloud(cell).map(|cloud| cloud.biome),
         }
     }
 
@@ -429,5 +438,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x1e74b64f90dd6350), ((1, 2), 0x16d37d98ca63a7be), ((-14, 3), 0x91886819031f43df)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xbcfe8dc3a1631968), ((1, 2), 0x31827527684596c9), ((-14, 3), 0x129aa80ca9be027b)];
 }

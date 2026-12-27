@@ -9,7 +9,7 @@
 //!
 //! **A character is the shape of the ground and nothing else.** What grows on it, how
 //! wet it is and what it is coloured go by none of it, or two things that might each
-//! differ would differ as one.
+//! differ would differ as one. Those are its biome's ([`crate::biome`]).
 //!
 //! **No two islands beside each other share a form, nor a lead.** The cells are parted
 //! into lots no two neighbours are of one of, three for the forms and four for the
@@ -210,11 +210,6 @@ const LEVEL: f64 = 0.5;
 const SPRINGS: [f64; 2] = [1.0, 4.0];
 const SPRING_WIDE: [f64; 2] = [4.0, 6.0];
 
-/// The share of landings and crags whose land is wooded, and how far a wood spreads
-/// from its point at the least and the most, in tiles.
-const WOODED: f64 = 0.2;
-const WOOD: [f64; 2] = [35.0, 90.0];
-
 /// How much further than elsewhere the country slopes and the ledges jut, in the
 /// values of their noises ([`crate::island::Cloud`]).
 const SLOPES: Odds = [[-0.8; 2], [0.0; 2], [0.7; 2]];
@@ -408,12 +403,6 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
     for _ in 0..between(SPRINGS, draw()) as usize {
         let (at, share, wide) = (anywhere(&mut draw), draw(), draw());
         points.push(point(at, drawn(SPRING_HIGH, high, plan.up(at, share)), Kind::Spring, between(SPRING_WIDE, wide)));
-    }
-    for (k, point) in points.iter_mut().enumerate().filter(|(_, p)| !matches!(p.kind, Kind::Peak | Kind::Spring)) {
-        let share = h(draw::WOODS + k as u64) / WOODED;
-        if share < 1.0 {
-            point.wood = between(WOOD, share);
-        }
     }
     // The caverns, each with its chambers anywhere about its middle.
     let caverns = (0..caverns).map(|_| {

@@ -78,11 +78,11 @@ pub struct SummaryMeshResult {
 }
 
 impl SummaryMeshResult {
-    /// What a ground mesh carries in its texture coordinates' place, a
-    /// vertex at a time: nought, then how far rock shuts the sky out of
-    /// it ([`SummaryMeshResult::shut`]), nought where nothing is hollow.
-    pub fn ground_uv(&self) -> Vec<[f32; 2]> {
-        (0..self.positions.len()).map(|i| [0.0, self.shut.get(i).copied().unwrap_or(0.0)]).collect()
+    /// What a ground mesh carries in its texture coordinates' place, a vertex at a
+    /// time: which `biome` it is in, by its place in the mesh, then how far rock shuts the sky out of it ([`SummaryMeshResult::shut`]), nought where
+    /// nothing is hollow.
+    pub fn ground_uv(&self, biome: impl Fn(Vec2) -> common::Biome) -> Vec<[f32; 2]> {
+        self.positions.iter().enumerate().map(|(i, &[x, _, z])| [biome(Vec2::new(x, z)) as usize as f32, self.shut.get(i).copied().unwrap_or(0.0)]).collect()
     }
 }
 

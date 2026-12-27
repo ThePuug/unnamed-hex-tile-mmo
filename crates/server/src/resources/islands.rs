@@ -98,4 +98,22 @@ mod tests {
             }
         }
     }
+
+    /// Wood and stone are to be had a short walk from the haven, whatever its
+    /// biome has little of.
+    #[test]
+    fn a_hub_can_be_begun_at_the_haven() {
+        const NEAR: i32 = 60;
+        let world = World::new(::world::WORLD_SEED);
+        let haven = common_bevy::haven::HAVEN_LOCATION;
+        let (mut trees, mut boulders) = (0, 0);
+        for q in -NEAR..=NEAR {
+            for r in (-NEAR).max(-q - NEAR)..=NEAR.min(-q + NEAR) {
+                let cover = world.tile(haven.q + q, haven.r + r).cover;
+                trees += cover.filled().filter(|(_, growth)| *growth != common::Content::Brush).count();
+                boulders += cover.boulders().count();
+            }
+        }
+        assert!(trees > 0 && boulders > 0, "{trees} trees and {boulders} boulders stand near the haven");
+    }
 }

@@ -117,6 +117,21 @@ impl Kind {
         matches!(self, Kind::Pile(_) | Kind::Bundle)
     }
 
+    /// The number `shaders/biome.wesl` colours it by on an island of `biome`:
+    /// nought for what is drawn as it was modelled, which is everything in a
+    /// meadow and what was made by hand anywhere. Past that a biome has four, by its
+    /// place, for a pine, a broadleaf, a bush and stone.
+    fn tint(self, biome: common::Biome) -> f32 {
+        let of = match self {
+            Kind::Pine => 0,
+            Kind::Deciduous => 1,
+            Kind::Brush | Kind::Reed => 2,
+            Kind::Boulder | Kind::Stalagmite | Kind::Stalactite | Kind::Pillar => 3,
+            _ => return 0.0,
+        };
+        if biome == common::Biome::Meadow { 0.0 } else { (1 + 4 * biome as usize + of) as f32 }
+    }
+
     /// The tree a stump is the base of: it is built at that tree's scale,
     /// so it is drawn at the scale that tree was.
     fn felled(self) -> Option<Kind> {
@@ -376,6 +391,9 @@ pub struct CoverInstance {
     /// How far the rock over it shuts out the sky, none to whole, as the
     /// ground it is on is told it.
     pub shut: f32,
+    /// The biome of the island it stands on, by which it is coloured: a meadow's
+    /// until whoever stands it there says another.
+    pub biome: common::Biome,
 }
 
 pub struct CoverPlugin;
@@ -538,7 +556,7 @@ pub struct Stood {
 impl Stood {
     /// It standing upright with its foot at height `y`.
     pub fn upright(self, y: f32) -> CoverInstance {
-        CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation, shut: 0.0 }
+        CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation, shut: 0.0, biome: common::Biome::Meadow }
     }
 
     /// It under rock that shuts out the sky by `shut`, on a floor at height
@@ -700,6 +718,7 @@ pub fn den_pieces(
                 kind: Kind::Den(model as u8, look.cleared),
                 variation: piece.mesh as u32,
                 shut: 0.0,
+                biome: common::Biome::Meadow,
             }))
         })
         .collect()
@@ -738,7 +757,7 @@ fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> Vec<draw::CoverPart> 
         let v = &all[k];
         let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
         parts.entry((t.kind, k)).or_default().push(draw::Placed {
-            instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).under_rock(t.shut),
+            instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).under_rock(t.shut).tinted(t.kind.tint(t.biome)),
             reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,
             patch: (0, 0),
         });
@@ -780,14 +799,14 @@ pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: 
         // A card stands upright on its foot, so what hangs is its model.
         let Some(cards) = v.cards.as_ref().filter(|_| t.kind != Kind::Stalactite) else {
             models.entry((t.kind, k)).or_default().push(draw::Placed {
-                instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far().under_rock(t.shut),
+                instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far().under_rock(t.shut).tinted(t.kind.tint(t.biome)),
                 reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,
                 patch: patches.cell_id(q, r),
             });
             continue;
         };
         parts.entry(cards.texture.id()).or_insert_with(|| (cards.clone(), Vec::new())).1.push(draw::Placed {
-            instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale).under_rock(t.shut),
+            instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale).under_rock(t.shut).tinted(t.kind.tint(t.biome)),
             reach: cards.side.height.max(cards.side.width) * scale, hangs: false,
             patch: patches.cell_id(q, r),
         });

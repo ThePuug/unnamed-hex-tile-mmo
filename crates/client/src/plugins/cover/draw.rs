@@ -84,8 +84,9 @@ const COLOUR_ENTRY: &str = "fragment";
 /// model's height in world units; for a model, one where it stands past
 /// the ring and not inside it. The last component of the second is the
 /// slot of its region's frame, which the stand writes. The third is the
-/// quaternion that tips a model, once turned, onto the ground, and the
-/// last how far the rock over it shuts out the sky.
+/// quaternion that tips a model, once turned, onto the ground, then how far
+/// the rock over it shuts out the sky, and last what its biome makes of its
+/// colours ([`super::Kind::tint`]).
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Instance {
@@ -93,6 +94,7 @@ pub struct Instance {
     pub turn: [f32; 4],
     pub tilt: [f32; 4],
     pub shut: f32,
+    pub tint: f32,
 }
 
 impl Instance {
@@ -102,12 +104,18 @@ impl Instance {
             turn: [yaw.cos(), yaw.sin(), 0.0, 0.0],
             tilt: tilt.to_array(),
             shut: 0.0,
+            tint: 0.0,
         }
     }
 
     /// This one under rock that shuts out the sky by `shut`, none to whole.
     pub fn under_rock(self, shut: f32) -> Self {
         Instance { shut, ..self }
+    }
+
+    /// This one in its biome's colours ([`super::Kind::tint`]).
+    pub fn tinted(self, tint: f32) -> Self {
+        Instance { tint, ..self }
     }
 
     /// This model, drawn past the ring, where cards are, and not inside it.
@@ -137,6 +145,7 @@ impl Instance {
             turn: [layer as f32, mirror, height, 0.0],
             tilt: Quat::IDENTITY.to_array(),
             shut: 0.0,
+            tint: 0.0,
         }
     }
 }
@@ -573,6 +582,7 @@ pub fn instance_layout() -> VertexBufferLayout {
             of(11, offset_of!(Instance, turn), VertexFormat::Float32x4),
             of(12, offset_of!(Instance, tilt), VertexFormat::Float32x4),
             of(13, offset_of!(Instance, shut), VertexFormat::Float32),
+            of(14, offset_of!(Instance, tint), VertexFormat::Float32),
         ],
     }
 }

@@ -1029,7 +1029,7 @@ pub fn dispatch_summary_tasks(
     loaded_chunks: Res<LoadedChunks>,
     map: Res<common_bevy::resources::map::Map>,
     mut summary_meshes: ResMut<SummaryMeshes>,
-    places: Res<crate::systems::places::Places>,
+    (places, solved): (Res<crate::systems::places::Places>, Res<crate::systems::far::Solved>),
     client_timers: Res<crate::resources::Metrics>,
     edges: Res<crate::resources::EdgeCenters>,
     origin: Res<crate::resources::RenderOrigin>,
@@ -1177,11 +1177,12 @@ pub fn dispatch_summary_tasks(
         let rk = region_key;
         let map_snap = map.clone();
         let places_snap = places.clone();
+        let world = solved.0.clone();
         let metrics = client_timers.clone();
 
         let task = pool.spawn(async move {
             let start = std::time::Instant::now();
-            let built = collect_and_build_summary_mesh(rk, &map_snap, &places_snap);
+            let built = collect_and_build_summary_mesh(rk, &map_snap, &places_snap, &world);
             metrics.record(&common::metrics::client::MESH_BUILD, start.elapsed().as_secs_f64() * 1000.0);
             built
         });
@@ -1476,19 +1477,27 @@ fn compute_band_regions(
 
 /// Builds a region of the tiles' mesh from the map, off the main thread:
 /// its ground with what is hollow under it, its water, and the cover and
-/// dens standing on it. Until every tile of the region and the ring round
-/// it has come the build yields nothing, and the region is dispatched
+/// dens standing on it, each in the colours of its island's biome. Until every tile
+/// of the region and the ring round it has come, and the cloud of each island with
+/// land there, the build yields nothing, and the region is dispatched
 /// again as tiles stream in.
 fn collect_and_build_summary_mesh(
     region_key: common_bevy::summary_mesh::MeshRegionKey,
     map: &common_bevy::resources::map::Map,
     places: &crate::systems::places::Places,
+    world: &world::World,
 ) -> SummaryMeshBuildResult {
     let height = |q: i32, r: i32| -> Option<common::grid::Ground> { map.ground_at(q, r) };
     let tile_water = |q: i32, r: i32| -> Option<common::grid::Water> { map.water_running_at(q, r) };
     let hollow = |q: i32, r: i32| map.under_at(q, r);
     let bends = |q: i32, r: i32| map.bends_at(q, r);
-    let Some(ground) = common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, &bends, Some(&hollow)) else {
+    // The islands with land in the region, two where they stand a strait apart: the
+    // sea's floor is of no biome's colour.
+    let land = common_bevy::summary::mesh_region_lattice().tiles_in_cell((region_key.mn, region_key.mm)).filter(|&(q, r)| height(q, r).is_some_and(|ground| ground.z >= 0));
+    let islands: std::collections::HashSet<world::CellId> = land.filter_map(|(q, r)| world.cell_of(q, r)).collect();
+    let biomes: Option<Vec<common::Biome>> = islands.into_iter().map(|cell| world.biome(cell)).collect();
+    let ground = biomes.as_ref().and_then(|_| common_bevy::summary_mesh::build_summary_mesh_region(0, region_key, &height, &bends, Some(&hollow)));
+    let (Some(biomes), Some(ground)) = (biomes, ground) else {
         return SummaryMeshBuildResult {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -1499,18 +1508,31 @@ fn collect_and_build_summary_mesh(
             cover: Vec::new(),
         };
     };
-    let mut result = smr_to_result(ground);
+    // The biome at a place from the region's origin tile.
+    let origin = region_key.origin();
+    let biome = |at: Vec2| match biomes[..] {
+        [] => common::Biome::Meadow,
+        [one] => one,
+        _ => {
+            let (q, r) = common_bevy::summary::summary_lattice(0).cell_from((origin.q, origin.r), at);
+            world.cell_of(q, r).and_then(|cell| world.biome(cell)).unwrap_or(common::Biome::Meadow)
+        }
+    };
+    let mut result = smr_to_result(ground, biome);
     let w = common_bevy::summary_mesh::build_water_mesh_region(0, region_key, &tile_water, &height, &bends, Some(&hollow));
     result.water = crate::resources::WaterGeometry { positions: w.positions, normals: w.normals, falls: w.falls, courses: w.courses, indices: w.indices, fall_indices: w.fall_indices };
     result.cover = crate::plugins::cover::place_cover(region_key, map, &height);
     result.cover.extend(crate::plugins::cover::place_dens(region_key, places, map, &height));
+    for stood in &mut result.cover {
+        stood.biome = biome(stood.translation.xz());
+    }
     result
 }
 
 /// The built geometry as the main thread takes it, its buffers moved in.
-fn smr_to_result(smr: common_bevy::summary_mesh::SummaryMeshResult) -> SummaryMeshBuildResult {
+fn smr_to_result(smr: common_bevy::summary_mesh::SummaryMeshResult, biome: impl Fn(Vec2) -> common::Biome) -> SummaryMeshBuildResult {
     SummaryMeshBuildResult {
-        uv: smr.ground_uv(),
+        uv: smr.ground_uv(biome),
         positions: smr.positions,
         normals: smr.normals,
         indices: smr.indices,

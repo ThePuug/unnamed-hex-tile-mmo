@@ -575,7 +575,7 @@ pub fn draw_ghost(
         };
         // The model that stands on the tile, as it is drawn once it does
         let variation = if matches!(choice, Choice::Raise(_)) { building::variation((q, r)) } else { 0 };
-        let instance = CoverInstance { translation: Vec3::ZERO, yaw: turn_yaw(turn), tilt: Quat::IDENTITY, growth: 1.0, kind, variation, shut: 0.0 };
+        let instance = CoverInstance { translation: Vec3::ZERO, yaw: turn_yaw(turn), tilt: Quat::IDENTITY, growth: 1.0, kind, variation, shut: 0.0, biome: common::Biome::Meadow };
         crate::plugins::cover::spawn_models(&mut commands, stand, &[instance], &kit);
         *shown = ghost;
     }

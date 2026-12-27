@@ -6,12 +6,14 @@ use qrz::Qrz;
 /// Haven location, in hex coordinates.
 ///
 /// A landing of an island: land clear of the sea, level to within a step
-/// for some tiles about, with nothing hollow under it. That is what the world's seed
-/// draws there and no rule of the world's, so the server's
-/// `the_haven_stands_on_broad_level_land` holds the place to it. The z is
+/// for some tiles about, with nothing hollow under it, and with trees and a crag
+/// near: a hub is begun with wood and stone, and not every biome has both. That is
+/// what the world's seed draws there and no rule of the world's, so the server's
+/// `the_haven_stands_on_broad_level_land` and `a_hub_can_be_begun_at_the_haven`
+/// hold the place to it. The z is
 /// a placeholder — the server resolves the real one from the terrain at
 /// startup, because elevation is generated, not authored.
-pub const HAVEN_LOCATION: Qrz = Qrz { q: 1059, r: 9700, z: 0 };
+pub const HAVEN_LOCATION: Qrz = Qrz { q: -677, r: 9986, z: 0 };
 
 /// The haven a process is launched with: `HAVEN=<q>,<r>`, else
 /// [`HAVEN_LOCATION`]. The server stands its spawn and its dens' difficulty

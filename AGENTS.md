@@ -713,13 +713,14 @@ ground, ways and what stands on it, knowing only the cloud and where the
 seats beside it stand, and the same cloud solves to the same island. A
 feature of the world is a kind of point, a crag, or what the solver makes
 of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
-never a layer over the solved ground, and no climate decides it. What a cloud is drawn from is
+never a layer over the solved ground, and no climate decides it. What a cloud is drawn from but its biome
+(**Biomes**) is
 its island's character (`world::compose`): a form, which is its coast and where its
 ground stands high, a trait gone all the way to an end and one against it, from lots
 that no two cells beside each other draw one of. A character is odds, never a place or
 a rule of the solver's, and the shape of the ground alone: what grows, how wet it is,
-the rock and the ground's colour go by none of it, nor by height, so whatever may tell
-islands apart by those multiplies with it and does not repeat it. The solver
+the rock and the ground's colour go by none of it, nor by height, so a biome
+multiplies with it and does not repeat it. The solver
 joins the points in one tree and the ground is made of the tree: a place takes
 its height from the stretch of it that lies nearest (`island::Run`), so it lies
 level to a line that is walked, and ground nothing joins is never made. A run that
@@ -743,6 +744,23 @@ where a walker can step up by it to one undoes it. A drawn
 point is never moved or changed; how many are drawn, how their heights
 spread and where they are likelier are the composer's. What comes and goes, a den or a hub, is in no
 cloud (**Places**). `design/islands.md` in the internal repo is the spec.
+
+**Biomes.** What an island is but for its shape is its `common::Biome`, one to an
+island whole, carried by its cloud (`Cloud::biome`): its rock, what grows on it
+(`world::biome::growth`) and its colours. `world::biome` draws it for a region of
+seven cells, from lots parted so that no two regions beside each other are alike,
+and it knows nothing of the character nor the character of it. The colours are the
+shaders' alone (`shaders/biome.wesl`), found by the biome's place in `Biome::ALL`:
+the ground's mesh carries that in its `uv.x`, near and far alike, and each thing of
+the cover what `Kind::tint` makes of it, in its instance. So whatever is drawn on
+an island asks the island's cloud for its biome, a place at a time where a region of
+tiles has land of two (`world::collect_and_build_summary_mesh`), and a region waits
+to be built until those clouds have come. The sea's floor is one sand under every
+biome, since the triangles in the middle of a strait run from one number to
+another. A new biome is a place at
+the end of `ALL`, a lot, a growth and a row of each table in the shader. A biome is
+under no duty to hold what is built with, but the haven stands where wood and stone
+are both near, which the server's tests hold.
 
 **Caverns.** A cavern is a few chambers of its own in the island's cloud
 (`Cloud::caverns`), each a landing with a width, a height and a roof, and those

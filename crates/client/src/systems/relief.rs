@@ -408,6 +408,7 @@ pub fn draw(
         let off = (eye.length() - shown.radius as f32 * tile_wu - STRIP_WU.1).max(0.0);
         let moved = shown.eye.is_none_or(|was| was.distance(eye) > STEP_WU + MOVED * off);
         if let (Some(ranked), None, true) = (&shown.ranked, &shown.meshing, moved) {
+            let Some(biome) = solved.0.biome(cell) else { continue };
             let (ranked, grown, kit, world, centre) = (ranked.clone(), shown.standing.clone(), kit.kit.clone(), solved.0.clone(), shown.centre);
             let (places, map): (Vec<_>, _) = (places.0.iter().filter(|(at, _)| world.cell_of(at.q, at.r) == Some(cell)).map(|(at, place)| (*at, place.clone())).collect(), map.clone());
             shown.eye = Some(eye);
@@ -417,11 +418,11 @@ pub fn draw(
                 let relief = ranked.mesh(eye, SLOPE, STRIP_WU, &bends, &standing.tiles);
                 // Each goes with the ground under it, where that is
                 // drawn off its own height.
-                let raised = standing.stand.iter().zip(&relief.raised).map(|(&stood, raised)| CoverInstance { translation: stood.translation + Vec3::Y * *raised, ..stood });
+                let raised = standing.stand.iter().zip(&relief.raised).map(|(&stood, raised)| CoverInstance { translation: stood.translation + Vec3::Y * *raised, biome, ..stood });
                 let placed = standing.tiles.iter().map(|&(tile, _)| tile).zip(raised);
                 Drawn {
                     cover: cover::far_cover(placed, &kit, cell, |at| tolerance(eye, SLOPE, STRIP_WU.1, at)),
-                    ground: ground_mesh(&relief.ground),
+                    ground: ground_mesh(&relief.ground, biome),
                     water: (!relief.water.positions.is_empty()).then(|| water_mesh(&relief.water)),
                 }
             }));
@@ -437,11 +438,11 @@ fn sunk(surface: &Surface) -> (Vec<[f32; 3]>, Vec<u32>) {
 }
 
 /// The mesh the terrain's material draws of an island's ground, morphing
-/// nowhere, with how far rock shuts the sky out of each vertex as the tiles'
-/// mesh carries it (`common_bevy::summary_mesh::SummaryMeshResult::ground_uv`).
-fn ground_mesh(ground: &Surface) -> Mesh {
+/// nowhere, with its `biome` and how far rock shuts the sky out of each vertex as
+/// the tiles' mesh carries them (`common_bevy::summary_mesh::SummaryMeshResult::ground_uv`).
+fn ground_mesh(ground: &Surface, biome: common::Biome) -> Mesh {
     let (positions, indices) = sunk(ground);
-    let shut: Vec<[f32; 2]> = ground.shut.iter().map(|&shut| [0.0, shut]).collect();
+    let shut: Vec<[f32; 2]> = ground.shut.iter().map(|&shut| [biome as usize as f32, shut]).collect();
     crate::systems::world::build_bevy_mesh(&positions, &ground.normals, &shut, &indices, true)
 }
 

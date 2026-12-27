@@ -131,8 +131,9 @@
 //!
 //! **Woods.** The land of some points is wooded: a wood spreads from the
 //! point over the ground as far as was drawn for it, and stops at a
-//! cliff, at water and at the sand ([`Island::wooded`]). Nothing says why
-//! one point's land is wooded and the next one's open. Ways and flats
+//! cliff, at water and at the sand ([`Island::wooded`]). How many are and of
+//! what trees is the island's biome's ([`crate::biome`]); nothing says why one
+//! point's land is wooded and the next one's open. Ways and flats
 //! are clear of trees, so a flat in a wood is a clearing, and open ground
 //! holds a tree here and there.
 //!
@@ -164,8 +165,9 @@ use common::corner::{parted, Bend};
 use common::den::Habitat;
 use common::exact::Exact;
 use common::grid::{walked, HEADROOM, JUMP};
-use common::{throw, Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
+use common::{throw, Biome, Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
 
+use crate::biome;
 use crate::compose::{compose, Character, Composed};
 use crate::noise::{hash_channel_f64, simplex_2d};
 use crate::{hex_to_world, smoothstep, CellId};
@@ -453,22 +455,17 @@ const THINS: f64 = 0.25;
 const RAGGED: (f64, f64) = (1.1, 26.0);
 const SPRY: f64 = 0.35;
 
-/// The share of a tile's sites something grows at where a wood is whole,
-/// and the share of what grows that is trees, the rest brush: three trees
-/// to five tiles, their crowns nearly closing, and a tile in ten too full
-/// to enter. How thick a wood the open ground is as good as.
+/// The share of a tile's sites something grows at where a wood is whole: with half
+/// of it trees, three to five tiles, their crowns nearly closing, and a tile in ten
+/// too full to enter. What grows is its biome's ([`biome::growth`]).
 const GROWN: f64 = 0.4;
-const TREES: f64 = 0.5;
-const OPEN: f64 = 0.025;
 
 /// How far past its middle a trunk's roots want its tile's ground, in
 /// tiles: its own width.
 const ROOTS: f64 = 0.12;
 
-/// The lowest level anything grows at, over the shore's sand, and the share
-/// of the trees that are pines, the rest deciduous: the same at any height.
+/// The lowest level anything grows at, over the shore's sand.
 const SOIL: i32 = 3;
-const PINES: f64 = 0.5;
 
 /// How far under the land it runs over a river's surface lies, in levels.
 const BANK: f64 = 0.3;
@@ -533,7 +530,6 @@ pub(crate) mod draw {
     pub const SEAT: [u64; 2] = [0, 1];
     pub const SEED: u64 = 2;
     pub const SUNK: u64 = 5;
-    pub const ROCK: u64 = 7;
     pub const BAY_DEEP: u64 = 10;
     pub const BAY_BEARS: u64 = 20;
     /// Its character: its form, its lead, what goes against that and how far each
@@ -553,6 +549,7 @@ pub(crate) mod draw {
     pub const DRIPS: u64 = 0x6472_6970;
     pub const PILLARS: u64 = 0x7069_6c6c;
     pub const LINES: u64 = 0x6c69_6e65;
+    pub const BIOME: u64 = 0x6269_6f6d;
 }
 
 /// What an island's seed is turned by for each noise of its land: the
@@ -717,7 +714,7 @@ impl Cavern {
 
 /// What an island is solved from, and all it is solved from: the cell it
 /// is seated in and the tile its seat stands on, the seed its noises
-/// take, its rock, its points, the peaks before the landings, its caverns, the
+/// take, its biome, its points, the peaks before the landings, its caverns, the
 /// outline of its shore counted anticlockwise, how much further than elsewhere
 /// its country slopes and its ledges jut, as what is added to the noise of each,
 /// and what its bouncers are laid by. What it is drawn from is [`crate::compose`]'s. The server holds an island's cloud and sends it; whoever holds
@@ -727,7 +724,7 @@ pub struct Cloud {
     pub cell: CellId,
     pub centre: (i32, i32),
     pub seed: u64,
-    pub rock: Rock,
+    pub biome: Biome,
     pub points: Vec<Point>,
     pub caverns: Vec<Cavern>,
     pub shore: Vec<(f64, f64)>,
@@ -1627,7 +1624,6 @@ pub struct Island {
     /// All its bouncers, and the tiles nothing grows on for them, each with its level.
     pub bouncers: Vec<Bouncer>,
     bare: HashSet<(i32, i32, i32)>,
-    rock: Rock,
     /// The legs of its tunnels, by the buckets they reach.
     burrows: HashMap<(i32, i32), Vec<[Site; 2]>>,
     /// The columns that grew otherwise than they are drawn ([`Island::grow`]).
@@ -1665,9 +1661,10 @@ impl Cloud {
             let (bx, by) = bent(ox + x, oy + y, seed);
             (bx - ox, by - oy)
         };
-        let rock = [Rock::Sandstone, Rock::Limestone, Rock::Basement][(h(draw::ROCK) * 3.0) as usize];
-        let Composed { points, caverns, shore, slopes, juts } = compose(&character(cell, seed), &h, &near, &bent);
-        Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, rock, points, caverns, shore, slopes, juts, bounds: throw::Bounds::default() })
+        let biome = biome::biome(cell, seed);
+        let Composed { mut points, caverns, shore, slopes, juts } = compose(&character(cell, seed), &h, &near, &bent);
+        biome::wood(&mut points, biome, &h);
+        Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, biome, points, caverns, shore, slopes, juts, bounds: throw::Bounds::default() })
     }
 
     /// How far inside the shore a place lies, in tiles, and less than nought off it.
@@ -1754,7 +1751,7 @@ impl Island {
     /// All of it is laid in the plan the ground is read by ([`strayed`]) but the
     /// tunnels, whose tiles are read where they lie.
     fn raised(cloud: Cloud, settled: &mut Settled) -> Option<(Self, Vec<usize>, Vec<usize>)> {
-        let (centre, cell, seed, rock) = (cloud.centre, cloud.cell, cloud.seed, cloud.rock);
+        let (centre, cell, seed) = (cloud.centre, cloud.cell, cloud.seed);
         let placed = |p: &Point| {
             let (x, y) = strayed((p.x, p.y), seed);
             Point { x, y, ..*p }
@@ -2068,7 +2065,7 @@ impl Island {
         };
         let ways = tunnels.into_iter().chain(steps.iter().map(|steps| strides(&told(steps)).iter().map(lie).collect())).collect();
         let open = Stretch::of(open, ground, &[]);
-        Some((Island { centre, cell, seed, cloud, open, halls, ways, left, flights, thrown: Vec::new(), bouncers: Vec::new(), bare: HashSet::new(), rock, burrows: bucketed(legs), grown: HashMap::new(), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() }, thrown, through))
+        Some((Island { centre, cell, seed, cloud, open, halls, ways, left, flights, thrown: Vec::new(), bouncers: Vec::new(), bare: HashSet::new(), burrows: bucketed(legs), grown: HashMap::new(), water: HashMap::new(), fords: HashMap::new(), woods: OnceLock::new() }, thrown, through))
     }
 
     /// Whether a lake lies over a point, deeper than is waded: no line goes on
@@ -2955,7 +2952,7 @@ impl Island {
 
     /// The rock it is of, from its shore to its tops.
     pub fn rock(&self) -> Rock {
-        self.rock
+        self.cloud.biome.rock()
     }
 
     /// How thick a wood stands over each tile a wood comes to, whole at
@@ -3014,14 +3011,15 @@ impl Island {
         if self.bare.contains(&(q, r, spot.level)) || spot.level < SOIL || self.flat(&self.open, (x, y)).is_some() {
             return cover;
         }
-        let thick = self.woods.get_or_init(|| self.wooded()).get(&(q, r)).map_or(OPEN, |thick| thick.max(OPEN));
+        let biome::Growth { open, trees, pines, .. } = biome::growth(self.cloud.biome);
+        let thick = self.woods.get_or_init(|| self.wooded()).get(&(q, r)).map_or(open, |thick| thick.max(open));
         (0..SITES.len()).fold(cover, |cover, k| {
             let draw = |of: u64| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::GROWTH, 3 * k as u64 + of);
             let growth = if draw(0) >= GROWN * thick {
                 return cover;
-            } else if draw(1) >= TREES {
+            } else if draw(1) >= trees {
                 Content::Brush
-            } else if draw(2) < PINES {
+            } else if draw(2) < pines {
                 Content::Pine
             } else {
                 Content::Deciduous
@@ -3118,7 +3116,7 @@ impl Island {
         let share = smoothstep((near - SCATTER) / (CRAG_CORE - SCATTER));
         let slots = (0..TILE_SLOTS as usize).filter(|&k| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::BOULDERS, k as u64) < share);
         let cover = slots.fold(Cover::NONE, |cover, k| cover.with_boulder(k));
-        if cover.is_empty() { cover } else { cover.with_rock(self.rock) }
+        if cover.is_empty() { cover } else { cover.with_rock(self.rock()) }
     }
 
     /// What the ground at a tile is to what might den there: a river's

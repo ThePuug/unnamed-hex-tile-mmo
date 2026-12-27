@@ -20,8 +20,8 @@ impl Default for Solved {
 
 /// Takes the world's seed as the player enters and each cloud as it
 /// comes. A cloud that changes an island held lets go of the far ground,
-/// which is read again.
-pub fn take(mut commands: Commands, mut reader: MessageReader<common_bevy::message::Do>, mut solved: ResMut<Solved>, mut reliefs: ResMut<crate::systems::relief::Reliefs>) {
+/// which is read again, and has the tiles that waited for it built.
+pub fn take(mut commands: Commands, mut reader: MessageReader<common_bevy::message::Do>, mut solved: ResMut<Solved>, mut reliefs: ResMut<crate::systems::relief::Reliefs>, map: Res<common_bevy::resources::map::Map>) {
     use common_bevy::message::{Do, Event};
     for message in reader.read() {
         let changed = match message {
@@ -34,6 +34,7 @@ pub fn take(mut commands: Commands, mut reader: MessageReader<common_bevy::messa
         };
         if changed {
             reliefs.clear(&mut commands);
+            map.force_changed();
         }
     }
 }
