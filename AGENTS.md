@@ -1304,7 +1304,13 @@ texture every lit material binds. Tiles a cliff apart are never blended,
 their heights as they are looked over (`Level::height`) nor their shade
 as it is drawn (`told_on_land`), or a cliff's foot is lit up to its rock.
 `cel_lit` takes what `land_lit` makes of it (`shaders/horizon.wesl`), so a material that
-lights by the cel light reads the ground's shade or does not build. The
+lights by the cel light reads the ground's shade or does not build. That is
+the shade on the open ground: rock over a thing shuts the sun out besides, by
+one rule (`surface::shut_at`) and drawn at every stop of the slider. What is
+built with the ground carries how far, a vertex in its `uv.y` and the cover in
+its instance (`CoverInstance::shut`), and what moves, and water, finds it by
+its place and height from the same texture (`sun_under_rock`). One that asks
+`land_lit` alone is lit in a cavern as on the hill over it. The
 shadow maps are for what stands on the ground: the actors through Bevy's
 own queue, and the cover's models through `cover::shadow`, which draws
 each stand into every map from the instance buffer the camera draws it

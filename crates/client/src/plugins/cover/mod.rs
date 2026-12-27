@@ -373,6 +373,9 @@ pub struct CoverInstance {
     pub growth: f32,
     pub kind: Kind,
     pub variation: u32,
+    /// How far the rock over it shuts out the sky, none to whole, as the
+    /// ground it is on is told it.
+    pub shut: f32,
 }
 
 pub struct CoverPlugin;
@@ -535,17 +538,19 @@ pub struct Stood {
 impl Stood {
     /// It standing upright with its foot at height `y`.
     pub fn upright(self, y: f32) -> CoverInstance {
-        CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation }
+        CoverInstance { translation: Vec3::new(self.at.x, y, self.at.y), yaw: self.yaw, tilt: Quat::IDENTITY, growth: self.growth, kind: self.kind, variation: self.variation, shut: 0.0 }
     }
 
-    /// It under rock, on a floor at height `y` with the roof at `roof`: hung
-    /// from that, grown from the one to the other, or standing.
-    pub fn under_rock(self, y: f32, roof: f32) -> CoverInstance {
-        match self.kind {
+    /// It under rock that shuts out the sky by `shut`, on a floor at height
+    /// `y` with the roof at `roof`: hung from that, grown from the one to the
+    /// other, or standing.
+    pub fn under_rock(self, y: f32, roof: f32, shut: f32) -> CoverInstance {
+        let stands = match self.kind {
             Kind::Stalactite => self.hung(roof, roof - y),
             Kind::Pillar => self.spanning(y, roof - y),
             _ => self.upright(y),
-        }
+        };
+        CoverInstance { shut, ..stands }
     }
 
     /// It standing from a floor at height `y` up through the `air` to the roof.
@@ -659,7 +664,7 @@ pub fn place_cover(
             standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| {
                 let y = movement::surface_y_from(from, stood.at, floor, map);
                 let roof = movement::roof_y_under(from, stood.at, floor, map).unwrap_or(y);
-                out.push(stood.under_rock(y, roof));
+                out.push(stood.under_rock(y, roof, movement::shut_under(from, stood.at, floor, map)));
             });
         }
     }
@@ -694,6 +699,7 @@ pub fn den_pieces(
                 growth: 1.0,
                 kind: Kind::Den(model as u8, look.cleared),
                 variation: piece.mesh as u32,
+                shut: 0.0,
             }))
         })
         .collect()
@@ -732,7 +738,7 @@ fn model_parts(cover: &[CoverInstance], kit: &CoverKit) -> Vec<draw::CoverPart> 
         let v = &all[k];
         let scale = kit.kit.drawn_scale(t.kind, k, t.growth);
         parts.entry((t.kind, k)).or_default().push(draw::Placed {
-            instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale),
+            instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).under_rock(t.shut),
             reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,
             patch: (0, 0),
         });
@@ -774,14 +780,14 @@ pub fn far_cover(cover: impl Iterator<Item = ((i32, i32), CoverInstance)>, kit: 
         // A card stands upright on its foot, so what hangs is its model.
         let Some(cards) = v.cards.as_ref().filter(|_| t.kind != Kind::Stalactite) else {
             models.entry((t.kind, k)).or_default().push(draw::Placed {
-                instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far(),
+                instance: draw::Instance::model(t.translation, t.yaw, t.tilt, scale).far().under_rock(t.shut),
                 reach: v.height.max(v.width) * scale, hangs: t.kind == Kind::Stalactite,
                 patch: patches.cell_id(q, r),
             });
             continue;
         };
         parts.entry(cards.texture.id()).or_insert_with(|| (cards.clone(), Vec::new())).1.push(draw::Placed {
-            instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale),
+            instance: draw::Instance::card(t.translation, t.yaw, scale, v.seed * draw::CARD_LAYERS, v.height * scale).under_rock(t.shut),
             reach: cards.side.height.max(cards.side.width) * scale, hangs: false,
             patch: patches.cell_id(q, r),
         });
@@ -883,6 +889,7 @@ mod tests {
             map.insert_under(q, r, floor, EntityType::Decorator(Decorator { cover, is_solid: true }));
         }
         for t in place_cover(key, &map, &|q, r| map.ground_at(q, r)) {
+            assert!((t.shut - 1.0).abs() < 1e-5, "the sun lights a {:?} under rock: {}", t.kind, t.shut);
             let tip = t.translation + t.tilt * Vec3::Y * common::cover::STALACTITE_LENGTH * Kit::scale(t.kind, 1.0, t.growth);
             if t.kind == Kind::Stalactite {
                 hung += 1;
@@ -927,6 +934,7 @@ mod tests {
         assert_eq!(placed.len(), expected);
         for t in &placed {
             assert!((t.translation.y - height_y(0.0)).abs() < 1e-4, "a tree off the ground at {:?}", t.translation);
+            assert_eq!(t.shut, 0.0, "the sky is shut out over open ground");
             assert!((0.0..=1.0).contains(&t.growth));
             let world = t.translation + origin;
             let here: Qrz = map.convert(world);

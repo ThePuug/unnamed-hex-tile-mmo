@@ -121,6 +121,15 @@ pub fn fan_weights(p: Vec2, outline: &Outline) -> ((usize, usize), Vec3) {
     ((i, j), Vec3::new(1.0 - u - v, u, v))
 }
 
+/// How far rock shuts the sky out at a corner of a floor under it, by
+/// whether rock is over the floor's height in each of the two tiles beside
+/// it there too, a roof or rock whole: by as many of the three as it is
+/// over, so the light reaches a tile in at a mouth. At a floor's middle the
+/// sky is shut out whole.
+pub fn shut_at(over: [bool; 2]) -> f32 {
+    (1 + over.into_iter().filter(|&over| over).count()) as f32 / 3.0
+}
+
 /// Height (world Y) of the fan surface under `p`, for a cell of `outline`
 /// with the given centre height and corner heights.
 pub fn fan_height(p: Vec2, outline: &Outline, centre_y: f32, corner_y: [f32; 6]) -> f32 {

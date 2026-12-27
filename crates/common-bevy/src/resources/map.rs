@@ -236,6 +236,14 @@ impl Map {
         self.roofs.get(&(tile.q, tile.r, tile.z)).map(|roof| *roof).filter(|_| !self.open(tile))
     }
 
+    /// Where the rock over the highest of the tiles under a column's open
+    /// ground begins, none where nothing is hollow there: whatever is lower
+    /// in the column than that is under rock.
+    pub fn highest_roof(&self, q: i32, r: i32) -> Option<common::grid::Ground> {
+        let z = *self.flat.get(&(q, r))?.under.first()?;
+        self.roof_over(Qrz { q, r, z })
+    }
+
     /// The ground open to the sky in a column: its level and the height
     /// its surface runs through. What the surface is drawn and walked
     /// through; whether a tile may be entered reads the level alone.
@@ -593,6 +601,7 @@ mod tests {
         assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(roof));
         assert!(map.open(roof) && !map.open(cave));
         assert_eq!((map.roof_over(roof), map.roof_over(cave)), (None, Some(common::grid::HEADROOM.into())));
+        assert_eq!((map.highest_roof(1, 0), map.highest_roof(0, 0)), (map.roof_over(cave), None));
         // Feet on the cave's floor, on the roof, and in the rock between.
         assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 1 }), Some(cave));
         assert_eq!(map.stood(Qrz { q: 1, r: 0, z: 21 }), Some(roof));

@@ -84,13 +84,15 @@ const COLOUR_ENTRY: &str = "fragment";
 /// model's height in world units; for a model, one where it stands past
 /// the ring and not inside it. The last component of the second is the
 /// slot of its region's frame, which the stand writes. The third is the
-/// quaternion that tips a model, once turned, onto the ground.
+/// quaternion that tips a model, once turned, onto the ground, and the
+/// last how far the rock over it shuts out the sky.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Instance {
     pub pos_scale: [f32; 4],
     pub turn: [f32; 4],
     pub tilt: [f32; 4],
+    pub shut: f32,
 }
 
 impl Instance {
@@ -99,7 +101,13 @@ impl Instance {
             pos_scale: [translation.x, translation.y, translation.z, scale],
             turn: [yaw.cos(), yaw.sin(), 0.0, 0.0],
             tilt: tilt.to_array(),
+            shut: 0.0,
         }
+    }
+
+    /// This one under rock that shuts out the sky by `shut`, none to whole.
+    pub fn under_rock(self, shut: f32) -> Self {
+        Instance { shut, ..self }
     }
 
     /// This model, drawn past the ring, where cards are, and not inside it.
@@ -128,6 +136,7 @@ impl Instance {
             pos_scale: [translation.x, translation.y, translation.z, scale],
             turn: [layer as f32, mirror, height, 0.0],
             tilt: Quat::IDENTITY.to_array(),
+            shut: 0.0,
         }
     }
 }
@@ -554,11 +563,17 @@ pub fn material_group() -> ShaderDefVal {
 
 /// The instance buffer as every stage that stands the cover reads it.
 pub fn instance_layout() -> VertexBufferLayout {
-    let part = VertexFormat::Float32x4;
+    use std::mem::offset_of;
+    let of = |shader_location: u32, offset: usize, format: VertexFormat| VertexAttribute { format, offset: offset as u64, shader_location };
     VertexBufferLayout {
         array_stride: size_of::<Instance>() as u64,
         step_mode: VertexStepMode::Instance,
-        attributes: (0..3).map(|k| VertexAttribute { format: part, offset: k * part.size(), shader_location: 10 + k as u32 }).collect(),
+        attributes: vec![
+            of(10, offset_of!(Instance, pos_scale), VertexFormat::Float32x4),
+            of(11, offset_of!(Instance, turn), VertexFormat::Float32x4),
+            of(12, offset_of!(Instance, tilt), VertexFormat::Float32x4),
+            of(13, offset_of!(Instance, shut), VertexFormat::Float32),
+        ],
     }
 }
 

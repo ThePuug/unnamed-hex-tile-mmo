@@ -128,6 +128,14 @@ impl FarGround {
         Some(ranked.ground_at(q - centre.0, r - centre.1).map_or(world::island::SEA_FLOOR, |ground| ground.height()))
     }
 
+    /// Where the rock over the highest of the tiles under the ground at a
+    /// tile begins, in levels: none where nothing is hollow there, nor where
+    /// the tile's island is not held yet.
+    pub fn highest_roof(&self, q: i32, r: i32) -> Option<f64> {
+        let (centre, ranked) = self.islands.get(&self.world.cell_of(q, r)?)?;
+        Some(ranked.highest_roof(q - centre.0, r - centre.1)?.height())
+    }
+
     /// How many islands' tiles are held.
     pub fn len(&self) -> usize {
         self.islands.len()
@@ -231,13 +239,14 @@ impl Standing {
 
     /// Adds what each of `covers` stands on the so-manieth tile under the
     /// ground of its column, or hangs from the rock over that, as the tiles
-    /// have it.
+    /// have it. The sky is shut out of it whole, as it is of the floors there
+    /// (`common_bevy::relief::Surface::shut`).
     fn beneath(&mut self, centre: (i32, i32), covers: impl IntoIterator<Item = ((i32, i32), u8, Cover)>, ranked: &Ranked) {
         for (tile, nth, cover) in covers {
             cover::standing_on(cover, (centre.0 + tile.0, centre.1 + tile.1), centre, |stood| {
                 let [y, roof] = [Foothold::Floor(nth), Foothold::Roof(nth)].map(|on| ranked.stands_at(tile, on, stood.at));
                 self.tiles.push((tile, if stood.kind == Kind::Stalactite { Foothold::Roof(nth) } else { Foothold::Floor(nth) }));
-                self.stand.push(stood.under_rock(y, roof));
+                self.stand.push(stood.under_rock(y, roof, 1.0));
             });
         }
     }

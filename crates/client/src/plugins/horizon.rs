@@ -6,6 +6,11 @@
 //! casts, a ledge's at the player's feet or a range's across a plain, is
 //! drawn from here and moves with the sun.
 //!
+//! Beside that it holds how high the tiles stand and where the rock over
+//! what is hollow under them begins, so what moves is known to be under rock
+//! by its place and its height: the ground's own vertices say that of
+//! themselves, and what stands on the ground of itself.
+//!
 //! The ground is read at the tiles and at three wider levels above them,
 //! each a tile to a cell: the map's tile where the client holds it, else
 //! the far ground's (`systems::relief`). Rendering only (INV-001):
@@ -59,8 +64,10 @@ const LAYER: usize = SIDE * SIDE * PARTS * 4;
 
 /// The texture the shaders read: a layer to each level, one more for
 /// where each level lies, and one for how high the tiles stand, so ground
-/// takes its shade from tiles of its own height. Bound by every lit material, and the same
-/// texture from the first frame on, so a reading only changes its texels.
+/// takes its shade from tiles of its own height, and where the rock over
+/// what is hollow under them begins. Bound by every lit material, and the
+/// same texture from the first frame on, so a reading only changes its
+/// texels.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct HorizonCells(pub Handle<Image>);
@@ -81,7 +88,8 @@ type Found = [Vec<[f32; WAYS]>; LEVELS];
 
 /// What one reading found: each level's centre, the ground read, every
 /// horizon of it, a level's layer of bytes where any of it was due or
-/// its square moved, and the tiles' heights as theirs.
+/// its square moved, and the tiles' heights and roofs as theirs. No
+/// horizon is found while the land casts no shade.
 struct Read {
     centres: [(i32, i32); LEVELS],
     lean: f32,
@@ -148,20 +156,39 @@ fn ground(map: &Map, far: &FarGround, centres: [(i32, i32); LEVELS]) -> [Level; 
     })
 }
 
+/// The layer of the tiles' heights, a texel to a cell of the first level:
+/// how high its open ground stands, and where the rock over the highest of
+/// what is hollow under that begins, in world units. Ground not known is at
+/// no height any other is, and rock begins nowhere over a tile with none.
+fn heights(tiles: &Level, map: &Map, far: &FarGround) -> Vec<u8> {
+    let texel = |c: usize| {
+        let (q, r) = tiles.tile(c % SIDE, c / SIDE);
+        let roof = match map.ground_at(q, r) {
+            Some(_) => map.highest_roof(q, r).map(|roof| roof.height()),
+            None => far.highest_roof(q, r),
+        };
+        let stands = Some(tiles.heights[c]).filter(|height| !height.is_nan());
+        [stands.unwrap_or(f32::MIN), roof.map_or(f32::MIN, |roof| roof as f32 * RISE), 0.0, 0.0]
+    };
+    (0..SIDE * SIDE).flat_map(texel).flat_map(f32::to_le_bytes).collect()
+}
+
 /// Where each level lies from the render origin's tile, as the shader
-/// reads it from the placing layer: the tiles from that tile back to the
-/// level's first cell, the tiles to a cell, and that the level is read.
-fn placing(origin: IVec2, origins: &[(i32, i32); LEVELS]) -> [[f32; PARTS]; LEVELS] {
+/// reads it from the placing layer, and after them the tiles' heights: the
+/// tiles from that tile back to its first cell, the tiles to a cell, and
+/// that it is read, which no level is that is not `shaded`.
+fn placing(origin: IVec2, origins: &[(i32, i32); LEVELS], shaded: bool) -> [[f32; PARTS]; LEVELS + 1] {
     std::array::from_fn(|k| {
-        let scale = common::summary::scale(LOD_LEVELS[k]);
-        [(origin.x - origins[k].0 * scale) as f32, (origin.y - origins[k].1 * scale) as f32, scale as f32, 1.0]
+        let (level, read) = if k < LEVELS { (k, shaded) } else { (0, true) };
+        let scale = common::summary::scale(LOD_LEVELS[level]);
+        [(origin.x - origins[level].0 * scale) as f32, (origin.y - origins[level].1 * scale) as f32, scale as f32, f32::from(u8::from(read))]
     })
 }
 
 /// Reads the horizons about the player, off the frame, every while and as
 /// the player strays or the sun's path leans, and keeps the texture's
-/// placing on the render origin as it moves. None is read while the
-/// land casts no shade, and what was read is kept for when it does.
+/// placing on the render origin as it moves. While the land casts no shade
+/// its ground is read and no horizon: what is under rock is dim all the same.
 #[allow(clippy::too_many_arguments)]
 fn read(
     mut horizon: ResMut<Horizon>,
@@ -199,9 +226,11 @@ fn read(
     metrics.record(&m::HORIZON_TEXTURE, TEXTURE_BYTES as f64 / 1_048_576.0);
 
     // The placing follows the render origin and the levels' centre.
-    if let Some((_, _, ground, _)) = &horizon.held {
-        // No level is there to read while the shade is off.
-        let placed = if shaded { placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin)) } else { default() };
+    if let Some((_, _, ground, found)) = &horizon.held {
+        // No level is there to read while the shade is off, nor until it has
+        // been looked over once it is on.
+        let looked = shaded && !found[0].is_empty();
+        let placed = placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin), looked);
         let flat: Vec<u8> = placed.iter().flatten().flat_map(|part| part.to_le_bytes()).collect();
         if horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()] != flat[..] {
             horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()].copy_from_slice(&flat);
@@ -218,7 +247,7 @@ fn read(
         }
     }
 
-    if horizon.reading.is_some() || !shaded {
+    if horizon.reading.is_some() {
         return;
     }
     let Ok(loc) = player.single() else { return };
@@ -232,11 +261,12 @@ fn read(
         })
     });
     let leaned = horizon.held.as_ref().is_some_and(|(_, held, _, _)| (held - lean.0).abs() > LEANS);
+    let unlooked = shaded && horizon.held.as_ref().is_some_and(|(_, _, _, found)| found[0].is_empty());
     // Counted only once a reading could follow: the count walks the map.
     let since = now - horizon.read;
     let far = reliefs.ground(&solved);
     let counted = if since >= EVERY { (map.len(), far.len()) } else { horizon.counted };
-    let again = leaned || since >= AT_LEAST_EVERY || counted != horizon.counted;
+    let again = leaned || unlooked || since >= AT_LEAST_EVERY || counted != horizon.counted;
     if !again && !strayed.contains(&true) {
         return;
     }
@@ -249,13 +279,18 @@ fn read(
         _ => (loc.q, loc.r),
     });
     // A sun on another path is behind other ground: nothing found is kept.
-    let before = horizon.held.as_ref().filter(|_| !leaned).map(|(_, _, ground, found)| (ground.clone(), found.clone()));
+    let before = horizon.held.as_ref().filter(|_| !leaned && !unlooked).map(|(_, _, ground, found)| (ground.clone(), found.clone()));
     let (map, lean, timers) = (map.clone(), lean.0, metrics.clone());
     horizon.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
-        let ground = {
+        let (ground, heights) = {
             let _t = timers.time(&common::metrics::client::HORIZON_GROUND);
-            Arc::new(ground(&map, &far, centres))
+            let ground = ground(&map, &far, centres);
+            let heights = heights(&ground[0], &map, &far);
+            (Arc::new(ground), heights)
         };
+        if !shaded {
+            return Read { centres, lean, ground, found: Arc::default(), texels: default(), heights };
+        }
         let _t = timers.time(&common::metrics::client::HORIZON_LOOKS);
         let (ways, least) = (bearings(lean), crate::systems::world::CAST_ABOVE.tan());
         // What was found is kept wherever the ground it was found of is
@@ -272,8 +307,6 @@ fn read(
             }
             found[k].iter().flatten().flat_map(|stands| stands.to_le_bytes()).collect()
         });
-        // Ground not known is at no height any other is.
-        let heights = ground[0].heights.iter().flat_map(|&height| [if height.is_nan() { f32::MIN } else { height }, 0.0, 0.0, 0.0]).flat_map(f32::to_le_bytes).collect();
         Read { centres, lean, ground, found: Arc::new(found), texels, heights }
     }));
 }
@@ -290,8 +323,8 @@ mod tests {
         let centre = (107_289, -7_677);
         let levels: [Level; LEVELS] = std::array::from_fn(|k| Level::about(common::summary::scale(LOD_LEVELS[k]), centre));
         let origin = IVec2::new(centre.0 + 40, centre.1 - 13);
-        let placed = placing(origin, &std::array::from_fn(|k| levels[k].origin));
-        for (level, placed) in levels.iter().zip(placed) {
+        let placed = placing(origin, &std::array::from_fn(|k| levels[k].origin), true);
+        for (level, placed) in levels.iter().chain([&levels[0]]).zip(placed) {
             let (i, j) = (100, 37);
             let (q, r) = level.tile(i, j);
             let from_origin = Vec2::new((q - origin.x) as f32, (r - origin.y) as f32);

@@ -20,7 +20,7 @@ use crate::{
     outline::{corners, Outline},
     summary::{SummaryLattice, canonical_vertex_id, level_depth_bias, mesh_region_lattice, summary_lattice},
     surface::{
-        banded, centre_normal, fan_weights, own_corner_normal, own_corner_z, Band, Rock,
+        banded, centre_normal, fan_weights, own_corner_normal, own_corner_z, shut_at, Band, Rock,
         height_y, tile_walks,
     },
 };
@@ -455,12 +455,9 @@ impl<'a> Tiles<'a> {
         };
         let fan = self.fan_of(cell, ground)?;
         let corner = fan_corners(&fan, self.bias);
-        // The sky is shut out whole at the tile's middle, and at a corner by
-        // as many of the three tiles round it as stand under rock, so the
-        // light reaches a tile in at a mouth.
         let shut: [f32; 6] = std::array::from_fn(|i| {
             let roofed = |d: (i32, i32)| near(self, d).is_none_or(|(there, lid)| lid.is_some() || there.z >= roof.z);
-            (1 + CORNER_NEIGHBOURS[i].iter().filter(|&&d| roofed(d)).count()) as f32 / 3.0
+            shut_at(CORNER_NEIGHBOURS[i].map(roofed))
         });
         let lid: [Vec3; 6] = std::array::from_fn(|i| Vec3::new(corner[i].x, self.lid_at(cell, ground.z, roof, about(cell, i)), corner[i].z));
         if parts.ground {
@@ -1356,6 +1353,21 @@ mod tests {
         assert!(shut(true).any(|shut| shut > 0.0 && shut < 1.0), "no light at the mouth");
         let solid = build_summary_mesh_region(0, key, &ground, &straight, None).unwrap();
         assert!(solid.shut.is_empty());
+        // What stands on those floors is told the same at the same places.
+        let map = crate::resources::map::Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        let kind = crate::components::entity_type::EntityType::Decorator(Default::default());
+        for (q, r) in (-3..=3).flat_map(|q| (-3..=3).map(move |r| (centre.q + q, centre.r + r))) {
+            map.insert(qrz::Qrz { q, r, z: ground(q, r).unwrap().z }, kind);
+            under(q, r).into_iter().for_each(|floor| map.insert_under(q, r, floor, kind));
+        }
+        for q in [centre.q, centre.q - 1] {
+            let outline = Outline::new(crate::geometry::flat_top_tile_center(q - centre.q, 0, 1.0).into(), Bends::default());
+            for at in outline.corners.iter().map(|corner| outline.middle + *corner).chain([outline.middle]) {
+                let told = crate::systems::movement::shut_under(centre, at, qrz::Qrz { q, r: centre.r, z: 5 }, &map);
+                let on = |(p, shut): (&[f32; 3], &f32)| Vec2::new(p[0], p[2]).distance(at) < 1e-3 && (p[1] - height_y(5.0)).abs() < 1e-2 && (shut - told).abs() < 1e-5;
+                assert!(told > 0.0 && built.positions.iter().zip(&built.shut).any(on), "{told} at {at} on the floor at {q}");
+            }
+        }
     }
 
     /// A level above the tiles is a fan to a cell as the tiles are, and

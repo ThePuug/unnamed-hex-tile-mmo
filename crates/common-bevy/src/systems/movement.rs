@@ -525,6 +525,16 @@ pub fn roof_y_under(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> Option<f32> {
     Some(under_fan(tile, xz, floor, crate::surface::surface_fan((floor.q, floor.r), own, beside), map))
 }
 
+/// How far rock shuts the sky out over `floor` at a point given as `xz` from
+/// the centre of `tile`, none to whole, as the mesh tells it of the floor
+/// drawn there. None where `floor` lies open to the sky.
+pub fn shut_under(tile: Qrz, xz: Vec2, floor: Qrz, map: &Map) -> f32 {
+    let Some(roof) = map.roof_over(floor) else { return 0.0 };
+    let over = |(dq, dr): (i32, i32)| map.stood(Qrz { q: floor.q + dq, r: floor.r + dr, z: floor.z + 1 }).is_none_or(|there| map.roof_over(there).is_some() || there.z >= roof.z);
+    let corners = common::corner::CORNER_NEIGHBOURS.map(|beside| crate::surface::shut_at(beside.map(over)));
+    under_fan(tile, xz, floor, (1.0, corners), map)
+}
+
 /// The height an actor whose body floats at `draft` is held at over the
 /// level of `tile`, at `xz` from that tile's centre, over `floor`: the
 /// surface, or where the water stands more than its draft over it, the

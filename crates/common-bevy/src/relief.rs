@@ -825,6 +825,14 @@ impl Ranked {
         self.skin.inside((q, r)).then(|| self.skin.ground[self.skin.index(q, r)]).flatten()
     }
 
+    /// Where the rock over the highest of the tiles under a column's ground
+    /// begins, as [`Ranked::ground_at`] gives the ground: none where nothing
+    /// is hollow there.
+    pub fn highest_roof(&self, q: i32, r: i32) -> Option<Ground> {
+        let floor = *self.skin.inside((q, r)).then(|| self.skin.held[self.skin.range((q, r))].first()).flatten()?;
+        self.skin.ground[self.skin.floor_pane(floor) + 1]
+    }
+
     /// The pane a thing standing on or hung from its column is on.
     fn pane(&self, tile: (i32, i32), on: Foothold) -> usize {
         let floor = |nth: u8| self.skin.floor_pane(self.skin.held[self.skin.range(tile)][nth as usize]);
@@ -1529,13 +1537,15 @@ mod tests {
     fn the_far_ground_is_the_skin_of_the_rock() {
         for (seed, strip) in (0..6).flat_map(|seed| [(seed, 0.0), (seed, 100.0), (seed, 8.0)]) {
             let columns = hollowed(seed);
-            let ground = rank(12, hollowed(seed)).mesh(Vec2::ZERO, 0.0, (0.0, strip), &straight, &[]).ground;
+            let ranked = rank(12, hollowed(seed));
+            let ground = ranked.mesh(Vec2::ZERO, 0.0, (0.0, strip), &straight, &[]).ground;
             assert_eq!([ground.normals.len(), ground.shut.len(), ground.falls.len()], [ground.positions.len(); 3]);
             for (q, r) in (-9..=9).flat_map(|q| (-9..=9).map(move |r| (q, r))).filter(|&(q, r)| hex_distance(q, r) <= 9) {
                 let own = columns(q, r);
                 // Off the middle, where the triangles of a fan meet.
                 let at = (spot(q, r) + Vec2::new(0.11, 0.07)).extend(0.0).xzy();
                 let column = own.as_ref().expect("land");
+                assert_eq!(ranked.highest_roof(q, r), column.under.first().map(|floor| floor.roof));
                 let mut lies = vec![(column.ground.z, false)];
                 lies.extend(column.under.iter().flat_map(|floor| [(floor.roof.z, true), (floor.ground.z, false)]));
                 let (high, deep) = (height_y(50.0), height_y(50.0) - height_y(-0.5));
