@@ -2,7 +2,8 @@
 //! tiles stands, each flaring and going out in its own time, so what a
 //! player left lying is seen among the cover. Each is the region's child in
 //! its frame, as a fire's light is, so it comes, re-bases and goes with the
-//! pile drawn under it. A glint is unlit and added to what is behind it:
+//! pile drawn under it, down the world's curve too. A glint is unlit and
+//! added to what is behind it:
 //! it shows by night as by day, and nothing stands in front of it sorted.
 
 use std::f32::consts::{FRAC_PI_4, TAU};
@@ -15,6 +16,7 @@ use bevy_mesh::Indices;
 
 use super::draw::{RegionCover, StandKey};
 use super::CoverKit;
+use crate::plugins::{cel::{Cel, CelMaterial}, horizon::HorizonCells};
 use crate::systems::closeup::CloseupCamera;
 
 /// The glints over one pile.
@@ -41,13 +43,13 @@ pub struct Glint {
 #[derive(Resource)]
 pub struct Glints {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: Handle<CelMaterial>,
 }
 
 /// Makes the star and its light, which every glint shares.
-pub fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let material = StandardMaterial { base_color: COLOR, unlit: true, alpha_mode: AlphaMode::Add, ..default() };
-    commands.insert_resource(Glints { mesh: meshes.add(star()), material: materials.add(material) });
+pub fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<CelMaterial>>, horizon: Res<HorizonCells>) {
+    let base = StandardMaterial { base_color: COLOR, unlit: true, alpha_mode: AlphaMode::Add, ..default() };
+    commands.insert_resource(Glints { mesh: meshes.add(star()), material: materials.add(CelMaterial { base, extension: Cel::solid(&horizon) }) });
 }
 
 /// A four-pointed star a unit to each point, facing +z.

@@ -9,16 +9,18 @@ use common_bevy::{
 
 use crate::{
     components::{ActivationBar, ActivationFill, ActivationName, Viewed, WorldBar, WorldBarFill},
-    systems::{closeup::CloseupCamera, skill_text, struck::{outcome_color, outcome_word}, target_frame::{Lane, LANES}},
+    systems::{closeup::CloseupCamera, curve, skill_text, struck::{outcome_color, outcome_word}, target_frame::{Lane, LANES}},
 };
 
-/// Where a `Node` goes to be drawn at the rendered point `at`, or None where
+/// Where a `Node` goes to be drawn at the rendered point `at`, lowered as all
+/// that is drawn there is by the world's curve, or None where
 /// that is off screen, for the camera standing at `stands`, a root: its
 /// `GlobalTransform` is the last frame's until this one's are settled. The
 /// camera gives the window's pixels; a node's are the UI's, which `UiScale`
 /// scales, so a node placed by the window's lands short of its mark in a
 /// window smaller than the monitor.
 pub fn node_at(camera: &Camera, stands: &Transform, scale: &UiScale, at: Vec3) -> Option<Vec2> {
+    let at = at - Vec3::Y * curve::drop((at - stands.translation).xz().length());
     camera.world_to_viewport(&GlobalTransform::from(*stands), at).ok().map(|at| at / scale.0)
 }
 

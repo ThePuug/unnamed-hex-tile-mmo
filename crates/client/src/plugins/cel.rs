@@ -30,9 +30,9 @@ impl Plugin for CelPlugin {
 
 pub type CelMaterial = ExtendedMaterial<StandardMaterial, Cel>;
 
-/// The cel light over a standard material: its fragment stage only, and
-/// the land's horizons it reads its shade from
-/// (`plugins::horizon::HorizonCells`).
+/// The cel light over a standard material, drawn down the world's curve
+/// (`systems::curve`) in every pass, and the land's horizons it reads its
+/// shade from (`plugins::horizon::HorizonCells`).
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 #[bind_group_data(CelKey)]
 pub struct Cel {
@@ -42,6 +42,13 @@ pub struct Cel {
     /// with an edge. A solid body drawn see-through for a while, a lurker,
     /// is none.
     gel: bool,
+}
+
+impl Cel {
+    /// A solid thing's, shaded by the land's `horizon`.
+    pub fn solid(horizon: &crate::plugins::horizon::HorizonCells) -> Self {
+        Cel { horizon: horizon.0.clone(), gel: false }
+    }
 }
 
 /// What of a cel material its pipeline is built by.
@@ -63,6 +70,14 @@ impl From<&Cel> for CelKey {
 const GEL_AHEAD: f32 = 1000.0;
 
 impl MaterialExtension for Cel {
+    fn vertex_shader() -> ShaderRef {
+        "shaders/cel_vertex.wesl".into()
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        "shaders/cel_vertex.wesl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "shaders/cel_material.wesl".into()
     }
