@@ -428,7 +428,6 @@ mod tests {
         assert_ne!(given.known(q + px, r + py), before, "the point raised and the ground as it was");
     }
 
-    /// The islands the world is known by, and what each comes to. A way
-    /// spans the sea on the last.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x6567dc3e88a0c386), ((1, 2), 0x6412d87472919b6f), ((-14, 3), 0x4ba5d41298559a5d)];
+    /// The islands the world is known by, and what each comes to.
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xf6fad3cfe00b67a6), ((1, 2), 0x0f074e7e1d817668), ((-14, 3), 0xa0af55dc6cd8bd11)];
 }

@@ -69,7 +69,7 @@ world.
 
 ```bash
 cargo run --bin world-viewer -- 3d
-cargo run --bin world-viewer -- 3d --centre 1060,9566 --radius 384 --relief 0.002
+cargo run --bin world-viewer -- 3d --centre 1063,9558 --radius 384 --relief 0.002
 cargo run --bin world-viewer -- 3d --bearing 120 --pitch 40 --distance 200 --shot proofs/world-viewer/slope.png
 HAVEN=<q>,<r> cargo run --bin world-viewer -- 3d
 ```

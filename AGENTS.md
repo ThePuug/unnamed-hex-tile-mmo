@@ -713,10 +713,21 @@ ground, ways and what stands on it, knowing only the cloud and where the
 seats beside it stand, and the same cloud solves to the same island. A
 feature of the world is a kind of point, a crag, or what the solver makes
 of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
-never a layer over the solved ground, and no climate decides it. What
-joins a point to the rest is the solver's too: a way, or a flight, a glide
+never a layer over the solved ground, and no climate decides it. The solver
+joins the points in one tree and the ground is made of the tree: a place takes
+its height from the stretch of it that lies nearest (`island::Run`), so it lies
+level to a line that is walked, and ground nothing joins is never made. A run that
+is of neither the tree, the hill of a brow on it nor the gap round what is flown to
+is a pit. A road laid over ground that stands without it needs a rule for every
+cliff, brow, flat, river and hall it meets, and each leaves its own holes. A line's
+slopes, its terraces and the ledges melted along it are read off the plateaus by a
+place (`island::off_line`), in the plan the outlines stray in (`island::strayed`):
+the tree is laid in that plan, and what is read where it lies, a tunnel, a flat, a
+chamber, is not. A point nothing has the room to come to makes no ground
+(`Island::left`), and no line goes on from one under a lake. What
+joins a point may be a flight as well, a glide
 from higher ground with no way up (`Island::flights`), whichever asks the
-least, so no point is drawn to be flown to; and a way that turns to and fro
+least, so no point is drawn to be flown to; and a line that turns
 up to a point nothing goes on from gives way to a bouncer (`Island::thrown`). Ground laid
 where a walker can step up by it to one undoes it. A drawn
 point is never moved or changed; how many are drawn and how their heights
@@ -727,13 +738,16 @@ cloud (**Places**). `design/islands.md` in the internal repo is the spec.
 (`Cloud::caverns`), each a landing with a width, a height and a roof, and those
 landings are points only under the rock: a point of `Cloud::points` owns the
 open ground nearest it, and would open the chamber to the sky. There is rock
-over every one by how it is solved and never by where it was drawn: the land's,
-where that stands over all its landings, and where it does not its own, a hill
-highest over one chamber, a point of the open ground, and falling from there
-(`Cavern::held`). Whether a hall is shut but for its ways or open at a side is
-what that hill and the points beside it leave of its walls, and is written
+over every one by how it is solved and never by where it was drawn: a hill, level
+from its brow, a point of the open ground on the tree like any other, out over
+every chamber (`Cavern::held`). A hall is come to by its mouths, points of the
+open ground beside it at a landing's height (`island::mouths`), and a tunnel in at
+each (`island::tunnels`), which is bored through the finished land and comes out
+nowhere else: one that ran on over the open ground would be a road again. Whether
+a hall is shut but for its mouths or open at a side is
+what its hill and the points beside it leave of its walls, and is written
 nowhere. So the open ground's points are `Island::points`, more than the
-cloud's, and `flights` and `thrown` count into those. Chambers that meet, of one
+cloud's, and `flights`, `thrown` and `left` count into those. Chambers that meet, of one
 cavern or two, are one `island::Hall`, with one wall (`Hall::lid`): a wall or a
 roof worked out for a chamber alone leaves needles where two cross. And no rock
 by a hall's air is thinner than three tiles about a corner (`Island::dry`): what
@@ -741,9 +755,11 @@ the land's edge cuts thinner is no roof and no wall, or it hangs as posts a tile
 wide and stands as bars in the mouths. So a column is read by `dry`, with the
 ring beside it, and never by `lies`, which has that rock in it. Its floor is
 a `Stretch` of ground as the open ground is, by the same flats, plateaus and
-ledges, with the ways in it ground of it: a rule for how ground stands is
-written over a `Stretch`, or it holds in one and not the other. Every floor in
-the rock, a way's or a hall's, is `bored`, which is where water ends. A way
+ledges, about its landings and the tunnels in it as that is about the tree: a rule for how ground stands is
+written over a `Stretch`, or it holds in one and not the other. A landing drawn so
+nearly on another that no tunnel comes to it makes no floor, and its chamber is
+more room to the other's. Every floor in
+the rock, a tunnel's or a hall's, is `bored`, which is where water ends. A tunnel
 passes over a chamber only with a headroom and rock between the two
 (`Hall::parts`), and one in it keeps to its floor (`Hall::clear`). A stalactite
 is its floor's cover as a stalagmite is, in no one's way, and drawn from the
