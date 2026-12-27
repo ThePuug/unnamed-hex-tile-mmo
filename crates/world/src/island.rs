@@ -38,7 +38,8 @@
 //! is walked. In stretches the land has **brows**: every face's edge
 //! stands further out than it lies ([`JUT`]), the land beneath it a
 //! tile of its own under the slab's where it has the room ([`SPAN`])
-//! and rock where it has not, under a higher slab too.
+//! and rock where it has not. A slab runs on to its face under a higher one
+//! too.
 //!
 //! A point is a **flat**: the ground about it stands level at its height
 //! as far as it is wide, its edge wandering, or to where another point is
@@ -803,7 +804,8 @@ pub struct Column {
     /// The tile open to the sky.
     pub top: Spot,
     /// The tiles under it, highest first: the land under a brow or a
-    /// span, and the floors of the ways that pass beneath.
+    /// span, the slabs of the brow under its highest, and the floors of the
+    /// ways that pass beneath.
     pub under: Vec<Floor>,
 }
 
@@ -1060,7 +1062,7 @@ impl Ground {
     /// The height of the ground through the cloud at a place, its faces
     /// run smooth from foot to brow.
     fn at(&self, x: f64, y: f64) -> f64 {
-        stands(&self.by(x, y), 0.0, |height| height, |brow, foot| Face::between(brow, foot, 1.0).come(0.0))
+        stands(&self.by(x, y), 0.0, |plain| High { stands: plain, plain }, |brow, foot| Face::between(brow, foot, 1.0).come(0.0)).stands
     }
 }
 
@@ -1127,6 +1129,21 @@ fn up(brow: &Stood, foot: &Stood, apart: f64) -> f64 {
     (foot.far * foot.far - brow.far * brow.far) / (2.0 * apart)
 }
 
+/// A height the land stands at, and what it would be with no ledge cut in the
+/// plateaus and no roll to them: one height over all of a slab, however its
+/// ledges wander.
+#[derive(Clone, Copy)]
+struct High {
+    stands: f64,
+    plain: f64,
+}
+
+impl High {
+    fn max(self, other: High) -> High {
+        if other.stands > self.stands { other } else { self }
+    }
+}
+
 /// The height a place stands at among the plateaus `by` it, each at the
 /// `height` given for its own. `share` is how far the place has come up
 /// the face from a lower plateau to a higher, nought at its foot and one
@@ -1136,25 +1153,33 @@ fn up(brow: &Stood, foot: &Stood, apart: f64) -> f64 {
 /// place: so plateaus of one height are one, and where three meet the
 /// ground is one height whichever the place is nearest. The sea's floor
 /// where there is none.
-fn stands(by: &[Stood], out: f64, height: impl Fn(f64) -> f64, share: impl Fn(&Stood, &Stood) -> f64) -> f64 {
-    let mut ground = f64::NEG_INFINITY;
-    for brow in by {
-        let top = height(brow.z);
-        let mut stood = top;
-        for foot in by.iter().filter(|foot| foot.z < brow.z) {
-            if stood <= ground {
-                break;
-            }
-            // No face is wider than this: past it the nearer has all.
-            let apart = (brow.x - foot.x).span(brow.y - foot.y).max(1e-9);
-            let up = up(brow, foot, apart);
-            let come = if 2.0 * (up.abs() - out) >= WIDEST.min(SLOPE * apart) { f64::from(up > 0.0) } else { share(brow, foot) };
-            let low = height(foot.z);
-            stood = stood.min(low + come * (top - low));
+fn stands(by: &[Stood], out: f64, height: impl Fn(f64) -> High, share: impl Fn(&Stood, &Stood) -> f64) -> High {
+    let sea = High { stands: f64::NEG_INFINITY, plain: f64::NEG_INFINITY };
+    let ground = by.iter().fold(sea, |ground, brow| ground.max(stood(brow, by, ground, out, &height, &share)));
+    if ground.stands.is_finite() { ground } else { High { stands: -DEPTH, plain: -DEPTH } }
+}
+
+/// The height the plateau `brow` alone stands at, at the place, as [`stands`]
+/// has it: down its faces toward every lower one `by` there. No more is asked
+/// once it is no higher than `ground`.
+fn stood(brow: &Stood, by: &[Stood], ground: High, out: f64, height: impl Fn(f64) -> High, share: impl Fn(&Stood, &Stood) -> f64) -> High {
+    let top = height(brow.z);
+    let mut stood = top;
+    for foot in by.iter().filter(|foot| foot.z < brow.z) {
+        if stood.stands <= ground.stands {
+            break;
         }
-        ground = ground.max(stood);
+        // No face is wider than this: past it the nearer has all.
+        let apart = (brow.x - foot.x).span(brow.y - foot.y).max(1e-9);
+        let up = up(brow, foot, apart);
+        let come = if 2.0 * (up.abs() - out) >= WIDEST.min(SLOPE * apart) { f64::from(up > 0.0) } else { share(brow, foot) };
+        let low = height(foot.z);
+        let down = High { stands: low.stands + come * (top.stands - low.stands), plain: low.plain + come * (top.plain - low.plain) };
+        if down.stands < stood.stands {
+            stood = down;
+        }
     }
-    if ground.is_finite() { ground } else { -DEPTH }
+    stood
 }
 
 /// The land at a place among the plateaus `by` it, standing in `treads`:
@@ -1165,17 +1190,37 @@ fn stands(by: &[Stood], out: f64, height: impl Fn(f64) -> f64, share: impl Fn(&S
 /// Every slab's edge stands `out` tiles further down its face than it
 /// lies.
 fn terraced(by: &[Stood], treads: &Treads, out: f64) -> f64 {
-    // How far up each face the place has come.
-    let share = |brow: &Stood, foot: &Stood| {
-        let face = Face::between(brow, foot, treads.risen);
-        let level = face.come(0.0);
-        if face.cut == 0.0 || treads.tread(brow.z) - treads.tread(foot.z) < JUMP as f64 {
-            return level;
+    treads.stands(by, out).stands.max(1.0)
+}
+
+/// The heights over `land` that the plateaus `by` a place stand at there with
+/// their slabs' edges up to `jut` tiles further out, in steps of no more than
+/// [`NARROW`], the lowest first: each plateau's own, one lower than another
+/// too, or its slabs would be a hole under that one's.
+fn slabs(by: &[Stood], treads: &Treads, land: High, jut: f64) -> Vec<High> {
+    let last = (jut / NARROW).ceil().max(1.0) as i32;
+    let mut heights = Vec::new();
+    for brow in by {
+        let stood = |step: i32| {
+            let out = jut.min(step as f64 * NARROW);
+            land.max(stood(brow, by, land, out, |height| treads.high(height), |brow, foot| treads.share(brow, foot, out)))
+        };
+        // It stands no lower the further out its edges are, so nothing lies
+        // between two steps at one height.
+        let mut steps = vec![(0, land, last, stood(last))];
+        while let Some((from, low, to, high)) = steps.pop() {
+            let higher = high.stands > low.stands;
+            if higher && to - from > 1 {
+                let mid = (from + to) / 2;
+                let stands = stood(mid);
+                steps.extend([(from, low, mid, stands), (mid, stands, to, high)]);
+            } else if higher {
+                heights.push(high);
+            }
         }
-        let slabs = face.slabs(brow.z - foot.z);
-        level + face.cut * ((slabs * face.come(face.cut * out)).round() / slabs - level)
-    };
-    stands(by, out, |height| treads.tread(height), share).max(1.0)
+    }
+    heights.sort_by(|a, b| a.stands.total_cmp(&b.stands));
+    heights
 }
 
 /// How the land stands in ledges at a place: how far the country there
@@ -1192,6 +1237,28 @@ impl Treads {
     fn tread(&self, height: f64) -> f64 {
         let stepped = TREAD * ((height + self.roll + self.wander * TREAD.min(SWAY)) / TREAD).round();
         height + self.roll + self.risen * (stepped - height - self.roll)
+    }
+
+    fn high(&self, plain: f64) -> High {
+        High { stands: self.tread(plain), plain }
+    }
+
+    /// The land among the plateaus `by` the place, its slabs' edges `out` tiles
+    /// further out.
+    fn stands(&self, by: &[Stood], out: f64) -> High {
+        stands(by, out, |height| self.high(height), |brow, foot| self.share(brow, foot, out))
+    }
+
+    /// How far up the face from `foot` to `brow` the place has come, its slabs'
+    /// edges `out` tiles further down it.
+    fn share(&self, brow: &Stood, foot: &Stood, out: f64) -> f64 {
+        let face = Face::between(brow, foot, self.risen);
+        let level = face.come(0.0);
+        if face.cut == 0.0 || self.tread(brow.z) - self.tread(foot.z) < JUMP as f64 {
+            return level;
+        }
+        let slabs = face.slabs(brow.z - foot.z);
+        level + face.cut * ((slabs * face.come(face.cut * out)).round() / slabs - level)
     }
 }
 
@@ -1877,43 +1944,43 @@ impl Island {
     }
 
     /// The land at a place, apart from the ways, a point's flat or the
-    /// ground's tread, and the slab that stands open over it, where one
-    /// does. Where the sea lies there, the height of its floor.
+    /// ground's tread, and the slabs that stand open over it, lowest first,
+    /// each by the height of its edge and of its top. Where the sea lies
+    /// there, the height of its floor.
     ///
     /// Slabs stand in stretches of brows and off every point's flat:
     /// the land the place would lie on were every face's edge a few
     /// tiles further out. So the slabs are the land itself, moved: whole
-    /// along every edge, each level with the land behind it. One too low
-    /// over the land for it to lie open beneath is rock down to it, and
-    /// the land stands as high, under a higher slab too: land that left
-    /// the low ones out would be a slot behind them.
-    fn land(&self, (x, y): (f64, f64)) -> Result<(f64, Option<f64>), f64> {
+    /// along every edge, each level with the land behind it, one under a
+    /// higher one too, or its edge would hang in the air past that one's.
+    /// One too low over what is under it for that to lie open is rock down
+    /// to it, which stands as high.
+    fn land(&self, (x, y): (f64, f64)) -> Result<(f64, Vec<(f64, f64)>), f64> {
         let roll = self.roll((x, y));
         let surface = self.open.ground.at(x, y) + roll;
         if surface < 0.5 {
             return Err(surface);
         }
         if let Some(flat) = self.flat(&self.open, (x, y)) {
-            return Ok((flat, None));
+            return Ok((flat, Vec::new()));
         }
         let (by, treads) = (self.by(&self.open, (x, y)), self.treads((x, y), roll));
-        let stood = |out: f64| terraced(&by, &treads, out);
-        let mut land = stood(0.0);
         let jut = self.jut((x, y));
-        let slab = if jut > 0.0 { stood(jut) } else { land };
-        if slab <= land {
-            return Ok((land, None));
-        }
-        // Slab by slab, the lowest first, in steps no bench is narrower
-        // than: one passed by leaves a slot behind it no one gets out of.
-        for step in 1..=(jut / NARROW).ceil() as i32 {
-            let next = stood(jut.min(step as f64 * NARROW));
-            if next.round() - land.round() >= SPAN {
-                return Ok((land, Some(slab)));
+        let mut land = treads.stands(&by, 0.0).max(High { stands: 1.0, plain: 1.0 });
+        let mut open: Vec<(High, High)> = Vec::new();
+        // Which slabs lie open is told by their heights before the ledges are cut
+        // in them, with room for a ledge and what rounds to it: told by those,
+        // one would be open at a tile here and there where its ledges leave it
+        // the room.
+        for high in if jut > 0.0 { slabs(&by, &treads, land, jut) } else { Vec::new() } {
+            let top = open.last_mut().map_or(&mut land, |(_, top)| top);
+            if high.plain - top.plain > SPAN + TREAD {
+                open.push((high, high));
+            } else {
+                *top = top.max(high);
             }
-            land = land.max(next);
         }
-        Ok((land, None))
+        Ok((land.stands, open.into_iter().map(|(edge, top)| (edge.stands, top.stands)).collect()))
     }
 
     /// The height of the top of the land at a place, a brow's where one stands
@@ -2251,9 +2318,9 @@ impl Island {
     /// tile's middle, but for the thin rock that takes out.
     fn lies(&self, (x, y): (f64, f64)) -> Column {
         let near = Self::beside(&self.lanes, (x, y), ROAD + SHOULDER);
-        let (land, slab) = match self.land((x, y)) {
-            Ok((land, slab)) => (Ok(land), slab),
-            Err(floor) => (Err(floor), None),
+        let (land, slabs) = match self.land((x, y)) {
+            Ok((land, slabs)) => (Ok(land), slabs),
+            Err(floor) => (Err(floor), Vec::new()),
         };
         let mut top = match (near.first().filter(|way| way.0 <= ROAD), land) {
             (Some(&(_, height)), _) => Spot::way(height),
@@ -2264,17 +2331,18 @@ impl Island {
         // A way that stands a span's height over the land, or over the
         // sea, is a span of rock with the land or the sea's floor beneath
         // it: one solid to the sea would dam the bay it crosses.
-        if top.road {
-            let land = land.map_or_else(Spot::bed, Spot::land);
-            if (top.level - land.level.max(0)) as f64 >= SPAN {
-                under.push(Floor { spot: land, roof: top.level - THICK, lid: top.surface - THICK as f64, bored: false });
-            }
+        let beneath = land.map_or_else(Spot::bed, Spot::land);
+        let spans = top.road && (top.level - beneath.level.max(0)) as f64 >= SPAN;
+        if spans {
+            under.push(Floor { spot: beneath, roof: top.level - THICK, lid: top.surface - THICK as f64, bored: false });
         }
         // Under a brow the ground is the slab's, and what stood here lies
-        // beneath it with the slab's foot for its roof.
-        if let Some(slab) = slab.map(Spot::land).filter(|slab| under.is_empty() && (slab.level - top.level) as f64 >= SPAN) {
-            under.push(Floor { spot: top, roof: slab.level - THICK, lid: slab.surface - THICK as f64, bored: false });
-            top = slab;
+        // beneath it with the slab's foot for its roof, slab over slab.
+        for (edge, slab) in slabs.into_iter().filter(|_| !spans).map(|(edge, slab)| (Spot::land(edge), Spot::land(slab))) {
+            if (edge.level - top.level) as f64 >= SPAN {
+                under.insert(0, Floor { spot: top, roof: edge.level - THICK, lid: edge.surface - THICK as f64, bored: false });
+                top = slab;
+            }
         }
         let mut over = under.last().map_or(top, |land| land.spot);
         // Whether nothing in the rock lies here yet, so a way may be the
@@ -2290,23 +2358,19 @@ impl Island {
                 under.push(Floor { spot: floor, roof, lid, bored: true });
                 whole = false;
                 over = floor;
-            } else if !floor.road || !whole {
-                continue;
-            } else if let Some(land) = under.first_mut().filter(|land| land.roof - floor.level >= HEADROOM) {
-                // Open to the air under the brow: the way is the ground
-                // there.
-                land.spot = floor;
-                whole = false;
-                over = floor;
-            } else if !top.road {
-                // Open to the sky, and through a brow it comes out by: what
-                // lies under that is roofed by the way.
-                top = floor;
-                under.retain_mut(|land| {
-                    land.roof = land.roof.min(floor.level - THICK);
-                    land.lid = land.lid.min(floor.surface - THICK as f64);
-                    land.roof - land.spot.level >= HEADROOM
-                });
+            } else if floor.road && whole {
+                // Open to the air under the lowest slab it has the headroom
+                // beneath, where it is the ground, or to the sky; and what
+                // lies under the brow it comes out through is roofed by it.
+                let stands = under.iter().rposition(|land| land.roof - floor.level >= HEADROOM);
+                match stands {
+                    Some(k) => under[k].spot = floor,
+                    None if top.road => continue,
+                    None => top = floor,
+                }
+                let lower = under.split_off(stands.map_or(0, |k| k + 1)).into_iter().map(|land| Floor { roof: land.roof.min(floor.level - THICK), lid: land.lid.min(floor.surface - THICK as f64), ..land });
+                under.extend(lower.filter(|land| land.roof - land.spot.level >= HEADROOM));
+                whole = stands.is_none();
                 over = under.last().map_or(top, |land| land.spot);
             }
         }
@@ -3669,6 +3733,35 @@ mod tests {
             }
         }
         assert!(hollow > 0 && mouths > 0, "{hollow} tiles over a way and {mouths} of them at its mouth");
+    }
+
+    /// Under a brow as in the open, every plateau whose slab comes out over a
+    /// place has its rock there, one that stands lower than another too, and
+    /// some lie open under a higher slab.
+    #[test]
+    fn every_slab_over_a_place_is_there() {
+        let (mut under, mut twice) = (0, 0);
+        for island in islands().take(4) {
+            for (q, r) in near(island.centre, ISLAND_CELL as i32).step_by(3) {
+                let place = island.local(q, r);
+                let jut = island.jut(place);
+                let ways = [&island.lanes, &island.burrows].into_iter().any(|legs| !Island::beside(legs, place, ROAD + SHOULDER).is_empty());
+                if ways || jut <= 0.0 || island.flat(&island.open, place).is_some() || island.halls.iter().any(|hall| hall.over(place).is_some()) {
+                    continue;
+                }
+                let column = island.dry(q, r);
+                let (by, treads) = (island.by(&island.open, place), island.treads(place, island.roll(place)));
+                let nothing = High { stands: f64::NEG_INFINITY, plain: f64::NEG_INFINITY };
+                for brow in by.iter().filter(|_| !column.top.sea()) {
+                    let slab = stood(brow, &by, nothing, jut, |height| treads.high(height), |brow, foot| treads.share(brow, foot, jut));
+                    let level = Spot::land(slab.stands).level;
+                    assert!(column.rock(level), "no rock at {level} of the slab over ({q}, {r}) on the island at {:?}: {column:?}", island.centre);
+                    under += i32::from(level < column.top.level && !column.under.is_empty());
+                }
+                twice += i32::from(column.under.iter().filter(|floor| !floor.bored).count() > 1);
+            }
+        }
+        assert!(under > 100 && twice > 10, "{under} slabs under a brow, and {twice} places with one open under another");
     }
 
     /// The land of some points is wooded and of more is open, a peak's
