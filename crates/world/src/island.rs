@@ -386,11 +386,15 @@ const AIRY: i32 = 9;
 /// The least and the most air a pillar stands in, in levels. It is drawn
 /// thicker the taller it is: under a low roof it would be a post, and at the
 /// most its foot lies over the middles of the tiles beside its own. No two
-/// stand within so many tiles, and the floor runs on so far about the foot of
-/// one, with no wall.
+/// stand within so many tiles, and the floor and the roof run on so far about
+/// one, with no wall and no step up over it.
 const SPANNED: [i32; 2] = [16, 22];
-const LONE: i32 = 5;
+const LONE: i32 = 10;
 const FOOTED: i32 = 2;
+
+/// How many levels into the rock the root of what hangs from a roof goes, and
+/// the top of a pillar, at the most.
+const ROOTED: i32 = 2;
 
 /// How many levels of land there are over the air of a room at the least: the
 /// rock, and what the land's ledges stand under the ground they are cut from.
@@ -2611,7 +2615,9 @@ impl Island {
     /// and few where it does not, and here and there, far apart under a high
     /// roof, a pillar with its tile to itself. None stands on a way or a landing,
     /// which may have one hung over it, nor by a ledge's edge, where its foot
-    /// would come out of the face under it, and none hangs where the roof is low.
+    /// would come out of the face under it, and none hangs where the roof is low,
+    /// nor where it steps up beside it, where its root would come out of the face
+    /// over it.
     pub fn cover_under(&self, q: i32, r: i32, floor: &Floor) -> Cover {
         if !floor.bored || floor.spot.road {
             return Cover::NONE;
@@ -2630,12 +2636,23 @@ impl Island {
             met.is_some_and(|there| !walked(there.spot.level, level))
         };
         let stands = || !landing && !*edge.get_or_init(|| DIRECTIONS.into_iter().any(falls));
-        // A pillar stands where its tile's draw is the least of all about it.
+        // Whether a tile beside has rock as high as what hangs here is rooted.
+        let roots = |(q, r): (i32, i32)| self.dry(q, r).rock(floor.roof + ROOTED);
+        let round = OnceCell::new();
+        // What hangs over a slot has its root in that side of the tile and by
+        // the two next to it, and over the middle by all of them.
+        let hangs = |k: usize| {
+            let round = round.get_or_init(|| DIRECTIONS.map(|(dq, dr)| roots((q + dq, r + dr))));
+            (0..6).filter(|side| k == 0 || [k + 4, k + 5, k + 6].iter().any(|by| by % 6 == *side)).all(|side| round[side])
+        };
+        // A pillar stands where its tile's draw is the least of all about it
+        // with as much air as one stands in.
         let air = floor.roof - level;
         let lot = |(q, r): (i32, i32)| hash_channel_f64(q as i64, r as i64, self.seed ^ draw::PILLARS, 0);
-        let least = || near((q, r), LONE).all(|other| other == (q, r) || lot((q, r)) < lot(other));
+        let tall = |(q, r): (i32, i32)| self.dry(q, r).under.iter().any(|floor| floor.bored && !floor.spot.road && (SPANNED[0]..=SPANNED[1]).contains(&(floor.roof - floor.spot.level)));
+        let least = || near((q, r), LONE).all(|other| other == (q, r) || lot((q, r)) < lot(other) || !tall(other));
         let runs_on = |(q, r): (i32, i32)| self.dry(q, r).tiles().any(|there| there.roof > level && walked(there.spot.level, level));
-        if (SPANNED[0]..=SPANNED[1]).contains(&air) && least() && stands() && near((q, r), FOOTED).all(runs_on) {
+        if (SPANNED[0]..=SPANNED[1]).contains(&air) && least() && stands() && near((q, r), FOOTED).all(|tile| runs_on(tile) && roots(tile)) {
             return Cover::NONE.with_pillar(0);
         }
         (0..TILE_SLOTS as usize).fold(Cover::NONE, |cover, k| {
@@ -2645,7 +2662,7 @@ impl Island {
                 return cover;
             }
             match draw(1) < HUNG {
-                true if air >= AIRY => cover.with_drip(k, true),
+                true if air >= AIRY && hangs(k) => cover.with_drip(k, true),
                 false if stands() => cover.with_drip(k, false),
                 _ => cover,
             }
@@ -3516,6 +3533,8 @@ mod tests {
                             let level = floor.spot.level;
                             let over = |d: &(i32, i32)| island.dry(q + d.0, r + d.1).tiles().any(|there| (level - APART as i32..level - 1).contains(&there.spot.level) && there.roof > level + 1);
                             assert!(up + whole == 0 || !DIRECTIONS.iter().any(over), "stone on the edge at ({q}, {r}, {level})");
+                            let steps = DIRECTIONS.map(|(dq, dr)| !island.dry(q + dq, r + dr).rock(floor.roof + ROOTED));
+                            assert!((1..=6).all(|k| !steps[k - 1] || cover.content(k) != Content::Stalactite) && (whole == 0 && cover.content(0) != Content::Stalactite || !steps.contains(&true)), "a root comes out of the rock at ({q}, {r}, {})", floor.roof);
                             assert!(up + whole == 0 || (q, r) != middle || (floor.spot.surface - chamber.landing.z).abs() > 1.0, "a stalagmite on the landing at ({q}, {r})");
                             stands += up;
                             hangs += down;

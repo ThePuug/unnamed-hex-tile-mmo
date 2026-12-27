@@ -747,7 +747,8 @@ the rock, a way's or a hall's, is `bored`, which is where water ends. A way
 passes over a chamber only with a headroom and rock between the two
 (`Hall::parts`), and one in it keeps to its floor (`Hall::clear`). A stalactite
 is its floor's cover as a stalagmite is, in no one's way, and drawn from the
-roof down (`cover::Stood::hung`) with its model turned over; a pillar is as tall
+roof down (`cover::Stood::hung`) with its model turned over, and it and a pillar
+stand only where rock goes on beside the root; a pillar is as tall
 and as thick as the air it stands in says, so whatever asks its size asks the
 map for its roof (`Footprint::of`). Dens, herds and hubs know nothing of caverns
 yet: they are named by their column and stand on the open ground, so one put in
