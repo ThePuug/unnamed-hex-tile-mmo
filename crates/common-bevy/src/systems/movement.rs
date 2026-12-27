@@ -4645,7 +4645,7 @@ mod tests {
         let made = flown(&tiles, islands.iter().flat_map(|island| &island.bouncers));
         assert!(made > 10, "{made} throws");
         let near = world::World::new(world::WORLD_SEED).bouncing(common::throw::Bounds { far: 50, ..Default::default() });
-        let islands: Vec<_> = [(3, -3), (15, 7), (10, 10), (13, 10)].into_iter().filter_map(|cell| near.island(cell)).collect();
+        let islands: Vec<_> = [(2, -6), (6, 12), (2, 8)].into_iter().filter_map(|cell| near.island(cell)).collect();
         let made = flown(&near, islands.iter().flat_map(|island| &island.bouncers).filter(|bouncer| near.tile(bouncer.tile.0, bouncer.tile.1).ground.z != bouncer.level));
         assert!(made > 3, "{made} throws in the halls");
     }

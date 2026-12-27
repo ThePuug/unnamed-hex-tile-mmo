@@ -713,7 +713,13 @@ ground, ways and what stands on it, knowing only the cloud and where the
 seats beside it stand, and the same cloud solves to the same island. A
 feature of the world is a kind of point, a crag, or what the solver makes
 of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
-never a layer over the solved ground, and no climate decides it. The solver
+never a layer over the solved ground, and no climate decides it. What a cloud is drawn from is
+its island's character (`world::compose`): a form, which is its coast and where its
+ground stands high, a trait gone all the way to an end and one against it, from lots
+that no two cells beside each other draw one of. A character is odds, never a place or
+a rule of the solver's, and the shape of the ground alone: what grows, how wet it is,
+the rock and the ground's colour go by none of it, nor by height, so whatever may tell
+islands apart by those multiplies with it and does not repeat it. The solver
 joins the points in one tree and the ground is made of the tree: a place takes
 its height from the stretch of it that lies nearest (`island::Run`), so it lies
 level to a line that is walked, and ground nothing joins is never made. A run that
@@ -734,8 +740,8 @@ from higher ground with no way up (`Island::flights`), whichever asks the
 least, so no point is drawn to be flown to; and a line that turns
 up to a point nothing goes on from gives way to a bouncer (`Island::thrown`). Ground laid
 where a walker can step up by it to one undoes it. A drawn
-point is never moved or changed; how many are drawn and how their heights
-spread are the composer's. What comes and goes, a den or a hub, is in no
+point is never moved or changed; how many are drawn, how their heights
+spread and where they are likelier are the composer's. What comes and goes, a den or a hub, is in no
 cloud (**Places**). `design/islands.md` in the internal repo is the spec.
 
 **Caverns.** A cavern is a few chambers of its own in the island's cloud
@@ -744,7 +750,9 @@ landings are points only under the rock: a point of `Cloud::points` owns the
 open ground nearest it, and would open the chamber to the sky. There is rock
 over every one by how it is solved and never by where it was drawn: a hill, level
 from its brow, a point of the open ground on the tree like any other, out over
-every chamber (`Cavern::held`). A hall is come to by its mouths, points of the
+every chamber (`Cavern::held`), and one hill over all the caverns that lie over or
+beside each other (`Cavern::hilled`), or two would each have the other's ground in
+strips. A hall is come to by its mouths, points of the
 open ground beside it at a landing's height (`island::mouths`), and a tunnel in at
 each (`island::tunnels`), which is bored through the finished land and comes out
 nowhere else: one that ran on over the open ground would be a road again. Whether

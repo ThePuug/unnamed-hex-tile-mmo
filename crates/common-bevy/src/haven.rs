@@ -11,7 +11,7 @@ use qrz::Qrz;
 /// `the_haven_stands_on_broad_level_land` holds the place to it. The z is
 /// a placeholder — the server resolves the real one from the terrain at
 /// startup, because elevation is generated, not authored.
-pub const HAVEN_LOCATION: Qrz = Qrz { q: 1063, r: 9558, z: 0 };
+pub const HAVEN_LOCATION: Qrz = Qrz { q: 1059, r: 9700, z: 0 };
 
 /// The haven a process is launched with: `HAVEN=<q>,<r>`, else
 /// [`HAVEN_LOCATION`]. The server stands its spawn and its dens' difficulty

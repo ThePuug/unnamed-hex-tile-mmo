@@ -605,7 +605,11 @@ fn inspect(
 /// and what stands on it, and the island it is the ground of.
 fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
     let tile = world.tile(q, r);
-    let island = world.cell_of(q, r).map_or("open sea".to_string(), |cell| format!("the island of cell ({}, {})", cell.0, cell.1));
+    let island = world.cell_of(q, r).map_or("open sea".to_string(), |cell| {
+        let what = world::island::character(cell, world.seed());
+        let traits = what.lead.zip(what.second).map_or("plain".to_string(), |(lead, second)| format!("{lead:?} and {second:?}"));
+        format!("the island of cell ({}, {}), {:?}, {traits}", cell.0, cell.1, what.form)
+    });
     let mut out = format!("tile ({q}, {r}) on {island}\n  ground {} ({:+.2}){}{}\n", tile.ground.z, tile.ground.fine as f64 / common::grid::Ground::FINE, if tile.road { ", a way" } else { "" }, tile.rock.map_or(String::new(), |rock| format!(", {rock:?}")));
     let wet = |water: common::grid::Water| {
         let runs = water.way().map_or("still".to_string(), |(x, z)| format!("running {:.0} degrees from north", x.atan2(-z).to_degrees().rem_euclid(360.0)));
