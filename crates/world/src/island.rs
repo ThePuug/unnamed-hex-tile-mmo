@@ -240,6 +240,10 @@ const STRAND: f64 = 1.6;
 /// there.
 const INSHORE: f64 = 0.85;
 
+/// How many times as far from the middle of the island as a line of the tree the
+/// shore lies, everywhere along it: what lies nearer is the sea's bed.
+const INLAND: f64 = 1.06;
+
 /// How many points draw the shore.
 const SHORE: usize = 60;
 
@@ -1077,6 +1081,13 @@ impl Ground {
         Ground { runs, buckets }
     }
 
+    /// Whether nothing by a place runs down to the sea's floor, so land stands there
+    /// clear of the sea.
+    fn inland(&self, x: f64, y: f64) -> bool {
+        let found = self.buckets.get(&((x / PLOT).floor() as i32, (y / PLOT).floor() as i32));
+        found.is_some_and(|found| found.iter().map(|&k| &self.runs[k as usize]).all(|run| run.from.z.min(run.to.z) >= STRAND))
+    }
+
     /// The plateaus by a place, nearest first: every one whose face the
     /// place may be on, or that may stand between it and one. None past where
     /// it is read, off the cloud's last site, where the sea's floor lies level.
@@ -1527,8 +1538,8 @@ pub struct Island {
     /// and after them the lines of the tree, the last of them to the shore.
     pub ways: Vec<Vec<(f64, f64, f64)>>,
     /// The points nothing comes to, each by its place in [`Island::points`], drawn
-    /// where no line has the room beside those of others. They make no ground: the
-    /// land there is what lies beside them.
+    /// where no line has the room beside those of others. They make no ground, and the
+    /// land there is what lies beside them, but for a cavern's brow, which is its roof.
     pub left: Vec<usize>,
     /// The points no way comes to, each by its place in [`Island::points`],
     /// and a place it is flown to from.
@@ -1729,24 +1740,37 @@ impl Island {
         let asks = |a: At, b: At| (a.0 - b.0).span(a.1 - b.1).max((a.2 - b.2).abs() / CLIMBS);
         let at = |place: At| points.iter().position(|p| flat(spot(p)) == flat(place));
         let wide = |place: At| at(place).map(|i| points[i].wide);
-        // A line is level from a brow until it is off the hill, so none of the hill
-        // stands over it.
-        let level = |place: At| match at(place) {
-            Some(i) => hills.iter().find(|hill| hill.0 == i).map_or(points[i].wide, |(_, legs)| legs.iter().map(|leg| long(leg)).fold(0.0, f64::max) + HELD),
+        // How far from its first place a line is level: as far as a point is wide, and
+        // from a brow until it is off the hill, so none of the hill stands over it.
+        let level = |line: &[(f64, f64)]| match points.iter().position(|p| (p.x, p.y) == line[0]) {
+            Some(i) => hills.iter().find(|hill| hill.0 == i).map_or(points[i].wide, |(_, legs)| {
+                let on = |&far: &f64| legs.iter().any(|leg| off_leg(part(line, far, f64::INFINITY)[0], leg[0], leg[1]).0 < HELD);
+                (0..=(long(line) / DOOR) as i32).map(|k| k as f64 * DOOR).filter(on).last().map_or(0.0, |far| far + DOOR)
+            }),
             None => DOOR / 2.0,
         };
-        let stepped = |line: &[At]| terraces(line, [level(line[0]), level(line[line.len() - 1])], seed);
+        let levels = |line: &[At]| {
+            let there: Vec<(f64, f64)> = line.iter().copied().map(flat).collect();
+            [level(&there), level(&there.iter().rev().copied().collect::<Vec<_>>())]
+        };
+        let stepped = |line: &[At]| terraces(line, levels(line), seed);
         // A line keeps off the hills, but for its leg from the brow of one, which is
         // as good as a leg of that hill until it is off it.
         let off_hills = |line: &[At]| {
-            let (first, last) = (line[0], line[line.len() - 1]);
-            let ends = [flat(first), flat(last)];
+            let ends = [flat(line[0]), flat(line[line.len() - 1])];
+            let hill = ends.map(|end| hills.iter().any(|(i, _)| flat(spot(&points[*i])) == end));
             let steps = stepped(line);
-            let out = |end: At, step: &Terrace| at(end).is_none_or(|i| hills.iter().all(|hill| hill.0 != i) || long(&step.path) >= level(end) - 0.01);
-            out(first, &steps[0]) && out(last, &steps[steps.len() - 1]) && hills.iter().flat_map(|(_, legs)| legs).filter(|leg| leg[0] != leg[1]).all(|&[c, d]| {
+            let off = hill == [false; 2] || [&steps[0], &steps[steps.len() - 1]].into_iter().zip(levels(line)).zip(hill).all(|((step, level), hill)| !hill || long(&step.path) >= level - 0.01);
+            off && hills.iter().flat_map(|(_, legs)| legs).filter(|leg| leg[0] != leg[1]).all(|&[c, d]| {
                 let room = ends.iter().map(|&end| 0.8 * off_leg(end, c, d).0).filter(|&off| off > 0.0).fold(HELD, f64::min);
                 line.windows(2).map(|leg| [flat(leg[0]), flat(leg[1])]).filter(|leg| !leg.contains(&c)).all(|[a, b]| legs_apart(a, b, c, d) > room)
             })
+        };
+        // A line stays inside the shore, across a bay too, but for where its own ends
+        // lie nearer.
+        let ashore = |line: &[At]| {
+            let near = [line[0], line[line.len() - 1]].map(|end| cloud.shoreward(flat(end)) - 0.01).into_iter().fold(INLAND, f64::min);
+            strides(line).iter().all(|&place| cloud.shoreward(flat(place)) >= near)
         };
         // Each line is the first of `joins`, those asking the least before the rest,
         // that is long enough for its climb and runs clear of every line laid before
@@ -1786,7 +1810,7 @@ impl Island {
                 let shapes = climb(a, b, 0, grade, kept).filter(|line| line.len() == 2).into_iter()
                     .chain(ROUND.into_iter().flat_map(|out| [true, false].map(|left| rounded(a, b, left, about + out, grade, kept))).flatten())
                     .chain((0..SHAPES).filter_map(|shape| climb(a, b, shape, grade, kept)));
-                let clear = |line: &Vec<At>| aside(line, lines, &points, room) && off_hills(line) && flown.iter().all(|stand| stand.clear(&points[stand.point], line));
+                let clear = |line: &Vec<At>| ashore(line) && aside(line, lines, &points, room) && off_hills(line) && flown.iter().all(|stand| stand.clear(&points[stand.point], line));
                 if let Some(line) = shapes.into_iter().find(clear) {
                     return Some(Laid::Way(line));
                 }
@@ -1895,7 +1919,9 @@ impl Island {
 
         // The ground: the terraces of the lines and the slopes between them, the
         // points, the hills over the caverns, and the gaps round what is flown to. A
-        // point nothing comes to makes none, or it would be a pit no one leaves.
+        // point nothing comes to makes none, or it would be a pit no one leaves; a
+        // brow does all the same, being the roof of a hall, and stands over the land
+        // beside it.
         let flies = |i: usize| flown.iter().any(|stand| stand.point == i);
         let brow = |i: usize| (cloud.points.len()..cloud.points.len() + brows.len()).contains(&i);
         let steps: Vec<Vec<Terrace>> = lines.iter().map(|line| stepped(line)).collect();
@@ -1906,7 +1932,7 @@ impl Island {
             });
             shore().chain(stand).chain(steps.iter().flat_map(|steps| runs(steps, seed))).chain(hill()).collect::<Vec<Run>>()
         };
-        let left: Vec<usize> = (0..points.len()).filter(|&i| !on.contains(&i) && !brow(i)).collect();
+        let left: Vec<usize> = (0..points.len()).filter(|i| !on.contains(i)).collect();
         let mut ground = Ground::of(joined(), WIDEST);
         if !flown.is_empty() {
             let gaps: Vec<Run> = flown.iter().flat_map(|stand| stand.gap(&points[stand.point], &ground)).collect();
@@ -2048,9 +2074,11 @@ impl Island {
     /// to it, which stands as high.
     fn land(&self, place: (f64, f64)) -> Result<Land, f64> {
         let roll = self.roll(place);
-        let surface = self.open.ground.at(place.0, place.1) + roll;
-        if surface < 0.5 {
-            return Err(surface);
+        if !self.open.ground.inland(place.0, place.1) {
+            let surface = self.open.ground.at(place.0, place.1) + roll;
+            if surface < 0.5 {
+                return Err(surface);
+            }
         }
         let by = self.by(&self.open, place);
         let walked = off_line(&by) <= ROAD;
@@ -3191,7 +3219,7 @@ fn aside(line: &[At], laid: &[Vec<At>], points: &[Point], room: f64) -> bool {
     let keep = |p: &Point| ends.iter().map(|end| 0.7 * (end.0 - p.x).span(end.1 - p.y)).fold((0.8 * p.wide).max(CORE + ROAD).min(room + 2.0), f64::min);
     let off = |p: &Point| line.windows(2).all(|leg| off_leg((p.x, p.y), flat(leg[0]), flat(leg[1])).0 > keep(p));
     points.iter().filter(|p| !ends.contains(&(p.x, p.y))).all(off)
-        && line.windows(2).enumerate().all(|(k, leg)| line.windows(2).skip(k + 2).all(|other| apart(leg, other)))
+        && line.windows(2).enumerate().all(|(k, leg)| line.windows(2).skip(k + 1).all(|other| apart(leg, other)))
         && line.windows(2).all(|leg| laid.iter().flat_map(|other| other.windows(2)).all(|other| apart(leg, other)))
 }
 
