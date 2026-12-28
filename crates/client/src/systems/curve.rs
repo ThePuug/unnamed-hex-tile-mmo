@@ -5,7 +5,7 @@
 //! flat. This is the same rule for what is culled before it is drawn: a
 //! thing's bounds stand where the shader will put it.
 
-use bevy::{camera::primitives::Aabb, math::{Affine3A, Vec3A}, prelude::*};
+use bevy::{camera::{primitives::Aabb, visibility::RenderLayers}, math::{Affine3A, Vec3A}, prelude::*};
 
 use crate::{plugins::water::SEA_LEVEL_Y, systems::closeup::CloseupCamera};
 
@@ -82,15 +82,20 @@ pub struct Curved {
     lowered: Aabb,
 }
 
-/// Lowers every mesh's bounds to where the camera sees it, before the
-/// view is culled by them.
+/// Lowers the bounds of every mesh on the world camera's layers to where
+/// that camera sees it, before the view is culled by them. The closeup's
+/// figure is on none of them: its own camera stands too near for a drop,
+/// and lowered from the world's it would be culled from the closeup.
 pub fn bound(
     mut commands: Commands,
-    camera: Query<&GlobalTransform, (With<Camera3d>, Without<CloseupCamera>)>,
-    mut meshes: Query<(Entity, &mut Aabb, &GlobalTransform, Option<&mut Curved>), With<Mesh3d>>,
+    camera: Query<(&GlobalTransform, Option<&RenderLayers>), (With<Camera3d>, Without<CloseupCamera>)>,
+    mut meshes: Query<(Entity, &mut Aabb, &GlobalTransform, Option<&mut Curved>, Option<&RenderLayers>), With<Mesh3d>>,
 ) {
-    let Ok(eye) = camera.single().map(|at| at.translation()) else { return };
-    for (entity, mut bounds, frame, curved) in &mut meshes {
+    let Ok((eye, sees)) = camera.single().map(|(at, sees)| (at.translation(), sees.unwrap_or_default())) else { return };
+    for (entity, mut bounds, frame, curved, layers) in &mut meshes {
+        if !sees.intersects(layers.unwrap_or_default()) {
+            continue;
+        }
         let flat = match &curved {
             Some(curved) if curved.lowered == *bounds => curved.flat,
             _ => *bounds,
@@ -111,6 +116,7 @@ pub fn bound(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
     /// Every corner of bounds, dropped as the shader drops it, lies in the
     /// lowered bounds: in an upright frame and in one turned and scaled,
@@ -188,5 +194,19 @@ mod tests {
         let sized = |scale: f32| lowered(&flat, &Affine3A::from_scale(Vec3::splat(scale)), eye);
         assert_eq!(sized(0.0), flat);
         assert!(sized(0.1).center.is_finite() && sized(0.1).center.y < flat.center.y);
+    }
+
+    /// The closeup's figure keeps its bounds wherever the world's camera
+    /// stands, which sees the world's meshes and not it.
+    #[test]
+    fn what_the_camera_does_not_see_keeps_its_bounds() {
+        let flat = Aabb { center: Vec3A::new(0.0, 1.0, 0.0), half_extents: Vec3A::ONE };
+        let mut world = World::new();
+        world.spawn((Camera3d::default(), GlobalTransform::from_xyz(500.0, 0.0, 0.0)));
+        let mesh = (Mesh3d::default(), flat, GlobalTransform::IDENTITY);
+        let [seen, staged] = [world.spawn(mesh.clone()).id(), world.spawn((mesh, RenderLayers::layer(1))).id()];
+        world.run_system_once(bound).unwrap();
+        assert!(world.get::<Aabb>(seen).unwrap().center.y < flat.center.y);
+        assert_eq!(*world.get::<Aabb>(staged).unwrap(), flat);
     }
 }
