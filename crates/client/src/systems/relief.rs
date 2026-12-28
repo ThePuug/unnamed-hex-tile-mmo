@@ -87,14 +87,13 @@ struct Drawn {
     cover: Option<RegionCover>,
 }
 
-/// An island of the far ground: the tile its mesh is drawn from, how far
-/// its tiles are read about that, its regions once ranked and what the
-/// world grew on it, what it is drawn as while that is being made, and
-/// where the tiles' edge was centred, from its centre, when it was last
-/// asked for, none where it is to be drawn again wherever that is.
+/// An island of the far ground: the tile its mesh is drawn from, its
+/// regions once ranked and what the world grew on it, what it is drawn as
+/// while that is being made, and where the tiles' edge was centred, from
+/// its centre, when it was last asked for, none where it is to be drawn
+/// again wherever that is.
 struct Shown {
     centre: (i32, i32),
-    radius: i32,
     ranked: Option<Arc<Ranked>>,
     standing: Arc<Standing>,
     ranking: Option<Task<(Arc<Ranked>, Arc<Standing>)>>,
@@ -166,8 +165,15 @@ impl Reliefs {
         }
     }
 
-    /// Lets go of every island and its mesh: the world they were read
-    /// from has changed.
+    /// Has the island of `cell` read again: its cloud changed. It stands
+    /// as it was drawn until it is drawn from the new one.
+    pub fn reread(&mut self, cell: CellId) {
+        if let Some(shown) = self.islands.get_mut(&cell) {
+            (shown.ranked, shown.ranking, shown.meshing, shown.eye) = (None, None, None, None);
+        }
+    }
+
+    /// Lets go of every island and its mesh: they are another world's.
     pub fn clear(&mut self, commands: &mut Commands) {
         for (_, shown) in self.islands.drain() {
             if let Some(entity) = shown.entity {
@@ -335,8 +341,8 @@ pub fn draw(
 
     // Each island not yet read is read and ranked, the nearest first.
     let pool = AsyncComputeTaskPool::get();
-    for (&cell, &(_, centre, radius)) in &wanted {
-        reliefs.islands.entry(cell).or_insert(Shown { centre, radius, ranked: None, standing: Arc::default(), ranking: None, meshing: None, eye: None, entity: None, water: None });
+    for (&cell, &(_, centre, _)) in &wanted {
+        reliefs.islands.entry(cell).or_insert(Shown { centre, ranked: None, standing: Arc::default(), ranking: None, meshing: None, eye: None, entity: None, water: None });
     }
     let mut busy = reliefs.islands.values().filter(|shown| shown.ranking.is_some()).count();
     let mut unread: Vec<(f32, CellId)> = reliefs.islands.iter().filter(|(_, shown)| shown.ranked.is_none() && shown.ranking.is_none()).map(|(&cell, _)| (wanted[&cell].0, cell)).collect();
@@ -405,7 +411,7 @@ pub fn draw(
         // drawn for, and for an island past the strip, a share of the way
         // to it besides.
         let eye = from(shown.centre);
-        let off = (eye.length() - shown.radius as f32 * tile_wu - STRIP_WU.1).max(0.0);
+        let off = (wanted[&cell].0 - STRIP_WU.1).max(0.0);
         let moved = shown.eye.is_none_or(|was| was.distance(eye) > STEP_WU + MOVED * off);
         if let (Some(ranked), None, true) = (&shown.ranked, &shown.meshing, moved) {
             let Some(biome) = solved.0.biome(cell) else { continue };
@@ -544,6 +550,56 @@ mod tests {
         let changed: std::collections::HashSet<(i32, i32)> = cleared_ground(den, &look).map(|(tile, _)| (tile.q - centre.0, tile.r - centre.1)).chain([hub, (hub.0 + 1, hub.1)]).collect();
         let elsewhere = |standing: &Standing| standing.tiles.iter().filter(|(tile, _)| !changed.contains(tile)).count();
         assert_eq!(elsewhere(&standing), elsewhere(&grown));
+    }
+
+    /// A cloud that comes takes no island out of the world, whether it is
+    /// another's or the island's own, changed: that one is read again and
+    /// stands as it was drawn meanwhile. Another world takes them all.
+    #[test]
+    fn an_island_drawn_stands_as_clouds_come() {
+        use common_bevy::message::{Do, Event};
+        let world = world::World::new(world::WORLD_SEED);
+        let mut clouds = world.cells_about(0, 0, 2).into_iter().filter_map(|cell| world.cloud(cell));
+        let (held, other) = (clouds.next().expect("an island"), clouds.next().expect("another"));
+        let mut app = App::new();
+        app.add_message::<Do>()
+            .insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE as f32)))
+            .init_resource::<Solved>()
+            .init_resource::<Reliefs>()
+            .add_systems(Update, crate::systems::far::take);
+        let entered = || Event::Init { ent: Entity::PLACEHOLDER, dt: default(), calendar: default(), haven: Qrz { q: 0, r: 0, z: 0 }, seed: world::WORLD_SEED };
+        let cloud = |cloud: &Cloud| Event::Cloud { ent: Entity::PLACEHOLDER, cloud: cloud.clone() };
+        let tell = |app: &mut App, event: Event| {
+            app.world_mut().write_message(Do { event });
+            app.update();
+        };
+        tell(&mut app, entered());
+        tell(&mut app, cloud(&held));
+        let drawn = app.world_mut().spawn(ReliefMesh).id();
+        let shown = Shown {
+            centre: held.centre,
+            ranked: Some(Arc::new(rank(1, |_, _| None))),
+            standing: Arc::default(),
+            ranking: None,
+            meshing: None,
+            eye: Some(Vec2::ZERO),
+            entity: Some(drawn),
+            water: None,
+        };
+        app.world_mut().resource_mut::<Reliefs>().islands.insert(held.cell, shown);
+        // Whether the island stands drawn, and whether it is held as read.
+        let stands = |app: &App| (app.world().get::<ReliefMesh>(drawn).is_some(), app.world().resource::<Reliefs>().islands.get(&held.cell).is_some_and(|shown| shown.ranked.is_some()));
+
+        tell(&mut app, cloud(&other));
+        assert_eq!(stands(&app), (true, true), "another island's cloud came");
+        tell(&mut app, cloud(&held));
+        assert_eq!(stands(&app), (true, true), "its own came again as it was");
+        let mut changed = held.clone();
+        changed.points[0].z += 30.0;
+        tell(&mut app, cloud(&changed));
+        assert_eq!(stands(&app), (true, false), "its own came changed");
+        tell(&mut app, entered());
+        assert_eq!(stands(&app), (false, false), "another world was entered");
     }
 
     /// An island's tiles are read far enough out to hold all its land:

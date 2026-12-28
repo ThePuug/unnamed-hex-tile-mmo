@@ -103,18 +103,19 @@ impl World {
     }
 
     /// Holds `cloud` as its cell's from now on, and says whether that
-    /// changes the island there: every tile read of it before is let go.
+    /// changes an island there was: every tile read before is then let go.
+    /// Nothing is read of an island before its cloud is held, so the first
+    /// to come changes none.
     pub fn set(&self, cloud: Cloud) -> bool {
         let cell = cloud.cell;
-        if self.cloud(cell).as_ref() == Some(&cloud) {
-            self.clouds.insert(cell, cloud);
-            return false;
-        }
+        let changed = self.cloud(cell).is_some_and(|was| was != cloud);
         self.clouds.insert(cell, cloud);
-        self.islands.remove(&cell);
-        self.tiles.clear();
-        self.bends.clear();
-        true
+        if changed {
+            self.islands.remove(&cell);
+            self.tiles.clear();
+            self.bends.clear();
+        }
+        changed
     }
 
     /// The cells within `rings` of the one the tile at (q, r) lies in
@@ -417,7 +418,8 @@ mod tests {
 
     /// One who is sent a world's clouds holds that world: nothing of an
     /// island until its cloud comes, then every tile as the sender has it,
-    /// and a cloud changed is another island at once.
+    /// kept as another's comes, and a cloud changed is another island at
+    /// once.
     #[test]
     fn a_world_given_its_clouds_is_the_same_world() {
         let (drawn, given) = (World::new(crate::WORLD_SEED), World::given(crate::WORLD_SEED));
@@ -425,10 +427,14 @@ mod tests {
         let island = drawn.island(cell).expect("drawn");
         let (q, r) = island.centre;
         assert_eq!(given.known(q, r), None, "known before its cloud came");
-        assert!(given.set(drawn.cloud(cell).expect("drawn")));
+        assert!(!given.set(drawn.cloud(cell).expect("drawn")), "the first cloud to come changes no island");
         for (dq, dr) in [(0, 0), (40, -20), (-90, 30), (10, 120)] {
             assert_eq!(given.known(q + dq, r + dr), Some(drawn.tile(q + dq, r + dr)));
         }
+        let held = given.held();
+        let other = drawn.cells_about(q, r, 1).into_iter().find(|&other| other != cell).expect("an island beside it");
+        assert!(!given.set(drawn.cloud(other).expect("drawn")));
+        assert_eq!(given.held(), held, "another island's cloud let go of what was read");
         let mut cloud = drawn.cloud(cell).expect("drawn");
         cloud.points[0].z += 30.0;
         let (px, py) = crate::world_to_hex(cloud.points[0].x, cloud.points[0].y);

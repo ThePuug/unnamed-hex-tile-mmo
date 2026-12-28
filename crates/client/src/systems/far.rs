@@ -18,23 +18,25 @@ impl Default for Solved {
     }
 }
 
-/// Takes the world's seed as the player enters and each cloud as it
-/// comes. A cloud that changes an island held lets go of the far ground,
-/// which is read again, and has the tiles that waited for it built.
+/// Takes the world's seed as the player enters, which lets go of the far
+/// ground, and each cloud as it comes, which has the tiles that waited for
+/// it built and its island read again where it changes one held. No other
+/// island goes by it.
 pub fn take(mut commands: Commands, mut reader: MessageReader<common_bevy::message::Do>, mut solved: ResMut<Solved>, mut reliefs: ResMut<crate::systems::relief::Reliefs>, map: Res<common_bevy::resources::map::Map>) {
     use common_bevy::message::{Do, Event};
     for message in reader.read() {
-        let changed = match message {
+        match message {
             Do { event: Event::Init { seed, .. } } => {
                 solved.0 = Arc::new(world::World::given(*seed));
-                true
+                reliefs.clear(&mut commands);
             }
-            Do { event: Event::Cloud { cloud, .. } } => solved.0.set(cloud.clone()),
+            Do { event: Event::Cloud { cloud, .. } } => {
+                if solved.0.set(cloud.clone()) {
+                    reliefs.reread(cloud.cell);
+                }
+            }
             _ => continue,
-        };
-        if changed {
-            reliefs.clear(&mut commands);
-            map.force_changed();
         }
+        map.force_changed();
     }
 }
