@@ -1,7 +1,8 @@
 //! The weather as the camera sees it. `common_bevy::weather` says what the
 //! sky does over a place; this reads it about the camera each frame into
 //! [`SkyWeather`] for `world::update` to light the sky, the clouds and the
-//! ground by, and draws the rain or snow falling round the view.
+//! ground by, and draws what is in the air round the view: rain, snow, and what
+//! blows over the island by its biome and the season ([`air`]).
 //!
 //! Everything here reads the world's calendar (`Server::wall`), which an
 //! admin may shift or hold for every player at once: held, the fronts, the
@@ -10,6 +11,7 @@
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
+    math::DVec3,
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
@@ -21,17 +23,21 @@ use bevy::{
 use bevy_camera::visibility::NoFrustumCulling;
 use bevy_light::{NotShadowCaster, NotShadowReceiver};
 
-use common::grid::RISE;
+use common::{grid::RISE, Biome};
 use common_bevy::weather::{self, Forecast, Weather};
 
-use common_bevy::{components::Loc, resources::map::Map};
+use common_bevy::{components::Loc, resources::map::Map, systems::Date};
 
 use crate::{
     components::Viewed,
-    plugins::diagnostics::{DiagnosticsState, WeatherHold},
+    plugins::{diagnostics::{DiagnosticsState, WeatherHold}, horizon::HorizonCells},
     resources::{RenderOrigin, Server},
     systems::{closeup::CloseupCamera, far::Solved},
 };
+
+pub mod air;
+
+use air::{Motes, Shape};
 
 /// Bolts and fireballs the sky draws at once.
 pub const BOLTS: usize = 4;
@@ -235,66 +241,124 @@ impl Material for CloudMaterial {
     }
 }
 
-/// The rain or snow round the view: a box of drops ahead of the camera,
-/// each fixed on a lattice in the world the box's size, so the drops stay
-/// where they fall as the camera moves and the box wraps them round it.
-#[derive(Component)]
-struct Precipitation;
+/// One sort of thing in the air round the view: a box of it ahead of the
+/// camera, each mote fixed on a lattice in the world the box's size, so it stays
+/// on its way as the camera moves and the box wraps them round it. The first is
+/// the rain's or the snow's, and one for each of the `BLOWN` a biome may have.
+#[derive(Component, Clone, Copy)]
+struct Airborne(usize);
+
+/// How many sorts blow over an island at once.
+pub const BLOWN: usize = 2;
 
 /// The box's width and height, how far ahead of the camera its centre
 /// stands and how far below the camera its floor: the camera stands a
 /// boom's length behind and above the player, and the rain falls round
-/// the player as much as round the lens.
+/// the player as much as round the lens. What keeps to the ground has a box as
+/// high as it reaches, laid on the ground.
 const BOX: Vec3 = Vec3::new(80.0, 50.0, 80.0);
 const BOX_AHEAD: f32 = 30.0;
 const BOX_BELOW: f32 = 35.0;
 const DROPS: u32 = 6_000;
-/// How fast rain and snow fall, in units a second, and the length of a
-/// raindrop's streak.
-const RAIN_FALL: f32 = 14.0;
-const SNOW_FALL: f32 = 1.5;
-const STREAK: f32 = 0.9;
-/// How long the wind takes to carry the drops two boxes along x and one
-/// along z, whole boxes, so the drift wraps without a seam. West-south-west,
+/// How many boxes along x and along z the wind takes a mote before it is
+/// where it was: whole ones, so the drift wraps without a seam. West-south-west,
 /// as the fronts go.
-const DROP_DRIFT_MS: u128 = 60_000;
+const DRIFT_BOXES: Vec2 = Vec2::new(2.0, 1.0);
+/// How long what blows over an island takes to die down, as it is left or the
+/// season turns, and the next to get up, in seconds.
+const BLOWN_SECS: f32 = 2.0;
+/// A streak is what a mote goes over in this long, in seconds.
+const STREAK_SECS: f32 = 0.065;
+/// How hard it rains when nothing else is left in the air.
+const RAINED_OUT: f32 = 0.35;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
-pub struct PrecipitationMaterial {
-    /// The box's lowest corner, rendered, and its size and the drops in it.
+pub struct AirborneMaterial {
+    /// The box's lowest corner, rendered, and its size and the motes there are.
     #[uniform(0)]
     pub corner: Vec4,
     #[uniform(0)]
     pub size: Vec4,
-    /// What a drop's place in the box is wound back by: the box's corner
+    /// What a mote's place in the box is wound back by: the box's corner
     /// in the world, less the wind's drift, plus the fall, each within the
     /// box.
     #[uniform(0)]
     pub anchor: Vec4,
-    /// The direction a drop falls, and its streak's length.
+    /// The direction a mote goes, and what its shape has beside its width.
     #[uniform(0)]
-    pub fall: Vec4,
-    /// A drop's width, its share of the drops shown, and one for snow.
+    pub way: Vec4,
+    /// Half a mote's width, its shape, one for what is laid on the ground, and
+    /// how far it sways.
     #[uniform(0)]
     pub look: Vec4,
+    /// How far they come in gusts, and how far a spark dims.
+    #[uniform(0)]
+    pub beat: Vec4,
     #[uniform(0)]
     pub color: LinearRgba,
+    #[uniform(0)]
+    pub other: LinearRgba,
+    /// The land's horizons (`plugins::horizon::HorizonCells`), for how high the
+    /// ground stands.
+    #[texture(1, dimension = "2d_array", sample_type = "float", filterable = false)]
+    pub cells: Handle<Image>,
 }
 
-impl Material for PrecipitationMaterial {
+impl AirborneMaterial {
+    /// Lays the box of `motes` with its lowest corner at `corner`, rendered, and
+    /// `world`, in the world, as they lie at `wall_ms`: a `share` of them, in
+    /// `light`.
+    fn lay(&mut self, motes: &Motes, share: f32, corner: Vec3, world: DVec3, wall_ms: u128, light: Vec3) {
+        let size = motes.over.map_or(BOX, |over| BOX.with_y(over));
+        // How far through `lap` units it is at `speed`, a whole lap at a time.
+        let lapped = |lap: f32, speed: f32| {
+            let ms = ((lap / speed.abs()) as f64 * 1_000.0) as u128;
+            if speed == 0.0 { 0.0 } else { (wall_ms % ms) as f64 / ms as f64 * f64::from(speed.signum()) }
+        };
+        let over = DRIFT_BOXES * Vec2::new(size.x, size.z);
+        let drifted = lapped(over.length(), motes.wind);
+        let fallen = lapped(size.y, motes.fall);
+        let up = if motes.over.is_some() { 0.0 } else { world.y };
+        let wrap = |v: f64, side: f32| v.rem_euclid(side as f64) as f32;
+        self.corner = corner.extend(0.0);
+        self.size = size.extend(motes.many * share);
+        self.anchor = Vec4::new(
+            wrap(world.x - drifted * f64::from(over.x), size.x),
+            wrap(up + fallen * f64::from(size.y), size.y),
+            wrap(world.z - drifted * f64::from(over.y), size.z),
+            0.0,
+        );
+        let wind = over.normalize() * motes.wind;
+        let going = Vec3::new(wind.x, -motes.fall, wind.y);
+        let (beside, dims) = match motes.shape {
+            Shape::Streak => (going.length() * STREAK_SECS, 0.0),
+            Shape::Puff { high } => (high, 0.0),
+            Shape::Spark { pulse, dims, .. } => (pulse, dims),
+            Shape::Flake | Shape::Leaf => (0.0, 0.0),
+        };
+        self.way = going.normalize().extend(beside);
+        self.look = Vec4::new(motes.wide, motes.shape.number() as f32, f32::from(u8::from(motes.over.is_some())), motes.sway);
+        self.beat = Vec4::new(motes.gusts, dims, 0.0, 0.0);
+        let lit = |color: LinearRgba| LinearRgba::from_vec3(color.to_vec3() * light).with_alpha(color.alpha);
+        [self.color, self.other] = motes.colors.map(lit);
+    }
+}
+
+impl Material for AirborneMaterial {
     fn vertex_shader() -> ShaderRef {
-        "shaders/precipitation.wesl".into()
+        "shaders/airborne.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "shaders/precipitation.wesl".into()
+        "shaders/airborne.wesl".into()
     }
 
+    /// A spark adds its light without covering anything.
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Blend
+        AlphaMode::Premultiplied
     }
 
-    /// A drop's seed and its quad's corner, and nothing of Bevy's layout.
+    /// A mote's seed and its quad's corner, and nothing of Bevy's layout.
     fn specialize(
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -314,10 +378,10 @@ pub struct WeatherPlugin;
 
 impl Plugin for WeatherPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((MaterialPlugin::<CloudMaterial>::default(), MaterialPlugin::<PrecipitationMaterial>::default()));
+        app.add_plugins((MaterialPlugin::<CloudMaterial>::default(), MaterialPlugin::<AirborneMaterial>::default()));
         app.init_resource::<SkyWeather>();
         app.add_systems(Startup, setup);
-        app.add_systems(Update, (read, fall));
+        app.add_systems(Update, (read, blow));
         // After camera movement, so the deck never lags a frame and shows
         // its own horizon.
         app.add_systems(PostUpdate, follow_camera.in_set(crate::systems::camera::Follows));
@@ -328,8 +392,8 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut clouds: ResMut<Assets<CloudMaterial>>,
-    mut drops: ResMut<Assets<PrecipitationMaterial>>,
-    weather: Res<SkyWeather>,
+    mut airborne: ResMut<Assets<AirborneMaterial>>,
+    (weather, horizon): (Res<SkyWeather>, Res<HorizonCells>),
 ) {
     commands.spawn((
         Mesh3d(meshes.add(Sphere::new(deck_radius_wu()).mesh().ico(3).expect("a sphere subdivides"))),
@@ -339,16 +403,20 @@ fn setup(
         NotShadowReceiver,
         CloudDeck,
     ));
-    commands.spawn((
-        Mesh3d(meshes.add(drops_mesh())),
-        MeshMaterial3d(drops.add(PrecipitationMaterial::default())),
-        Transform::default(),
-        // Placed by its shader about the camera, never by its transform.
-        NoFrustumCulling,
-        NotShadowCaster,
-        NotShadowReceiver,
-        Precipitation,
-    ));
+    let drops = meshes.add(drops_mesh());
+    for sort in 0..=BLOWN {
+        commands.spawn((
+            Mesh3d(drops.clone()),
+            MeshMaterial3d(airborne.add(AirborneMaterial { cells: horizon.0.clone(), ..default() })),
+            Transform::default(),
+            Visibility::Hidden,
+            // Placed by its shader about the camera, never by its transform.
+            NoFrustumCulling,
+            NotShadowCaster,
+            NotShadowReceiver,
+            Airborne(sort),
+        ));
+    }
 }
 
 /// `DROPS` quads, each four corners at one seed in the unit cube: the
@@ -539,11 +607,12 @@ fn strokes(age_ms: f32, seed: u32) -> f32 {
         .sum()
 }
 
-/// Lays the box of drops about the view and lets it fall: rain or snow as
-/// the ground the viewed actor stands on is over its island's snow line or under
-/// it, as many drops as the weather over the camera rains.
+/// Lays the boxes about the view as they are now: rain or snow, as the ground
+/// the viewed actor stands on is over its island's snow line or under it, as
+/// much of it as the weather over the camera rains; and what blows over that
+/// island by its biome and the season, which the rain lays.
 #[allow(clippy::too_many_arguments)]
-fn fall(
+fn blow(
     time: Res<Time>,
     server: Res<Server>,
     diagnostics: Res<DiagnosticsState>,
@@ -551,60 +620,71 @@ fn fall(
     (weather, solved): (Res<SkyWeather>, Res<Solved>),
     camera: Query<(&Transform, &DistanceFog), (With<Camera3d>, Without<CloseupCamera>)>,
     viewed: Query<&Loc, With<Viewed>>,
-    precipitation: Query<&MeshMaterial3d<PrecipitationMaterial>, With<Precipitation>>,
-    mut materials: ResMut<Assets<PrecipitationMaterial>>,
+    mut airborne: Query<(&Airborne, &MeshMaterial3d<AirborneMaterial>, &mut Visibility)>,
+    mut materials: ResMut<Assets<AirborneMaterial>>,
+    // The biome and the season whose air this is, and how much of it is up.
+    mut over: Local<(Option<(Biome, usize)>, f32)>,
 ) {
     let Ok((camera, fog)) = camera.single() else { return };
-    let Some(mut material) = precipitation.single().ok().and_then(|m| materials.get_mut(&m.0)) else { return };
     let wall_ms = server.wall(server.now(time.elapsed().as_millis()));
-    let snow = forecast(diagnostics.weather, wall_ms).1
-        .unwrap_or_else(|| {
-            let Ok(at) = viewed.single() else { return camera.translation.y / RISE > weather::snow_line(wall_ms, None) };
-            let biome = solved.0.cell_of(at.q, at.r).and_then(|cell| solved.0.biome(cell));
-            at.z as f32 > weather::snow_line(wall_ms, biome)
-        });
+    let at = viewed.single().ok();
+    let biome = at.and_then(|at| solved.0.cell_of(at.q, at.r)).and_then(|cell| solved.0.biome(cell));
+    let height = at.map_or(camera.translation.y / RISE, |at| at.z as f32);
+    let snow = forecast(diagnostics.weather, wall_ms).1.unwrap_or_else(|| height > weather::snow_line(wall_ms, biome));
+
+    // One dies down before the next gets up. A speed is never eased from one to
+    // another: where a mote is goes by the whole time it has been carried.
+    let (held, share) = &mut *over;
+    let now = biome.map(|biome| (biome, Date::of(wall_ms).season));
+    let step = time.delta_secs() / BLOWN_SECS;
+    *share = if *held == now { (*share + step).min(1.0) } else { (*share - step).max(0.0) };
+    if *share == 0.0 {
+        *held = now;
+    }
+    let blown: Vec<Motes> = held.iter().flat_map(|&(biome, season)| air::blown(biome, season)).collect();
+    let rain = weather.here.rain;
+    let fair = *share * (1.0 - rain / RAINED_OUT).max(0.0);
 
     let ahead = camera.forward().as_vec3().with_y(0.0).normalize_or_zero() * BOX_AHEAD;
     let corner = camera.translation + ahead - Vec3::new(BOX.x / 2.0, BOX_BELOW, BOX.z / 2.0);
-    let corner_world = origin.world_exact(&tiles, corner);
-    let speed = if snow { SNOW_FALL } else { RAIN_FALL };
-    let fall_ms = (BOX.y / speed * 1_000.0) as u128;
-    let fallen = (wall_ms % fall_ms) as f64 / fall_ms as f64 * BOX.y as f64;
-    let drifted = (wall_ms % DROP_DRIFT_MS) as f64 / DROP_DRIFT_MS as f64;
-    let wrap = |v: f64, side: f32| v.rem_euclid(side as f64) as f32;
-    material.corner = corner.extend(0.0);
-    material.size = BOX.extend(DROPS as f32);
-    material.anchor = Vec4::new(
-        wrap(corner_world.x - 2.0 * drifted * BOX.x as f64, BOX.x),
-        wrap(corner_world.y + fallen, BOX.y),
-        wrap(corner_world.z - drifted * BOX.z as f64, BOX.z),
-        0.0,
-    );
-    let wind = Vec3::new(2.0 * BOX.x, 0.0, BOX.z) / (DROP_DRIFT_MS as f32 / 1_000.0);
-    material.fall = (wind - Vec3::Y * speed).normalize().extend(STREAK);
-    material.look = Vec4::new(if snow { 0.07 } else { 0.02 }, weather.here.rain, f32::from(snow), 0.0);
+    let world = origin.world_exact(&tiles, corner);
     let haze = fog.color.to_linear();
-    material.color = if snow {
-        LinearRgba::new(0.9, 0.92, 0.95, 0.9) * (haze.luminance() * 2.0).clamp(0.05, 1.0)
-    } else {
-        LinearRgba::new(haze.red * 1.3, haze.green * 1.3, haze.blue * 1.3, 0.35)
-    };
+    let day = (haze.luminance() * 2.0).clamp(0.05, 1.0);
+    for (&Airborne(sort), material, mut visibility) in &mut airborne {
+        let falls = if snow { air::SNOW } else { air::RAIN };
+        let (motes, share) = match sort.checked_sub(1) {
+            None => (Some(falls), rain),
+            Some(n) => (blown.get(n).copied(), fair),
+        };
+        let Some((motes, share)) = motes.map(|motes| (motes, share)).filter(|(_, share)| *share > 0.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        let (share, light) = match motes.shape {
+            Shape::Spark { by_day, .. } => (share * (1.0 + (by_day - 1.0) * day), Vec3::ONE),
+            Shape::Streak if sort == 0 => (share, haze.to_vec3()),
+            _ => (share, Vec3::splat(day)),
+        };
+        let Some(mut material) = materials.get_mut(&material.0) else { continue };
+        material.lay(&motes, share, corner, world, wall_ms, light);
+    }
 }
 
-/// Keeps the cloud deck centred on the camera, and the drops' origin just
-/// behind it. The drops' shader places them; their origin only orders them
+/// Keeps the cloud deck centred on the camera, and the origin of what is in the
+/// air just behind it. Its shader places it; its origin only orders it
 /// among the transparent draws, which run from the furthest origin in, so
-/// they draw after the deck and no cloud covers a drop against the sky.
+/// it draws after the deck and no cloud covers a drop against the sky.
 fn follow_camera(
-    camera: Query<&Transform, (With<Camera3d>, Without<CloudDeck>, Without<Precipitation>, Without<CloseupCamera>)>,
-    mut deck: Query<&mut Transform, (With<CloudDeck>, Without<Precipitation>)>,
-    mut drops: Query<&mut Transform, (With<Precipitation>, Without<CloudDeck>)>,
+    camera: Query<&Transform, (With<Camera3d>, Without<CloudDeck>, Without<Airborne>, Without<CloseupCamera>)>,
+    mut deck: Query<&mut Transform, (With<CloudDeck>, Without<Airborne>)>,
+    mut airborne: Query<&mut Transform, (With<Airborne>, Without<CloudDeck>)>,
 ) {
     let Ok(cam) = camera.single() else { return };
     for mut transform in &mut deck {
         transform.translation = cam.translation;
     }
-    for mut transform in &mut drops {
+    for mut transform in &mut airborne {
         transform.translation = cam.translation - cam.forward().as_vec3();
     }
 }

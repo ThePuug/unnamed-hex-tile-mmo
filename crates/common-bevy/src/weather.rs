@@ -217,24 +217,22 @@ fn morning(ms: u128) -> f64 {
     smoothstep(3.0, 5.0, hour) * (1.0 - smoothstep(7.0, 10.0, hour))
 }
 
-/// The height precipitation turns to snow at, in z-levels: at the sea in
-/// the depth of Freeze, on the high peaks alone at the height of Blaze.
-/// The warmth turns once over the four seasons, warmest in the middle of
-/// Blaze; a leap season holds the cold the year turns at. It is snow all the year on
-/// a snow island and never on a dry one: a season moves an island of any other
-/// `biome`, and the open sea.
+/// The height snow falls and lies from, in z-levels, over an island of `biome` or the
+/// open sea: at the sea in the depth of Freeze, and at the height of Blaze over all but
+/// what stands tallest. The warmth turns once over the four seasons, warmest in the
+/// middle of Blaze; a leap season holds the cold the year turns at. A dry biome has
+/// none at any season.
 pub fn snow_line(ms: u128, biome: Option<Biome>) -> f32 {
     match biome {
-        Some(Biome::Snow) => return f32::NEG_INFINITY,
         Some(Biome::Savanna | Biome::Desert | Biome::Cinder) => return f32::INFINITY,
-        Some(Biome::Meadow | Biome::Marsh | Biome::Pinewood) | None => {}
+        Some(Biome::Meadow | Biome::Marsh | Biome::Pinewood | Biome::Highland) | None => {}
     }
     let seasons = 4.0 * Date::turned(ms);
     let warmth = (FRAC_PI_2 * (seasons - 1.5)).cos();
     (SNOW_LINE_MID + SNOW_LINE_SWING * warmth) as f32
 }
-const SNOW_LINE_MID: f64 = 450.0;
-const SNOW_LINE_SWING: f64 = 520.0;
+const SNOW_LINE_MID: f64 = 70.0;
+const SNOW_LINE_SWING: f64 = 90.0;
 
 /// A lightning strike: when, where it meets the ground, and the seed its
 /// bolt's path is drawn from.
@@ -557,12 +555,13 @@ mod tests {
         assert!((snow_line(april - SEASON_MS - 1) - snow_line(april - SEASON_MS)).abs() < 1e-3);
     }
 
-    /// No season brings rain to a snow island's shore, nor snow to a desert's peaks.
+    /// Snow comes to every green island in Freeze, and to a desert's peaks never.
     #[test]
-    fn no_season_makes_one_biome_another() {
+    fn snow_is_the_seasons_and_never_a_dry_islands() {
         for season in 0..5 {
             let line = |biome| snow_line(MARCH + season * SEASON_MS + SEASON_MS / 2, Some(biome));
-            assert!(line(Biome::Snow) < 0.0 && line(Biome::Desert) > 1_000.0, "season {season}");
+            assert_eq!(line(Biome::Highland), line(Biome::Meadow), "season {season}");
+            assert_eq!(line(Biome::Desert), f32::INFINITY, "season {season}");
         }
     }
 

@@ -118,9 +118,8 @@ impl Kind {
     }
 
     /// The number `shaders/biome.wesl` colours it by on an island of `biome`:
-    /// nought for what is drawn as it was modelled, which is everything in a
-    /// meadow and what was made by hand anywhere. Past that a biome has four, by its
-    /// place, for a pine, a broadleaf, a bush and stone.
+    /// nought for what was made by hand, which is the same anywhere. Past that a biome
+    /// has four, by its place, for a pine, a broadleaf, a bush and stone.
     fn tint(self, biome: common::Biome) -> f32 {
         let of = match self {
             Kind::Pine => 0,
@@ -129,7 +128,7 @@ impl Kind {
             Kind::Boulder | Kind::Stalagmite | Kind::Stalactite | Kind::Pillar => 3,
             _ => return 0.0,
         };
-        if biome == common::Biome::Meadow { 0.0 } else { (1 + 4 * biome as usize + of) as f32 }
+        (1 + 4 * biome as usize + of) as f32
     }
 
     /// The tree a stump is the base of: it is built at that tree's scale,

@@ -752,7 +752,9 @@ cloud (**Places**). `design/islands.md` in the internal repo is the spec.
 
 **Biomes.** What an island is but for its shape is its `common::Biome`, one to an
 island whole, carried by its cloud (`Cloud::biome`): its rock, what grows on it
-(`world::biome::growth`) and its colours. `world::biome` draws it for a region of
+(`world::biome::growth`), its colours and how tall it stands. That last is one
+number every height of its cloud is taken by as it is drawn (`biome::raise`), so the
+solver knows nothing of it. `world::biome` draws it for a region of
 seven cells, from lots parted so that no two regions beside each other are alike,
 and it knows nothing of the character nor the character of it. The colours are the
 shaders' alone (`shaders/biome.wesl`), found by the biome's place in `Biome::ALL`:
@@ -762,8 +764,19 @@ an island asks the island's cloud for its biome, a place at a time where a regio
 tiles has land of two (`world::collect_and_build_summary_mesh`), and a region waits
 to be built until those clouds have come. The sea's floor is one sand under every
 biome, since the triangles in the middle of a strait run from one number to
-another. A new biome is a place at
-the end of `ALL`, a lot, a growth and a row of each table in the shader. A biome is
+another. A biome is what a place is made of and a season what is happening to it, so
+neither is told by a rule of the other's. What is in the air over an island is its
+biome's and how that moves the season's (`plugins::weather::air`), drawn as the rain
+is, in a box round the view: what
+keeps to the ground is laid on the tiles' heights the shade reads
+(`horizon::open_ground`), and what is lower than those is under rock and not
+drawn, rain among it. A mote's place is worked out from the calendar's moment and its
+speed, so a speed is never eased: the air dies down and gets up again as another. Snow
+is no biome: it falls and lies over one line (`common_bevy::weather::snow_line`), the
+year's and none on a dry biome, which every lit material reads from the horizon's
+texture (`horizon::over_snow_line`). A new biome is a place at the end of `ALL`, a lot,
+a growth, a height, a snow line or none,
+an air and a row of each table in the shader. A biome is
 under no duty to hold what is built with, but the haven stands where wood and stone
 are both near, which the server's tests hold.
 

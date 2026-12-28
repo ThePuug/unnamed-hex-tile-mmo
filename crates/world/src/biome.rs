@@ -1,8 +1,9 @@
 //! Which biome an island is of, and what grows in each.
 //!
 //! **A biome is all that an island's character is not** ([`crate::compose`]): the
-//! colour of its ground, its rock and what grows on it, and never its shape. It is
-//! drawn with no regard to the character, so every shape comes in every biome.
+//! colour of its ground, its rock, what grows on it and how tall it stands, and never
+//! its shape. It is drawn with no regard to the character, so every shape comes in
+//! every biome, and is that shape however tall ([`raise`]).
 //!
 //! **An island is of one biome whole, and a few islands beside each other are of the
 //! same.** The cells are parted into regions of seven, a third of them open sea, so
@@ -18,7 +19,7 @@
 
 use common::{Biome, HexLattice};
 
-use crate::island::{draw, Kind, Point};
+use crate::island::{draw, Cavern, Kind, Point};
 use crate::noise::hash_channel_f64;
 use crate::CellId;
 
@@ -26,7 +27,7 @@ use crate::CellId;
 const REGION: u32 = 1;
 
 /// The biomes, a lot to a region.
-const BIOMES: [&[Biome]; 3] = [&[Biome::Meadow, Biome::Marsh], &[Biome::Pinewood, Biome::Snow], &[Biome::Savanna, Biome::Desert, Biome::Cinder]];
+const BIOMES: [&[Biome]; 3] = [&[Biome::Meadow, Biome::Marsh], &[Biome::Pinewood, Biome::Highland], &[Biome::Savanna, Biome::Desert, Biome::Cinder]];
 
 /// The biome of the island in `cell`, sea or land.
 pub fn biome(cell: CellId, seed: u64) -> Biome {
@@ -53,10 +54,32 @@ pub(crate) fn growth(biome: Biome) -> Growth {
         Biome::Meadow => grows(0.2, 0.025, 0.5, 0.15),
         Biome::Marsh => grows(0.5, 0.06, 0.6, 0.0),
         Biome::Pinewood => grows(0.5, 0.04, 0.6, 0.95),
-        Biome::Snow => grows(0.1, 0.012, 0.7, 1.0),
+        Biome::Highland => grows(0.05, 0.05, 0.08, 1.0),
         Biome::Savanna => grows(0.04, 0.03, 0.3, 0.0),
         Biome::Desert => grows(0.0, 0.02, 0.0, 0.0),
         Biome::Cinder => grows(0.06, 0.015, 0.5, 1.0),
+    }
+}
+
+/// How tall a biome's islands stand, over what their characters draw.
+fn tall(biome: Biome) -> f64 {
+    match biome {
+        Biome::Marsh => 0.4,
+        Biome::Savanna => 0.6,
+        Biome::Meadow | Biome::Desert => 1.0,
+        Biome::Pinewood => 1.3,
+        Biome::Cinder => 1.5,
+        Biome::Highland => 2.0,
+    }
+}
+
+/// Stands every point as tall as `biome` has it, those in the rock with those on it:
+/// one height for the whole cloud, or an island would be another shape and not a
+/// taller one.
+pub(crate) fn raise(points: &mut [Point], caverns: &mut [Cavern], biome: Biome) {
+    let landings = caverns.iter_mut().flat_map(|cavern| &mut cavern.chambers).map(|chamber| &mut chamber.landing);
+    for point in points.iter_mut().chain(landings) {
+        point.z *= tall(biome);
     }
 }
 

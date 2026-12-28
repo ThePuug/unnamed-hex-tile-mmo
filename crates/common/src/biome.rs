@@ -10,7 +10,7 @@ pub enum Biome {
     Meadow,
     Marsh,
     Pinewood,
-    Snow,
+    Highland,
     Savanna,
     Desert,
     Cinder,
@@ -19,14 +19,14 @@ pub enum Biome {
 impl Biome {
     /// Each by its place, which is what the shaders have its colours by
     /// (`shaders/biome.wesl`).
-    pub const ALL: [Biome; 7] = [Biome::Meadow, Biome::Marsh, Biome::Pinewood, Biome::Snow, Biome::Savanna, Biome::Desert, Biome::Cinder];
+    pub const ALL: [Biome; 7] = [Biome::Meadow, Biome::Marsh, Biome::Pinewood, Biome::Highland, Biome::Savanna, Biome::Desert, Biome::Cinder];
 
     pub fn name(self) -> &'static str {
         match self {
             Biome::Meadow => "meadow",
             Biome::Marsh => "marsh",
             Biome::Pinewood => "pinewood",
-            Biome::Snow => "snow",
+            Biome::Highland => "highland",
             Biome::Savanna => "savanna",
             Biome::Desert => "desert",
             Biome::Cinder => "cinder",
@@ -37,7 +37,7 @@ impl Biome {
     pub fn rock(self) -> Rock {
         match self {
             Biome::Meadow | Biome::Savanna | Biome::Desert => Rock::Sandstone,
-            Biome::Marsh | Biome::Snow => Rock::Limestone,
+            Biome::Marsh | Biome::Highland => Rock::Limestone,
             Biome::Pinewood | Biome::Cinder => Rock::Basement,
         }
     }

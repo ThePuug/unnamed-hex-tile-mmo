@@ -1692,7 +1692,8 @@ impl Cloud {
             (bx - ox, by - oy)
         };
         let biome = biome::biome(cell, seed);
-        let Composed { mut points, caverns, shore, slopes, juts } = compose(&character(cell, seed), &h, &near, &bent);
+        let Composed { mut points, mut caverns, shore, slopes, juts } = compose(&character(cell, seed), &h, &near, &bent);
+        biome::raise(&mut points, &mut caverns, biome);
         biome::wood(&mut points, biome, &h);
         Some(Cloud { cell, centre, seed: (h(draw::SEED) * u64::MAX as f64) as u64, biome, points, caverns, shore, slopes, juts, bounds: throw::Bounds::default() })
     }

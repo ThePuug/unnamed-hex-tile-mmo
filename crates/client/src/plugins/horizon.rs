@@ -11,6 +11,9 @@
 //! by its place and its height: the ground's own vertices say that of
 //! themselves, and what stands on the ground of itself.
 //!
+//! And it holds how high snow lies from now (`weather::snow_line`), so the ground,
+//! near and far, and what grows on it are white from one line.
+//!
 //! The ground is read at the tiles and at three wider levels above them,
 //! each a tile to a cell: the map's tile where the client holds it, else
 //! the far ground's (`systems::relief`). Rendering only (INV-001):
@@ -28,14 +31,14 @@ use common::{
     grid::RISE,
     horizon::{all_due, bearings, due, horizons, placed, Level, LEVELS, SIDE, WAYS},
 };
-use common_bevy::{components::Loc, resources::map::Map, summary::LOD_LEVELS};
+use common_bevy::{components::Loc, resources::map::Map, summary::LOD_LEVELS, weather};
 
 use std::{sync::Arc, time::Duration};
 
 use crate::{
     components::Viewed,
     plugins::settings::VideoSettings,
-    resources::{Metrics, RenderOrigin},
+    resources::{Metrics, RenderOrigin, Server},
     systems::relief::FarGround,
 };
 
@@ -176,9 +179,13 @@ fn heights(tiles: &Level, map: &Map, far: &FarGround) -> Vec<u8> {
 /// Where each level lies from the render origin's tile, as the shader
 /// reads it from the placing layer, and after them the tiles' heights: the
 /// tiles from that tile back to its first cell, the tiles to a cell, and
-/// that it is read, which no level is that is not `shaded`.
-fn placing(origin: IVec2, origins: &[(i32, i32); LEVELS], shaded: bool) -> [[f32; PARTS]; LEVELS + 1] {
+/// that it is read, which no level is that is not `shaded`. Last, the level `snow`
+/// lies from, and that it is known.
+fn placing(origin: IVec2, origins: &[(i32, i32); LEVELS], shaded: bool, snow: f32) -> [[f32; PARTS]; LEVELS + 2] {
     std::array::from_fn(|k| {
+        if k > LEVELS {
+            return [snow, 0.0, 0.0, 1.0];
+        }
         let (level, read) = if k < LEVELS { (k, shaded) } else { (0, true) };
         let scale = common::summary::scale(LOD_LEVELS[level]);
         [(origin.x - origins[level].0 * scale) as f32, (origin.y - origins[level].1 * scale) as f32, scale as f32, f32::from(u8::from(read))]
@@ -198,7 +205,7 @@ fn read(
     (reliefs, solved): (Res<crate::systems::relief::Reliefs>, Res<crate::systems::far::Solved>),
     origin: Res<RenderOrigin>,
     player: Query<&Loc, With<Viewed>>,
-    time: Res<Time<Real>>,
+    (time, clock, server): (Res<Time<Real>>, Res<Time>, Res<Server>),
     mut images: ResMut<Assets<Image>>,
     metrics: Res<Metrics>,
     video: Res<VideoSettings>,
@@ -225,12 +232,14 @@ fn read(
     metrics.record(&m::HORIZON_READING, u8::from(horizon.reading.is_some()));
     metrics.record(&m::HORIZON_TEXTURE, TEXTURE_BYTES as f64 / 1_048_576.0);
 
+    // By a quarter of a level: the whole texture goes up as anything in it changes.
+    let snow = (weather::snow_line(server.wall(server.now(clock.elapsed().as_millis())), None) * 4.0).round() / 4.0;
     // The placing follows the render origin and the levels' centre.
     if let Some((_, _, ground, found)) = &horizon.held {
         // No level is there to read while the shade is off, nor until it has
         // been looked over once it is on.
         let looked = shaded && !found[0].is_empty();
-        let placed = placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin), looked);
+        let placed = placing(IVec2::new(origin.tile().q, origin.tile().r), &std::array::from_fn(|k| ground[k].origin), looked, snow);
         let flat: Vec<u8> = placed.iter().flatten().flat_map(|part| part.to_le_bytes()).collect();
         if horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()] != flat[..] {
             horizon.texels[LAYER * LEVELS..LAYER * LEVELS + flat.len()].copy_from_slice(&flat);
@@ -323,7 +332,7 @@ mod tests {
         let centre = (107_289, -7_677);
         let levels: [Level; LEVELS] = std::array::from_fn(|k| Level::about(common::summary::scale(LOD_LEVELS[k]), centre));
         let origin = IVec2::new(centre.0 + 40, centre.1 - 13);
-        let placed = placing(origin, &std::array::from_fn(|k| levels[k].origin), true);
+        let placed = placing(origin, &std::array::from_fn(|k| levels[k].origin), true, 0.0);
         for (level, placed) in levels.iter().chain([&levels[0]]).zip(placed) {
             let (i, j) = (100, 37);
             let (q, r) = level.tile(i, j);
