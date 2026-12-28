@@ -100,7 +100,7 @@ jobs:
       - name: Check out the assets the game ships
         uses: actions/checkout@v7
         with:
-          repository: ThePuug/unnamed-hex-tile-mmo-assets
+          repository: yasnogames/unnamed-hex-tile-mmo-assets
           ref: ${{ needs.prepare.outputs.assets }}
           ssh-key: ${{ secrets.ASSETS_DEPLOY_KEY }}
           persist-credentials: false

@@ -52,7 +52,7 @@ Everywhere else they are a file to drop.
 
 The guitars, basses, drum kits, piano, organ, saxophone, harmonica and
 brass sound as the game's music does on the sampled banks: the `.7z` of the
-latest [music-banks release](https://github.com/ThePuug/unnamed-hex-tile-mmo/releases?q=music-banks&expanded=true).
+latest [music-banks release](https://github.com/yasnogames/unnamed-hex-tile-mmo/releases?q=music-banks&expanded=true).
 Drop it onto the player's window; it unpacks into your own data folder
 (about 2 GB) and the next piece plays on them. Where dropping does not
 work (Linux under Wayland), hover the banks note under the sheet: it

@@ -11,7 +11,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Music Player</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.thepuug.music-player</string>
+	<string>games.yasno.musicplayer</string>
 	<key>CFBundleExecutable</key>
 	<string>music-player</string>
 	<key>CFBundleShortVersionString</key>

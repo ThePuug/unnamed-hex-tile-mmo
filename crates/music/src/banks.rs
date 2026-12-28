@@ -24,7 +24,7 @@ pub const UNPACKED_SIZE: &str = "1.6 GB";
 
 /// Where `RELEASE`'s archive is published.
 pub fn release_url() -> String {
-    format!("https://github.com/ThePuug/unnamed-hex-tile-mmo/releases/download/{RELEASE}/{RELEASE}.7z")
+    format!("https://github.com/yasnogames/unnamed-hex-tile-mmo/releases/download/{RELEASE}/{RELEASE}.7z")
 }
 
 /// GeneralUser GS at `given`, else where `Bank::find` finds it, playing
