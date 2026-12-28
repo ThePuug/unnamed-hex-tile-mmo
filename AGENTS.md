@@ -730,8 +730,13 @@ cliff, brow, flat, river and hall it meets, and each leaves its own holes. A lin
 slopes, its terraces and the ledges melted along it are read off the plateaus by a
 place (`island::off_line`), in the plan the outlines stray in (`island::strayed`):
 the tree is laid in that plan, and what is read where it lies, a tunnel, a flat, a
-chamber, is not. A point nothing has the room to come to makes no ground
-(`Island::left`), and no line goes on from one under a lake. The plan is drawn
+chamber, is not. A point no line has the room to come to, and that
+stands over the land beside it, makes ground all the same (`Island::risen`), with a
+line of benches up to it where that is more than a throw (`island::stair`): a line of
+the tree with cliffs for slopes. Nothing lays a bouncer for it: the benches are
+ground, and the bouncers find it, and what they do not come up to is solved again
+with none. Any other makes none (`Island::left`), and no line goes on from a point
+under a lake. The plan is drawn
 with lines and a tile is one height, so what is drawn thinner than a tile comes to
 a tile here and none beside it, a hole or a piece of rock in the air: the tiles are
 grown, each from one beside it (`Island::grow`), and whatever asks what stands at a
@@ -773,7 +778,9 @@ beside each other (`Cavern::hilled`), or two would each have the other's ground 
 strips. A hall is come to by its mouths, points of the
 open ground beside it at a landing's height (`island::mouths`), and a tunnel in at
 each (`island::tunnels`), which is bored through the finished land and comes out
-nowhere else: one that ran on over the open ground would be a road again. Whether
+nowhere else: one that ran on over the open ground would be a road again. A mouth no
+line has the room to come to, with the land over it, is moved out along its tunnel to
+where that comes out (`island::outlet`), at a cliff on a ledge of its own. Whether
 a hall is shut but for its mouths or open at a side is
 what its hill and the points beside it leave of its walls, and is written
 nowhere. So the open ground's points are `Island::points`, more than the
