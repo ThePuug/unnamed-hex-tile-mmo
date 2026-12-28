@@ -64,9 +64,9 @@ const CREST_RISE: f32 = 1.0 / 3.0;
 /// holds it.
 const HILL_FOV: f32 = 60_f32.to_radians();
 const HILL_GRADE: f32 = 25_f32.to_radians();
-/// The plane the camera sweeps on is the ground's under the player: the
-/// steepest it is allowed to tilt, short of the angle of repose so a brink
-/// does not flip it.
+/// The plane the camera sweeps on is that of the ground ahead of the
+/// player: the steepest it is allowed to tilt, short of the angle of repose
+/// so a brink does not flip it.
 const TILT_MAX: f32 = 30_f32.to_radians();
 /// The lowest the frame looks under a glider, however far below it the land
 /// lies.
@@ -84,10 +84,10 @@ const LOOK_RAISE_RATE: f32 = 60_f32.to_radians();
 const LOOK_OVERHEAD: f32 = 70_f32.to_radians();
 const LOOK_SKY: f32 = 20_f32.to_radians();
 const LOOK_DROP: f32 = 0.85;
-/// Ground distances around the player at which the plane is fitted, in
-/// world units, in each of six directions, for the near pose's boom and
-/// the far shot's: a short boom stands on the ground at the player's feet
-/// and not on the hillside around it.
+/// Ground distances around the player at which the land is read for its
+/// plane, in world units, in each of six directions, for the near pose's
+/// boom and the far shot's: a short boom stands on the ground at the
+/// player's feet and not on the hillside around it.
 const NEAR_TILT_RINGS_WU: [f32; 2] = [8.0, 17.0];
 const FAR_TILT_RINGS_WU: [f32; 2] = [20.0, 45.0];
 /// How far about the player, in tiles, the ground they can come to is
@@ -157,7 +157,7 @@ pub struct Pose {
     pub drop: f32,
 }
 
-/// The ground's plane under the player as a gradient: its rise per unit
+/// The plane of the ground ahead as a gradient: its rise per unit
 /// of run in world x and z. Zero is level.
 pub type Tilt = Vec2;
 
@@ -329,7 +329,7 @@ pub struct CameraPose {
     pub pose: Pose,
     /// How steeply the ground ahead climbs, in radians.
     pub climb: f32,
-    /// The ground's plane under the player: what the camera sweeps on.
+    /// The plane of the ground ahead of the player: what the camera sweeps on.
     pub tilt: Tilt,
     /// The fraction of the boom the camera stands at.
     pub clearance: f32,
@@ -499,10 +499,11 @@ fn meets(from: Vec3, dir: Vec3, reach: f32, wooded: bool, map: &Map, origin: &Re
     Ok(false)
 }
 
-/// Ground distance ahead the rays that read a climb reach, and the sweep of
-/// yaw offsets either side of the heading, inside the frame at any lens,
-/// and the fan of elevations they are cast at, from the player's eye.
-const AHEAD_REACH_WU: f32 = 300.0;
+/// Ground distance ahead the rays that read a climb reach: the player's next
+/// few seconds, since an island has a hill somewhere ahead whichever way they
+/// face. And the sweep of yaw offsets either side of the heading, inside the
+/// frame at any lens, and the fan of elevations they are cast at.
+const AHEAD_REACH_WU: f32 = 60.0;
 const SWEEP_RAYS: i32 = 1;
 const SWEEP_STEP: f32 = 20_f32.to_radians();
 const FAN_RAYS: u32 = 8;
@@ -598,12 +599,14 @@ fn heights_about(player: Vec3, rings: [f32; 2], map: &Map, origin: &RenderOrigin
         .collect()
 }
 
-/// The plane through a player's feet nearest to `heights`, each with the way
-/// to it on the ground, held to level by `level` of their spread and capped
-/// at the steepest tilt. Level where they are all underfoot.
-fn plane_through(heights: &[(Vec2, f32)], level: f32) -> Tilt {
+/// How steeply the ground rises along `ahead`, the unit way a player faces,
+/// as rise to the unit of run: by the plane through their feet nearest to
+/// those of `heights`, each with the way to it on the ground, that lie ahead,
+/// held to level by `level` of their spread and capped at the steepest tilt.
+/// Level where they are all underfoot.
+fn rise_ahead(heights: &[(Vec2, f32)], ahead: Vec2, level: f32) -> f32 {
     let (mut xx, mut xy, mut yy, mut rise) = (0.0, 0.0, 0.0, Vec2::ZERO);
-    for &(way, height) in heights {
+    for &(way, height) in heights.iter().filter(|(way, _)| way.dot(ahead) >= 0.0) {
         xx += way.x * way.x;
         xy += way.x * way.y;
         yy += way.y * way.y;
@@ -613,23 +616,17 @@ fn plane_through(heights: &[(Vec2, f32)], level: f32) -> Tilt {
     let (xx, yy) = (xx + hold, yy + hold);
     let area = xx * yy - xy * xy;
     if area <= 0.0 {
-        return Vec2::ZERO;
+        return 0.0;
     }
-    (Vec2::new(yy * rise.x - xy * rise.y, xx * rise.y - xy * rise.x) / area).clamp_length_max(TILT_MAX.tan())
-}
-
-/// The ground's plane under a player standing at `player`: the one through
-/// the heights about them. None where a ring is not loaded.
-fn ground_tilt(player: Vec3, rings: [f32; 2], map: &Map, origin: &RenderOrigin) -> Option<Tilt> {
-    Some(plane_through(&heights_about(player, rings, map, origin)?, 0.0))
+    (Vec2::new(yy * rise.x - xy * rise.y, xx * rise.y - xy * rise.x) / area).dot(ahead).clamp(-TILT_MAX.tan(), TILT_MAX.tan())
 }
 
 /// How wide the ground lies that a player standing at `player` can come to,
 /// tile by tile and by no step higher or lower than a jump: nought on a
 /// ledge, a ridge or a ravine's floor and one in the open, at a cliff's foot
-/// or its edge; and the plane of that ground. None where the ground about
-/// them is not all loaded.
-fn footing(player: Vec3, map: &Map, origin: &RenderOrigin) -> Option<(f32, Tilt)> {
+/// or its edge; and how steeply that ground rises along `ahead`. None where
+/// the ground about them is not all loaded.
+fn footing(player: Vec3, ahead: Vec2, map: &Map, origin: &RenderOrigin) -> Option<(f32, f32)> {
     let from = map.stood(origin.tile_at(map, player))?;
     let step = (common::grid::JUMP as f32 + 0.5) * common::grid::RISE;
     let mut met = HashSet::from([from]);
@@ -652,7 +649,7 @@ fn footing(player: Vec3, map: &Map, origin: &RenderOrigin) -> Option<(f32, Tilt)
     let heights: Vec<(Vec2, f32)> = come.iter().map(|&(tile, height)| ((origin.render_tile(map, tile) - player).xz(), height - player.y)).collect();
     let share = come.len() as f32 / (1 + 3 * FOOTING_TILES * (FOOTING_TILES + 1)) as f32;
     let wide = ((share - FOOTING_NARROW) / (FOOTING_WIDE - FOOTING_NARROW)).clamp(0.0, 1.0);
-    Some((wide * wide * (3.0 - 2.0 * wide), plane_through(&heights, FOOTING_LEVEL)))
+    Some((wide * wide * (3.0 - 2.0 * wide), rise_ahead(&heights, ahead, FOOTING_LEVEL)))
 }
 
 /// How far below level the frame looks for a glider at `feet` whose way
@@ -666,14 +663,13 @@ fn glide_down(feet: Vec3, fall: f32, ahead: f32, map: &Map, origin: &RenderOrigi
 }
 
 /// How steeply the ground ahead climbs, in radians above the horizontal,
-/// read by rays from the eye across a sweep about `ahead`, the unit
+/// read by rays from `eye` across a sweep about `ahead`, the unit
 /// ground direction the view looks along: the steepest elevation at which
 /// a ray still meets the ground, over the rays that agree with most of
 /// them on whether there is ground there. Zero where there is none; None
 /// where too little of it is loaded to read. What brings the camera down
 /// to look up it.
-fn climb_ahead(feet: Vec3, ahead: Vec2, map: &Map, origin: &RenderOrigin) -> Option<f32> {
-    let eye = feet + Vec3::Y * EYE_HEIGHT;
+fn climb_ahead(eye: Vec3, ahead: Vec2, map: &Map, origin: &RenderOrigin) -> Option<f32> {
     let mut grades = Vec::with_capacity((2 * SWEEP_RAYS + 1) as usize);
     for k in -SWEEP_RAYS..=SWEEP_RAYS {
         let flat = Vec2::from_angle(k as f32 * SWEEP_STEP).rotate(ahead);
@@ -911,10 +907,13 @@ fn out_of_rock(share: f32, at: impl Fn(f32) -> Vec3, map: &Map, origin: &RenderO
 /// What the land asks of the camera for a player at the middle of a tile,
 /// behind one heading stop: the pose, near, or as far toward the far shot
 /// as the land lies open and has room behind, and down to hold a climb;
-/// the plane it sweeps on; and the climb. On narrow ground both are of that
-/// ground alone, since the cliffs beside a ledge are ahead of whoever turns
-/// a stop off its line. Under a glider the ground is no plane to sweep on
-/// and no climb to look up: the pose looks down.
+/// the plane it sweeps on; and the climb. Both are of the ground ahead: what
+/// falls away behind, a cliff or the ramp the player came up by, would tilt
+/// the plane as a climb does, and rock behind is the boom's to clear. On
+/// narrow ground both are of that ground alone, since the cliffs beside a
+/// ledge are ahead of whoever turns a stop off its line. Under a glider the
+/// ground is no plane to sweep on and no climb to look up: the pose looks
+/// down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Land {
     pose: Pose,
@@ -937,8 +936,15 @@ impl Land {
             (Vec2::ZERO, 0.0)
         } else {
             let rings = [0, 1].map(|i| NEAR_TILT_RINGS_WU[i].lerp(FAR_TILT_RINGS_WU[i], open));
-            let (wide, underfoot) = footing(feet, map, origin)?;
-            (underfoot.lerp(ground_tilt(feet, rings, map, origin)?, wide), wide * climb_ahead(feet, -pose.back(), map, origin)?)
+            let ahead = -pose.back();
+            let (wide, own) = footing(feet, ahead, map, origin)?;
+            // A cliff ahead is no slope: a fall over it is looked down, and
+            // up it is the climb's to look
+            let rise = own.min(rise_ahead(&heights_about(feet, rings, map, origin)?, ahead, 0.0));
+            // From as high as the camera stands: from the player's eye a step
+            // already in the frame is a climb
+            let stands = eye + Vec3::Y * near.offset(Vec2::ZERO).y;
+            (ahead * own.lerp(rise, wide), wide * climb_ahead(stands, ahead, map, origin)?)
         };
         if open > 0.0 {
             pose.reach = pose.reach.min(room(&pose, eye, tilt, map, origin)).max(near.reach);
@@ -1141,6 +1147,11 @@ mod tests {
         Pose::far(yaw, &Settings::default())
     }
 
+    /// The far shot's plane of an even slope, for a player facing north.
+    fn sloped(feet: Vec3, map: &Map, origin: &RenderOrigin) -> Option<Tilt> {
+        Some(Vec2::NEG_Y * rise_ahead(&heights_about(feet, FAR_TILT_RINGS_WU, map, origin)?, Vec2::NEG_Y, 0.0))
+    }
+
     /// Where the camera stands each frame of a journey: the player's feet
     /// and the yaw behind its heading.
     fn follows(camera: &mut CameraPose, journey: impl Iterator<Item = (Vec3, f32)>, map: &Map) -> Vec<Transform> {
@@ -1226,6 +1237,33 @@ mod tests {
         assert_eq!(hidden, 0, "hidden for {} s", hidden as f32 * FRAME);
     }
 
+    /// What falls away behind the player, a cliff or the ramp they came up by,
+    /// is nothing to the view, and a cliff ahead turns it down; a hill is
+    /// looked up from near by and not from across the island, nor is a step
+    /// that the frame holds as it is.
+    #[test]
+    fn the_view_goes_by_the_ground_ahead() {
+        let origin = RenderOrigin::default();
+        let looks = |level: &dyn Fn(i32) -> i32, yaw: f32| {
+            let map = laid(210, |q, r| level(r + q / 2), bare);
+            let land = Land::read(map.convert(Qrz { q: 0, r: 0, z: level(0) + 1 }), yaw, STANDING_WU, false, &Settings::default(), &map, &origin).expect("loaded");
+            (land.pose.pitch(land.tilt), land.climb)
+        };
+        // Each falls to the south, behind a player facing north
+        let brink = |south: i32| if south > 1 { 0 } else { 30 };
+        let ramp = |south: i32| 30 - south.clamp(0, 7);
+        let level = far(0.0).pitch(Vec2::ZERO);
+        for (fall, away) in [("a brink", looks(&brink, 0.0).0), ("a ramp", looks(&ramp, 0.0).0)] {
+            assert!(away > level - 1e-3, "looks {away} with {fall} behind, {level} on the level");
+        }
+        let (away, out) = (looks(&brink, 0.0).0, looks(&brink, PI).0);
+        assert!(out > away + 0.1, "looks {out} out over a brink, {away} away from it");
+        let hill = |off: i32, high: i32| move |south: i32| if south < -off { high } else { 0 };
+        assert!(looks(&hill(15, 60), 0.0).0 < 0.0, "a hill near by is looked up");
+        assert_eq!(looks(&hill(60, 60), 0.0).1, 0.0, "a hill far off is a climb");
+        assert_eq!(looks(&hill(15, 5), 0.0).1, 0.0, "a step already in the frame is a climb");
+    }
+
     /// On a ledge between a wall and a drop the frame holds as the player
     /// turns to either side of its line, and tilts with the ledge where that
     /// climbs; at the foot of the same wall on open ground it looks up it.
@@ -1253,7 +1291,7 @@ mod tests {
     #[test]
     fn a_glide_looks_down_the_way_it_falls() {
         let origin = RenderOrigin::default();
-        let mountain = laid(210, |q, r| (-(r + q / 2) - 20).max(0) * 2, bare);
+        let mountain = laid(210, |q, r| (-(r + q / 2) - 12).max(0) * 2, bare);
         let fall = glide_fall(&Settings::default());
         assert!(fall > 0.0);
         let down = |height: f32, gliding: bool| {
@@ -1341,10 +1379,10 @@ mod tests {
                 map.insert(Qrz { q, r, z: if wall { 80 } else { 0 } }, ground);
             }
         }
-        let feet = map.convert(Qrz { q: 0, r: 0, z: 1 });
-        let plain = climb_ahead(feet, Heading::from_degrees(180.0).to_world_dir(), &map, &RenderOrigin::default()).expect("loaded");
+        let eye = map.convert(Qrz { q: 0, r: 0, z: 1 }) + Vec3::Y * EYE_HEIGHT;
+        let plain = climb_ahead(eye, Heading::from_degrees(180.0).to_world_dir(), &map, &RenderOrigin::default()).expect("loaded");
         assert_eq!(plain, 0.0);
-        let wall = climb_ahead(feet, Heading::NORTH.to_world_dir(), &map, &RenderOrigin::default()).expect("loaded");
+        let wall = climb_ahead(eye, Heading::NORTH.to_world_dir(), &map, &RenderOrigin::default()).expect("loaded");
         assert!(wall > 0.0, "climb {wall}");
     }
 
@@ -1363,7 +1401,7 @@ mod tests {
             }
         }
         let feet = map.convert(Qrz { q: 0, r: 0, z: 1 });
-        let tilt = ground_tilt(feet, FAR_TILT_RINGS_WU, &map, &RenderOrigin::default()).expect("loaded");
+        let tilt = sloped(feet, &map, &RenderOrigin::default()).expect("loaded");
         assert!(tilt.y < -0.2 && tilt.x.abs() < 0.1, "rises toward -z: {tilt:?}");
         let rest = near(0.0);
         let facing_up = Pose { yaw: 0.0, ..rest };
@@ -1436,18 +1474,12 @@ mod tests {
     /// untouched, until it stands its height over the ground and no higher.
     #[test]
     fn a_hillside_behind_angles_the_camera_up() {
-        use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
-        let map = Map::new(qrz::Map::new(1.0, 0.8));
-        let ground = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false });
-        for q in -60..=60 {
-            for r in -60..=60 {
-                // Two levels a tile toward +z, behind a player facing north.
-                map.insert(Qrz { q, r, z: 2 * (r + q / 2) }, ground);
-            }
-        }
-        let feet = map.convert(Qrz { q: 0, r: 0, z: 1 });
+        // Two levels a tile toward +z, behind a player facing north, all of it
+        // over the sea.
+        let map = laid(60, |q, r| 200 + 2 * (r + q / 2), bare);
+        let feet = map.convert(Qrz { q: 0, r: 0, z: 201 });
         let eye = feet + Vec3::Y * EYE_HEIGHT;
-        let tilt = ground_tilt(feet, FAR_TILT_RINGS_WU, &map, &RenderOrigin::default()).expect("loaded");
+        let tilt = sloped(feet, &map, &RenderOrigin::default()).expect("loaded");
         let clear = |p: &Pose| sightline_is_clear(p, eye, tilt, 1.0, &map, &RenderOrigin::default());
         let open = far(0.0);
         assert!(!clear(&open), "the hillside stands on the open pose's boom");
@@ -1482,12 +1514,12 @@ mod tests {
             origin.rebase(&map, at);
             let feet = origin.render_tile(&map, Qrz { z: 1, ..at });
             let eye = feet + Vec3::Y * EYE_HEIGHT;
-            let tilt = ground_tilt(feet, FAR_TILT_RINGS_WU, &map, &origin).expect("loaded");
-            let climb = climb_ahead(feet, Heading::NORTH.to_world_dir(), &map, &origin);
+            let tilt = sloped(feet, &map, &origin).expect("loaded");
+            let climb = climb_ahead(eye, Heading::NORTH.to_world_dir(), &map, &origin);
             let open = outlook(eye, 0.2, &map, &origin);
             let up = lifted(far(0.0), eye, tilt, &map, &origin);
             let clear = boom_clearance(eye, up.transform(eye, tilt).translation, |at| obstructed(at, &map, &origin));
-            (tilt, footing(feet, &map, &origin).expect("loaded"), climb, open, up, clear)
+            (tilt, footing(feet, Vec2::NEG_Y, &map, &origin).expect("loaded"), climb, open, up, clear)
         };
         assert_eq!(read(Qrz { q: 0, r: 0, z: 0 }), read(Qrz { q: -1_600_000, r: 2_400_000, z: 0 }));
     }
