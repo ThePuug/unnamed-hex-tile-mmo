@@ -19,13 +19,17 @@
 //! A character sets odds and no more. Where a point falls and how high it stands may go by
 //! the form's odds there, and many landings are drawn beside another in the plan, at
 //! whatever height each has: what comes of that is the solver's ([`crate::island`]).
+//!
+//! A crossing is the one point that is put where it is ([`crossing`]): where the coasts of
+//! two islands come nearest each other, which each of them works out alike from the seats
+//! alone. Nothing else is drawn with regard to it.
 
 use std::f64::consts::PI;
 
 use common::exact::Exact;
 use common::shaping::Shaping;
 
-use crate::island::{draw, shored, Kind, Near, Point, ISLAND_CELL, STRAIT};
+use crate::island::{draw, shored, strayed, unstrayed, Kind, Near, Point, ASIDE, ISLAND_CELL, STRAIT};
 use crate::{smoothstep, CellId};
 
 /// The shape of an island.
@@ -111,6 +115,13 @@ impl Character {
         }
         Character { form, lead, second, leans }
     }
+
+    /// How high a landing `up` of the way up them stands, before its biome is told: most
+    /// stand low and a few high, and more of them high the higher the island.
+    pub(crate) fn stands(&self, up: f64) -> f64 {
+        let (high, lowly) = (self.leans[0], up * up);
+        drawn(LANDING_HIGH, high, lowly + (up - lowly) * high.max(0.0))
+    }
 }
 
 /// What is drawn between two numbers, at the one end of a trait, in its middle and at
@@ -173,6 +184,15 @@ const SPRING_HIGH: Odds = [[5.0, 14.0], [12.0, 60.0], [25.0, 100.0]];
 /// The narrowest any point's level ground is, in tiles: a tunnel winds up inside the rock under
 /// it, a step off its middle and as wide as a way, wherever the plan is drawn in.
 const LEAST: f64 = 10.0;
+
+/// How wide the landing a bridge stands on is, in tiles; the longest water a bridge goes over;
+/// and into how many parts a leg of the shore is told to look for where one may stand.
+const LANDS_ON: f64 = LEAST;
+pub(crate) const SPANS: f64 = 60.0;
+const ALONG: usize = 4;
+/// How far inside the coast the middle of such a landing lies, in tiles: on the edge itself, but
+/// for as much as it takes to be on a tile of the land.
+const LIP: f64 = 2.0;
 
 /// How wide a landing is, in tiles: room for a den, and now and then for more. One is
 /// drawn within the first two unless it is one of the [`BROAD`] share, drawn within
@@ -297,43 +317,125 @@ fn between([low, high]: [f64; 2], share: f64) -> f64 {
     low + (high - low) * share
 }
 
+/// An island's coast: how it is laid out, how far out its cell's own ground goes on each bearing
+/// and the shore that is drawn there, from its seat, in tiles. It is told from its seat and those
+/// beside it, so an island knows the coasts beside its own with nothing solved.
+pub(crate) struct Outline {
+    plan: Plan,
+    whole: Vec<f64>,
+    pub shore: Vec<(f64, f64)>,
+    /// The seed its island's noises take.
+    pub seed: u64,
+    /// Places all along that shore, on any of which the landing of a bridge may lie: on the edge
+    /// itself, so its ground is all inland of the bridge and a cavern there is open to it. They
+    /// are of the plan the ground is laid in, where the coast runs straight from place to place
+    /// of the shore ([`strayed`]): off that, a strip of other ground stands before the landing.
+    heads: Vec<(f64, f64)>,
+}
+
+/// The bearings of the places that draw a shore.
+fn bearings() -> impl Iterator<Item = f64> {
+    (0..SHORE).map(|k| 2.0 * PI * k as f64 / SHORE as f64)
+}
+
+impl Outline {
+    /// The coast of the island of `character` by `h`, a number from none to one for each channel,
+    /// among the seats `near` it, with `bent` giving where a place lies for dividing the world.
+    pub fn of(character: &Character, h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (f64, f64)) -> Self {
+        let plan = Plan::of(character.form, h);
+        let bays = [0, 1, 2, 3].map(|k| (SWING[k] * (0.4 + 0.6 * h(draw::BAY_DEEP + k as u64)), 2.0 * PI * h(draw::BAY_BEARS + k as u64)));
+        // How far short of the line midway to the nearest seat a place lies.
+        let short = |x: f64, y: f64| {
+            let (x, y) = bent(x, y);
+            near.iter().map(|n| n.x.span(n.y) / 2.0 - (x * n.x + y * n.y) / n.x.span(n.y)).fold(f64::INFINITY, f64::min)
+        };
+        // How far out the cell's own ground first ends that way: half a
+        // strait short of the line, found by steps and then halved down.
+        let edge = |angle: f64| {
+            let land = |out: f64| short(out * angle.cosine(), out * angle.sine()) > STRAIT / 2.0;
+            let Some(past) = (1..).map(|k| k as f64 * 4.0).find(|&out| !land(out) || out > 2.0 * ISLAND_CELL as f64) else { return 0.0 };
+            let (mut low, mut high) = (past - 4.0, past);
+            for _ in 0..8 {
+                let mid = (low + high) / 2.0;
+                if land(mid) { low = mid } else { high = mid }
+            }
+            low
+        };
+        let whole = |angle: f64| edge(angle) * (1.0 - bays.iter().enumerate().map(|(k, (swing, phase))| swing * (0.5 + 0.5 * ((k + 2) as f64 * angle + phase).cosine())).sum::<f64>());
+        let whole: Vec<f64> = bearings().map(whole).collect();
+        let shore: Vec<(f64, f64)> = bearings().zip(&whole).map(|(angle, whole)| (whole * plan.coast(angle) * angle.cosine(), whole * plan.coast(angle) * angle.sine())).collect();
+        let seed = (h(draw::SEED) * u64::MAX as f64) as u64;
+        let laid: Vec<(f64, f64)> = shore.iter().map(|&at| strayed(at, seed)).collect();
+        let head = |k: usize| {
+            let (a, b) = (laid[k / ALONG], laid[(k / ALONG + 1) % SHORE]);
+            let (dx, dy, on) = (b.0 - a.0, b.1 - a.1, (k % ALONG) as f64 / ALONG as f64);
+            let far = dx.span(dy).max(1e-9);
+            (a.0 + dx * on - dy / far * LIP, a.1 + dy * on + dx / far * LIP)
+        };
+        let heads = (0..SHORE * ALONG).map(head).collect();
+        Outline { plan, whole, shore, seed, heads }
+    }
+
+    /// How far up its form has a landing there, `share` being its own draw.
+    pub fn up(&self, (x, y): (f64, f64), share: f64) -> f64 {
+        self.plan.up(self.lies((x, y)), share)
+    }
+
+    /// Where a place of the island lies.
+    fn lies(&self, (x, y): (f64, f64)) -> Lies {
+        let bearing = y.angle(x).rem_euclid(2.0 * PI);
+        let on = bearing / (2.0 * PI) * SHORE as f64;
+        let (k, part) = (on as usize % SHORE, on.fract());
+        let far = self.whole[k] + (self.whole[(k + 1) % SHORE] - self.whole[k]) * part;
+        Lies { x, y, bearing, out: (x.span(y) / far / self.plan.coast(bearing)).min(1.0) }
+    }
+
+    /// Where a landing for a bridge to the seat `to` may lie: anywhere along the coast nearer the
+    /// way there than the way to any other island of those `near`, by as much as such a landing is
+    /// wide and a way beside it, so no two of an island's ask for the same ground.
+    fn toward<'a>(&'a self, to: &'a Near, near: &'a [Near]) -> impl Iterator<Item = (f64, f64)> + 'a {
+        let way = |n: &Near| (n.x / n.x.span(n.y), n.y / n.x.span(n.y));
+        let (tx, ty) = way(to);
+        let others: Vec<(f64, f64)> = near.iter().filter(|n| n.land && (n.x, n.y) != (to.x, to.y)).map(way).map(|(ox, oy)| (tx - ox, ty - oy)).map(|(dx, dy)| (dx / dx.span(dy), dy / dx.span(dy))).collect();
+        self.heads.iter().copied().filter(move |&(x, y)| others.iter().all(|&(dx, dy)| x * dx + y * dy >= LANDS_ON + ASIDE / 2.0)).map(|at| unstrayed(at, self.seed))
+    }
+}
+
+/// Where the landings of a bridge between two islands beside each other lie, each from its own
+/// seat: where the water between them is the least, and none where that is more than one goes
+/// over. `near` are the seats beside each, and `to` and `from` are the one's seat from the
+/// other's.
+pub(crate) fn crossing(own: (&Outline, &[Near]), to: &Near, other: (&Outline, &[Near]), from: &Near) -> Option<[(f64, f64); 2]> {
+    let there: Vec<(f64, f64)> = other.0.toward(from, other.1).collect();
+    let mut best = (SPANS, None);
+    for here in own.0.toward(to, own.1) {
+        for &there in &there {
+            let far = (there.0 + to.x - here.0).span(there.1 + to.y - here.1);
+            if far < best.0 {
+                best = (far, Some([here, there]));
+            }
+        }
+    }
+    best.1
+}
+
+/// The point of the cloud a bridge stands on, at `at`, `z` levels up.
+pub(crate) fn landed((x, y): (f64, f64), z: f64) -> Point {
+    Point { x, y, z, kind: Kind::Crossing, wide: LANDS_ON, wood: 0.0 }
+}
+
 /// What an island's cloud holds that is drawn to its character.
 pub(crate) struct Composed {
     pub points: Vec<Point>,
-    pub shore: Vec<(f64, f64)>,
     pub slopes: f64,
     pub juts: f64,
 }
 
 /// An island's cloud, drawn to `character` from `h`, a number from none to one for each
-/// channel, among the seats `near` it, with `bent` giving where a place lies for
-/// dividing the world.
-pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (f64, f64), shaping: &Shaping) -> Composed {
-    let plan = Plan::of(character.form, h);
+/// channel, inside its `outline`.
+pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, outline: &Outline, shaping: &Shaping) -> Composed {
+    let Outline { plan, whole, shore, .. } = outline;
     let [high, slopes, hollow, stony, juts] = character.leans;
-    let bays = [0, 1, 2, 3].map(|k| (SWING[k] * (0.4 + 0.6 * h(draw::BAY_DEEP + k as u64)), 2.0 * PI * h(draw::BAY_BEARS + k as u64)));
-    // How far short of the line midway to the nearest seat a place lies.
-    let short = |x: f64, y: f64| {
-        let (x, y) = bent(x, y);
-        near.iter().map(|n| n.x.span(n.y) / 2.0 - (x * n.x + y * n.y) / n.x.span(n.y)).fold(f64::INFINITY, f64::min)
-    };
-    // How far out the cell's own ground first ends that way: half a
-    // strait short of the line, found by steps and then halved down.
-    let edge = |angle: f64| {
-        let land = |out: f64| short(out * angle.cosine(), out * angle.sine()) > STRAIT / 2.0;
-        let Some(past) = (1..).map(|k| k as f64 * 4.0).find(|&out| !land(out) || out > 2.0 * ISLAND_CELL as f64) else { return 0.0 };
-        let (mut low, mut high) = (past - 4.0, past);
-        for _ in 0..8 {
-            let mid = (low + high) / 2.0;
-            if land(mid) { low = mid } else { high = mid }
-        }
-        low
-    };
-    let whole = |angle: f64| edge(angle) * (1.0 - bays.iter().enumerate().map(|(k, (swing, phase))| swing * (0.5 + 0.5 * ((k + 2) as f64 * angle + phase).cosine())).sum::<f64>());
-    // The cell's ground at the places that draw the shore, and that shore.
-    let bearings = || (0..SHORE).map(|k| 2.0 * PI * k as f64 / SHORE as f64);
-    let whole: Vec<f64> = bearings().map(whole).collect();
-    let shore: Vec<(f64, f64)> = bearings().zip(&whole).map(|(angle, whole)| (whole * plan.coast(angle) * angle.cosine(), whole * plan.coast(angle) * angle.sine())).collect();
     let area = bearings().map(|angle| plan.coast(angle) * plan.coast(angle)).sum::<f64>() / SHORE as f64;
     let room = ANY_SIZE + (1.0 - ANY_SIZE) * area;
 
@@ -354,7 +456,7 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
             let far = out * (whole[k] + (whole[(k + 1) % SHORE] - whole[k]) * part);
             let (x, y) = (far * bearing.cosine(), far * bearing.sine());
             let at = Lies { x, y, bearing, out: (out / plan.coast(bearing)).min(1.0) };
-            let inside = shored(&shore, (x, y)).0;
+            let inside = shored(shore, (x, y)).0;
             if inside >= wide && suits(at, inside, chance) {
                 return at;
             }
@@ -369,24 +471,15 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
         for _ in 0..TRIES {
             let (angle, off) = (2.0 * PI * draw(), between(CROWDED, draw().sqrt()));
             let (x, y) = (by.x + off * angle.cosine(), by.y + off * angle.sine());
-            if shored(&shore, (x, y)).0 >= wide {
-                let bearing = y.angle(x).rem_euclid(2.0 * PI);
-                let on = bearing / (2.0 * PI) * SHORE as f64;
-                let (k, part) = (on as usize % SHORE, on.fract());
-                let far = whole[k] + (whole[(k + 1) % SHORE] - whole[k]) * part;
-                return Lies { x, y, bearing, out: (x.span(y) / far / plan.coast(bearing)).min(1.0) };
+            if shored(shore, (x, y)).0 >= wide {
+                return outline.lies((x, y));
             }
         }
         Lies { x: by.x, y: by.y, bearing: 0.0, out: 0.0 }
     };
     let anywhere = |draw: &mut dyn FnMut() -> f64, wide: f64| lies(draw, wide, &|_, _, _| true);
     let point = |at: Lies, z: f64, kind: Kind, wide: f64| Point { x: at.x, y: at.y, z, kind, wide, wood: 0.0 };
-    // Most stand low and a few high, and more of them high the higher the island.
-    let lowly = |share: f64| share * share;
-    let stands = |at: Lies, share: f64, loose: bool| {
-        let up = if loose { share } else { plan.up(at, share) };
-        drawn(LANDING_HIGH, high, lowly(up) + (up - lowly(up)) * high.max(0.0))
-    };
+    let stands = |at: Lies, share: f64, loose: bool| character.stands(if loose { share } else { plan.up(at, share) });
 
     let mut points = Vec::new();
     for _ in 0..drawn(SUMMITS, high, draw()) as usize {
@@ -434,7 +527,7 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
         let at = anywhere(&mut draw, wide);
         points.push(point(at, drawn(SPRING_HIGH, high, plan.up(at, share)), Kind::Spring, wide));
     }
-    Composed { points, shore, slopes: drawn(SLOPES, slopes, 0.0), juts: drawn(JUTS, juts, 0.0) }
+    Composed { points, slopes: drawn(SLOPES, slopes, 0.0), juts: drawn(JUTS, juts, 0.0) }
 }
 
 #[cfg(test)]

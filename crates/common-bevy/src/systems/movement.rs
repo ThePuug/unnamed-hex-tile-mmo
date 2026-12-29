@@ -3584,10 +3584,10 @@ mod tests {
     }
 
     /// However slow and steep an admin sets the glide, it sinks no faster
-    /// over the ground than the world lays the flights to what is come to
-    /// only by gliding, on the bearing furthest off the flight's own.
+    /// over the ground than the slope the world may count on, on the bearing
+    /// furthest off a glide's own.
     #[test]
-    fn a_glide_makes_every_flight_the_world_lays() {
+    fn a_glide_is_no_steeper_than_the_world_counts_on() {
         let map = create_test_map();
         flat_ground(&map, 26);
         let mut settings = Settings::default();

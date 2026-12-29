@@ -23,7 +23,7 @@ sheets.
 | View | Draws |
 |------|-------|
 | `ground` | each tile's height on a ramp, lit from the north-west at true scale, the sea by its depth, rivers and lakes blue |
-| `cloud` | over what is beneath, each island's ways as lines and its points as dots: a peak white, a landing yellow, a den red, a crag grey, a spring blue |
+| `cloud` | over what is beneath, each island's ways as lines and its points as dots: a peak white, a landing yellow, a den red, a crag grey, a spring blue, where a bridge may stand orange |
 | `hubs` | a scenario of hearths, below |
 
 Views stack bottom to top in the order given: fills first, markers as

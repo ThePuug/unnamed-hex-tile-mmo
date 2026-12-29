@@ -62,7 +62,7 @@ pub(crate) fn growth(biome: Biome) -> Growth {
 }
 
 /// How tall a biome's islands stand, over what their characters draw.
-fn tall(biome: Biome) -> f64 {
+pub(crate) fn tall(biome: Biome) -> f64 {
     match biome {
         Biome::Marsh => 0.4,
         Biome::Savanna => 0.6,

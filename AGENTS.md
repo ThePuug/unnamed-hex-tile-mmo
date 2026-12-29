@@ -715,7 +715,7 @@ cell's hash (`world::island`): a point is a place, a height, a width, a
 kind and how far a wood spreads from it. The solver resolves a cloud into
 ground, ways and what stands on it, knowing only the cloud and where the
 seats beside it stand, and the same cloud solves to the same island. A
-feature of the world is a kind of point, a crag, or what the solver makes
+feature of the world is a kind of point, a crag, a crossing, or what the solver makes
 of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
 never a layer over the solved ground, and no climate decides it. What a cloud is drawn from but its biome
 (**Biomes**) is
@@ -727,47 +727,54 @@ the rock and the ground's colour go by none of it, nor by height, so a biome
 multiplies with it and does not repeat it. A point says where it lies, how high and how
 wide, and the solver what it is, by one rule for all (`island::Claims`). Those that ask for
 some of the same ground near one height are made one, from the lowest up: it keeps its place
-and height and has as much ground as all of them asked for (`Island::left` are the rest). Of
+and height and has as much ground as all of them asked for (`Island::left` are the rest). A
+crossing keeps its own instead, since the other side of its bridge stands at that. Of
 those that are left one whose middle is under a higher one's ground is a cavern, and the
 ground over it goes on to past its walls; any other has all it asks for but what a higher one
 lies over. So the ground is laid whole, then the caverns are hollowed in it, then the ways
 are cut.
 
-**One pass.** The solve is planned and then built, once (`Island::solve`), and all land is come
-to on foot, by a bouncer or by a glide, a spring's as any other. What the plan weighs it may
+**Crossings.** Where the coasts of two islands come near each other each has a landing for a
+bridge (`island::Kind::Crossing`, `compose::crossing`), at one height, which both work out alike
+from the seats alone. It is a landing like any other: nothing is turned, moved or joined first
+for its sake, and a rule that favours it takes away what comes of it meeting the rest, a cavern
+a bridge leads into, a wide landing on a cliff. Its middle lies on the edge of the coast as the
+plan has it (`island::strayed`), and not as the shore is drawn, which the coast strays from.
+
+**One pass.** The solve is planned and then built, once (`Island::solve`), and every landing is
+come to by a line or a tunnel, which a wagon goes along: a bouncer is a shortcut, and nothing is
+come to by a glide alone. What the plan weighs it may
 weigh as long as it likes over points, lines and tunnels, and it is final before a tile is
 made: nothing is built to see whether it holds, tried and taken back, or solved again. What
 nothing comes to (`Island::lost`) is a fault of the plan, which did not know something it
 could have, and that is found and mended there, never by a rule for the landings that failed.
-So a line is laid only where the ground will be its own all along it and between its benches
-(`island::stands_clear`), and a line by benches says where its bouncers stand.
+So a line is laid only where the ground will be its own all along it
+(`island::stands_clear`).
 
 **The tree.** The solver
 joins the points that have ground in one tree and the ground is made of the tree: a place takes
 its height from the stretch of it that lies nearest (`island::Run`), a point's own as far
 as that is wide (`Run::wide`), so it lies
 level to a line that is walked, and ground nothing joins is never made. A run that
-is of neither the tree nor the gap round what is flown to
+is not of the tree
 is a pit. A road laid over ground that stands without it needs a rule for every
 cliff, brow, flat, river and hall it meets, and each leaves its own holes. A line's
 slopes, its terraces and the ledges melted along it are read off the plateaus by a
 place (`island::off_tree`), in the plan the outlines stray in (`island::strayed`):
 the tree is laid in that plan, and what is read where it lies, a tunnel, a flat, a
-chamber, is not. The highest are joined first, by lines to walk while there is room, and
-where there is none a shorter line goes up by benches (`island::stair`): a line of
-the tree with cliffs for slopes, and a bouncer from each to the next (`Island::climbed`).
+chamber, is not. A tree is begun at each crossing, or at the highest point where there is
+none, and grows to the nearest point that is not on it; two that come to one point, or to
+one line on the way there, are one tree. None goes to the sea, and on some islands nothing
+leads up from it.
 A line may leave another wherever that is level for as far as a way is wide, or one that
 climbs all the way shuts the rest of the island out. The outline of the shore ends the land and owns none of it: whatever lies by
-it runs on to it and stands down a face there to the sea (`Coast::foot`), so a beach is only
-where low ground comes to it. The plan is drawn
+it runs on to it and stands down a face there to the sea (`Coast::foot`), so one climbs out of
+the sea only where low ground comes to it. The plan is drawn
 with lines and a tile is one height, so what is drawn thinner than a tile comes to
 a tile here and none beside it, a hole or a piece of rock in the air: the tiles are
 grown, each from one beside it (`Island::grow`), and whatever asks what stands at a
 tile asks `dry` or `at` and never `drawn`, which knows nothing of the tile beside.
-What joins a point may be a flight as well, a glide from higher ground, whichever asks the
-least, so no point is drawn to be flown to; and whatever the plan had for one, a point that
-ground which is come to overlooks is come to by that (`Island::glided`). A flight goes one
-way: what is flown to leads back up to none of what it was flown to from. A drawn
+A drawn
 point is never moved or changed; how many are drawn, how their heights
 spread and where they are likelier are the composer's. What comes and goes, a den or a hub, is in no
 cloud (**Places**). `design/islands.md` in the internal repo is the spec.
@@ -779,7 +786,7 @@ number every height of its cloud is taken by as it is drawn (`biome::raise`), so
 solver knows nothing of it. `world::biome` draws it for a region of
 seven cells, from lots parted so that no two regions beside each other are alike,
 and it knows nothing of the character nor the character of it. The colours are the
-shaders' alone (`shaders/biome.wesl`), found by the biome's place in `Biome::ALL`:
+shaders' alone (`shaders/biome.wesl`), the same down to the water with no beach, found by the biome's place in `Biome::ALL`:
 the ground's mesh carries that in its `uv.x`, near and far alike, and each thing of
 the cover what `Kind::tint` makes of it, in its instance. So whatever is drawn on
 an island asks the island's cloud for its biome, a place at a time where a region of
@@ -813,9 +820,9 @@ comes out level on ground of another tree that one goes straight over to its lin
 (`Bores::walked`): a list of places to come out at hides ground that lies further from its line
 than the search goes. How a face is cut in slabs the plan does not know, so to a tunnel there is
 no more there than the ground at its foot (`island::solid`), and it comes out under no brow
-(`browed`). The
-highest go first (`Bores::through`), or a narrow hill's rock is bored through by the rest before it
-has a way of its own. It may be cut into
+(`browed`). What is joined to the fewest landings goes
+first (`Bores::through`), since what is shut in is soon known to be from within and never from
+without. It may be cut into
 the ground of the landings at its ends and no one else's, and over or under another tunnel,
 itself or a hall leaves a headroom and rock between; where their floors are level they meet. Chambers that meet
 are one `island::Hall`, with one wall (`Hall::lid`): a wall or a
@@ -848,8 +855,7 @@ a piece may. One thrown
 asks each column at the height it goes up to (`Walker::topping`), so a roof it
 would be thrown into is a wall from the first: the physics has no ceiling, and
 whatever else rises further than a jump needs the same. Where they stand is
-the solve's (`Island::bouncers`), the same on both sides as the ground is, and
-some are the plan's own, up the benches of a line. So what they are laid by is in
+the solve's (`Island::bouncers`), the same on both sides as the ground is. So what they are laid by is in
 the cloud (`Cloud::bounds`), which the server draws by `Setting::BouncerWalk`
 and `Setting::BouncerHeight`, and the client reads those settings nowhere. The
 foot of a wall must be ground that is come to, and nothing is asked of its top. How

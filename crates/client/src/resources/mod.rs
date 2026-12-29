@@ -112,7 +112,7 @@ impl Default for TerrainOrigin {
     }
 }
 
-/// Terrain material extension: the shore's sand and past it grass on the
+/// Terrain material extension: the sand of the sea's floor and the grass on the
 /// tops, stone on the faces, atmospheric fade from the view position,
 /// and the band cut. The shaders are shared; the cut is per material, one
 /// material per LoD level.

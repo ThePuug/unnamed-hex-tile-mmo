@@ -555,7 +555,6 @@ fn ways(world: &World, centre: (i32, i32), radius: i32) -> Vec<[Vec3; 2]> {
         for way in &island.ways {
             lines.extend(way.windows(2).map(|leg| [place(leg[0]), place(leg[1])]));
         }
-        lines.extend(island.flights.iter().map(|&(i, from)| (island.points()[i], from)).map(|(p, from)| [place(from), place((p.x, p.y, p.z))]));
         for bouncer in &island.bouncers {
             let at = |(q, r): (i32, i32), level: i32| {
                 let (x, y) = common::hex_to_world(q - island.centre.0, r - island.centre.1);

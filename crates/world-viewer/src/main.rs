@@ -203,14 +203,6 @@ fn main() {
                     }
                 }
             }
-            // What is flown to, and the line there from where one leaves.
-            for &(i, (x, y, _)) in &island.flights {
-                let p = &island.points()[i];
-                let steps = ((x - p.x).hypot(y - p.y) / scale).ceil().max(1.0) as usize;
-                for t in (0..=steps).filter(|k| k / 4 % 2 == 0).map(|k| k as f64 / steps as f64) {
-                    dot(ox + p.x + (x - p.x) * t, oy + p.y + (y - p.y) * t, 0, [250, 250, 250]);
-                }
-            }
             // What a bouncer throws up to, and the bouncer.
             for bouncer in &island.bouncers {
                 let [foot, onto] = [bouncer.tile, bouncer.onto].map(|(q, r)| common::hex_to_world(q, r));
@@ -235,10 +227,11 @@ fn main() {
                     Kind::Landing => [245, 215, 60],
                     Kind::Crag => [120, 120, 125],
                     Kind::Spring => [40, 110, 235],
+                    Kind::Crossing => [255, 130, 0],
                 };
                 dot(ox + p.x, oy + p.y, (3.0 / scale).ceil().max(2.0) as i64, colour);
             }
-            log::info!("The island of cell {:?}: {} points, {} ways, {} flights, {} bouncers, {} halls", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len(), island.bouncers.len(), island.halls.len());
+            log::info!("The island of cell {:?}: {} points, {} ways, {} bouncers, {} halls", island.cell, island.cloud.points.len(), island.ways.len(), island.bouncers.len(), island.halls.len());
         }
     }
 
