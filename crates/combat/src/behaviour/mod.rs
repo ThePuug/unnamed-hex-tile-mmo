@@ -242,7 +242,8 @@ impl BodyItem<'_, '_> {
     }
 
     /// Steers it ([`Self::steer`]) on its way to the tile `next`, but only
-    /// turns it where the walk would take it off an edge onto any other, or, one
+    /// turns it where the walk would take it off an edge onto any other, or over the
+    /// corner of a third where `next` is a walk from its own, or, one
     /// longer than a tile, down a face there or over its corner while it has yet
     /// to come round: it would lie on that one too.
     #[allow(clippy::too_many_arguments)]
@@ -252,7 +253,9 @@ impl BodyItem<'_, '_> {
         let (from, to) = (stood.0.reached(map), self.position.reached(map));
         let down = self.behind.is_some() && from.flat_distance(&to) != 0 && map.stood(from).zip(map.stood(to)).is_some_and(|(from, to)| !Climb::WALK.takes(map, from, to));
         let cuts = self.behind.is_some() && from.flat_distance(&to) != 0 && self.turn.heading != goal;
-        if stood.2.grounded() && (self.airtime.state.airborne() || self.hangs(map) || down || cuts) && to.flat_distance(&next) != 0 {
+        let airborne = self.airtime.state.airborne();
+        let walks = || map.stood(from).is_some_and(|from| common::grid::walked(from.z, next.z));
+        if stood.2.grounded() && if to.flat_distance(&next) == 0 { airborne && walks() } else { airborne || self.hangs(map) || down || cuts } {
             (*self.position, *self.turn, self.airtime.state) = stood;
             self.steer(goal, Walk::Still, movement_speed, pace, dt, map, settings);
         }
