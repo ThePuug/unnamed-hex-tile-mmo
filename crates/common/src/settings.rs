@@ -25,6 +25,9 @@ use serde::{Deserialize, Serialize};
 pub enum Subject {
     /// How everything that moves gets about, on foot and off it
     Travel,
+    /// What the islands are drawn by: a change is another world, under whatever was built
+    /// on the last
+    Islands,
     /// What a player's character carries and recovers
     Characters,
     Gathering,
@@ -37,11 +40,12 @@ pub enum Subject {
 }
 
 impl Subject {
-    pub const ALL: [Subject; 7] = [Subject::Travel, Subject::Characters, Subject::Gathering, Subject::Dens, Subject::Hubs, Subject::Camera, Subject::Server];
+    pub const ALL: [Subject; 8] = [Subject::Travel, Subject::Islands, Subject::Characters, Subject::Gathering, Subject::Dens, Subject::Hubs, Subject::Camera, Subject::Server];
 
     pub fn name(self) -> &'static str {
         match self {
             Subject::Travel => "Travel",
+            Subject::Islands => "Islands",
             Subject::Characters => "Characters",
             Subject::Gathering => "Gathering",
             Subject::Dens => "Dens",
@@ -251,6 +255,31 @@ settings! {
     ThicketPace = Row {
         id: 17, subject: Subject::Travel, advanced: true, hot: true, name: "Thicket Speed", unit: Unit::Percent, default: 50, range: (5, 100),
         says: "How fast the fullest tile that can be entered is crossed",
+    },
+    /// How many landings an island is given, against what its character has. With the
+    /// rest of its subject it is what the clouds are drawn and parted by
+    /// (`crate::shaping::Shaping`), which a client is sent with each.
+    IslandLandings = Row {
+        id: 59, subject: Subject::Islands, advanced: false, hot: false, name: "Landings", unit: Unit::Percent, default: crate::shaping::Shaping::BUILT.landings as i32, range: (50, 400),
+        says: "How many landings are drawn",
+    },
+    /// How many of an ordinary island's landings are drawn beside another, in the plan
+    /// alone: how high each stands is its own.
+    IslandCrowding = Row {
+        id: 60, subject: Subject::Islands, advanced: false, hot: false, name: "Crowding", unit: Unit::Percent, default: crate::shaping::Shaping::BUILT.crowding as i32, range: (0, 95),
+        says: "How many landings are drawn in clusters",
+    },
+    /// How high everything on an island stands, over what its character and its biome
+    /// have it at.
+    IslandHeight = Row {
+        id: 61, subject: Subject::Islands, advanced: false, hot: false, name: "Height", unit: Unit::Percent, default: crate::shaping::Shaping::BUILT.height as i32, range: (25, 300),
+        says: "How tall islands stand, by their biome",
+    },
+    /// How far under the ground over it a landing lies to be a room in the rock. The
+    /// least is a headroom, the rock over that and a little of a vault.
+    CavernRock = Row {
+        id: 62, subject: Subject::Islands, advanced: false, hot: false, name: "Rock over a Cavern", unit: Unit::Of("levels"), default: crate::shaping::Shaping::BUILT.rock as i32, range: (12, 60),
+        says: "How deep a landing lies to be a cavern",
     },
     /// Health an actor out of combat regains each second.
     RestingHealth = Row {

@@ -20,6 +20,7 @@ pub mod numfmt;
 pub mod plane;
 pub mod rock;
 pub mod settings;
+pub mod shaping;
 pub mod summary;
 pub mod throw;
 pub mod timers;

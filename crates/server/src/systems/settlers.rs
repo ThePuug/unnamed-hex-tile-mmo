@@ -2325,7 +2325,7 @@ mod tests {
             way.2 += (body.position.offset == stood) as u32;
         }
 
-        let islands = crate::resources::islands::Islands::new(::world::WORLD_SEED, default());
+        let islands = crate::resources::islands::Islands::new(::world::WORLD_SEED, default(), default());
         let haven = common_bevy::haven::launch();
         let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
         for chunk in calculate_visible_chunks(loc_to_chunk(haven), 5) {

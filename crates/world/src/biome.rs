@@ -19,7 +19,7 @@
 
 use common::{Biome, HexLattice};
 
-use crate::island::{draw, Cavern, Kind, Point};
+use crate::island::{draw, Kind, Point};
 use crate::noise::hash_channel_f64;
 use crate::CellId;
 
@@ -73,13 +73,12 @@ fn tall(biome: Biome) -> f64 {
     }
 }
 
-/// Stands every point as tall as `biome` has it, those in the rock with those on it:
+/// Stands every point as tall as `biome` has it, times `height`:
 /// one height for the whole cloud, or an island would be another shape and not a
 /// taller one.
-pub(crate) fn raise(points: &mut [Point], caverns: &mut [Cavern], biome: Biome) {
-    let landings = caverns.iter_mut().flat_map(|cavern| &mut cavern.chambers).map(|chamber| &mut chamber.landing);
-    for point in points.iter_mut().chain(landings) {
-        point.z *= tall(biome);
+pub(crate) fn raise(points: &mut [Point], biome: Biome, height: f64) {
+    for point in points.iter_mut() {
+        point.z *= tall(biome) * height;
     }
 }
 
@@ -87,10 +86,10 @@ pub(crate) fn raise(points: &mut [Point], caverns: &mut [Cavern], biome: Biome) 
 const WOOD: [f64; 2] = [35.0, 90.0];
 
 /// Has the land of some of `points` wooded, as many as `biome` has, by `h`, a number
-/// from none to one for each channel. A peak's never is, nor a spring's.
+/// from none to one for each channel. A spring's never is.
 pub(crate) fn wood(points: &mut [Point], biome: Biome, h: &impl Fn(u64) -> f64) {
     let wooded = growth(biome).wooded;
-    for (k, point) in points.iter_mut().enumerate().filter(|(_, p)| !matches!(p.kind, Kind::Peak | Kind::Spring)) {
+    for (k, point) in points.iter_mut().enumerate().filter(|(_, p)| p.kind != Kind::Spring) {
         let share = h(draw::WOODS + k as u64);
         if share < wooded {
             point.wood = WOOD[0] + (WOOD[1] - WOOD[0]) * share / wooded;

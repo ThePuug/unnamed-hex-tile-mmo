@@ -194,8 +194,16 @@ fn main() {
     app.add_systems(FixedUpdate, crate::systems::settlers::settle);
     app.add_systems(Update, crate::systems::settlers::tell_stopped.run_if(on_timer(Duration::from_secs(1))));
     let settings = app.world().resource::<common_bevy::settings::Settings>();
-    let bounds = common::throw::Bounds { far: settings.get(common_bevy::settings::Setting::BouncerWalk) as u32, high: settings.get(common_bevy::settings::Setting::BouncerHeight) as u8 };
-    let registry = crate::resources::islands::Islands::new(::world::WORLD_SEED, bounds);
+    use common_bevy::settings::Setting;
+    let bounds = common::throw::Bounds { far: settings.get(Setting::BouncerWalk) as u32, high: settings.get(Setting::BouncerHeight) as u8 };
+    let of = |setting| settings.get(setting);
+    let shaping = common::shaping::Shaping {
+        landings: of(Setting::IslandLandings) as u16,
+        crowding: of(Setting::IslandCrowding) as u8,
+        height: of(Setting::IslandHeight) as u16,
+        rock: of(Setting::CavernRock) as u8,
+    };
+    let registry = crate::resources::islands::Islands::new(::world::WORLD_SEED, bounds, shaping);
     app.insert_resource(common_bevy::hubs::Hubs::new((haven.q, haven.r)));
     // `CLEARING=<radius>[@<q>,<r>][~]` fells and mines every tile that far
     // round the tile named, or the haven, before anything is served: a

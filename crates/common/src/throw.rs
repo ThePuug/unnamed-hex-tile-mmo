@@ -23,7 +23,7 @@ pub struct Bounds {
 
 impl Bounds {
     /// What they are where no admin says otherwise.
-    pub const BUILT: Bounds = Bounds { far: 200, high: 50 };
+    pub const BUILT: Bounds = Bounds { far: 200, high: 25 };
 }
 
 impl Default for Bounds {

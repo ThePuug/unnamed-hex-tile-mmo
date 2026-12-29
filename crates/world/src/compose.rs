@@ -16,14 +16,16 @@
 //! leads, and each lot draws from its own. A cell's lot of the one says nothing of its
 //! lot of the other, so every form comes with every lead.
 //!
-//! A character sets odds and no more. Every point is drawn alone, with no regard to
-//! another, and where it falls and how high it stands may go by the form's odds there.
+//! A character sets odds and no more. Where a point falls and how high it stands may go by
+//! the form's odds there, and many landings are drawn beside another in the plan, at
+//! whatever height each has: what comes of that is the solver's ([`crate::island`]).
 
 use std::f64::consts::PI;
 
 use common::exact::Exact;
+use common::shaping::Shaping;
 
-use crate::island::{draw, shored, Cavern, Chamber, Kind, Near, Point, CHAMBER_WIDE, ISLAND_CELL, STRAIT, SUMMIT};
+use crate::island::{draw, shored, Kind, Near, Point, ISLAND_CELL, STRAIT};
 use crate::{smoothstep, CellId};
 
 /// The shape of an island.
@@ -126,10 +128,8 @@ fn drawn(odds: Odds, lean: f64, share: f64) -> f64 {
 /// as a share of its reach: the bays, two to five round the island.
 const SWING: [f64; 4] = [0.03, 0.035, 0.02, 0.015];
 
-/// How many points draw the shore, and how far inside it a place of the cloud lies at
-/// the least, in tiles: nearer, its level ground would run out into the sea.
+/// How many points draw the shore.
 const SHORE: usize = 60;
-const INSIDE: f64 = 16.0;
 
 /// How far out a dome's shore lies, how far a ridge's lies to either side of its back,
 /// and a tilted one's where it is cut off, as a share of the whole island's.
@@ -156,28 +156,33 @@ const FORMED: f64 = 0.8;
 const TRIES: usize = 60;
 
 /// How many places an island of the whole of its cell has room for, fewest and most: a
-/// crag or a cavern takes one, and the rest are landings, so many at the least. A
+/// crag takes one, and the rest are landings, so many at the least. A
 /// smaller island has fewer, but for this share, which it has at any size.
 const PLACES: [f64; 2] = [14.0, 23.0];
 const LANDINGS: usize = 6;
 const ANY_SIZE: f64 = 0.35;
 
-/// How many peaks an island has, how high each stands, how high a landing does and how
+/// How many of an island's landings are summits, drawn before the rest and high, how high
+/// each stands, how high any other landing does and how
 /// high a spring rises, in levels, by how high the island is.
-const PEAKS: Odds = [[0.0, 1.0], [1.0, 4.0], [3.0, 6.0]];
-const PEAK_HIGH: Odds = [[14.0, 28.0], [40.0, 120.0], [90.0, 150.0]];
+const SUMMITS: Odds = [[0.0, 1.0], [1.0, 4.0], [3.0, 6.0]];
+const SUMMIT_HIGH: Odds = [[14.0, 28.0], [40.0, 120.0], [90.0, 150.0]];
 const LANDING_HIGH: Odds = [[3.0, 14.0], [2.0, 70.0], [2.0, 120.0]];
 const SPRING_HIGH: Odds = [[5.0, 14.0], [12.0, 60.0], [25.0, 100.0]];
+
+/// The narrowest any point's level ground is, in tiles: a tunnel winds up inside the rock under
+/// it, a step off its middle and as wide as a way, wherever the plan is drawn in.
+const LEAST: f64 = 10.0;
 
 /// How wide a landing is, in tiles: room for a den, and now and then for more. One is
 /// drawn within the first two unless it is one of the [`BROAD`] share, drawn within
 /// the last two.
-const WIDE: [f64; 4] = [10.0, 13.0, 17.0, 23.0];
+const WIDE: [f64; 4] = [LEAST, 13.0, 17.0, 23.0];
 const BROAD: f64 = 0.3;
 
 /// How many narrow landings an island has besides those, and how wide one is.
 const NOOKS: [f64; 2] = [2.0, 7.0];
-const NOOK_WIDE: [f64; 2] = [8.0, 12.0];
+const NOOK_WIDE: [f64; 2] = [LEAST, 12.0];
 
 /// The share of a sheer island's landings that lie out by its shore, so that its cliffs
 /// fall to the sea and to no wide beach, and how far inside it at the most, in tiles.
@@ -187,28 +192,22 @@ const COAST: f64 = 28.0;
 /// How many crags an island has, and how wide one is across from its middle to its
 /// last stone, in tiles.
 const CRAGS: Odds = [[0.0, 0.4], [0.8, 3.4], [11.0, 17.0]];
-const CRAG_WIDE: Odds = [[6.0, 10.0], [6.0, 10.0], [14.0, 26.0]];
+const CRAG_WIDE: Odds = [[LEAST, 12.0], [LEAST, 12.0], [14.0, 26.0]];
 
-/// How many caverns an island has, the heights the lowest a chamber of one may stand
-/// is drawn within, most of them low as a landing's is, and how far off its middle a
-/// chamber's may lie at the most, in tiles.
-const CAVERNS: Odds = [[0.0, 0.4], [0.8, 3.4], [4.0, 7.0]];
-const CAVERN_HIGH: [f64; 2] = [2.0, 30.0];
-const CAVERN_WIDE: Odds = [[10.0, 24.0], [10.0, 24.0], [18.0, 34.0]];
-
-/// How many chambers a cavern has, how high the rock stands over the middle of one, in
-/// levels, and how far over the lowest of them it may stand. The least it is high
-/// leaves a way down off the land over the widest. How wide the flat of its landing is,
-/// in its own width.
-const CHAMBERS: Odds = [[2.0, 6.0], [2.0, 6.0], [2.0, 9.0]];
-const CHAMBER_TALL: [f64; 2] = [12.0, 26.0];
-const SHELVED: f64 = 14.0;
-const LEVEL: f64 = 0.5;
+/// How many of an island's landings are drawn beside one before them, against an
+/// ordinary island's, by how hollow its rock is; the most that ever are; and how far
+/// off that one the middle of such a landing lies, in tiles.
+const CROWDS: Odds = [[0.0, 0.3], [0.7, 1.3], [1.3, 1.3]];
+const CROWD: f64 = 0.95;
+/// The share of its landings that stand at a height of their own, whatever its form has
+/// there, by how hollow its rock is: one low by a high one is in the rock under it.
+const LOOSE: Odds = [[0.0, 0.1], [0.3, 0.5], [0.8, 1.0]];
+const CROWDED: [f64; 2] = [4.0, 24.0];
 
 /// How many springs an island has, and how wide the level ground about one is, in
 /// tiles.
 const SPRINGS: [f64; 2] = [1.0, 4.0];
-const SPRING_WIDE: [f64; 2] = [4.0, 6.0];
+const SPRING_WIDE: [f64; 2] = [LEAST, 12.0];
 
 /// How much further than elsewhere the country slopes and the ledges jut, in the
 /// values of their noises ([`crate::island::Cloud`]).
@@ -301,7 +300,6 @@ fn between([low, high]: [f64; 2], share: f64) -> f64 {
 /// What an island's cloud holds that is drawn to its character.
 pub(crate) struct Composed {
     pub points: Vec<Point>,
-    pub caverns: Vec<Cavern>,
     pub shore: Vec<(f64, f64)>,
     pub slopes: f64,
     pub juts: f64,
@@ -310,7 +308,7 @@ pub(crate) struct Composed {
 /// An island's cloud, drawn to `character` from `h`, a number from none to one for each
 /// channel, among the seats `near` it, with `bent` giving where a place lies for
 /// dividing the world.
-pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (f64, f64)) -> Composed {
+pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (f64, f64), shaping: &Shaping) -> Composed {
     let plan = Plan::of(character.form, h);
     let [high, slopes, hollow, stony, juts] = character.leans;
     let bays = [0, 1, 2, 3].map(|k| (SWING[k] * (0.4 + 0.6 * h(draw::BAY_DEEP + k as u64)), 2.0 * PI * h(draw::BAY_BEARS + k as u64)));
@@ -345,9 +343,9 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
         h(channel)
     };
     // The first of a few places drawn anywhere on the cell's ground, one as likely as
-    // another, that lies inside the shore and `suits` by how far; where none does, the one
-    // furthest inside.
-    let lies = |draw: &mut dyn FnMut() -> f64, suits: &dyn Fn(Lies, f64, f64) -> bool| -> Lies {
+    // another, that lies as far inside the shore as it is `wide` and `suits` by how far;
+    // where none does, the one furthest inside.
+    let lies = |draw: &mut dyn FnMut() -> f64, wide: f64, suits: &dyn Fn(Lies, f64, f64) -> bool| -> Lies {
         let mut best = (f64::NEG_INFINITY, Lies { x: 0.0, y: 0.0, bearing: 0.0, out: 0.0 });
         for _ in 0..TRIES {
             let (turn, out, chance) = (draw(), draw().sqrt(), draw());
@@ -357,7 +355,7 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
             let (x, y) = (far * bearing.cosine(), far * bearing.sine());
             let at = Lies { x, y, bearing, out: (out / plan.coast(bearing)).min(1.0) };
             let inside = shored(&shore, (x, y)).0;
-            if inside >= INSIDE && suits(at, inside, chance) {
+            if inside >= wide && suits(at, inside, chance) {
                 return at;
             }
             if inside > best.0 {
@@ -366,59 +364,77 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, near: &[Ne
         }
         best.1
     };
-    let anywhere = |draw: &mut dyn FnMut() -> f64| lies(draw, &|_, _, _| true);
+    // The same for one drawn off another, by how far from the middle that comes to be.
+    let beside = |draw: &mut dyn FnMut() -> f64, wide: f64, by: &Point| -> Lies {
+        for _ in 0..TRIES {
+            let (angle, off) = (2.0 * PI * draw(), between(CROWDED, draw().sqrt()));
+            let (x, y) = (by.x + off * angle.cosine(), by.y + off * angle.sine());
+            if shored(&shore, (x, y)).0 >= wide {
+                let bearing = y.angle(x).rem_euclid(2.0 * PI);
+                let on = bearing / (2.0 * PI) * SHORE as f64;
+                let (k, part) = (on as usize % SHORE, on.fract());
+                let far = whole[k] + (whole[(k + 1) % SHORE] - whole[k]) * part;
+                return Lies { x, y, bearing, out: (x.span(y) / far / plan.coast(bearing)).min(1.0) };
+            }
+        }
+        Lies { x: by.x, y: by.y, bearing: 0.0, out: 0.0 }
+    };
+    let anywhere = |draw: &mut dyn FnMut() -> f64, wide: f64| lies(draw, wide, &|_, _, _| true);
     let point = |at: Lies, z: f64, kind: Kind, wide: f64| Point { x: at.x, y: at.y, z, kind, wide, wood: 0.0 };
     // Most stand low and a few high, and more of them high the higher the island.
     let lowly = |share: f64| share * share;
-    let stands = |at: Lies, share: f64| {
-        let up = plan.up(at, share);
+    let stands = |at: Lies, share: f64, loose: bool| {
+        let up = if loose { share } else { plan.up(at, share) };
         drawn(LANDING_HIGH, high, lowly(up) + (up - lowly(up)) * high.max(0.0))
     };
 
     let mut points = Vec::new();
-    for _ in 0..drawn(PEAKS, high, draw()) as usize {
+    for _ in 0..drawn(SUMMITS, high, draw()) as usize {
         // Likelier the higher the form has the ground.
-        let at = lies(&mut draw, &|at, _, chance| chance < plan.high(at).unwrap_or(1.0));
-        points.push(point(at, drawn(PEAK_HIGH, high, plan.up(at, draw())), Kind::Peak, SUMMIT));
+        let (share, wide) = (draw(), between(NOOK_WIDE, draw()));
+        let at = lies(&mut draw, wide, &|at, _, chance| chance < plan.high(at).unwrap_or(1.0));
+        points.push(point(at, drawn(SUMMIT_HIGH, high, plan.up(at, share)), Kind::Landing, wide));
     }
     let crags = (drawn(CRAGS, stony, draw()) * room).round() as usize;
-    let caverns = (drawn(CAVERNS, hollow, draw()) * room).round() as usize;
-    let landings = ((between(PLACES, draw()) * room) as usize).saturating_sub(crags + caverns).max(LANDINGS);
+    let many = f64::from(shaping.landings) / 100.0;
+    let crowd = (f64::from(shaping.crowding) / 100.0 * drawn(CROWDS, hollow, draw())).min(CROWD);
+    let loose = drawn(LOOSE, hollow, draw());
+    let landings = (many * ((between(PLACES, draw()) * room) as usize).saturating_sub(crags).max(LANDINGS) as f64).round() as usize;
+    // One drawn beside another stands where it does in the plan alone: how high it
+    // stands is drawn as any's is.
+    let first = points.len();
+    let placed = |draw: &mut dyn FnMut() -> f64, wide: f64, points: &[Point], alone: &dyn Fn(&mut dyn FnMut() -> f64) -> Lies| -> Lies {
+        let (crowded, by) = (draw() < crowd, draw());
+        match crowded && points.len() > first {
+            true => beside(draw, wide, &points[first + (by * (points.len() - first) as f64) as usize]),
+            false => alone(draw),
+        }
+    };
     for _ in 0..landings {
         let most = if draw() < COASTAL * -slopes { COAST } else { f64::INFINITY };
-        let (at, share, broad, wide) = (lies(&mut draw, &|_, inside, _| inside <= most), draw(), draw(), draw());
+        let (share, loose, broad, wide) = (draw(), draw() < loose, draw(), draw());
         let wide = if broad < BROAD { between([WIDE[2], WIDE[3]], wide) } else { between([WIDE[0], WIDE[1]], wide) };
-        points.push(point(at, stands(at, share), Kind::Landing, wide));
+        let at = placed(&mut draw, wide, &points, &|draw| lies(draw, wide, &|_, inside, _| inside <= most));
+        points.push(point(at, stands(at, share, loose), Kind::Landing, wide));
     }
     // Each kind is drawn after the ones before, which stand where they would with none
     // of it.
-    for _ in 0..(between(NOOKS, draw()) * room) as usize {
-        let (at, share, wide) = (anywhere(&mut draw), draw(), draw());
-        points.push(point(at, stands(at, share), Kind::Landing, between(NOOK_WIDE, wide)));
+    for _ in 0..(many * between(NOOKS, draw()) * room) as usize {
+        let (share, loose, wide) = (draw(), draw() < loose, between(NOOK_WIDE, draw()));
+        let at = placed(&mut draw, wide, &points, &|draw| anywhere(draw, wide));
+        points.push(point(at, stands(at, share, loose), Kind::Landing, wide));
     }
     for _ in 0..crags {
-        let (at, share, wide) = (anywhere(&mut draw), draw(), draw());
-        points.push(point(at, stands(at, share), Kind::Crag, drawn(CRAG_WIDE, stony, wide)));
+        let (share, wide) = (draw(), drawn(CRAG_WIDE, stony, draw()));
+        let at = anywhere(&mut draw, wide);
+        points.push(point(at, stands(at, share, false), Kind::Crag, wide));
     }
     for _ in 0..between(SPRINGS, draw()) as usize {
-        let (at, share, wide) = (anywhere(&mut draw), draw(), draw());
-        points.push(point(at, drawn(SPRING_HIGH, high, plan.up(at, share)), Kind::Spring, between(SPRING_WIDE, wide)));
+        let (share, wide) = (draw(), between(SPRING_WIDE, draw()));
+        let at = anywhere(&mut draw, wide);
+        points.push(point(at, drawn(SPRING_HIGH, high, plan.up(at, share)), Kind::Spring, wide));
     }
-    // The caverns, each with its chambers anywhere about its middle.
-    let caverns = (0..caverns).map(|_| {
-        let Lies { x, y, .. } = anywhere(&mut draw);
-        let z = between(CAVERN_HIGH, lowly(draw()));
-        let spread = drawn(CAVERN_WIDE, hollow, draw());
-        let chambers = drawn(CHAMBERS, hollow, draw()) as usize;
-        let chambers = (0..chambers).map(|_| {
-            let (angle, out) = (2.0 * PI * draw(), spread * draw().sqrt());
-            let (wide, tall) = (between(CHAMBER_WIDE, draw()), between(CHAMBER_TALL, draw()));
-            let landing = Point { x: x + out * angle.cosine(), y: y + out * angle.sine(), z: z + SHELVED * draw(), kind: Kind::Landing, wide: LEVEL * wide, wood: 0.0 };
-            Chamber { landing, wide, tall }
-        }).collect();
-        Cavern { chambers }
-    }).collect();
-    Composed { points, caverns, shore, slopes: drawn(SLOPES, slopes, 0.0), juts: drawn(JUTS, juts, 0.0) }
+    Composed { points, shore, slopes: drawn(SLOPES, slopes, 0.0), juts: drawn(JUTS, juts, 0.0) }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use common::corner::{parted, Bend, Bends, CORNER_NEIGHBOURS};
 use common::den::Habitat;
 use common::exact::Exact;
 use common::grid::{Floor, Ground, Water};
+use common::shaping::Shaping;
 use common::throw::Bounds;
 use common::{Biome, Cover, HexLattice, Rock};
 
@@ -54,6 +55,8 @@ pub struct World {
     drawn: bool,
     /// What the bouncers are laid by in the clouds this world draws.
     bounds: Bounds,
+    /// What those clouds are drawn by.
+    shaping: Shaping,
     clouds: DashMap<CellId, Cloud>,
     islands: DashMap<CellId, Arc<Island>>,
     tiles: DashMap<(i32, i32), Tile>,
@@ -70,12 +73,17 @@ impl World {
 
     /// The world under `seed` as one holds it who is sent its clouds.
     pub fn given(seed: u64) -> Self {
-        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
+        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
     }
 
     /// The same world, its bouncers laid by `bounds`.
     pub fn bouncing(self, bounds: Bounds) -> Self {
         World { bounds, ..self }
+    }
+
+    /// The same world, its islands drawn by `shaping`.
+    pub fn shaped(self, shaping: Shaping) -> Self {
+        World { shaping, ..self }
     }
 
     pub fn seed(&self) -> u64 {
@@ -88,7 +96,7 @@ impl World {
     pub fn cloud(&self, cell: CellId) -> Option<Cloud> {
         match self.clouds.get(&cell) {
             Some(held) => Some(held.clone()),
-            None if self.drawn => Cloud::drawn(&self.lattice, cell, self.seed).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
+            None if self.drawn => Cloud::drawn(&self.lattice, cell, self.seed, &self.shaping).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
             None => None,
         }
     }
@@ -289,21 +297,21 @@ mod tests {
     }
 
     /// Every island has landings to live on and a crag, each on the tile
-    /// its point names: a landing's middle is bare and level with the
-    /// tiles beside it, and a crag's is rock, but where a lake lies over
-    /// it.
+    /// its point names: the middle of a landing with ground of its own is bare, and a
+    /// crag's is rock, but where a lake lies over it.
     #[test]
     fn landings_and_crags_lie_where_their_points_do() {
         let world = World::new(crate::WORLD_SEED);
         let (mut landings, mut crags) = (0, 0);
         for cell in [(0, 0), (1, 0), (-3, 2), (7, -5)] {
             let Some(island) = world.island(cell) else { continue };
-            for ((q, r), wide) in island.cloud.landings() {
+            for p in island.points().iter().filter(|p| p.kind == island::Kind::Landing) {
+                let (q, r) = island.cloud.tile_at(p.x, p.y);
                 let tile = world.tile(q, r);
                 if tile.water.is_some() {
                     continue;
                 }
-                assert!(wide >= 8.0 && tile.cover.is_empty(), "a landing {wide} wide at ({q}, {r}) holds {:?}", tile.cover);
+                assert!(p.wide >= 8.0 && tile.cover.is_empty(), "a landing {} wide at ({q}, {r}) holds {:?}", p.wide, tile.cover);
                 assert!(world.habitat(q, r).is_some());
                 landings += 1;
             }
@@ -363,9 +371,9 @@ mod tests {
     #[test]
     fn a_tree_by_a_cliff_does_not_hang_over_it() {
         let world = World::new(crate::WORLD_SEED);
-        let (cq, cr) = world.island((0, 0)).expect("an island").centre;
+        let centres = [(0, 0), (1, 0), (-3, 2)].into_iter().filter_map(|cell| Some(world.island(cell)?.centre));
         let (mut trees, mut hang) = (0, 0);
-        for (q, r) in (-130..130).flat_map(|q| (-130..130).map(move |r| (cq + q, cr + r))) {
+        for (q, r) in centres.flat_map(|(cq, cr)| (-130..130).flat_map(move |q| (-130..130).map(move |r| (cq + q, cr + r)))) {
             let tile = world.tile(q, r);
             if tile.cover.is_empty() || island::DIRECTIONS.iter().all(|(dq, dr)| walked(world.tile(q + dq, r + dr).ground.z, tile.ground.z)) {
                 continue;
@@ -444,5 +452,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x375ee0a19c06eb91), ((1, 2), 0x961a6b0d18fda86f), ((-14, 3), 0xddd442f00a388f9b)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x99d8de96fce5cf28), ((1, 2), 0x2afe066cc4d9aa7f), ((-14, 3), 0xb87ef28a5b78927b)];
 }

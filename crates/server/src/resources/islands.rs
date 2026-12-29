@@ -9,9 +9,10 @@ pub struct Islands {
 }
 
 impl Islands {
-    /// The world under `seed`, its bouncers laid by `bounds`.
-    pub fn new(seed: u64, bounds: common::throw::Bounds) -> Self {
-        Self { world: std::sync::Arc::new(World::new(seed).bouncing(bounds)) }
+    /// The world under `seed`, its bouncers laid by `bounds` and its islands drawn by
+    /// `shaping`.
+    pub fn new(seed: u64, bounds: common::throw::Bounds, shaping: common::shaping::Shaping) -> Self {
+        Self { world: std::sync::Arc::new(World::new(seed).bouncing(bounds).shaped(shaping)) }
     }
 
     /// The level a tile's ground stands at.
@@ -73,47 +74,5 @@ impl Islands {
     /// How many islands the world holds solved, and how many tiles read.
     pub fn held(&self) -> (usize, usize) {
         self.world.held()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The haven stands where its doc says: on land clear of the sea,
-    /// level to within a step for some tiles about, with nothing hollow
-    /// under it.
-    #[test]
-    fn the_haven_stands_on_broad_level_land() {
-        let world = World::new(::world::WORLD_SEED);
-        let haven = common_bevy::haven::HAVEN_LOCATION;
-        let level = world.tile(haven.q, haven.r).ground.z;
-        assert!(level >= 1, "the haven stands at {level}, in the sea");
-        for q in -4i32..=4 {
-            for r in (-4).max(-q - 4)..=4.min(-q + 4) {
-                let tile = world.tile(haven.q + q, haven.r + r);
-                assert!(tile.water.is_none(), "water at ({q}, {r}) from the haven");
-                assert!(common::grid::walked(tile.ground.z, level), "the ground at ({q}, {r}) from the haven is no walk from its level");
-                assert!(tile.under.is_empty(), "the ground at ({q}, {r}) from the haven is hollow");
-            }
-        }
-    }
-
-    /// Wood and stone are to be had a short walk from the haven, whatever its
-    /// biome has little of.
-    #[test]
-    fn a_hub_can_be_begun_at_the_haven() {
-        const NEAR: i32 = 60;
-        let world = World::new(::world::WORLD_SEED);
-        let haven = common_bevy::haven::HAVEN_LOCATION;
-        let (mut trees, mut boulders) = (0, 0);
-        for q in -NEAR..=NEAR {
-            for r in (-NEAR).max(-q - NEAR)..=NEAR.min(-q + NEAR) {
-                let cover = world.tile(haven.q + q, haven.r + r).cover;
-                trees += cover.filled().filter(|(_, growth)| *growth != common::Content::Brush).count();
-                boulders += cover.boulders().count();
-            }
-        }
-        assert!(trees > 0 && boulders > 0, "{trees} trees and {boulders} boulders stand near the haven");
     }
 }

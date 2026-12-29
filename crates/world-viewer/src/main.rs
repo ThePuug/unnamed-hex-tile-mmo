@@ -26,7 +26,7 @@ enum Layer {
     /// dark.
     Ground,
     /// The islands' clouds over whatever is drawn beneath: each way a
-    /// line, each point a dot, a peak white, a landing yellow, a
+    /// line, each point a dot, a landing yellow, a
     /// crag grey and a spring blue.
     Cloud,
     /// A scenario: `--hearth`'s hearths settled into hubs by the game's
@@ -218,8 +218,7 @@ fn main() {
                     dot(foot.0 + (onto.0 - foot.0) * t, foot.1 + (onto.1 - foot.1) * t, 1, [255, 70, 200]);
                 }
                 dot(foot.0, foot.1, (2.0 / scale).ceil().max(2.0) as i64, [255, 0, 160]);
-                let stead = if island.thrown.iter().any(|(_, thrown)| thrown == bouncer) { ", where no way goes" } else { "" };
-                log::info!("A bouncer at {:?}, level {}, throws {} levels up to {:?}{stead}", bouncer.tile, bouncer.level, bouncer.levels, bouncer.onto);
+                log::info!("A bouncer at {:?}, level {}, throws {} levels up to {:?}", bouncer.tile, bouncer.level, bouncer.levels, bouncer.onto);
             }
             // The chambers in the rock: the most each goes to, and its landing.
             for chamber in island.halls.iter().flat_map(|hall| &hall.chambers) {
@@ -233,14 +232,13 @@ fn main() {
             }
             for p in island.points() {
                 let colour = match p.kind {
-                    Kind::Peak => [255, 255, 255],
                     Kind::Landing => [245, 215, 60],
                     Kind::Crag => [120, 120, 125],
                     Kind::Spring => [40, 110, 235],
                 };
                 dot(ox + p.x, oy + p.y, (3.0 / scale).ceil().max(2.0) as i64, colour);
             }
-            log::info!("The island of cell {:?}: {} points, {} ways, {} flights, {} bouncers, {} caverns", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len(), island.bouncers.len(), island.cloud.caverns.len());
+            log::info!("The island of cell {:?}: {} points, {} ways, {} flights, {} bouncers, {} halls", island.cell, island.cloud.points.len(), island.ways.len(), island.flights.len(), island.bouncers.len(), island.halls.len());
         }
     }
 
