@@ -6,12 +6,13 @@
 //! every biome, and is that shape however tall ([`raise`]).
 //!
 //! **An island is of one biome whole, and a few islands beside each other are of the
-//! same.** The cells are parted into regions of seven, a third of them open sea, so
-//! the shape of the land changes at every crossing and the biome at every few. Drawn
-//! for each island alone, all of them would be in sight from anywhere.
+//! same.** The cells are parted into regions of seven, which are no continent's
+//! ([`crate::continent`]): one of seven islands or more nearly always holds three biomes or
+//! more, and the shape of the land changes at every crossing and the biome at every few.
+//! Drawn for each island alone, all of them would be in sight from anywhere.
 //!
-//! **No two regions beside each other are alike.** They are parted into three lots, as
-//! the cells are for the forms, and each lot draws from its own. Those most like each
+//! **No two regions beside each other are alike.** They are parted into three lots
+//! no two of them beside each other are of one of, and each lot draws from its own. Those most like each
 //! other are in one lot, so what meets is always a contrast.
 //!
 //! What grows in one is scarce in another, wood and stone with it: a biome is under no
@@ -120,23 +121,19 @@ mod tests {
         }
     }
 
-    /// Every biome is somewhere, and each comes in every form and with every lead.
+    /// Every biome is somewhere, and each comes with every lead.
     #[test]
-    fn every_shape_comes_in_every_biome() {
-        let mut met = std::collections::HashMap::<Biome, (Vec<_>, Vec<_>)>::new();
+    fn every_lead_comes_in_every_biome() {
+        let mut met = std::collections::HashMap::<Biome, Vec<_>>::new();
         for cell in cells() {
             let what = character(cell, WORLD_SEED);
-            let (forms, leads) = met.entry(biome(cell, WORLD_SEED)).or_default();
-            if !forms.contains(&what.form) {
-                forms.push(what.form);
-            }
+            let leads = met.entry(biome(cell, WORLD_SEED)).or_default();
             if !leads.contains(&what.lead) {
                 leads.push(what.lead);
             }
         }
         for biome in Biome::ALL {
-            let (forms, leads) = met.get(&biome).map_or((0, 0), |(forms, leads)| (forms.len(), leads.len()));
-            assert_eq!((forms, leads), (7, 8), "{biome:?}");
+            assert_eq!(met.get(&biome).map_or(0, Vec::len), 8, "{biome:?}");
         }
     }
 }

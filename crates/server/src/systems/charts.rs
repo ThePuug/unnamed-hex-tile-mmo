@@ -665,7 +665,7 @@ mod tests {
         let mut walked = 0;
         for cell in islands.cells_about(0, 0, 1).into_iter().take(4) {
             let Some(cloud) = islands.cloud(cell) else { continue };
-            let rooms = cloud.landings().filter_map(|((q, r), z)| islands.under_at(q, r).into_iter().map(|(floor, _)| Qrz { q, r, z: floor.ground.z }).find(|floor| (floor.z as f64 - z).abs() <= 1.0));
+            let rooms = cloud.points.iter().filter(|p| p.kind == world::island::Kind::Landing).map(|p| (cloud.tile_at(p.x, p.y), p.z)).filter_map(|((q, r), z)| islands.under_at(q, r).into_iter().map(|(floor, _)| Qrz { q, r, z: floor.ground.z }).find(|floor| (floor.z as f64 - z).abs() <= 1.0));
             for room in rooms.take(2).collect::<Vec<_>>() {
                 let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
                 for chunk in calculate_visible_chunks(loc_to_chunk(room), 6) {

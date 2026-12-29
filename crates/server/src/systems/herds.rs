@@ -313,7 +313,7 @@ impl Country {
     }
 }
 
-/// How far from its seat an island's shore runs, in tiles.
+/// How far from its middle an island's shore runs, in tiles.
 fn shore(cloud: &world::island::Cloud) -> i32 {
     cloud.shore.iter().map(|&(x, y)| qrz::hex_distance(cloud.tile_at(x, y), cloud.centre)).max().unwrap_or(0)
 }
@@ -402,7 +402,7 @@ pub fn heed_ground(mut herds: ResMut<Herds>, mut changed: MessageReader<TileChan
     let now = Moment::ZERO + time.elapsed();
     let mut cells: HashSet<Tile> = HashSet::new();
     for change in changed.read() {
-        cells.extend(islands.cells_about(change.tile.q, change.tile.r, 0));
+        cells.extend(islands.cell_of(change.tile.q, change.tile.r));
     }
     for cell in cells {
         if let Some(country) = herds.countries.get_mut(&cell) {

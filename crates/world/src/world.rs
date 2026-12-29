@@ -13,6 +13,7 @@ use common::shaping::Shaping;
 use common::throw::Bounds;
 use common::{Biome, Cover, HexLattice, Rock};
 
+use crate::continent::{self, Continent};
 use crate::island::{self, Cloud, Island, Spot, ISLAND_CELL};
 use crate::CellId;
 
@@ -40,6 +41,7 @@ pub struct Tile {
 /// How many solved islands and how many tiles a world holds before it
 /// lets them all go.
 const ISLANDS: usize = 64;
+const CONTINENTS: usize = 256;
 const TILES: usize = 1 << 17;
 
 /// The world under a seed. Every read is the same whatever was read
@@ -59,6 +61,8 @@ pub struct World {
     bounds: Bounds,
     /// What those clouds are drawn by.
     shaping: Shaping,
+    /// Where the islands lie, by the region of cells each continent is of.
+    continents: DashMap<CellId, Arc<Continent>>,
     clouds: DashMap<CellId, Cloud>,
     islands: DashMap<CellId, Arc<Island>>,
     tiles: DashMap<(i32, i32), Tile>,
@@ -75,7 +79,7 @@ impl World {
 
     /// The world under `seed` as one holds it who is sent its clouds.
     pub fn given(seed: u64) -> Self {
-        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
+        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), continents: DashMap::new(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
     }
 
     /// The same world, its bouncers laid by `bounds`.
@@ -98,7 +102,7 @@ impl World {
     pub fn cloud(&self, cell: CellId) -> Option<Cloud> {
         match self.clouds.get(&cell) {
             Some(held) => Some(held.clone()),
-            None if self.drawn => Cloud::drawn(&self.lattice, cell, self.seed, &self.shaping).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
+            None if self.drawn => Cloud::drawn(&self.continent(cell), cell, self.seed, &self.shaping).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
             None => None,
         }
     }
@@ -128,12 +132,39 @@ impl World {
         changed
     }
 
-    /// The cells within `rings` of the one the tile at (q, r) lies in
-    /// that seat an island: those whose clouds one standing there is
-    /// sent.
+    /// The continent whose region `cell` is of.
+    fn continent(&self, cell: CellId) -> Arc<Continent> {
+        let region = continent::region(cell);
+        if let Some(held) = self.continents.get(&region) {
+            return held.clone();
+        }
+        let continent = Arc::new(Continent::of(&self.lattice, region, self.seed));
+        if self.continents.len() >= CONTINENTS {
+            self.continents.clear();
+        }
+        self.continents.insert(region, continent.clone());
+        continent
+    }
+
+    /// The cell the tile at (q, r) lies in, whatever island it is the ground of.
+    pub fn cell_at(&self, q: i32, r: i32) -> CellId {
+        self.lattice.cell_id(q, r)
+    }
+
+    /// The cells of the islands whose middles lie within `rings` cells of the tile at (q, r), and
+    /// half of one more: those whose clouds one standing there is sent. An island lies off its
+    /// cell, toward its continent's middle, by less than two.
     pub fn cells_about(&self, q: i32, r: i32, rings: u32) -> Vec<CellId> {
-        let cells = self.lattice.cells_within_distance(self.lattice.cell_id(q, r), rings);
-        cells.into_iter().filter(|&cell| !island::seat_of(&self.lattice, cell, self.seed).1).collect()
+        let reach = (rings as f64 + 0.5) * (self.lattice.tiles_per_cell() as f64).sqrt();
+        let near = |cell: &CellId| {
+            let continent = self.continent(*cell);
+            continent.isle(*cell).is_some_and(|k| {
+                let (cq, cr) = continent.isles[k].centre;
+                let (x, y) = crate::hex_to_world(cq - q, cr - r);
+                x.span(y) <= reach
+            })
+        };
+        self.lattice.cells_within_distance(self.lattice.cell_id(q, r), rings + 2).into_iter().filter(near).collect()
     }
 
     /// The island seated in `cell`, solved from its cloud: none where
@@ -150,17 +181,10 @@ impl World {
         Some(island)
     }
 
-    /// The cell whose island the tile at (q, r) is the ground of: the
-    /// one whose seat is nearest where the tile is bent to, of the
-    /// tile's own cell and the six beside it. None where that seat is
-    /// open sea.
+    /// The cell whose island the tile at (q, r) is the ground of, or the shallows: none
+    /// out at sea.
     pub fn cell_of(&self, q: i32, r: i32) -> Option<CellId> {
-        let (x, y) = island::bent_tile(q, r, self.seed);
-        let own = self.lattice.cell_id(q, r);
-        let seats = std::iter::once(own).chain(self.lattice.neighbor_cells(own)).map(|cell| (cell, island::seat_of(&self.lattice, cell, self.seed)));
-        let far = |((sx, sy), _): ((f64, f64), bool)| (sx - x).span(sy - y);
-        let (cell, (_, sunk)) = seats.min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?;
-        (!sunk).then_some(cell)
+        self.continent(self.lattice.cell_id(q, r)).at(crate::hex_to_world(q, r)).map(|isle| isle.cell)
     }
 
     /// What the ground at (q, r) is to what might den there, none in open
@@ -455,5 +479,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x980ee47865754f6f), ((1, 2), 0x364df09db7b3dc65), ((-14, 3), 0xd4fd70a48a69d2b6)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x7a30be4d4bcbea2c), ((1, 1), 0x2a1cc6b00079b9b5), ((-14, 4), 0xab42662506824072)];
 }

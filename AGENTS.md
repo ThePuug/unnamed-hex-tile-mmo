@@ -709,19 +709,18 @@ and know nothing of it. A face is lit by `surface::banded`, by what is
 rock and what is air at each height of it, and parted where that changes:
 lit by its own tile's side alone, each stands out from the next.
 
-**The world.** The world is islands, one to a cell of a hex lattice,
+**The world.** The world is islands gathered in continents (**Continents**),
 each solved from a cloud of points drawn from the world's seed and its
 cell's hash (`world::island`): a point is a place, a height, a width, a
 kind and how far a wood spreads from it. The solver resolves a cloud into
-ground, ways and what stands on it, knowing only the cloud and where the
-seats beside it stand, and the same cloud solves to the same island. A
+ground, ways and what stands on it, knowing only the cloud, and the same
+cloud solves to the same island. A
 feature of the world is a kind of point, a crag, a crossing, or what the solver makes
 of one, a river of a spring, a wood of a wooded point (`Island::wooded`),
 never a layer over the solved ground, and no climate decides it. What a cloud is drawn from but its biome
 (**Biomes**) is
-its island's character (`world::compose`): a form, which is its coast and where its
-ground stands high, a trait gone all the way to an end and one against it, from lots
-that no two cells beside each other draw one of. A character is odds, never a place or
+its island's outline and its character (`world::compose`): a trait gone all the way to an
+end and one against it, from lots that no two cells beside each other draw one of. A character is odds, never a place or
 a rule of the solver's, and the shape of the ground alone: what grows, how wet it is,
 the rock and the ground's colour go by none of it, nor by height, so a biome
 multiplies with it and does not repeat it. A point says where it lies, how high and how
@@ -731,43 +730,63 @@ and height and has as much ground as all of them asked for (`Island::left` are t
 crossing keeps its own instead, since the other side of its bridge stands at that. Of
 those that are left one whose middle is under a higher one's ground is a cavern, and the
 ground over it goes on to past its walls; any other has all it asks for but what a higher one
-lies over. So the ground is laid whole, then the caverns are hollowed in it, then the ways
-are cut.
+lies over. So the ground is laid whole, then the caverns are hollowed in it, and the ways
+go over and through it.
 
-**Crossings.** Where the coasts of two islands come near each other each has a landing for a
-bridge (`island::Kind::Crossing`, `compose::crossing`), at one height, which both work out alike
-from the seats alone. It is a landing like any other: nothing is turned, moved or joined first
+**Continents.** The cells are parted into regions of nineteen, and the islands of one are a
+continent (`world::continent`): some of its cells hold an island, each beside another that does,
+and the rest are open sea. An island's outline is finished before its cloud is drawn. It is grown
+of a few areas, each with a height of its own (`compose::Plan`), and no shape is named and no rule
+says where one is high; then those of a region are pulled together toward its middle, and where
+two meet each place goes to the one it lies further inside, a strait left between. So an island
+does not lie over its cell. Whose ground a tile is is `World::cell_of`'s to say, by the finished
+coasts; `cell_at` is the lattice's and says nothing of it, and taken for it, it names an island
+that may lie a cell or more away, or none. No island leaves its region, its shallows with it, and that is
+what `ISLAND_CELL` is as wide as it is for: larger islands, pulled in less or strayed further, need
+wider cells, or two continents meet, and land past its region's edge is read as sea
+(`continent::tests::no_island_can_leave_its_region`).
+
+**Crossings.** Where the coasts of two islands of a continent come near each other each has a
+landing for a bridge (`island::Kind::Crossing`, `compose::crossing`), at one height, which both work
+out alike from the two outlines alone. It is a landing like any other: nothing is turned, moved or joined first
 for its sake, and a rule that favours it takes away what comes of it meeting the rest, a cavern
 a bridge leads into, a wide landing on a cliff. Its middle lies on the edge of the coast as the
 plan has it (`island::strayed`), and not as the shore is drawn, which the coast strays from.
 
 **One pass.** The solve is planned and then built, once (`Island::solve`), and every landing is
-come to by a line or a tunnel, which a wagon goes along: a bouncer is a shortcut, and nothing is
+come to by a way, which a wagon goes along: a bouncer is a shortcut, and nothing is
 come to by a glide alone. What the plan weighs it may
-weigh as long as it likes over points, lines and tunnels, and it is final before a tile is
+weigh as long as it likes over points and ways, and it is final before a tile is
 made: nothing is built to see whether it holds, tried and taken back, or solved again. What
 nothing comes to (`Island::lost`) is a fault of the plan, which did not know something it
 could have, and that is found and mended there, never by a rule for the landings that failed.
-So a line is laid only where the ground will be its own all along it
-(`island::stands_clear`).
 
-**The tree.** The solver
-joins the points that have ground in one tree and the ground is made of the tree: a place takes
-its height from the stretch of it that lies nearest (`island::Run`), a point's own as far
+**Ways.** All the points are joined, those on open ground and those in the rock, by one search for
+every way (`island::ways`). A way is its own ground: every tile across it is a floor at its height, in the
+open and in the rock alike (`Island::lies`), so what is planned is what is walked. A plan that has
+a way depend on how the land about it comes to stand is told how that is made twice, and the two part: at a
+ledge, a brow, a landing's rim. The search has three rules, for each leg alike, the first and the last too:
+no steeper than a wagon climbs where it lies on the island, since the plan is drawn out by a third in places;
+in one place with another thing only level with it or a headroom and rock apart (`Net::lies`), a landing's
+middle and the way itself being such things; and all its width on the island. What is not allowed for by those is
+mended in them, never beside them. The land is made of a way
+only where nothing else has the place, so a tunnel is only ever under a landing or another way and
+nothing laid later unroofs it. Each lot of landings that are joined looks for the nearest it is not joined to, the fewest first and
+of those the highest, and joins any way it meets. Once all are one, each landing has a further way
+where one is easy and saves enough of the way round, and one at the most, or a search that
+counts a thing apart that a walker finds joined goes on for ever.
+
+**The ground.** The land is made of the ways and the points: a place takes
+its height from the stretch of them that lies nearest (`island::Run`), a point's own as far
 as that is wide (`Run::wide`), so it lies
-level to a line that is walked, and ground nothing joins is never made. A run that
-is not of the tree
-is a pit. A road laid over ground that stands without it needs a rule for every
-cliff, brow, flat, river and hall it meets, and each leaves its own holes. A line's
+level to a way, and ground nothing joins is never made: a run nothing walks
+is a pit. A way's
 slopes, its terraces and the ledges melted along it are read off the plateaus by a
-place (`island::off_tree`), in the plan the outlines stray in (`island::strayed`):
-the tree is laid in that plan, and what is read where it lies, a tunnel, a flat, a
-chamber, is not. A tree is begun at each crossing, or at the highest point where there is
-none, and grows to the nearest point that is not on it; two that come to one point, or to
-one line on the way there, are one tree. None goes to the sea, and on some islands nothing
+place (`island::off_walked`), in the plan the outlines stray in (`island::strayed`):
+the ways are looked for in that plan, and what is read where it lies, a floor, a flat, a
+chamber, is not. None goes to the sea, and on some islands nothing
 leads up from it.
-A line may leave another wherever that is level for as far as a way is wide, or one that
-climbs all the way shuts the rest of the island out. The outline of the shore ends the land and owns none of it: whatever lies by
+The outline of the shore ends the land and owns none of it: whatever lies by
 it runs on to it and stands down a face there to the sea (`Coast::foot`), so one climbs out of
 the sea only where low ground comes to it. The plan is drawn
 with lines and a tile is one height, so what is drawn thinner than a tile comes to
@@ -784,8 +803,8 @@ island whole, carried by its cloud (`Cloud::biome`): its rock, what grows on it
 (`world::biome::growth`), its colours and how tall it stands. That last is one
 number every height of its cloud is taken by as it is drawn (`biome::raise`), so the
 solver knows nothing of it. `world::biome` draws it for a region of
-seven cells, from lots parted so that no two regions beside each other are alike,
-and it knows nothing of the character nor the character of it. The colours are the
+seven cells, which is no continent's, from lots parted so that no two regions beside each other
+are alike, and it knows nothing of the character nor the character of it. The colours are the
 shaders' alone (`shaders/biome.wesl`), the same down to the water with no beach, found by the biome's place in `Biome::ALL`:
 the ground's mesh carries that in its `uv.x`, near and far alike, and each thing of
 the cover what `Kind::tint` makes of it, in its instance. So whatever is drawn on
@@ -813,18 +832,9 @@ is a chamber (`island::Chamber`), a landing with a wall and a roof, and
 those that meet are a hall. Its roof is the land over it less three levels of rock, and no
 higher than the chamber is wide enough for. It is no point of the open ground, or it would own
 what lies nearest it and open the chamber to the sky, and nothing else is hollow: rock under a
-point's ground goes all the way down. A tunnel is looked for from the landing outward, the
-fewest steps through the rock to anything it is not joined to yet (`island::Bores::bored`), and the
-same search goes up to a point of the open ground no line has the room for. It is out wherever it
-comes out level on ground of another tree that one goes straight over to its line or its middle
-(`Bores::walked`): a list of places to come out at hides ground that lies further from its line
-than the search goes. How a face is cut in slabs the plan does not know, so to a tunnel there is
-no more there than the ground at its foot (`island::solid`), and it comes out under no brow
-(`browed`). What is joined to the fewest landings goes
-first (`Bores::through`), since what is shut in is soon known to be from within and never from
-without. It may be cut into
-the ground of the landings at its ends and no one else's, and over or under another tunnel,
-itself or a hall leaves a headroom and rock between; where their floors are level they meet. Chambers that meet
+point's ground goes all the way down. A chamber is come to as any landing is (**Ways**): a tunnel is
+a way where it runs under a landing or another way, and may be cut into
+the ground of the landings at its ends and no one else's. Chambers that meet
 are one `island::Hall`, with one wall (`Hall::lid`): a wall or a
 roof worked out for a chamber alone leaves needles where two cross. And no rock
 by a hall's air is thinner than three tiles about a corner (`Island::dry`): what
@@ -832,7 +842,7 @@ the land's edge cuts thinner is no roof and no wall, or it hangs as posts a tile
 wide and stands as bars in the mouths. So a column is drawn with the
 ring beside it, and never read by `lies`, which has that rock in it. Its floor is
 a `Stretch` of ground as the open ground is, by the same flats, plateaus and
-ledges, about its landings and the tunnels in it as that is about the tree: a rule for how ground stands is
+ledges, about its landings and the ways in it as that is about its own: a rule for how ground stands is
 written over a `Stretch`, or it holds in one and not the other. Every floor in
 the rock, a tunnel's or a hall's, is `bored`, which is where water ends. A stalactite
 is its floor's cover as a stalagmite is, in no one's way, and drawn from the

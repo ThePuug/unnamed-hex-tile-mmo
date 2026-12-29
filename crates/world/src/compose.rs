@@ -1,8 +1,14 @@
 //! What an island's cloud is drawn from.
 //!
-//! Drawn from one set of odds, every island is the same place arranged again. So
-//! each is drawn to a **character** ([`Character`]): a form, which is its coast and
-//! where on it the ground stands high, and most have a lead, one trait gone all the
+//! **An island's shape is grown** ([`Plan`]): a few areas, each beside one before it, melted
+//! into one land and bent as a whole. What it is grown by is drawn once for all of it, how
+//! many areas and how unlike, how far apart, how they string out and curl, so islands differ
+//! in kind as well as in arrangement, and no shape is ever named. Each area has a height of
+//! its own, so where an island stands high goes by its shape and is told by no rule either.
+//! What the islands beside it leave of that shape is [`crate::continent`]'s.
+//!
+//! Drawn from one set of odds, every island would still hold the same things. So
+//! each is drawn to a **character** ([`Character`]): most have a lead, one trait gone all the
 //! way to an end of it, and a second trait that goes some of the way against it. What
 //! is in neither lies near the middle, since a thing is remembered by what it has one
 //! or two of and not by a little of all.
@@ -11,45 +17,25 @@
 //! wet it is and what it is coloured go by none of it, or two things that might each
 //! differ would differ as one. Those are its biome's ([`crate::biome`]).
 //!
-//! **No two islands beside each other share a form, nor a lead.** The cells are parted
-//! into lots no two neighbours are of one of, three for the forms and four for the
-//! leads, and each lot draws from its own. A cell's lot of the one says nothing of its
-//! lot of the other, so every form comes with every lead.
+//! **No two islands beside each other share a lead.** The cells are parted into four lots
+//! no two neighbours are of one of, and each lot draws from its own.
 //!
-//! A character sets odds and no more. Where a point falls and how high it stands may go by
-//! the form's odds there, and many landings are drawn beside another in the plan, at
+//! A character sets odds and no more. How high a point stands may go by the area it falls
+//! on, and many landings are drawn beside another in the plan, at
 //! whatever height each has: what comes of that is the solver's ([`crate::island`]).
 //!
 //! A crossing is the one point that is put where it is ([`crossing`]): where the coasts of
-//! two islands come nearest each other, which each of them works out alike from the seats
-//! alone. Nothing else is drawn with regard to it.
+//! two islands come nearest each other, which each of them works out alike from their
+//! outlines alone. Nothing else is drawn with regard to it.
 
 use std::f64::consts::PI;
 
 use common::exact::Exact;
 use common::shaping::Shaping;
 
-use crate::island::{draw, shored, strayed, unstrayed, Kind, Near, Point, ASIDE, ISLAND_CELL, STRAIT};
-use crate::{smoothstep, CellId};
-
-/// The shape of an island.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Form {
-    /// As wide as its cell has room for, high and low anywhere.
-    Whole,
-    /// Small and round, highest at its middle.
-    Dome,
-    /// Cut off straight at one side and highest there, falling away from it.
-    Tilted,
-    /// Long and narrow, its back the highest.
-    Ridge,
-    /// High all round and low in the middle.
-    Ring,
-    /// Bent round one deep bay.
-    Horns,
-    /// Arms parted by deep bays, each at a height of its own.
-    Arms,
-}
+use crate::island::{draw, shored, strayed, unstrayed, Kind, Point, ASIDE};
+use crate::noise::simplex_2d;
+use crate::CellId;
 
 /// An end of a trait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +57,9 @@ use End::*;
 /// hollow its rock is, how many crags stand on it and how far its ledges jut.
 const TRAITS: [[End; 2]; 5] = [[Low, Towering], [Sheer, Sloping], [Solid, Hollow], [Clear, Strewn], [Plain, Overhung]];
 
-/// The forms and the leads, a lot of each to a cell. A lead is what is seen of an
+/// The leads, a lot to a cell. A lead is what is seen of an
 /// island; what one has little of, no caverns or no crags, is only ever a second. One
 /// island in eight has no lead, or none would stand out.
-const FORMS: [&[Form]; 3] = [&[Form::Ridge, Form::Arms], &[Form::Horns, Form::Dome, Form::Whole], &[Form::Tilted, Form::Ring]];
 const LEADS: [[Option<End>; 2]; 4] = [[Some(Towering), Some(Hollow)], [Some(Low), Some(Overhung)], [Some(Sheer), Some(Strewn)], [Some(Sloping), None]];
 
 /// How far toward its end the second trait goes, and either way at the most each that
@@ -85,7 +70,6 @@ const ORDINARY: f64 = 0.2;
 /// What an island is drawn to.
 #[derive(Clone, Copy, Debug)]
 pub struct Character {
-    pub form: Form,
     pub lead: Option<End>,
     pub second: Option<End>,
     /// How far each trait goes, from -1 at its first end to 1 at its second.
@@ -99,7 +83,6 @@ impl Character {
         fn pick<T: Copy>(from: &[T], share: f64) -> T {
             from[(share * from.len() as f64) as usize]
         }
-        let form = pick(FORMS[(cell.0 - cell.1).rem_euclid(3) as usize], h(draw::FORM));
         let lead = pick(&LEADS[(cell.0.rem_euclid(2) + 2 * cell.1.rem_euclid(2)) as usize], h(draw::LEAD));
         let trait_of = |end: End| TRAITS.iter().position(|ends| ends.contains(&end)).expect("an end of a trait");
         let second = lead.map(|lead| {
@@ -113,7 +96,7 @@ impl Character {
                 leans[k] = if TRAITS[k][0] == end { -far } else { far };
             }
         }
-        Character { form, lead, second, leans }
+        Character { lead, second, leans }
     }
 
     /// How high a landing `up` of the way up them stands, before its biome is told: most
@@ -135,38 +118,38 @@ fn drawn(odds: Odds, lean: f64, share: f64) -> f64 {
     low + (high - low) * share
 }
 
-/// How far each harmonic of the shore's outline draws it in at the most,
-/// as a share of its reach: the bays, two to five round the island.
-const SWING: [f64; 4] = [0.03, 0.035, 0.02, 0.015];
+/// How many areas an island is grown of, fewest and one past the most; how wide the narrowest is by
+/// the widest; how far on from another the next lies, by how wide the two are, never further than
+/// they reach, so all of them are one land; and how far the way on turns at each, one way all along,
+/// and how far it strays from that, in radians.
+const AREAS: [f64; 2] = [1.0, 9.0];
+const EVEN: [f64; 2] = [0.3, 1.0];
+const ON: [f64; 2] = [0.45, 1.0];
+const CURLS: f64 = 1.0;
+const VEERS: f64 = 0.7;
 
-/// How many points draw the shore.
-const SHORE: usize = 60;
+/// How far a place of an island is bent before its areas are asked about it, and over how much each
+/// bend turns, by how far it is over the island; and the least and the most of that one has.
+const BENT: [(f64, f64); 3] = [(0.24, 0.9), (0.09, 0.32), (0.03, 0.12)];
+const RAGGED: [f64; 2] = [0.35, 1.5];
 
-/// How far out a dome's shore lies, how far a ridge's lies to either side of its back,
-/// and a tilted one's where it is cut off, as a share of the whole island's.
-const SMALL: f64 = 0.7;
-const NARROW: f64 = 0.46;
-const CUT: f64 = 0.42;
+/// How many places across an island as it is grown its coast is looked for at, and how far out, by
+/// how far it is over its areas.
+const ACROSS: usize = 80;
+const OUT: f64 = 1.5;
 
-/// How many bays part an island's arms, how much of the way in each comes, and how
-/// far round to either side of its middle, in radians; and the one bay of its horns.
-const PARTED: usize = 4;
-const DEEP: [f64; 2] = [0.6, 0.8];
-const WIDE_BAY: [f64; 2] = [0.26, 0.4];
-const HORNED: (f64, f64) = (0.88, 0.7);
+/// How far apart the places that draw a shore are, in tiles.
+const APART: f64 = 22.0;
 
-/// How far round from its turn the first arm begins, in arms, a bay's middle lying
-/// anywhere in the half of one after that; and how far out the arms come to their
-/// own heights.
-const ARM: f64 = 0.25;
-const HUB: f64 = 0.4;
+/// How much land an island has that holds as many places as [`PLACES`] says, in square tiles.
+const ROOMY: f64 = 200_000.0;
 
-/// How far a point's height goes by its form's where it lies, the rest being its own
+/// How far a point's height goes by that of the area it lies on, the rest being its own
 /// draw's. How many places are drawn for one that suits.
 const FORMED: f64 = 0.8;
 const TRIES: usize = 60;
 
-/// How many places an island of the whole of its cell has room for, fewest and most: a
+/// How many places a [`ROOMY`] island has room for, fewest and most: a
 /// crag takes one, and the rest are landings, so many at the least. A
 /// smaller island has fewer, but for this share, which it has at any size.
 const PLACES: [f64; 2] = [14.0, 23.0];
@@ -219,7 +202,7 @@ const CRAG_WIDE: Odds = [[LEAST, 12.0], [LEAST, 12.0], [14.0, 26.0]];
 /// off that one the middle of such a landing lies, in tiles.
 const CROWDS: Odds = [[0.0, 0.3], [0.7, 1.3], [1.3, 1.3]];
 const CROWD: f64 = 0.95;
-/// The share of its landings that stand at a height of their own, whatever its form has
+/// The share of its landings that stand at a height of their own, whatever its area has
 /// there, by how hollow its rock is: one low by a high one is in the rock under it.
 const LOOSE: Odds = [[0.0, 0.1], [0.3, 0.5], [0.8, 1.0]];
 const CROWDED: [f64; 2] = [4.0, 24.0];
@@ -234,183 +217,242 @@ const SPRING_WIDE: [f64; 2] = [LEAST, 12.0];
 const SLOPES: Odds = [[-0.8; 2], [0.0; 2], [0.7; 2]];
 const JUTS: Odds = [[-1.0; 2], [0.0; 2], [0.6; 2]];
 
-/// A place of an island: where it lies from the middle, in tiles, its bearing and how
-/// far out that is, from nought at the middle to one at the shore.
+/// A place of an island from its middle, in tiles, and the way from one island's to another's.
+type At = (f64, f64);
+pub(crate) type Way = (f64, f64);
+
+/// A part of an island: where it lies and how wide it is, and how high the land there stands,
+/// from nought to one.
 #[derive(Clone, Copy)]
-struct Lies {
+struct Area {
     x: f64,
     y: f64,
-    bearing: f64,
-    out: f64,
+    wide: f64,
+    up: f64,
 }
 
-/// An island as it is laid out: its form, which way that is turned, its bays, each
-/// its bearing, how much of the way in it comes and how far to either side, and how high
-/// the arm past each stands.
-struct Plan {
-    form: Form,
-    turn: f64,
-    bays: Vec<(f64, f64, f64)>,
-    arms: Vec<f64>,
+/// An island as it is grown: its areas, the seed and the size they are bent by, and how much; and
+/// where its middle lies among them and how far from that its furthest coast is.
+#[derive(Clone)]
+pub(crate) struct Plan {
+    areas: Vec<Area>,
+    seed: u64,
+    over: f64,
+    ragged: f64,
+    middle: At,
+    size: f64,
+}
+
+/// How much ground a line goes round, less than nought where it goes clockwise.
+fn ground(line: &[At]) -> f64 {
+    (0..line.len()).map(|k| (line[k], line[(k + 1) % line.len()])).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>() / 2.0
+}
+
+/// The middle of the least circle about some places, near enough, and how far off it the furthest
+/// lies: from the first of them, a step toward whichever is furthest, each shorter than the last.
+pub(crate) fn about(places: &[At]) -> (At, f64) {
+    let furthest = |(x, y): At| places.iter().map(|&(px, py)| ((px - x).span(py - y), (px, py))).fold((0.0, (x, y)), |most, next| if next.0 > most.0 { next } else { most });
+    let middle = (2..400).fold(places[0], |(x, y), k| {
+        let (_, (px, py)) = furthest((x, y));
+        (x + (px - x) / k as f64, y + (py - y) / k as f64)
+    });
+    (middle, furthest(middle).0)
+}
+
+/// The coast of the largest land on a square of places, `deep` giving how far inside it each lies by
+/// its row and its place there, and `at` where a place is, counted from the first in both: by the
+/// squares between four of them, each cut where the land ends on its sides. It is counted
+/// anticlockwise, and empty where there is no land.
+pub(crate) fn coastline(deep: &[Vec<f64>], at: impl Fn(f64, f64) -> At) -> Vec<At> {
+    // Each side of a square the coast goes over, by its lower corner and whether it goes up, and the
+    // next it goes over.
+    let mut next = std::collections::BTreeMap::new();
+    for (j, i) in (0..deep.len() - 1).flat_map(|j| (0..deep[j].len() - 1).map(move |i| (j, i))) {
+        let land = [(j, i), (j, i + 1), (j + 1, i + 1), (j + 1, i)].map(|(j, i)| deep[j][i] > 0.0);
+        let sides = [(j, i, false), (j, i + 1, true), (j + 1, i, false), (j, i, true)];
+        for k in (0..4).filter(|&k| land[k] && !land[(k + 1) % 4]) {
+            let out = (1..4).map(|by| (k + 4 - by) % 4).find(|&k| !land[k] && land[(k + 1) % 4]).expect("one side out for each in");
+            next.insert(sides[k], sides[out]);
+        }
+    }
+    let cut = |(j, i, up): (usize, usize, bool)| {
+        let (a, b) = (deep[j][i], if up { deep[j + 1][i] } else { deep[j][i + 1] });
+        let on = a / (a - b);
+        if up { at(i as f64, j as f64 + on) } else { at(i as f64 + on, j as f64) }
+    };
+    let mut largest: Vec<At> = Vec::new();
+    while let Some((&first, _)) = next.iter().next() {
+        let (mut line, mut side) = (Vec::new(), first);
+        while let Some(on) = next.remove(&side) {
+            line.push(cut(side));
+            side = on;
+        }
+        if ground(&line).abs() > ground(&largest).abs() {
+            largest = line;
+        }
+    }
+    if ground(&largest) < 0.0 {
+        largest.reverse();
+    }
+    largest
+}
+
+/// A line that closes on itself, told by places [`APART`] all along it.
+pub(crate) fn evenly(line: &[At]) -> Vec<At> {
+    let legs = || (0..line.len()).map(|k| (line[k], line[(k + 1) % line.len()])).map(|(a, b)| (a, b, (a.0 - b.0).span(a.1 - b.1)));
+    let round: f64 = legs().map(|(.., far)| far).sum();
+    let count = (round / APART).round() as usize;
+    let (mut told, mut gone) = (Vec::new(), 0.0);
+    for (a, b, far) in legs() {
+        while told.len() < count && told.len() as f64 * round / count as f64 <= gone + far {
+            let on = ((told.len() as f64 * round / count as f64 - gone) / far.max(1e-9)).clamp(0.0, 1.0);
+            told.push((a.0 + (b.0 - a.0) * on, a.1 + (b.1 - a.1) * on));
+        }
+        gone += far;
+    }
+    told
 }
 
 impl Plan {
-    fn of(form: Form, h: &impl Fn(u64) -> f64) -> Self {
-        let turn = 2.0 * PI * h(draw::TURN);
-        let part = |k: usize| {
-            let [about, deep, wide] = [0, 1, 2].map(|of| h(draw::PARTS + (4 * k + of) as u64));
-            (turn + 2.0 * PI * (k as f64 + 0.5 * about) / PARTED as f64, between(DEEP, deep), between(WIDE_BAY, wide))
+    /// An island grown by `h`, a number from none to one for each channel, and its coast about its
+    /// middle, one from there at its furthest.
+    pub fn of(h: &impl Fn(u64) -> f64) -> (Self, Vec<At>) {
+        let mut channel = draw::GROWN;
+        let mut draw = || {
+            channel += 1;
+            h(channel)
         };
-        let bays = match form {
-            Form::Horns => vec![(turn, HORNED.0, HORNED.1)],
-            Form::Arms => (0..PARTED).map(part).collect(),
-            _ => Vec::new(),
-        };
-        let arms = (0..PARTED).map(|k| h(draw::PARTS + (4 * k + 3) as u64)).collect();
-        Plan { form, turn, bays, arms }
-    }
-
-    /// How far out its shore lies on a bearing, as a share of the whole island's.
-    fn coast(&self, bearing: f64) -> f64 {
-        let (along, across) = ((bearing - self.turn).cosine(), (bearing - self.turn).sine());
-        let out = match self.form {
-            Form::Dome => SMALL,
-            Form::Ridge => 1.0 / along.span(across / NARROW),
-            Form::Tilted if along > 0.0 => (CUT / along).min(1.0),
-            _ => 1.0,
-        };
-        self.bays.iter().fold(out, |out, &(about, deep, wide)| {
-            let off = ((bearing - about + PI).rem_euclid(2.0 * PI) - PI).abs();
-            out * (1.0 - deep * smoothstep((wide - off) / wide + 0.35))
-        })
-    }
-
-    /// How high a place lies by the form, from nought to one: none where the form says
-    /// nothing of it.
-    fn high(&self, Lies { bearing, out, .. }: Lies) -> Option<f64> {
-        match self.form {
-            Form::Whole => None,
-            // The middle, where they meet, stands halfway.
-            Form::Arms => {
-                let arm = (((bearing - self.turn) / (2.0 * PI)).rem_euclid(1.0) * PARTED as f64 - ARM).rem_euclid(PARTED as f64);
-                Some(0.5 + (self.arms[arm as usize % PARTED] - 0.5) * smoothstep(out / HUB))
-            }
-            Form::Dome => Some(1.0 - smoothstep(out)),
-            Form::Tilted => Some(0.5 + 0.5 * out * (bearing - self.turn).cosine()),
-            Form::Ridge => Some(1.0 - smoothstep((out - 0.25) / 0.7)),
-            Form::Ring => Some(smoothstep((out - 0.45) / 0.3)),
-            Form::Horns => Some(smoothstep(0.6 * out + 0.5 * (bearing - self.turn).sine().abs())),
+        let many = between(AREAS, draw()) as usize;
+        let (ragged, strung, even, on, curl) = (between(RAGGED, draw()), draw(), between(EVEN, draw()), between(ON, draw()), CURLS * (2.0 * draw() - 1.0));
+        let mut areas = vec![Area { x: 0.0, y: 0.0, wide: between([even, 1.0], draw()), up: draw() }];
+        let mut bearing = 2.0 * PI * draw();
+        while areas.len() < many {
+            // On from the last, or off from any.
+            let (goes, any, turned) = (draw() < strung, (draw() * areas.len() as f64) as usize, draw());
+            let from = areas[if goes { areas.len() - 1 } else { any }];
+            bearing = if goes { bearing + curl + VEERS * (2.0 * turned - 1.0) } else { 2.0 * PI * turned };
+            let wide = between([even, 1.0], draw());
+            let far = on * (from.wide + wide);
+            areas.push(Area { x: from.x + far * bearing.cosine(), y: from.y + far * bearing.sine(), wide, up: draw() });
         }
+        let ends: Vec<At> = areas.iter().flat_map(|a| [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)].map(|(x, y)| (a.x + a.wide * x, a.y + a.wide * y))).collect();
+        let (middle, over) = about(&ends);
+        let mut plan = Plan { areas, seed: seeded(h(draw::SEED)), over, ragged, middle, size: over };
+        let at = |i: f64, j: f64| [(i, middle.0), (j, middle.1)].map(|(k, from)| from + over * OUT * (2.0 * k / ACROSS as f64 - 1.0)).into();
+        let deep: Vec<Vec<f64>> = (0..=ACROSS).map(|j| (0..=ACROSS).map(|i| plan.inside(at(i as f64, j as f64))).collect()).collect();
+        let coast = coastline(&deep, at);
+        (plan.middle, plan.size) = about(&coast);
+        let ((mx, my), size) = (plan.middle, plan.size);
+        (plan, coast.into_iter().map(|(x, y)| ((x - mx) / size, (y - my) / size)).collect())
     }
 
-    /// The share of the way up its kind's heights a point there stands, by its own
-    /// draw and the form's.
-    fn up(&self, at: Lies, share: f64) -> f64 {
-        match self.high(at) {
-            Some(high) => share + (high - share) * FORMED,
-            None => share,
-        }
+    /// Where a place among the areas lies as they are asked about it: bent, so none of them is round.
+    fn bent(&self, (x, y): At) -> At {
+        let bend = |of: u64| self.ragged * BENT.iter().enumerate().map(|(k, (far, wide))| far * self.over * simplex_2d(x / self.over / wide, y / self.over / wide, self.seed ^ (draw::GROWN + 2 * k as u64 + of))).sum::<f64>();
+        (x + bend(0), y + bend(1))
+    }
+
+    /// How far inside the land a place lies, by how wide that is, and less than nought off it. Every
+    /// area lends to it by how far off it lies, so two that meet melt into one.
+    fn inside(&self, at: At) -> f64 {
+        let (x, y) = self.bent(at);
+        let lent = self.areas.iter().map(|a| {
+            let far = ((x - a.x) * (x - a.x) + (y - a.y) * (y - a.y)) / (a.wide * a.wide);
+            1.0 / (far * far).max(1e-9)
+        });
+        1.0 - (1.0 / lent.sum::<f64>()).sqrt().sqrt()
+    }
+
+    /// How high a place stands by the areas about it, from nought to one, `at` being from the
+    /// island's middle by how far its coast is: as the nearest does, and between two of them
+    /// between the two.
+    fn high(&self, at: At) -> f64 {
+        let (x, y) = self.bent((self.middle.0 + self.size * at.0, self.middle.1 + self.size * at.1));
+        let (whole, up) = self.areas.iter().fold((0.0, 0.0), |(whole, up), a| {
+            let off = (((x - a.x) * (x - a.x) + (y - a.y) * (y - a.y)) / (a.wide * a.wide)).max(0.0025);
+            let part = 1.0 / (off * off);
+            (whole + part, up + part * a.up)
+        });
+        up / whole
     }
 }
 
-fn between([low, high]: [f64; 2], share: f64) -> f64 {
+/// The seed an island's noises take, by its own draw.
+fn seeded(draw: f64) -> u64 {
+    (draw * u64::MAX as f64) as u64
+}
+
+pub(crate) fn between([low, high]: [f64; 2], share: f64) -> f64 {
     low + (high - low) * share
 }
 
-/// An island's coast: how it is laid out, how far out its cell's own ground goes on each bearing
-/// and the shore that is drawn there, from its seat, in tiles. It is told from its seat and those
-/// beside it, so an island knows the coasts beside its own with nothing solved.
+/// An island's finished outline: its shore from its middle, in tiles, and how far off that the
+/// furthest of it lies, and what it was grown as. It is told with nothing solved.
 pub(crate) struct Outline {
     plan: Plan,
-    whole: Vec<f64>,
-    pub shore: Vec<(f64, f64)>,
+    /// Where its middle lies in what it was grown as, and how large that is, in tiles.
+    from: At,
+    large: f64,
+    pub shore: Vec<At>,
+    wide: f64,
     /// The seed its island's noises take.
     pub seed: u64,
     /// Places all along that shore, on any of which the landing of a bridge may lie: on the edge
     /// itself, so its ground is all inland of the bridge and a cavern there is open to it. They
     /// are of the plan the ground is laid in, where the coast runs straight from place to place
     /// of the shore ([`strayed`]): off that, a strip of other ground stands before the landing.
-    heads: Vec<(f64, f64)>,
-}
-
-/// The bearings of the places that draw a shore.
-fn bearings() -> impl Iterator<Item = f64> {
-    (0..SHORE).map(|k| 2.0 * PI * k as f64 / SHORE as f64)
+    heads: Vec<At>,
 }
 
 impl Outline {
-    /// The coast of the island of `character` by `h`, a number from none to one for each channel,
-    /// among the seats `near` it, with `bent` giving where a place lies for dividing the world.
-    pub fn of(character: &Character, h: &impl Fn(u64) -> f64, near: &[Near], bent: &impl Fn(f64, f64) -> (f64, f64)) -> Self {
-        let plan = Plan::of(character.form, h);
-        let bays = [0, 1, 2, 3].map(|k| (SWING[k] * (0.4 + 0.6 * h(draw::BAY_DEEP + k as u64)), 2.0 * PI * h(draw::BAY_BEARS + k as u64)));
-        // How far short of the line midway to the nearest seat a place lies.
-        let short = |x: f64, y: f64| {
-            let (x, y) = bent(x, y);
-            near.iter().map(|n| n.x.span(n.y) / 2.0 - (x * n.x + y * n.y) / n.x.span(n.y)).fold(f64::INFINITY, f64::min)
-        };
-        // How far out the cell's own ground first ends that way: half a
-        // strait short of the line, found by steps and then halved down.
-        let edge = |angle: f64| {
-            let land = |out: f64| short(out * angle.cosine(), out * angle.sine()) > STRAIT / 2.0;
-            let Some(past) = (1..).map(|k| k as f64 * 4.0).find(|&out| !land(out) || out > 2.0 * ISLAND_CELL as f64) else { return 0.0 };
-            let (mut low, mut high) = (past - 4.0, past);
-            for _ in 0..8 {
-                let mid = (low + high) / 2.0;
-                if land(mid) { low = mid } else { high = mid }
-            }
-            low
-        };
-        let whole = |angle: f64| edge(angle) * (1.0 - bays.iter().enumerate().map(|(k, (swing, phase))| swing * (0.5 + 0.5 * ((k + 2) as f64 * angle + phase).cosine())).sum::<f64>());
-        let whole: Vec<f64> = bearings().map(whole).collect();
-        let shore: Vec<(f64, f64)> = bearings().zip(&whole).map(|(angle, whole)| (whole * plan.coast(angle) * angle.cosine(), whole * plan.coast(angle) * angle.sine())).collect();
-        let seed = (h(draw::SEED) * u64::MAX as f64) as u64;
-        let laid: Vec<(f64, f64)> = shore.iter().map(|&at| strayed(at, seed)).collect();
+    /// The outline an island grown as `plan`, `large` tiles from its middle to its furthest coast,
+    /// has come to: its `shore`, from a middle that lies `from` the first one, by how large it is.
+    pub fn of(plan: Plan, from: At, large: f64, shore: Vec<At>) -> Self {
+        let seed = plan.seed;
+        let laid: Vec<At> = shore.iter().map(|&at| strayed(at, seed)).collect();
         let head = |k: usize| {
-            let (a, b) = (laid[k / ALONG], laid[(k / ALONG + 1) % SHORE]);
+            let (a, b) = (laid[k / ALONG], laid[(k / ALONG + 1) % laid.len()]);
             let (dx, dy, on) = (b.0 - a.0, b.1 - a.1, (k % ALONG) as f64 / ALONG as f64);
             let far = dx.span(dy).max(1e-9);
             (a.0 + dx * on - dy / far * LIP, a.1 + dy * on + dx / far * LIP)
         };
-        let heads = (0..SHORE * ALONG).map(head).collect();
-        Outline { plan, whole, shore, seed, heads }
+        let heads = (0..shore.len() * ALONG).map(head).collect();
+        let wide = shore.iter().map(|&(x, y)| x.span(y)).fold(0.0, f64::max);
+        Outline { plan, from, large, shore, wide, seed, heads }
     }
 
-    /// How far up its form has a landing there, `share` being its own draw.
-    pub fn up(&self, (x, y): (f64, f64), share: f64) -> f64 {
-        self.plan.up(self.lies((x, y)), share)
+    /// How high the ground stands there by what the island was grown as, from nought to one.
+    fn high(&self, (x, y): At) -> f64 {
+        self.plan.high((self.from.0 + x / self.large, self.from.1 + y / self.large))
     }
 
-    /// Where a place of the island lies.
-    fn lies(&self, (x, y): (f64, f64)) -> Lies {
-        let bearing = y.angle(x).rem_euclid(2.0 * PI);
-        let on = bearing / (2.0 * PI) * SHORE as f64;
-        let (k, part) = (on as usize % SHORE, on.fract());
-        let far = self.whole[k] + (self.whole[(k + 1) % SHORE] - self.whole[k]) * part;
-        Lies { x, y, bearing, out: (x.span(y) / far / self.plan.coast(bearing)).min(1.0) }
+    /// The share of the way up its kind's heights a point there stands, by its own
+    /// draw and the ground's.
+    pub fn up(&self, at: At, share: f64) -> f64 {
+        share + (self.high(at) - share) * FORMED
     }
 
-    /// Where a landing for a bridge to the seat `to` may lie: anywhere along the coast nearer the
-    /// way there than the way to any other island of those `near`, by as much as such a landing is
+    /// Where a landing for a bridge to the island the way `to` may lie: anywhere along the coast nearer
+    /// the way there than any other of the `ways` a bridge may go, by as much as such a landing is
     /// wide and a way beside it, so no two of an island's ask for the same ground.
-    fn toward<'a>(&'a self, to: &'a Near, near: &'a [Near]) -> impl Iterator<Item = (f64, f64)> + 'a {
-        let way = |n: &Near| (n.x / n.x.span(n.y), n.y / n.x.span(n.y));
-        let (tx, ty) = way(to);
-        let others: Vec<(f64, f64)> = near.iter().filter(|n| n.land && (n.x, n.y) != (to.x, to.y)).map(way).map(|(ox, oy)| (tx - ox, ty - oy)).map(|(dx, dy)| (dx / dx.span(dy), dy / dx.span(dy))).collect();
+    fn toward<'a>(&'a self, to: Way, ways: &'a [Way]) -> impl Iterator<Item = At> + 'a {
+        let unit = |(x, y): Way| (x / x.span(y), y / x.span(y));
+        let (tx, ty) = unit(to);
+        let others: Vec<At> = ways.iter().filter(|&&way| way != to).map(|&way| unit(way)).map(|(ox, oy)| (tx - ox, ty - oy)).map(|(dx, dy)| (dx / dx.span(dy), dy / dx.span(dy))).collect();
         self.heads.iter().copied().filter(move |&(x, y)| others.iter().all(|&(dx, dy)| x * dx + y * dy >= LANDS_ON + ASIDE / 2.0)).map(|at| unstrayed(at, self.seed))
     }
 }
 
-/// Where the landings of a bridge between two islands beside each other lie, each from its own
-/// seat: where the water between them is the least, and none where that is more than one goes
-/// over. `near` are the seats beside each, and `to` and `from` are the one's seat from the
+/// Where the landings of a bridge between two islands of a continent lie, each from its own
+/// island's middle: where the water between them is the least, and none where that is more than one goes
+/// over. The ways are those to each island a bridge may go to, and `to` and `from` are the one's middle from the
 /// other's.
-pub(crate) fn crossing(own: (&Outline, &[Near]), to: &Near, other: (&Outline, &[Near]), from: &Near) -> Option<[(f64, f64); 2]> {
+pub(crate) fn crossing(own: (&Outline, &[Way]), to: Way, other: (&Outline, &[Way]), from: Way) -> Option<[(f64, f64); 2]> {
     let there: Vec<(f64, f64)> = other.0.toward(from, other.1).collect();
     let mut best = (SPANS, None);
     for here in own.0.toward(to, own.1) {
         for &there in &there {
-            let far = (there.0 + to.x - here.0).span(there.1 + to.y - here.1);
+            let far = (there.0 + to.0 - here.0).span(there.1 + to.1 - here.1);
             if far < best.0 {
                 best = (far, Some([here, there]));
             }
@@ -434,28 +476,26 @@ pub(crate) struct Composed {
 /// An island's cloud, drawn to `character` from `h`, a number from none to one for each
 /// channel, inside its `outline`.
 pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, outline: &Outline, shaping: &Shaping) -> Composed {
-    let Outline { plan, whole, shore, .. } = outline;
+    let Outline { shore, wide: across, .. } = outline;
     let [high, slopes, hollow, stony, juts] = character.leans;
-    let area = bearings().map(|angle| plan.coast(angle) * plan.coast(angle)).sum::<f64>() / SHORE as f64;
-    let room = ANY_SIZE + (1.0 - ANY_SIZE) * area;
+    let area = ground(shore) / ROOMY;
+    let room = ANY_SIZE + (1.0 - ANY_SIZE) * area.min(1.0);
 
     let mut channel = draw::POINTS;
     let mut draw = || {
         channel += 1;
         h(channel)
     };
-    // The first of a few places drawn anywhere on the cell's ground, one as likely as
+    // The first of a few places drawn anywhere about the island, one as likely as
     // another, that lies as far inside the shore as it is `wide` and `suits` by how far;
     // where none does, the one furthest inside.
-    let lies = |draw: &mut dyn FnMut() -> f64, wide: f64, suits: &dyn Fn(Lies, f64, f64) -> bool| -> Lies {
-        let mut best = (f64::NEG_INFINITY, Lies { x: 0.0, y: 0.0, bearing: 0.0, out: 0.0 });
+    let lies = |draw: &mut dyn FnMut() -> f64, wide: f64, suits: &dyn Fn(At, f64, f64) -> bool| -> At {
+        let mut best = (f64::NEG_INFINITY, (0.0, 0.0));
         for _ in 0..TRIES {
             let (turn, out, chance) = (draw(), draw().sqrt(), draw());
-            let (on, bearing) = (turn * SHORE as f64, 2.0 * PI * turn);
-            let (k, part) = (on as usize % SHORE, on.fract());
-            let far = out * (whole[k] + (whole[(k + 1) % SHORE] - whole[k]) * part);
+            let (far, bearing) = (out * across, 2.0 * PI * turn);
             let (x, y) = (far * bearing.cosine(), far * bearing.sine());
-            let at = Lies { x, y, bearing, out: (out / plan.coast(bearing)).min(1.0) };
+            let at = (x, y);
             let inside = shored(shore, (x, y)).0;
             if inside >= wide && suits(at, inside, chance) {
                 return at;
@@ -467,26 +507,26 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, outline: &
         best.1
     };
     // The same for one drawn off another, by how far from the middle that comes to be.
-    let beside = |draw: &mut dyn FnMut() -> f64, wide: f64, by: &Point| -> Lies {
+    let beside = |draw: &mut dyn FnMut() -> f64, wide: f64, by: &Point| -> At {
         for _ in 0..TRIES {
             let (angle, off) = (2.0 * PI * draw(), between(CROWDED, draw().sqrt()));
             let (x, y) = (by.x + off * angle.cosine(), by.y + off * angle.sine());
             if shored(shore, (x, y)).0 >= wide {
-                return outline.lies((x, y));
+                return (x, y);
             }
         }
-        Lies { x: by.x, y: by.y, bearing: 0.0, out: 0.0 }
+        (by.x, by.y)
     };
     let anywhere = |draw: &mut dyn FnMut() -> f64, wide: f64| lies(draw, wide, &|_, _, _| true);
-    let point = |at: Lies, z: f64, kind: Kind, wide: f64| Point { x: at.x, y: at.y, z, kind, wide, wood: 0.0 };
-    let stands = |at: Lies, share: f64, loose: bool| character.stands(if loose { share } else { plan.up(at, share) });
+    let point = |at: At, z: f64, kind: Kind, wide: f64| Point { x: at.0, y: at.1, z, kind, wide, wood: 0.0 };
+    let stands = |at: At, share: f64, loose: bool| character.stands(if loose { share } else { outline.up(at, share) });
 
     let mut points = Vec::new();
     for _ in 0..drawn(SUMMITS, high, draw()) as usize {
-        // Likelier the higher the form has the ground.
+        // Likelier the higher the ground stands there.
         let (share, wide) = (draw(), between(NOOK_WIDE, draw()));
-        let at = lies(&mut draw, wide, &|at, _, chance| chance < plan.high(at).unwrap_or(1.0));
-        points.push(point(at, drawn(SUMMIT_HIGH, high, plan.up(at, share)), Kind::Landing, wide));
+        let at = lies(&mut draw, wide, &|at, _, chance| chance < outline.high(at));
+        points.push(point(at, drawn(SUMMIT_HIGH, high, outline.up(at, share)), Kind::Landing, wide));
     }
     let crags = (drawn(CRAGS, stony, draw()) * room).round() as usize;
     let many = f64::from(shaping.landings) / 100.0;
@@ -496,7 +536,7 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, outline: &
     // One drawn beside another stands where it does in the plan alone: how high it
     // stands is drawn as any's is.
     let first = points.len();
-    let placed = |draw: &mut dyn FnMut() -> f64, wide: f64, points: &[Point], alone: &dyn Fn(&mut dyn FnMut() -> f64) -> Lies| -> Lies {
+    let placed = |draw: &mut dyn FnMut() -> f64, wide: f64, points: &[Point], alone: &dyn Fn(&mut dyn FnMut() -> f64) -> At| -> At {
         let (crowded, by) = (draw() < crowd, draw());
         match crowded && points.len() > first {
             true => beside(draw, wide, &points[first + (by * (points.len() - first) as f64) as usize]),
@@ -525,7 +565,7 @@ pub(crate) fn compose(character: &Character, h: &impl Fn(u64) -> f64, outline: &
     for _ in 0..between(SPRINGS, draw()) as usize {
         let (share, wide) = (draw(), between(SPRING_WIDE, draw()));
         let at = anywhere(&mut draw, wide);
-        points.push(point(at, drawn(SPRING_HIGH, high, plan.up(at, share)), Kind::Spring, wide));
+        points.push(point(at, drawn(SPRING_HIGH, high, outline.up(at, share)), Kind::Spring, wide));
     }
     Composed { points, slopes: drawn(SLOPES, slopes, 0.0), juts: drawn(JUTS, juts, 0.0) }
 }
@@ -540,7 +580,7 @@ mod tests {
         (-30..30).flat_map(|q| (-30..30).map(move |r| (q, r)))
     }
 
-    /// No island shares its form with one beside it, nor its lead, nor stands plain
+    /// No island shares its lead with one beside it, nor stands plain
     /// beside a plain one.
     #[test]
     fn no_two_beside_each_other_are_alike() {
@@ -548,26 +588,32 @@ mod tests {
             let own = character((q, r), crate::WORLD_SEED);
             for (dq, dr) in crate::island::DIRECTIONS {
                 let other = character((q + dq, r + dr), crate::WORLD_SEED);
-                assert!(own.form != other.form && own.lead != other.lead, "({q}, {r}) and the one ({dq}, {dr}) off are both {:?} and {:?}", own.form, own.lead);
+                assert!(own.lead != other.lead, "({q}, {r}) and the one ({dq}, {dr}) off are both {:?}", own.lead);
             }
         }
     }
 
-    /// Every form comes with every lead, and each lead with every other trait's ends.
+    /// Every lead comes with every other trait's ends.
     #[test]
-    fn every_form_comes_with_every_lead_and_second() {
-        let mut met: Vec<(Form, Option<End>)> = Vec::new();
+    fn every_lead_comes_with_every_second() {
         let mut pairs: Vec<(End, End)> = Vec::new();
         for own in cells().map(|cell| character(cell, crate::WORLD_SEED)) {
-            if !met.contains(&(own.form, own.lead)) {
-                met.push((own.form, own.lead));
-            }
             if let Some(pair) = own.lead.zip(own.second).filter(|pair| !pairs.contains(pair)) {
                 pairs.push(pair);
             }
         }
         let leads = LEADS.iter().flatten().count();
-        assert_eq!(met.len(), FORMS.iter().map(|lot| lot.len()).sum::<usize>() * leads);
         assert_eq!(pairs.len(), (leads - 1) * 2 * (TRAITS.len() - 1));
+    }
+
+    /// An island is one land, all of it within one of its middle, its shore counted anticlockwise.
+    #[test]
+    fn an_island_is_grown_whole() {
+        for cell in cells().step_by(37) {
+            let (_, coast) = Plan::of(&|channel| crate::island::drawn(cell, crate::WORLD_SEED, channel));
+            assert!(ground(&coast) > 0.0, "the coast of {cell:?} is not anticlockwise");
+            let far = coast.iter().map(|&(x, y)| x.span(y)).fold(0.0, f64::max);
+            assert!((0.95..=1.001).contains(&far), "the coast of {cell:?} goes out to {far}");
+        }
     }
 }

@@ -607,7 +607,7 @@ fn read_tile(world: &World, (q, r): (i32, i32)) -> String {
     let island = world.cell_of(q, r).map_or("open sea".to_string(), |cell| {
         let what = world::island::character(cell, world.seed());
         let traits = what.lead.zip(what.second).map_or("plain".to_string(), |(lead, second)| format!("{lead:?} and {second:?}"));
-        format!("the island of cell ({}, {}), {:?}, {traits}", cell.0, cell.1, what.form)
+        format!("the island of cell ({}, {}), {traits}", cell.0, cell.1)
     });
     let mut out = format!("tile ({q}, {r}) on {island}\n  ground {} ({:+.2}){}{}\n", tile.ground.z, tile.ground.fine as f64 / common::grid::Ground::FINE, if tile.road { ", a way" } else { "" }, tile.rock.map_or(String::new(), |rock| format!(", {rock:?}")));
     let wet = |water: common::grid::Water| {

@@ -69,10 +69,15 @@ impl Islands {
 
     /// The cell the tile at (q, r) lies in.
     pub fn cell_at(&self, q: i32, r: i32) -> (i32, i32) {
-        self.world.cells_about(q, r, 0).first().copied().unwrap_or((i32::MIN, i32::MIN))
+        self.world.cell_at(q, r)
     }
 
-    /// The cells within `rings` of the tile's own that seat an island.
+    /// The cell whose island the tile at (q, r) is the ground of, none out at sea.
+    pub fn cell_of(&self, q: i32, r: i32) -> Option<(i32, i32)> {
+        self.world.cell_of(q, r)
+    }
+
+    /// The cells of the islands whose middles lie within `rings` cells of a tile, and half of one more.
     pub fn cells_about(&self, q: i32, r: i32, rings: u32) -> Vec<(i32, i32)> {
         self.world.cells_about(q, r, rings)
     }
