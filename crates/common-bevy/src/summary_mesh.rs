@@ -396,7 +396,8 @@ impl<'a> Tiles<'a> {
 
     /// The face down side `i` of a tile of `cell` standing at `own`, its
     /// corners there at `top`, to the lower tile it meets across it: to its
-    /// ground, or to what is hollow under it where this one looks into that;
+    /// ground, or to what is hollow under it where this one looks into that,
+    /// be it under a ledge it is a jump up to;
     /// and no further than the rock over one of the tiles `below` this one
     /// that the other looks into. Its feet and the way it faces, none where
     /// nothing lower lies there.
@@ -404,6 +405,8 @@ impl<'a> Tiles<'a> {
         let j = (i + 1) % 6;
         let at = |(dq, dr): (i32, i32)| self.met((cell.0 + dq, cell.1 + dr), own.z).map(|(ground, _)| ground);
         let (Some(facing), Some(zi), Some(zj)) = (at(CORNER_NEIGHBOURS[i][0]), at(CORNER_NEIGHBOURS[i][1]), at(CORNER_NEIGHBOURS[j][0])) else { return Some(None) };
+        let hollow = (self.hollow)(cell.0 + CORNER_NEIGHBOURS[i][0].0, cell.1 + CORNER_NEIGHBOURS[i][0].1);
+        let facing = hollow.iter().find(|floor| floor.ground.z <= own.z && own.z < floor.roof.z).map_or(facing, |floor| floor.ground);
         let low = (own_at(facing, own, zi)?, own_at(facing, zj, own)?);
         Some(face_down(top, low, self.lintel(cell, below, facing, i), self.bias))
     }
@@ -445,14 +448,6 @@ impl<'a> Tiles<'a> {
         // The tile one standing on this floor meets in the column `d` off,
         // and where the rock over that begins.
         let near = |tiles: &Self, d: (i32, i32)| tiles.met((cell.0 + d.0, cell.1 + d.1), ground.z);
-        // The level the rock over the tile at `level` in that column goes up
-        // to: that of the next tile up, whose own face it is where it stands
-        // under this one's roof, with the air over it open to this tile.
-        let tops = |tiles: &Self, d: (i32, i32), level: i32| {
-            let (q, r) = (cell.0 + d.0, cell.1 + d.1);
-            let floors = (tiles.hollow)(q, r).iter().map(|floor| floor.ground.z);
-            floors.chain((tiles.ground)(q, r).map(|top| top.z)).filter(|&z| z > level).min()
-        };
         let fan = self.fan_of(cell, ground)?;
         let corner = fan_corners(&fan, self.bias);
         let shut: [f32; 6] = std::array::from_fn(|i| {
@@ -471,13 +466,9 @@ impl<'a> Tiles<'a> {
             self.built.fan(middle, over, true);
         }
 
-        // Whether rock stands toward the column `d` off, from the floor up
-        // or from the rock over the tile there.
-        let rock = |tiles: &Self, d: (i32, i32)| near(tiles, d).is_some_and(|(there, lid)| there.z >= roof.z || lid.is_some_and(|lower| lower.z < roof.z && tops(tiles, d, there.z).is_some_and(|top| top >= roof.z)));
         let deeper = &column[nth + 1..];
         for i in (0..6).filter(|&i| parts.toward[i]) {
             let j = (i + 1) % 6;
-            let Some((there, lid_there)) = near(self, CORNER_NEIGHBOURS[i][0]) else { continue };
             let (a, b) = (corner[i], corner[j]);
             // The face down to a tile that stands lower, as the open
             // ground's is drawn.
@@ -487,15 +478,21 @@ impl<'a> Tiles<'a> {
                     self.built.face([(a, shut[i]), (b, shut[j]), (low_b, shut[j]), (low_a, shut[i])], &bands, n, false);
                 }
             }
-            // Rock from the floor up where the tile met stands in the roof
-            // or over it; else from the rock over that tile, where it begins
-            // lower than this one's and goes up to it.
+            // The rock that stands up to this one's roof or past it in the
+            // column beside: from the roof of the highest tile there that is
+            // under it, or from the floor up where that is lower or there is
+            // none. Whatever rock lies lower in this one's air is the face of
+            // a tile that stands in it.
             let [(beside, past_a), (_, past_b)] = [(about(cell, i)[0], about(cell, i)[1]), (about(cell, j)[1], about(cell, j)[0])];
-            if !rock(self, CORNER_NEIGHBOURS[i][0]) {
+            if (self.ground)(beside.0, beside.1)?.z < roof.z {
                 continue;
             }
-            let (foot_a, foot_b) = match lid_there {
-                Some(lower) if there.z < roof.z => (self.lid_at(beside, there.z, lower, [cell, past_a]), self.lid_at(beside, there.z, lower, [cell, past_b])),
+            let (foot_a, foot_b) = match (self.hollow)(beside.0, beside.1).iter().find(|floor| floor.ground.z < roof.z) {
+                Some(open) if open.roof.z >= roof.z => continue,
+                Some(under) if under.roof.z > ground.z => {
+                    let lid = |past| self.lid_at(beside, under.ground.z, under.roof, [cell, past]);
+                    (lid(past_a), lid(past_b))
+                }
                 _ => (a.y, b.y),
             };
             if lid[i].y <= foot_a + 1e-4 && lid[j].y <= foot_b + 1e-4 {
@@ -1332,6 +1329,52 @@ mod tests {
         let rises = |t: &[u32], from: f32, to: f32| [from, to].iter().all(|&level| t.iter().any(|i| (window.positions[*i as usize][1] - height_y(level)).abs() < 1e-3));
         assert!(window.indices.chunks(3).any(|t| rises(t, 11.0, 14.0)), "the rock under that ground is drawn");
         assert!(!window.indices.chunks(3).any(|t| rises(t, 11.0, 18.0)), "rock is drawn in the open over that ground");
+    }
+
+    /// Between two columns a face stands wherever the one is rock and the other air, and nowhere
+    /// else, however many hollows either has one under another.
+    #[test]
+    fn rock_beside_air_is_drawn_and_nothing_else() {
+        let draw = |q: i32, r: i32, k: usize, most: i32| (common::cover::roll(q, r, k) * f64::from(most)) as i32;
+        // Up from the lowest floor: each with its air, and the rock over that.
+        let column = |q: i32, r: i32| {
+            let mut floors = Vec::new();
+            let mut z = draw(q, r, 0, 14);
+            for k in 0..draw(q, r, 1, 4) as usize {
+                let roof = z + common::grid::HEADROOM + draw(q, r, 10 + k, 40);
+                floors.insert(0, floor(z, roof));
+                z = roof + 1 + draw(q, r, 20 + k, 14);
+            }
+            (z, floors)
+        };
+        let rock = |(top, floors): &(i32, Vec<Floor>), z: f32| z < *top as f32 && !floors.iter().any(|floor| z > floor.ground.z as f32 && z < floor.roof.z as f32);
+        // Clear of where any tile or roof of the two may meet the other's.
+        let clear = |(top, floors): &(i32, Vec<Floor>), z: f32| std::iter::once(*top).chain(floors.iter().flat_map(|floor| [floor.ground.z, floor.roof.z])).all(|level| (level as f32 - z).abs() > 1.2);
+        let mut between = 0;
+        for key in (0..6).map(|mn| MeshRegionKey { r: 0, mn, mm: 0 }) {
+            let built = build_summary_mesh_region(0, key, &|q, r| Some(Ground::level(column(q, r).0)), &straight, Some(&|q, r| column(q, r).1)).unwrap();
+            let faces: Vec<[Vec3; 3]> = built.indices.chunks(3).filter(|t| built.normals[t[0] as usize][1].abs() < 0.5).map(|t| [0, 1, 2].map(|k| Vec3::from_array(built.positions[t[k] as usize]))).collect();
+            let centre = key.origin();
+            let middle = |q: i32, r: i32| Vec2::from(crate::geometry::flat_top_tile_center(q - centre.q, r - centre.r, 1.0));
+            for (q, r) in mesh_region_lattice().tiles_in_cell((key.mn, key.mm)) {
+                for (dq, dr) in [(1, 0), (0, 1), (-1, 1)] {
+                    if mesh_region_lattice().cell_id(q + dq, r + dr) != (key.mn, key.mm) {
+                        continue;
+                    }
+                    let (one, other) = (column(q, r), column(q + dq, r + dr));
+                    let (at, along) = ((middle(q, r) + middle(q + dq, r + dr)) / 2.0, (middle(q + dq, r + dr) - middle(q, r)).perp().normalize());
+                    let sides: Vec<[Vec2; 3]> = faces.iter().filter(|face| face.iter().all(|p| (p.xz() - at).perp_dot(along).abs() < 1e-3 && p.xz().distance(at) < 0.6)).map(|face| face.map(|p| Vec2::new((p.xz() - at).dot(along), p.y))).collect();
+                    for z in (0..220).map(|k| k as f32 / 2.0 + 0.25).filter(|&z| clear(&one, z) && clear(&other, z)) {
+                        let on = Vec2::new(0.07, height_y(z));
+                        let within = |[a, b, c]: &[Vec2; 3]| { let turns = [(b - a).perp_dot(on - a), (c - b).perp_dot(on - b), (a - c).perp_dot(on - c)]; turns.iter().all(|t| *t >= 0.0) || turns.iter().all(|t| *t <= 0.0) };
+                        let drawn = sides.iter().any(within);
+                        assert_eq!(drawn, rock(&one, z) != rock(&other, z), "at level {z} between ({q}, {r}) {one:?} and the one ({dq}, {dr}) off {other:?}");
+                        between += drawn as usize;
+                    }
+                }
+            }
+        }
+        assert!(between > 10_000, "{between} places");
     }
 
     /// The sky is shut out under rock and nowhere else: whole at the
