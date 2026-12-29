@@ -59,7 +59,7 @@ What the dev console asks of the server, a rollback, the calendar, a
 party, an outfit, a teleport, a view, it does only for an account marked
 an admin's.
 A new account is not, the first of a new store among them: the admin
-console's Control page lists the players, each with the switch that marks
+console's Players page lists the players, each with the switch that marks
 it, and a running server follows at once.
 
 Builds never connect: sqlx checks queries against `crates/server/.sqlx/`,
@@ -177,7 +177,7 @@ flat-top hex grid. All crates under `crates/`:
 | `world` | The world: islands solved from point clouds and read as tiles, no Bevy |
 | `world-viewer` | CLI rendering the world and its islands' clouds to an image, and its ground in 3D |
 | `qrz` | Hex grid library — see `crates/qrz/AGENTS.md` |
-| `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — and the Control page, which changes the server's settings in the store and starts, stops and restarts the server |
+| `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — the Control page, which changes the server's settings in the store and starts, stops and restarts the server, and the Players page, which marks the admins |
 | `metrics-cli` | `metrics`: records what the game's processes publish to their multicast groups (`common::metrics`) and reads it back — snapshots, stats over a window, pages |
 | `music` | Music composed from a seed and rendered through a SoundFont — the pieces and their vocabulary; the client composes from it as it plays, `assets/crates/musicgen` checks and proofs it, and its `AGENTS.md` binds the pieces |
 | `music-player` | A window playing fresh variations of the chosen pieces as they are composed, a rest between |

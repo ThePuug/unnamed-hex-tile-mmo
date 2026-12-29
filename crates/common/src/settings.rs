@@ -147,7 +147,7 @@ settings! {
     /// The share of its turn a glider keeps: under whole, it steers a
     /// wider circle than its bearer walks.
     GlideTurn = Row {
-        id: 12, subject: Subject::Travel, advanced: false, hot: true, name: "Glide Turn", unit: Unit::Percent, default: 60, range: (10, 300),
+        id: 12, subject: Subject::Travel, advanced: true, hot: true, name: "Glide Turn", unit: Unit::Percent, default: 60, range: (10, 300),
         says: "How fast a glider turns, against its bearer on foot",
     },
     /// The share of its speed a mounted actor moves at, its horse's run
@@ -178,43 +178,43 @@ settings! {
     /// How long a body on two legs crouches before a jump leaves the
     /// ground.
     JumpCrouch = Row {
-        id: 45, subject: Subject::Travel, advanced: false, hot: true, name: "Jump Crouch", unit: MILLIS, default: 100, range: (0, 500),
+        id: 45, subject: Subject::Travel, advanced: true, hot: true, name: "Jump Crouch", unit: MILLIS, default: 100, range: (0, 500),
         says: "How long a jump on two legs winds up on the ground",
     },
     /// How long a body on four legs, a horse with its rider among them,
     /// gathers before a jump leaves the ground.
     JumpGather = Row {
-        id: 46, subject: Subject::Travel, advanced: false, hot: true, name: "Horse Jump Crouch", unit: MILLIS, default: 200, range: (0, 500),
+        id: 46, subject: Subject::Travel, advanced: true, hot: true, name: "Horse Jump Crouch", unit: MILLIS, default: 200, range: (0, 500),
         says: "How long a horse's jump, or a beast's, winds up on the ground",
     },
     /// The share of its pace a body on two legs keeps through
     /// [`Setting::JumpCrouch`]: a foot planted to push off passes under it
     /// no faster than a leg is long.
     JumpCrouchPace = Row {
-        id: 47, subject: Subject::Travel, advanced: false, hot: true, name: "Jump Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
+        id: 47, subject: Subject::Travel, advanced: true, hot: true, name: "Jump Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
         says: "How fast one on two legs goes as its jump winds up, against its run",
     },
     /// The share of its pace a body on four legs keeps through
     /// [`Setting::JumpGather`]: its forefeet are planted while its hind
     /// come under it.
     JumpGatherPace = Row {
-        id: 48, subject: Subject::Travel, advanced: false, hot: true, name: "Horse Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
+        id: 48, subject: Subject::Travel, advanced: true, hot: true, name: "Horse Crouch Speed", unit: Unit::Percent, default: 40, range: (0, 100),
         says: "How fast a horse or a beast goes as its jump winds up, against its run",
     },
     /// How fast a player steps to a side of what it faces, against its run.
     SidePace = Row {
-        id: 49, subject: Subject::Travel, advanced: false, hot: true, name: "Sidestep Speed", unit: Unit::Percent, default: 45, range: (10, 100),
+        id: 49, subject: Subject::Travel, advanced: true, hot: true, name: "Sidestep Speed", unit: Unit::Percent, default: 45, range: (10, 100),
         says: "How fast a player goes sideways, facing ahead, against its run",
     },
     /// How fast one that backs away turns, as a share of the turn it has
     /// otherwise: a hairpin is made backing out of it.
     BackTurn = Row {
-        id: 55, subject: Subject::Travel, advanced: false, hot: true, name: "Backing Turn", unit: Unit::Percent, default: 200, range: (100, 500),
+        id: 55, subject: Subject::Travel, advanced: true, hot: true, name: "Backing Turn", unit: Unit::Percent, default: 200, range: (100, 500),
         says: "How fast one backing away turns, against its own turn",
     },
     /// How long a dash carries a player.
     DashTime = Row {
-        id: 50, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Time", unit: MILLIS, default: 250, range: (50, 1000),
+        id: 50, subject: Subject::Travel, advanced: true, hot: true, name: "Dash Time", unit: MILLIS, default: 250, range: (50, 1000),
         says: "How long a dash lasts",
     },
     /// How fast a dash carries a player, whichever way it goes, as a share
@@ -226,7 +226,7 @@ settings! {
     },
     /// The endurance a dash spends.
     DashCost = Row {
-        id: 52, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Cost", unit: Unit::Of("endurance"), default: 40, range: (0, 100),
+        id: 52, subject: Subject::Travel, advanced: false, hot: true, name: "Dash Cost", unit: Unit::Of("points"), default: 40, range: (0, 100),
         says: "The endurance a dash spends",
     },
     /// How fast the sprint a dash runs on into carries a player, whichever
@@ -428,7 +428,7 @@ settings! {
     /// The elevation of the near pose's boom, high enough to see over a
     /// ledge to the ground beyond.
     CameraNearAngle = Row {
-        id: 37, subject: Subject::Camera, advanced: false, hot: true, name: "Near Angle", unit: Unit::Of("degrees"), default: 22, range: (5, 55),
+        id: 37, subject: Subject::Camera, advanced: true, hot: true, name: "Near Angle", unit: Unit::Of("degrees"), default: 22, range: (5, 55),
         says: "How steeply the camera looks down from near",
     },
     /// The boom of the far shot, in world units: the most is the whole of
@@ -447,7 +447,7 @@ settings! {
     /// about a player, where the camera has backed off whole: at ten, a
     /// brink over a drop of some ten units.
     CameraFall = Row {
-        id: 40, subject: Subject::Camera, advanced: false, hot: true, name: "Cliff for Far", unit: Unit::Of("degrees"), default: 10, range: (3, 30),
+        id: 40, subject: Subject::Camera, advanced: true, hot: true, name: "Cliff for Far", unit: Unit::Of("degrees"), default: 10, range: (3, 30),
         says: "How steeply the land must fall away for the far shot: less is sooner",
     },
     /// How long the boom is while its player is locked on a foe, in its body's
@@ -459,18 +459,18 @@ settings! {
     /// How steeply it looks down then: over the player's head, at the foe
     /// before it.
     CameraFightAngle = Row {
-        id: 54, subject: Subject::Camera, advanced: false, hot: true, name: "Fight Angle", unit: Unit::Of("degrees"), default: 38, range: (5, 70),
+        id: 54, subject: Subject::Camera, advanced: true, hot: true, name: "Fight Angle", unit: Unit::Of("degrees"), default: 38, range: (5, 70),
         says: "How steeply it looks down while locked on a foe",
     },
     /// How far ahead the ground a glider looks down to lies, in world
     /// units, so the camera looks lower the higher it is.
     CameraGlide = Row {
-        id: 41, subject: Subject::Camera, advanced: false, hot: true, name: "Glide Look Ahead", unit: Unit::Of("units"), default: 120, range: (20, 1000),
+        id: 41, subject: Subject::Camera, advanced: true, hot: true, name: "Glide Look Ahead", unit: Unit::Of("units"), default: 120, range: (20, 1000),
         says: "How far ahead a glide looks at the ground: less looks down sooner",
     },
     /// How long the boom's length trails what the land asks of it.
     CameraLag = Row {
-        id: 42, subject: Subject::Camera, advanced: false, hot: true, name: "Distance Lag", unit: MILLIS, default: 1300, range: (50, 10_000),
+        id: 42, subject: Subject::Camera, advanced: true, hot: true, name: "Distance Lag", unit: MILLIS, default: 1300, range: (50, 10_000),
         says: "How slowly the camera backs off and comes in",
     },
     /// How many clients the server takes at once. The transport takes no

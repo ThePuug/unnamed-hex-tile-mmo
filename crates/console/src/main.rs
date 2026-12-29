@@ -2,7 +2,8 @@
 //! client draws over the game, and the one thing that starts a server
 //! (`child`). It has first a page for the server's control, its settings
 //! as the store keeps them, the server itself and the launching of a
-//! client (`control`), and then one for each process publishing metrics to
+//! client, then one for the players and which are admins (both `control`),
+//! and then one for each process publishing metrics to
 //! its kind's multicast group (`common::metrics`),
 //! switched with a click on the strip at the top. The console is driven
 //! by the mouse alone, but for a setting's value being typed.
@@ -148,11 +149,12 @@ impl Source {
     }
 }
 
-/// The page up: a source, or the server's control.
+/// The page up: a source, the server's control, or its players.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     Source(SocketAddr),
     Control,
+    Players,
 }
 
 struct Console {
@@ -187,11 +189,11 @@ impl Console {
         self.sources.retain(|s| s.feed.heard().is_some_and(|t| t.elapsed() < FORGET));
     }
 
-    /// The pages in the strip's order: the control; then each kind's
-    /// sources by number. A kind none of whose processes is heard has no
+    /// The pages in the strip's order: the control and the players; then
+    /// each kind's sources by number. A kind none of whose processes is heard has no
     /// page.
     fn pages(&self) -> Vec<Shown> {
-        let mut pages = vec![Shown::Control];
+        let mut pages = vec![Shown::Control, Shown::Players];
         for kind in Kind::ALL {
             let mut ofkind: Vec<&Source> = self.sources.iter().filter(|s| s.kind == kind).collect();
             ofkind.sort_by_key(|s| s.number);
@@ -207,7 +209,7 @@ impl Console {
     fn kind_of(&self, page: Shown) -> Option<Kind> {
         match page {
             Shown::Source(sender) => self.source(sender).map(|s| s.kind),
-            Shown::Control => None,
+            Shown::Control | Shown::Players => None,
         }
     }
 
@@ -215,6 +217,7 @@ impl Console {
         match page {
             Shown::Source(sender) => self.source(sender).map_or_else(String::new, Source::label),
             Shown::Control => "CONTROL".to_string(),
+            Shown::Players => "PLAYERS".to_string(),
         }
     }
 
@@ -228,8 +231,8 @@ impl Console {
         self.shown = pages.iter().copied().find(|&p| self.kind_of(p) == before).unwrap_or(pages[0]);
     }
 
-    /// The strip of pages: the control first, in the colour of what
-    /// changes the server where a process's page only reads it; then
+    /// The strip of pages: the control and the players first, in the colour
+    /// of what changes the server where a process's page only reads it; then
     /// each process's, lit while it shows; and at the right edge the
     /// shown page's state.
     fn status(&mut self, ui: &mut egui::Ui) {
@@ -239,8 +242,8 @@ impl Console {
                 let lit = page == self.shown;
                 let text = format!("{}{}{} ", if lit { "[" } else { " " }, self.label(page), if lit { "]" } else { " " });
                 let color = match (lit, page) {
-                    (true, Shown::Control) => COLOR_CONTROL,
-                    (false, Shown::Control) => COLOR_CONTROL_DIM,
+                    (true, Shown::Control | Shown::Players) => COLOR_CONTROL,
+                    (false, Shown::Control | Shown::Players) => COLOR_CONTROL_DIM,
                     (true, _) => COLOR_NORMAL,
                     (false, _) => COLOR_DIM,
                 };
@@ -258,7 +261,7 @@ impl Console {
     /// The shown page's state, laid from the right, a gap between its
     /// parts: whether what it reads answers, a source's clock and how long
     /// since it was heard, and where it is, a source's address or the
-    /// control's store.
+    /// store the other pages change.
     fn state(&self, ui: &mut egui::Ui) {
         let Shown::Source(sender) = self.shown else {
             let (text, color) = self.control.status();
@@ -324,9 +327,13 @@ impl eframe::App for Console {
 
             let Some(source) = (match self.shown {
                 Shown::Source(sender) => self.sources.iter().find(|s| s.sender == sender),
-                Shown::Control => None,
+                Shown::Control | Shown::Players => None,
             }) else {
-                self.control.draw(ui, &mut self.server, &mut self.clients);
+                if self.shown == Shown::Players {
+                    self.control.draw_players(ui);
+                } else {
+                    self.control.draw(ui, &mut self.server, &mut self.clients);
+                }
                 return;
             };
             let (panels, budget, declared) = source.kind.page();

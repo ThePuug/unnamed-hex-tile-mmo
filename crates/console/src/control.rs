@@ -1,4 +1,7 @@
-//! The Control page: the server's settings (`common::settings`) as the
+//! The pages that change what the store holds, the Control page and the
+//! Players page.
+//!
+//! The Control page is the server's settings (`common::settings`) as the
 //! store keeps them, changed there directly, so it works with no server
 //! running; and the server itself (`child`), started, stopped and
 //! restarted here, and a client launched. A server that is running hears
@@ -10,9 +13,11 @@
 //! may be stopped with the door left open, which the page warns of.
 //!
 //! The settings are laid by what they are about (`Subject`), a panel to
-//! each, and a panel folds its advanced ones away until it is opened. Under
-//! them are the players, each with the switch that makes it an admin, which
-//! a running server hears as it does a setting.
+//! each, and a panel folds its advanced ones away until it is opened. A
+//! switch over them lists the hot, the cold or both (`Show`).
+//!
+//! The Players page lists the players, each with the switch that makes it an
+//! admin, which a running server hears as it does a setting.
 //!
 //! The store and the door are each asked on a thread of their own, one
 //! question at a time, so one that is slow or gone never holds the window
@@ -52,7 +57,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 const FLASH: Duration = Duration::from_millis(1000);
 const FLASH_HALF: Duration = Duration::from_millis(200);
 
-/// What the page asks of the store. Each is answered with every setting
+/// What the pages ask of the store. Each is answered with every setting
 /// kept and the players, as they then stand.
 enum Ask {
     Read,
@@ -73,7 +78,7 @@ struct Player {
     since: Option<i64>,
 }
 
-/// What the store holds that the page changes.
+/// What the store holds that the pages change.
 #[derive(Default)]
 struct Kept {
     /// Every setting kept, by its number.
@@ -90,6 +95,34 @@ enum Order {
     Start,
     Stop,
     Restart,
+}
+
+/// Which settings the page lists, by when a change to one holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Show {
+    Hot,
+    Cold,
+    Both,
+}
+
+impl Show {
+    const ALL: [Show; 3] = [Show::Hot, Show::Cold, Show::Both];
+
+    fn label(self) -> &'static str {
+        match self {
+            Show::Hot => "HOT",
+            Show::Cold => "COLD",
+            Show::Both => "BOTH",
+        }
+    }
+
+    fn lists(self, setting: Setting) -> bool {
+        match self {
+            Show::Hot => setting.hot(),
+            Show::Cold => !setting.hot(),
+            Show::Both => true,
+        }
+    }
 }
 
 /// What the store holds, or why it did not answer.
@@ -178,6 +211,7 @@ fn address_of(url: &str) -> String {
     place.split('?').next().unwrap_or(place).to_owned()
 }
 
+/// Both pages: one thread answers what either asks of the store.
 pub struct Page {
     asks: mpsc::Sender<Ask>,
     answers: mpsc::Receiver<Answer>,
@@ -190,6 +224,7 @@ pub struct Page {
     /// order: as kept, but for the one being typed.
     shown: [i32; Setting::ALL.len()],
     editing: Option<Setting>,
+    show: Show,
     /// Which subjects show their advanced settings too, in
     /// `Subject::ALL`'s order.
     open: [bool; Subject::ALL.len()],
@@ -204,7 +239,7 @@ impl Page {
         let (asks, asked) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || work(asked, answer));
-        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, open: [false; Subject::ALL.len()], armed: None, marking: None, door: Door::new(work_door) }
+        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, show: Show::Both, open: [false; Subject::ALL.len()], armed: None, marking: None, door: Door::new(work_door) }
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -245,8 +280,23 @@ impl Page {
         }
     }
 
-    /// Draws the page: the processes' row, then the settings, half the
-    /// subjects down each half of the page.
+    /// Whether the store has answered with what it holds. Where it has not,
+    /// says so in the page's place.
+    fn answered(&self, ui: &mut egui::Ui) -> bool {
+        match &self.kept {
+            Some(Ok(_)) => return true,
+            // The store answers and has no table yet: a server makes it as it starts
+            Some(Err(why)) if why.contains("\"setting\" does not exist") => {
+                ui.label(colored_mono("  This store holds nothing yet. START the server once and it shows here.", COLOR_WARN))
+            }
+            Some(Err(why)) => ui.label(colored_mono(&format!("  The store at {} does not answer: {why}", store_address()), COLOR_CRITICAL)),
+            None => ui.label(colored_mono("  ASKING THE STORE...", COLOR_DIM)),
+        };
+        false
+    }
+
+    /// Draws the Control page: the processes' row, then the settings, half
+    /// the subjects down each half of the page.
     pub fn draw(&mut self, ui: &mut egui::Ui, server: &mut Server, clients: &mut Clients) {
         self.keep_up();
         self.door.keep_up();
@@ -260,36 +310,53 @@ impl Page {
         }
         self.draw_processes(ui, server, clients);
         ui.add_space(8.0);
-        if let Some(Err(why)) = &self.kept {
-            // The store answers and has no table yet: a server makes it as it starts
-            if why.contains("\"setting\" does not exist") {
-                ui.label(colored_mono("  This store has no settings yet. START the server once and they show here.", COLOR_WARN));
-            } else {
-                ui.label(colored_mono(&format!("  The store at {} does not answer: {why}", store_address()), COLOR_CRITICAL));
-            }
-            return;
-        }
-        if self.kept.is_none() {
-            ui.label(colored_mono("  ASKING THE STORE...", COLOR_DIM));
+        if !self.answered(ui) {
             return;
         }
 
-        ui.label(colored_mono("  Click a value to type it, or drag it; click a switch to flip it. A change applies immediately, for every player, but where it says otherwise.", COLOR_BORDER));
+        let show = self.draw_show(ui);
         ui.add_space(8.0);
-        // The settings and the players scroll, the processes over them always in reach
-        self.editing = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let editing = self.draw_settings(ui);
-            self.draw_players(ui);
-            editing
-        }).inner;
+        // The settings scroll, the processes over them always in reach
+        self.editing = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.draw_settings(ui)).inner;
+        // After the rows: a value being typed is kept as its row is next
+        // drawn, and this may take the row away
+        self.show = show;
     }
 
-    /// Every subject's panel, in two columns. The setting being typed or
-    /// dragged, if one is.
+    /// The switch between the hot settings, the cold and both, and how the
+    /// settings are worked. What it is clicked to, or stands at.
+    fn draw_show(&self, ui: &mut egui::Ui) -> Show {
+        let mut show = self.show;
+        ui.horizontal(|ui| {
+            ui.label(colored_mono("  SHOW", COLOR_NORMAL));
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for choice in Show::ALL {
+                    let lit = choice == self.show;
+                    let label = if lit { format!("[{}]", choice.label()) } else { format!(" {} ", choice.label()) };
+                    if button(ui, &label, if lit { COLOR_NORMAL } else { COLOR_DIM }, true) {
+                        show = choice;
+                    }
+                }
+            });
+            ui.label(colored_mono("  Click a value to type it, or drag it; click a switch to flip it. A change to a hot one applies immediately, for every player; to a cold one, at the server's next start.", COLOR_BORDER));
+        });
+        show
+    }
+
+    /// The settings of `subject` the page lists.
+    fn listed(&self, subject: Subject) -> impl Iterator<Item = Setting> + use<> {
+        let show = self.show;
+        Setting::ALL.into_iter().filter(move |&setting| setting.subject() == subject && show.lists(setting))
+    }
+
+    /// The panel of every subject with a setting listed, in two columns. The
+    /// setting being typed or dragged, if one is.
     fn draw_settings(&mut self, ui: &mut egui::Ui) -> Option<Setting> {
         let mut editing = None;
+        let subjects: Vec<Subject> = Subject::ALL.into_iter().filter(|&subject| self.listed(subject).next().is_some()).collect();
         ui.columns(2, |halves| {
-            for (half, subjects) in halves.iter_mut().zip(Subject::ALL.chunks(Subject::ALL.len().div_ceil(2))) {
+            for (half, subjects) in halves.iter_mut().zip(subjects.chunks(subjects.len().div_ceil(2).max(1))) {
                 for &subject in subjects {
                     editing = editing.or(self.draw_subject(half, subject));
                     half.add_space(8.0);
@@ -299,28 +366,32 @@ impl Page {
         editing
     }
 
-    /// One subject's panel: its settings, the advanced after the rest and
-    /// only while it is open. Folded, its label counts those it hides, and
-    /// how many of them are not as built. The setting being typed or
-    /// dragged, if it is one of these.
+    /// One subject's panel: its settings listed, the advanced after the rest
+    /// and only while it is open. Folded, its label counts those it hides,
+    /// and how many of them are not as built; with none to hide it does not
+    /// fold. The setting being typed or dragged, if it is one of these.
     fn draw_subject(&mut self, ui: &mut egui::Ui, subject: Subject) -> Option<Setting> {
-        let (advanced, plain): (Vec<Setting>, Vec<Setting>) = Setting::ALL.into_iter().filter(|setting| setting.subject() == subject).partition(|setting| setting.advanced());
+        let (advanced, plain): (Vec<Setting>, Vec<Setting>) = self.listed(subject).partition(|setting| setting.advanced());
         let open = self.open[subject as usize];
         let changed = advanced.iter().filter(|&&setting| self.kept(setting) != setting.default()).count();
+        let name = subject.name().to_uppercase();
+        let folds = !advanced.is_empty();
         let label = match (open, changed) {
-            (true, _) => subject.name().to_uppercase(),
-            (false, 0) => format!("{}   {} MORE", subject.name().to_uppercase(), advanced.len()),
-            (false, _) => format!("{}   {} MORE, {changed} CHANGED", subject.name().to_uppercase(), advanced.len()),
+            (true, _) => name.clone(),
+            (false, 0) => format!("{name}   {} MORE", advanced.len()),
+            (false, _) => format!("{name}   {} MORE, {changed} CHANGED", advanced.len()),
         };
         let mut editing = None;
-        let clicked = draw_panel(ui, &label, if open { COLLAPSE } else { EXPAND }, |ui| {
+        let rows = |ui: &mut egui::Ui| {
             for setting in plain.into_iter().chain(advanced.into_iter().filter(|_| open)) {
                 if self.draw_setting(ui, setting) {
                     editing = Some(setting);
                 }
             }
-        });
-        if clicked {
+        };
+        if !folds {
+            draw_section(ui, &name, rows);
+        } else if draw_panel(ui, &label, if open { COLLAPSE } else { EXPAND }, rows) {
             self.open[subject as usize] = !open;
         }
         editing
@@ -334,7 +405,7 @@ impl Page {
         let (least, most) = setting.range();
         let mut editing = false;
         ui.horizontal(|ui| {
-            ui.label(colored_mono(&format!("{:<19}", setting.name()), COLOR_NORMAL));
+            ui.label(colored_mono(&format!("{:<NAME_CHARS$}", setting.name()), COLOR_NORMAL));
             let says = |value: i32| match (setting.unit(), value) {
                 (Unit::Switch, 0) => "OFF".to_string(),
                 (Unit::Switch, _) => "ON".to_string(),
@@ -353,7 +424,7 @@ impl Page {
                     self.ask(Ask::Set(setting, self.shown[at]));
                 }
             }
-            ui.label(colored_mono(&format!("{:<7}", setting.unit().name()), COLOR_NORMAL));
+            ui.label(colored_mono(&format!("{:<UNIT_CHARS$}", setting.unit().name()), COLOR_NORMAL));
             let unchanged = kept == setting.default();
             let color = if unchanged { COLOR_BORDER } else { COLOR_NORMAL };
             let sense = if unchanged { egui::Sense::hover() } else { egui::Sense::click() };
@@ -370,22 +441,27 @@ impl Page {
         editing
     }
 
-    /// The players: each one's switch, that makes it an admin, and when it
-    /// last played. Turned on it takes a second click, since an admin may
-    /// undo what every player did.
-    fn draw_players(&mut self, ui: &mut egui::Ui) {
+    /// Draws the Players page: each one's switch, that makes it an admin, and
+    /// when it last played. Turned on it takes a second click, since an admin
+    /// may undo what every player did.
+    pub fn draw_players(&mut self, ui: &mut egui::Ui) {
+        self.keep_up();
+        if !self.answered(ui) {
+            return;
+        }
         let Some(Ok(kept)) = &self.kept else { return };
         let marking = self.marking.filter(|(_, at)| at.elapsed() < ARMED_FOR).map(|(account, _)| account);
         let mut flipped = None;
-        draw_section(ui, "PLAYERS", |ui| {
-            ui.label(colored_mono("The server does what an admin asks from the dev console, which only an admin build of the client has.", COLOR_BORDER));
+        ui.label(colored_mono("The server does what an admin asks from the dev console, which only an admin build of the client has.", COLOR_BORDER));
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if kept.players.is_empty() {
                 ui.label(colored_mono("No one has played yet.", COLOR_DIM));
             }
             for player in &kept.players {
                 ui.horizontal(|ui| {
                     let name = player.name.clone().unwrap_or_else(|| format!("no character {}", player.account));
-                    ui.label(colored_mono(&format!("{name:<19}"), if player.name.is_some() { COLOR_NORMAL } else { COLOR_DIM }));
+                    ui.label(colored_mono(&format!("{name:<NAME_CHARS$}"), if player.name.is_some() { COLOR_NORMAL } else { COLOR_DIM }));
                     if ui.push_id(player.account, |ui| flip_switch(ui, player.admin)).inner {
                         flipped = Some((player.account, !player.admin));
                     }
@@ -515,6 +591,11 @@ impl Page {
 /// What a button and a value's field are filled with: a step off the
 /// page's ground, so their bright text and edge carry them.
 const COLOR_FIELD: egui::Color32 = egui::Color32::from_rgb(22, 34, 22);
+
+/// How many characters a row keeps for its name, and for the unit its value
+/// counts: a longer one pushes the rest of its row out of line.
+const NAME_CHARS: usize = 19;
+const UNIT_CHARS: usize = 7;
 
 /// The slot a setting's value takes, field or switch, so every column
 /// after it starts at one place on every row.
@@ -650,10 +731,18 @@ mod tests {
         assert_eq!(address_of("postgres://localhost/mmo"), "localhost/mmo");
     }
 
-    /// The window does not grow, so the page with every subject open keeps
-    /// to it, the settings scrolling, and each row fits its half.
     #[test]
-    fn the_page_keeps_to_the_window_with_every_subject_open() {
+    fn every_settings_name_and_unit_fit_their_columns() {
+        for setting in Setting::ALL {
+            assert!(setting.name().chars().count() <= NAME_CHARS, "{:?}", setting.name());
+            assert!(setting.unit().name().chars().count() <= UNIT_CHARS, "{:?} of {setting:?}", setting.unit().name());
+        }
+    }
+
+    /// The window does not grow, so the Control page with every subject open
+    /// and the Players page, full, keep to it, scrolling, and each row fits.
+    #[test]
+    fn the_pages_keep_to_the_window_with_all_they_may_hold() {
         let ctx = egui::Context::default();
         load_fonts(&ctx);
         let mut page = Page::new();
@@ -667,19 +756,25 @@ mod tests {
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into());
         let mut reached = egui::Pos2::ZERO;
         // Fonts load as the first frame ends, and are laid with from the next
-        for _ in 0..2 {
+        let shown = [Show::Both].into_iter().chain(Show::ALL).map(Some).chain([None]);
+        for (frame, show) in shown.enumerate() {
             let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(crate::frame()).show(ctx, |ui| {
                     // The strip of pages stands over it
                     ui.label(colored_mono("CONTROL", COLOR_CONTROL));
                     ui.add_space(4.0);
-                    page.draw(ui, &mut Server::default(), &mut Clients::default());
+                    if let Some(show) = show {
+                        page.show = show;
+                        page.draw(ui, &mut Server::default(), &mut Clients::default());
+                    } else {
+                        page.draw_players(ui);
+                    }
                     reached = ui.min_rect().max;
                 });
             });
+            assert!(frame == 0 || reached.x <= window.max.x && reached.y <= window.max.y, "showing {show:?} the page reaches {reached:?} of {:?}", window.max);
         }
-        assert!(reached.x <= window.max.x && reached.y <= window.max.y, "the page reaches {reached:?} of {:?}", window.max);
     }
 
     /// The switch as it is worked: a click arms it and a second makes the
