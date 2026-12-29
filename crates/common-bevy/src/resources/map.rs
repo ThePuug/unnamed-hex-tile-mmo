@@ -30,6 +30,13 @@ pub struct Solid {
 /// half-width, with room to spare.
 const SOLID_REACH: f32 = common::grid::HEX_RADIUS + common::corner::Bend::MOST + 0.35;
 
+/// A tile open to the sky as its chunk brings it: its ground, what it is and the water over it.
+pub type Sky = (common::grid::Ground, EntityType, Option<common::grid::Water>);
+
+/// A tile under another as its chunk brings it: the place of its column among the chunk's
+/// ([`crate::chunk::chunk_tiles`]), how it lies there and what it is.
+pub type Under = (u16, Floor, EntityType);
+
 /// The levels of the tiles in one column, one under another: the open
 /// ground on top and whatever lies under it, highest first. A column
 /// with nothing under its top keeps no list. And where its corners stand,
@@ -137,15 +144,11 @@ impl Map {
                 Vec::new()
             }
         };
-        let mut bucket = self.chunks.entry(loc_to_chunk(qrz)).or_default();
+        let chunk = loc_to_chunk(qrz);
         for z in gone {
-            bucket.remove(&(qrz.q, qrz.r, z));
-            self.fine.remove(&(qrz.q, qrz.r, z));
-            self.roofs.remove(&(qrz.q, qrz.r, z));
-            self.water.remove(&(qrz.q, qrz.r, z));
+            self.forget((qrz.q, qrz.r, z), chunk);
         }
-        bucket.insert((qrz.q, qrz.r, qrz.z), typ);
-        drop(bucket);
+        self.chunks.entry(chunk).or_default().insert((qrz.q, qrz.r, qrz.z), typ);
         self.touch();
     }
 
@@ -182,6 +185,65 @@ impl Map {
         self.roofs.insert((qrz.q, qrz.r, qrz.z), floor.roof);
         self.set_fine(qrz, floor.ground.fine);
         self.set_water(qrz, floor.water);
+    }
+
+    /// Lays the tiles of `chunk`, those open to the sky in the order of its columns
+    /// ([`crate::chunk::chunk_tiles`]), in place of whatever its columns held.
+    ///
+    /// What is read on other threads finds each column whole or not there, or it takes ground whose
+    /// hollows are still to come for solid: a column is found by its levels, so they are the last
+    /// of it to be put in, and the first to be taken out ([`Map::remove_chunk`]).
+    pub fn lay(&self, chunk: ChunkId, tiles: &[Sky], under: &[Under], bends: &[(u16, Bends)]) {
+        let mut floors: Vec<Vec<(Floor, EntityType)>> = vec![Vec::new(); tiles.len()];
+        for &(place, floor, typ) in under {
+            if let Some(column) = floors.get_mut(place as usize) {
+                column.push((floor, typ));
+            }
+        }
+        let mut bent = vec![Bends::default(); tiles.len()];
+        for &(place, bends) in bends {
+            if let Some(column) = bent.get_mut(place as usize) {
+                *column = bends;
+            }
+        }
+        for (((q, r), &(ground, typ, water)), (floors, bends)) in crate::chunk::chunk_tiles(chunk).zip(tiles).zip(floors.into_iter().zip(bent)) {
+            let sky = (Floor { ground, roof: ground, water }, typ);
+            let mut column = Column { top: ground.z, under: Vec::new(), bends };
+            for (floor, _) in &floors {
+                column.put(floor.ground.z);
+            }
+            let stood: Vec<i32> = column.levels().collect();
+            for (floor, typ) in std::iter::once(sky).chain(floors).filter(|(floor, _)| stood.contains(&floor.ground.z)) {
+                let tile = (q, r, floor.ground.z);
+                self.chunks.entry(chunk).or_default().insert(tile, typ);
+                match floor.ground.fine {
+                    0 => { self.fine.remove(&tile); }
+                    fine => { self.fine.insert(tile, fine); }
+                }
+                match floor.water {
+                    Some(water) => { self.water.insert(tile, water); }
+                    None => { self.water.remove(&tile); }
+                }
+                if tile.2 != column.top {
+                    self.roofs.insert(tile, floor.roof);
+                }
+            }
+            let before = self.flat.insert((q, r), column);
+            for z in before.iter().flat_map(Column::levels).filter(|z| !stood.contains(z)) {
+                self.forget((q, r, z), chunk);
+            }
+        }
+        self.touch();
+    }
+
+    /// Lets go of all that is kept of a tile beside its column's levels.
+    fn forget(&self, tile: (i32, i32, i32), chunk: ChunkId) {
+        if let Some(mut bucket) = self.chunks.get_mut(&chunk) {
+            bucket.remove(&tile);
+        }
+        self.fine.remove(&tile);
+        self.roofs.remove(&tile);
+        self.water.remove(&tile);
     }
 
     /// Stands the corners of the column `(q, r)` where `bends` has them,
@@ -334,17 +396,23 @@ impl Map {
         Some(removed)
     }
 
-    /// O(1) chunk eviction: every tile of the chunk goes, with its column.
+    /// Whether the tiles of a chunk are held.
+    pub fn holds(&self, chunk: ChunkId) -> bool {
+        self.chunks.contains_key(&chunk)
+    }
+
+    /// Chunk eviction: every tile of the chunk goes, its column's levels before what is kept of
+    /// them ([`Map::lay`]).
     pub fn remove_chunk(&self, chunk_id: ChunkId) {
-        if let Some((_, bucket)) = self.chunks.remove(&chunk_id) {
-            for &(q, r, z) in bucket.keys() {
-                self.flat.remove(&(q, r));
-                self.water.remove(&(q, r, z));
-                self.fine.remove(&(q, r, z));
-                self.roofs.remove(&(q, r, z));
-            }
-            self.touch();
+        let Some(tiles) = self.chunks.get(&chunk_id).map(|bucket| bucket.keys().copied().collect::<Vec<_>>()) else { return };
+        for &(q, r, _) in &tiles {
+            self.flat.remove(&(q, r));
         }
+        for tile in tiles {
+            self.forget(tile, chunk_id);
+        }
+        self.chunks.remove(&chunk_id);
+        self.touch();
     }
 
     /// The ground open to the sky in a column and what it is. Single
@@ -611,6 +679,44 @@ mod tests {
         assert!(beside.contains(&cave) && !beside.contains(&roof));
         map.remove(roof);
         assert_eq!(map.get_by_qr(1, 0).map(|(tile, _)| tile), Some(cave));
+    }
+
+    /// Whoever reads the map on another thread as a chunk comes finds each column of it whole or
+    /// not there: with its ground come what is hollow under that, how it lies, its water and its
+    /// corners. A mesh is built from such a reading once.
+    #[test]
+    fn a_column_comes_whole() {
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let kind = EntityType::Decorator(default());
+        let sky = (common::grid::Ground { z: 40, fine: 3 }, kind, Some(common::grid::Water::from(43)));
+        let floors = [
+            Floor { ground: common::grid::Ground { z: 20, fine: -2 }, roof: 30.into(), water: None },
+            Floor { ground: 0.into(), roof: 12.into(), water: Some(2.into()) },
+        ];
+        let mut bent = Bends::default();
+        bent.0[2] = common::corner::Bend::slid(1, 2);
+        let chunks: Vec<ChunkId> = (0..60).map(|m| ChunkId(m, 0)).collect();
+        std::thread::scope(|scope| {
+            for reader in 0..3 {
+                let (map, chunks) = (map.clone(), &chunks);
+                scope.spawn(move || for (q, r) in chunks.iter().skip(reader).flat_map(|&chunk| crate::chunk::chunk_tiles(chunk)) {
+                    let ground = loop {
+                        if let Some(ground) = map.ground_at(q, r) {
+                            break ground;
+                        }
+                        std::hint::spin_loop();
+                    };
+                    let read = (ground, map.under_at(q, r), map.water_running_at(q, r), map.bends_at(q, r));
+                    assert_eq!(read, (sky.0, floors.to_vec(), sky.2, bent), "the column ({q}, {r}) came in parts");
+                });
+            }
+            for &chunk in &chunks {
+                let count = crate::chunk::chunk_tiles(chunk).count();
+                let under: Vec<Under> = (0..count as u16).flat_map(|column| floors.map(|floor| (column, floor, kind))).collect();
+                let bends: Vec<(u16, Bends)> = (0..count as u16).map(|column| (column, bent)).collect();
+                map.lay(chunk, &vec![sky; count], &under, &bends);
+            }
+        });
     }
 
     /// Water lies over one tile of a column: a cave is flooded under dry

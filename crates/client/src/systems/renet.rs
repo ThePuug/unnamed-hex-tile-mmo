@@ -1,6 +1,5 @@
 use bevy::prelude::*;
 use common::network::Channel;
-use qrz::Qrz;
 
 use crate::network::ClientNet;
 
@@ -302,22 +301,7 @@ pub fn read_stream(
 
         match message {
             Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under, bends } } => {
-                // Each column's `(q, r)` is its place in the chunk's order
-                let columns: Vec<(i32, i32)> = common_bevy::chunk::chunk_tiles(chunk_id).collect();
-                for (&(q, r), (ground, typ, water)) in columns.iter().zip(tiles) {
-                    let qrz = Qrz { q, r, z: ground.z };
-                    map.insert(qrz, typ);
-                    map.set_water(qrz, water);
-                    map.set_fine(qrz, ground.fine);
-                }
-                for (column, floor, typ) in under {
-                    let Some(&(q, r)) = columns.get(column as usize) else { continue };
-                    map.insert_under(q, r, floor, typ);
-                }
-                for (column, bends) in bends {
-                    let Some(&(q, r)) = columns.get(column as usize) else { continue };
-                    map.set_bends(q, r, bends);
-                }
+                map.lay(chunk_id, &tiles, &under, &bends);
                 loaded_chunks.insert(chunk_id);
             }
             Do { event: Event::EvictChunks { ent: _, chunks } } => {

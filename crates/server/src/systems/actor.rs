@@ -203,30 +203,20 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> TerrainCh
 /// A chunk's tiles as sent: those open to the sky, and those under them.
 type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>, Vec<(u16, common::grid::Floor, EntityType)>);
 
-/// Merge a chunk's tiles into the server Map for physics, collision and AI,
-/// leaving ground already there alone, and build the tiles as sent: each
-/// as generated with what players changed laid over it.
+/// Lay a chunk's tiles in the server Map for physics, collision and AI, where it does not hold
+/// them yet, and build the tiles as sent: each as generated with what players changed laid
+/// over it.
 pub(crate) fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldChanges) -> Packed {
-    for &(qrz, typ, water, fine) in &chunk.tiles {
-        if map.get(qrz).is_none() {
-            map.insert(qrz, changes.laid_over(qrz, typ));
-            map.set_water(qrz, water);
-            map.set_fine(qrz, fine);
-        }
-    }
-    for &(place, bends) in &chunk.bends {
-        let (qrz, ..) = chunk.tiles[place as usize];
-        map.set_bends(qrz.q, qrz.r, bends);
-    }
-    let under = chunk.under.iter().map(|&(place, floor, typ)| {
+    let tiles: tinyvec::ArrayVec<_> = chunk.tiles.iter().map(|&(qrz, typ, water, fine)| (common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), water)).collect();
+    let under: Vec<_> = chunk.under.iter().map(|&(place, floor, typ)| {
         let qrz = Qrz { z: floor.ground.z, ..chunk.tiles[place as usize].0 };
-        let typ = changes.laid_over(qrz, typ);
-        if map.get(qrz).is_none() {
-            map.insert_under(qrz.q, qrz.r, floor, typ);
-        }
-        (place, floor, typ)
+        (place, floor, changes.laid_over(qrz, typ))
     }).collect();
-    (chunk.tiles.iter().map(|&(qrz, typ, water, fine)| (common::grid::Ground { z: qrz.z, fine }, changes.laid_over(qrz, typ), water)).collect(), under)
+    let chunk_id = chunk::loc_to_chunk(chunk.tiles[0].0);
+    if !map.holds(chunk_id) {
+        map.lay(chunk_id, &tiles, &under, &chunk.bends);
+    }
+    (tiles, under)
 }
 
 /// Dispatch chunk generation: cache hits → immediate Do, cache misses →

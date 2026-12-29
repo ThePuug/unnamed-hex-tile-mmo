@@ -665,6 +665,10 @@ cargo. The server's environment and its output are the console's.
 
 **Async mesh pipeline.** All mesh generation runs off the main thread via
 `AsyncComputeTaskPool`. The old entity stays visible until its task completes.
+It reads the `Map` as chunks come into it, and a region built is final: so a
+chunk is laid by `Map::lay` alone, each column with all it holds before the
+levels it is found by. Ground put in before its hollows, its water or its bends
+is meshed solid, dry or straight for good.
 
 **Columns.** A tile is a point, `(q, r, z)`, and a column `(q, r)` may
 hold several, one under another: the ground open to the sky, and under
