@@ -52,6 +52,9 @@ pub struct Shot {
     /// shot rolls, for what arrives after the terrain: trees, far regions.
     #[serde(default = "default_settle")]
     pub settle: f32,
+    /// Whether the player is out of the picture, and out of every
+    /// creature's sight and reach: until the first shot of the script that
+    /// shows it, which it stays in the world from. Its bearing is not turned to.
     #[serde(default)]
     pub hide_player: bool,
     /// The world's clock: `[t, hours]` keys, hours counted from the start

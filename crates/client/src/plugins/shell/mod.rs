@@ -160,6 +160,10 @@ impl Plugin for ShellPlugin {
         app.add_systems(Update, (follow_link, menu::route_keys, menu::draw, credits::draw, screens::draw, screens::draw_lines, screens::show_rtt));
         app.add_systems(Update, track_loading.run_if(in_state(Stage::Loading)));
         app.add_systems(OnEnter(Stage::Loading), start_loading);
+        // The recorder says itself when its player is to be seen
+        #[cfg(feature = "admin")]
+        app.add_systems(OnEnter(Stage::Playing), arrive.run_if(not(super::recorder::holds_clock)));
+        #[cfg(not(feature = "admin"))]
         app.add_systems(OnEnter(Stage::Playing), arrive);
         app.add_systems(OnExit(InWorld), leave_world);
     }

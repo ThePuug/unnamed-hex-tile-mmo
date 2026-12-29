@@ -55,7 +55,9 @@ pub enum Presence {
 /// A character whose client is still loading the world: it is spawned,
 /// so the world streams to its client, and stands in no one's reach or
 /// sight, since it is not in the `NNTree` everything finds a body by.
-/// Its client's `Event::Arrive` puts it there, or the first thing it does.
+/// Its client's `Event::Arrive` puts it there, or the first thing it does;
+/// an admin's teleport is not its doing, so a recorder looks round the
+/// world with one no creature knows of.
 #[derive(Component)]
 pub struct Arriving;
 
@@ -572,7 +574,11 @@ pub fn write_try(
                     let Some(character) = character.filter(|&ent| !(by_hand(&event) && fallen.contains(ent))) else { continue };
                     // Its client says it has loaded; one that acts has,
                     // whatever is said, or it would act unseen
-                    let idle = matches!(event, Event::Input { key_bits, .. } if key_bits.same_input(&KeyBits::default()));
+                    let idle = match event {
+                        Event::Input { key_bits, .. } => key_bits.same_input(&KeyBits::default()),
+                        Event::Teleport { .. } => true,
+                        _ => false,
+                    };
                     if !idle && arriving.contains(character) {
                         commands.trigger(Presence::Arrive { client_id });
                     }

@@ -397,6 +397,10 @@ fn advance(
     match &mut recorder.phase {
         Phase::Enter | Phase::Oppose { .. } | Phase::Rejoin | Phase::Roll(_) | Phase::Drain(_) | Phase::Done => {}
         Phase::Arrive { since, asked } => {
+            // A player who is not to be seen by the camera is seen by no creature
+            if !shot.hide_player && asked.is_none() {
+                writer.write(Try { event: Event::Arrive });
+            }
             if (loc.q, loc.r) == (shot.at[0], shot.at[1]) {
                 info!("recorder: shot {} at ({}, {})", shot.name, shot.at[0], shot.at[1]);
                 recorder.phase = Phase::Turn { since: now };
@@ -408,6 +412,8 @@ fn advance(
                 writer.write(Try { event: Event::Teleport { ent, qrz: qrz::Qrz { q: shot.at[0], r: shot.at[1], z: 0 } } });
             }
         }
+        // One no creature knows of touches no key.
+        Phase::Turn { .. } if shot.hide_player => recorder.phase = Phase::Settle { since: now, quiet: 0, epoch: meshes.epoch, quiet_since: None },
         Phase::Turn { since } => {
             let wanted = Heading::from_degrees(shot.face);
             let keys = &mut recorder.keys;
