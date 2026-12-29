@@ -452,5 +452,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x99d8de96fce5cf28), ((1, 2), 0x2afe066cc4d9aa7f), ((-14, 3), 0xb87ef28a5b78927b)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xf493ceee6f8d76ec), ((1, 2), 0x33fe9e0bb8c4abfd), ((-14, 3), 0xc1b8e33bfe60c0d1)];
 }

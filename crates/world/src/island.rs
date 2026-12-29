@@ -1269,7 +1269,6 @@ impl Ground {
         let mut runs: Vec<(u32, Stood)> = self.runs.iter().map(|run| run.by(centre.0, centre.1)).enumerate().map(|(k, stood)| (k as u32, stood)).collect();
         runs.sort_by(|a, b| a.1.far.total_cmp(&b.1.far));
         // The land is clear as far as it is to the coast, whichever way.
-        let sees = |from: (f64, f64), stood: &Stood| self.shore.sees(from, (stood.x, stood.y));
         let turns: OnceCell<Vec<u32>> = OnceCell::new();
         let seen = |from: (f64, f64)| (0..self.shore.turns.len() as u32).filter(|&t| self.shore.sees(from, self.shore.turns[t as usize])).collect::<Vec<u32>>();
         let (mut near, mut nearest) = (Vec::<(u32, f64, f64)>::new(), f64::INFINITY);
@@ -1277,7 +1276,7 @@ impl Ground {
             if stood.far > nearest + 2.0 * half + REACHES {
                 break;
             }
-            let far = if stood.far <= inside || sees(own, stood) { stood.far } else { self.round(*k, centre, turns.get_or_init(|| seen(own))).map_or(stood.far, |(far, _)| far) };
+            let far = if stood.far <= inside || self.sees(own, &self.runs[*k as usize]) { stood.far } else { self.round(*k, centre, turns.get_or_init(|| seen(own))).map_or(stood.far, |(far, _)| far) };
             nearest = nearest.min(far);
             near.push((*k, stood.far, far));
         }
@@ -1288,13 +1287,21 @@ impl Ground {
             if straight + 2.0 * half <= inside {
                 return (k, Sight::All);
             }
-            let from = eyes().iter().filter(|(place, eye)| sees(*eye, &self.runs[k as usize].by(place.0, place.1))).count();
+            let from = eyes().iter().filter(|&&(_, eye)| self.sees(eye, &self.runs[k as usize])).count();
             (k, match from { 5 => Sight::All, 0 => Sight::None, _ => Sight::Some })
         }).collect();
         let turns = if near.iter().all(|&(_, sight)| sight == Sight::All) { Vec::new() } else {
             (0..self.shore.turns.len() as u32).filter(|&t| eyes().iter().any(|&(_, eye)| self.shore.sees(eye, self.shore.turns[t as usize]))).collect()
         };
         Plot { near, turns, coast: inside < half + REACHES }
+    }
+
+    /// Whether a run is seen over the land from `eye`, by what of it lies nearest there: to a place
+    /// past the coast, what is nearest of ground that goes on past it lies out there too, and
+    /// nothing there is seen.
+    fn sees(&self, eye: (f64, f64), run: &Run) -> bool {
+        let stood = run.by(eye.0, eye.1);
+        self.shore.sees(eye, (stood.x, stood.y))
     }
 
     /// How far the run `k` lies from a place round the shore, by the nearest of the `turns`
@@ -1326,7 +1333,7 @@ impl Ground {
             let seen = match sight {
                 Sight::All => true,
                 Sight::None => false,
-                Sight::Some => self.shore.sees(eye(), (straight.x, straight.y)),
+                Sight::Some => self.sees(eye(), run),
             };
             let round = if seen { None } else { self.round(k, (x, y), turns()) };
             let stood = round.map_or(straight, |(far, t)| {
