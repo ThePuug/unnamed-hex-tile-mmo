@@ -36,6 +36,12 @@ impl Islands {
         self.world.tile(q, r).under
     }
 
+    /// Whether one of the world's own ways runs over `tile`.
+    pub fn way_over(&self, tile: qrz::Qrz) -> bool {
+        let column = self.world.tile(tile.q, tile.r);
+        if tile.z == column.ground.z { column.road } else { column.ways_under.contains(&tile.z) }
+    }
+
     /// Where a tile's corners stand off its hexagon's.
     pub fn bends_at(&self, q: i32, r: i32) -> common::corner::Bends {
         self.world.bends(q, r)

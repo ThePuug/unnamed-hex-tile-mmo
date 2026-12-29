@@ -32,6 +32,7 @@ use common_bevy::{
     picture::chunk_of,
     systems::When,
 };
+use qrz::Qrz;
 
 /// A wagon on the road.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,7 +125,7 @@ impl Trip {
             self.turned();
             return true;
         };
-        let Some(goal) = lies.beside(hearth) else { return false };
+        let Some(goal) = lies.ground(hearth).and_then(|hearth| lies.beside(hearth)) else { return false };
         if goal == leg.to && lies.open(leg) {
             return true;
         }
@@ -149,7 +150,7 @@ impl Trip {
 
     /// The tile the wagon has come to: where the leg it is on begins, or
     /// its way's end.
-    pub fn at(&self) -> Option<(i32, i32)> {
+    pub fn at(&self) -> Option<Qrz> {
         self.way.get(self.done).map(|leg| leg.from).or_else(|| self.way.last().map(|leg| leg.to))
     }
 
@@ -188,16 +189,17 @@ pub fn homes(hubs: &Hubs, hearth: (i32, i32), tile: (i32, i32)) -> bool {
 /// map knows no hub founded since it passed, and still knows one razed
 /// since. The camp's own hub is not offered, whichever of its hearths
 /// the map holds; but to a wagon stopped on the road, on `stands`, where
-/// each way is from that tile and its own hub is one more to go to, by
+/// each way is from that floor and its own hub is one more to go to, by
 /// the first of its hearths the map holds.
-pub fn destinations(chart: &Chart, hubs: &Hubs, hearth: (i32, i32), stands: Option<(i32, i32)>) -> Vec<((i32, i32), Vec<Leg>)> {
-    let Some(from) = chart.beside(stands.unwrap_or(hearth)) else { return Vec::new() };
+pub fn destinations(chart: &Chart, hubs: &Hubs, hearth: (i32, i32), stands: Option<Qrz>) -> Vec<((i32, i32), Vec<Leg>)> {
+    let by = |hearth: (i32, i32)| chart.ground(hearth).and_then(|hearth| chart.beside(hearth));
+    let Some(from) = stands.map_or_else(|| by(hearth), |stands| chart.beside(stands)) else { return Vec::new() };
     let home = |tile: &(i32, i32)| homes(hubs, hearth, *tile);
     let mut others: Vec<(i32, i32)> = chart.hearths().filter(|tile| !home(tile)).collect();
     others.sort();
     others.dedup();
     others.extend(stands.and_then(|_| chart.hearths().filter(home).min()));
-    others.into_iter().filter_map(|hub| Some((hub, chart.way(from, chart.beside(hub)?)?))).filter(|(_, way)| !way.is_empty()).collect()
+    others.into_iter().filter_map(|hub| Some((hub, chart.way(from, by(hub)?)?))).filter(|(_, way)| !way.is_empty()).collect()
 }
 
 /// So many of a material and the player whose they are: the one who
@@ -326,7 +328,6 @@ mod tests {
         components::entity_type::{decorator::Decorator, EntityType},
         resources::map::Map,
     };
-    use qrz::Qrz;
     use std::sync::Arc;
 
     /// The chunks within `reach` of the origin's, charted flat and open
@@ -340,7 +341,7 @@ mod tests {
                 let cover = if full(q, r) { filled } else { common::Cover::NONE };
                 map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover, is_solid: true }));
             }
-            chart.lay(Arc::new(Leaf::read(&map, chunk).unwrap()));
+            chart.lay(Arc::new(Leaf::read(&map, chunk, |_| false).unwrap()));
         }
         chart
     }
@@ -350,6 +351,11 @@ mod tests {
         (centre.q, centre.r)
     }
 
+    /// The floor of the column `tile`, all of which lie on one level.
+    fn on(tile: (i32, i32)) -> Qrz {
+        Qrz { q: tile.0, r: tile.1, z: 0 }
+    }
+
     const STEP: Duration = Duration::from_secs(1);
 
     /// A trip takes the time its steps take, however the time is cut
@@ -357,7 +363,7 @@ mod tests {
     #[test]
     fn a_trip_takes_its_ways_time() {
         let open = charted(1, |_, _| false);
-        let way = open.way(centre(-1, 0), centre(1, 0)).unwrap();
+        let way = open.way(on(centre(-1, 0)), on(centre(1, 0))).unwrap();
         let steps: u32 = way.iter().map(|leg| leg.steps).sum();
         let mut whole = Trip::begun(centre(1, 0), way.clone(), Vec::new(), When(0));
         assert_eq!(whole.carry(&open, STEP * (steps - 1), STEP), Road::Going);
@@ -371,9 +377,9 @@ mod tests {
         assert_eq!(ticks + 1, steps * 2);
 
         cut.turned();
-        assert!(cut.back && cut.at() == Some(centre(1, 0)));
+        assert!(cut.back && cut.at() == Some(on(centre(1, 0))));
         assert_eq!(cut.carry(&open, STEP * steps, STEP), Road::Arrived);
-        assert_eq!(cut.at(), Some(centre(-1, 0)));
+        assert_eq!(cut.at(), Some(on(centre(-1, 0))));
     }
 
     /// A wall raised since the map was drawn stops the wagon at the leg
@@ -384,7 +390,7 @@ mod tests {
         let was = charted(1, |_, _| false);
         let rim = |q: i32, r: i32| qrz::hex_distance((q, r), (0, 0)) == CHUNK_RADIUS;
         let now = charted(1, rim);
-        let way = was.way(centre(-1, 0), centre(1, 0)).unwrap();
+        let way = was.way(on(centre(-1, 0)), on(centre(1, 0))).unwrap();
         let mut trip = Trip::begun(centre(1, 0), way.clone(), Vec::new(), When(0));
         assert_eq!(trip.carry(&now, STEP * 10_000, STEP), Road::Stalled);
         let stopped = trip.done;
@@ -415,7 +421,7 @@ mod tests {
         assert_eq!(offered, recorded);
         assert!(destinations(&Chart::default(), &hubs, own, None).is_empty());
 
-        let stands = centre(1, 0);
+        let stands = on(centre(1, 0));
         let on_road = destinations(&chart, &hubs, own, Some(stands));
         assert_eq!(on_road.len(), 3);
         assert!(on_road.iter().all(|(_, way)| way[0].from == stands));
@@ -432,7 +438,7 @@ mod tests {
         let open = charted(1, |_, _| false);
         let (home, recorded) = (centre(-1, 0), centre(1, 0));
         let moved = (recorded.0 + 3, recorded.1 - 5);
-        let way = open.way(home, recorded).unwrap();
+        let way = open.way(on(home), on(recorded)).unwrap();
         let softwood = Owned { who: None, stack: Stack { kind: Stackable::Material(Material::Softwood), count: 2 } };
 
         let mut trip = Trip::begun(recorded, way.clone(), vec![softwood], When(0));
@@ -441,7 +447,7 @@ mod tests {
         assert!(trip.nearly() && !day.is_zero(), "it stops at its last leg with the day left to it");
         assert!(trip.aim(&open, Some(moved)));
         assert_eq!(trip.carry_to(&open, &mut day, STEP, usize::MAX), Road::Arrived);
-        assert_eq!(trip.at(), Some(moved));
+        assert_eq!(trip.at(), Some(on(moved)));
 
         let mut gone = Trip::begun(recorded, way.clone(), vec![softwood], When(0));
         gone.carry_to(&open, &mut (STEP * 10_000), STEP, bound);
@@ -449,7 +455,7 @@ mod tests {
         assert!(gone.aim(&open, None));
         assert!(gone.back && gone.cargo == vec![softwood] && gone.at() == stopped);
         assert_eq!(gone.carry(&open, STEP * 10_000, STEP), Road::Arrived);
-        assert_eq!(gone.at(), Some(home));
+        assert_eq!(gone.at(), Some(on(home)));
 
         let walled = charted(1, |q, r| qrz::hex_distance((q, r), moved) == 1);
         let mut waits = Trip::begun(recorded, way.clone(), Vec::new(), When(0));
@@ -468,7 +474,7 @@ mod tests {
     fn a_wagon_sent_on_comes_all_the_way_home() {
         let open = charted(2, |_, _| false);
         let (home, first, next) = (centre(-2, 0), centre(2, 0), centre(0, 2));
-        let begun = Trip::begun(first, open.way(home, first).unwrap(), Vec::new(), When(0));
+        let begun = Trip::begun(first, open.way(on(home), on(first)).unwrap(), Vec::new(), When(0));
         let mut out = begun.clone();
         out.carry_to(&open, &mut (STEP * 10_000), STEP, 2);
         let mut back = begun;
@@ -477,17 +483,17 @@ mod tests {
         back.carry_to(&open, &mut (STEP * 10_000), STEP, 1);
         for mut trip in [out, back] {
             let stands = trip.at().unwrap();
-            assert!(stands != home && stands != first);
+            assert!(stands != on(home) && stands != on(first));
             let mut homeward = trip.clone();
-            homeward.sent_on(home, open.way(stands, home).unwrap(), true);
+            homeward.sent_on(home, open.way(stands, on(home)).unwrap(), true);
             assert!(homeward.back && homeward.at() == Some(stands));
-            trip.sent_on(next, open.way(stands, next).unwrap(), false);
+            trip.sent_on(next, open.way(stands, on(next)).unwrap(), false);
             assert!(!trip.back && trip.at() == Some(stands));
             assert_eq!(trip.carry(&open, STEP * 10_000, STEP), Road::Arrived);
-            assert_eq!(trip.at(), Some(next));
+            assert_eq!(trip.at(), Some(on(next)));
             trip.turned();
             assert_eq!(trip.carry(&open, STEP * 10_000, STEP), Road::Arrived);
-            assert_eq!(trip.at(), Some(home));
+            assert_eq!(trip.at(), Some(on(home)));
         }
     }
 

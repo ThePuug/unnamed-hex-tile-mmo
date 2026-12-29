@@ -1,18 +1,22 @@
 //! The ground as a map holds it, and the way a cart takes over it. A
-//! [`Leaf`] is one chunk as it stood when it was charted: every tile's
-//! level and whether it was full, and where a hub's hearth stood. A
-//! [`Chart`] is the leaves a map holds,
+//! [`Leaf`] is one chunk as it stood when it was charted: every tile of its
+//! open ground, and those of the floors under rock its holder has walked by,
+//! each a [`Stand`]; and where a hub's hearth stood. A [`Chart`] is the
+//! leaves a map holds,
 //! and [`Chart::way`] the way over them from one tile to another, by the
 //! steps a walker takes ([`crate::path`]): to a neighbour no more than a
 //! level up or down and not full. A chart laid for a body that climbs more
 //! ([`Leaf::climbed`]), a herd's, joins its tiles by that body's steps.
 //!
 //! A way is searched a chunk at a time and never a tile at a time. Within
-//! a leaf the tiles that reach each other are one part; a way crosses
-//! from a part of one leaf to a part of the next by one gate, the legal
-//! step between them nearest the middle of the side they share. The
+//! a leaf the tiles that reach each other are one part, whether they lie side
+//! by side or one over another; a way crosses
+//! from a part of one leaf to a part of the next by one [`Gate`], the legal
+//! step between them nearest the middle of the side they share, and one the
+//! world's own ways run over before any that they do not. The
 //! search is over parts alone ([`route`]): the chunks cheapest to cross,
-//! each dearer the rougher its ground ([`Leaf::rough`]), knowing only
+//! each dearer the rougher its ground ([`Leaf::rough`]) but where a way of
+//! the world's runs from one to the next ([`toll`]), knowing only
 //! that and which part joins which. Whoever holds that much of a
 //! chart, with none of its tiles, finds the same chunks
 //! (`crate::picture::Atlas`). The steps inside each chunk are filled in
@@ -22,12 +26,12 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, VecDeque},
+    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
+    ops::Range,
     sync::Arc,
 };
 
 use qrz::Qrz;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     chunk::{chunk_tiles, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_TILES},
@@ -49,23 +53,49 @@ pub(crate) fn place(centre: Qrz, tile: Tile) -> Option<usize> {
     Some((before + dr - (-r).max(-dq - r)) as usize)
 }
 
-/// How many bytes of a kept leaf are its ground ([`Leaf::kept`]).
-const GROUND_KEPT: usize = 4 + 2 * CHUNK_TILES + CHUNK_TILES.div_ceil(8);
+/// How many bytes of a kept leaf are its open ground ([`Leaf::kept`]), and
+/// how many a bit to each of its columns takes.
+const GROUND_KEPT: usize = 4 + 2 * CHUNK_TILES + BITS_KEPT;
+const BITS_KEPT: usize = CHUNK_TILES.div_ceil(8);
 
-/// One chunk as charted: each tile's level and whether it is full,
-/// which tiles reach each other inside it, and where a hearth stands.
+/// A bit to each column of a chunk, set where `set` says.
+fn bits(set: impl Fn(usize) -> bool) -> [u8; BITS_KEPT] {
+    let mut bits = [0; BITS_KEPT];
+    for at in (0..CHUNK_TILES).filter(|&at| set(at)) {
+        bits[at / 8] |= 1 << (at % 8);
+    }
+    bits
+}
+
+/// A tile as charted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stand {
+    pub z: i32,
+    pub full: bool,
+    /// Whether one of the world's own ways runs over it.
+    pub road: bool,
+    /// Whether rock lies over it, and not the sky.
+    pub under: bool,
+}
+
+/// One chunk as charted: its tiles, which of them reach each other inside
+/// it, and where a hearth stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     chunk: ChunkId,
-    /// Each tile's level and whether it is full, in [`chunk_tiles`] order.
-    tiles: Vec<(i32, bool)>,
+    /// Its tiles, column by column in [`chunk_tiles`] order, each column's
+    /// from the highest down.
+    stands: Vec<Stand>,
+    /// Where each column's tiles begin among them, and after the last where
+    /// they end.
+    columns: Vec<u16>,
     /// Each tile's part: tiles of one part reach each other by a walker's
     /// steps without leaving the chunk. A full tile is of none.
     parts: Vec<Option<u16>>,
-    /// The part most of its open tiles are of, the lowest where two tie;
-    /// none where every tile is full.
+    /// The part most of its open ground is of, the lowest where two tie;
+    /// none where all of that is full, or none of it is charted.
     main: Option<u16>,
-    /// The share of its ground that is not smooth ([`Leaf::rough`]).
+    /// The share of its open ground that is not smooth ([`Leaf::rough`]).
     rough: u8,
     /// The place of each tile a hub's hearth stands on, rising.
     hearths: Vec<u16>,
@@ -74,8 +104,8 @@ pub struct Leaf {
 }
 
 impl Leaf {
-    /// The chunk as `tiles` say it lies, each a level and whether it is
-    /// full, in [`chunk_tiles`] order, a hearth standing at each of the
+    /// The chunk as `tiles` say its open ground lies, each a level and whether
+    /// it is full, in [`chunk_tiles`] order, a hearth standing at each of the
     /// places `hearths` names. None where they are not a chunk's.
     pub fn of(chunk: ChunkId, tiles: Vec<(i32, bool)>, hearths: Vec<u16>) -> Option<Leaf> {
         Leaf::climbed(chunk, tiles, hearths, Climb::WALK)
@@ -83,71 +113,141 @@ impl Leaf {
 
     /// [`Leaf::of`], its tiles joined by what `climb` steps: a blockade is
     /// full to it as anything built is.
-    pub fn climbed(chunk: ChunkId, tiles: Vec<(i32, bool)>, mut hearths: Vec<u16>, climb: Climb) -> Option<Leaf> {
-        let levels = climb.levels as u32;
-        if tiles.len() != CHUNK_TILES || hearths.iter().any(|&at| at as usize >= CHUNK_TILES) {
+    pub fn climbed(chunk: ChunkId, tiles: Vec<(i32, bool)>, hearths: Vec<u16>, climb: Climb) -> Option<Leaf> {
+        let stands = tiles.into_iter().enumerate().map(|(at, (z, full))| (at, Stand { z, full, road: false, under: false })).collect();
+        Leaf::laid(chunk, stands, hearths, climb.levels as u32)
+    }
+
+    /// The chunk with `stands` for its tiles, each by its column's place, in any
+    /// order. None where a place is not a chunk's, or where they are the open
+    /// ground of some of its columns and not of all.
+    pub fn laid(chunk: ChunkId, mut stands: Vec<(usize, Stand)>, mut hearths: Vec<u16>, levels: u32) -> Option<Leaf> {
+        stands.sort_unstable_by_key(|(at, stand)| (*at, Reverse(stand.z)));
+        stands.dedup_by_key(|(at, stand)| (*at, stand.z));
+        let open: Vec<usize> = stands.iter().filter(|(_, stand)| !stand.under).map(|(at, _)| *at).collect();
+        if !(open.is_empty() || open.iter().copied().eq(0..CHUNK_TILES)) || stands.last().is_some_and(|(at, _)| *at >= CHUNK_TILES) || hearths.iter().any(|&at| at as usize >= CHUNK_TILES) {
             return None;
         }
         hearths.sort();
         hearths.dedup();
-        let centre = chunk.center();
-        let mut parts: Vec<Option<u16>> = vec![None; CHUNK_TILES];
+        let mut columns = vec![0u16; CHUNK_TILES + 1];
+        for (at, _) in &stands {
+            columns[at + 1] += 1;
+        }
+        for at in 0..CHUNK_TILES {
+            columns[at + 1] += columns[at];
+        }
+        let parts = vec![None; stands.len()];
+        let mut leaf = Leaf { chunk, stands: stands.into_iter().map(|(_, stand)| stand).collect(), columns, parts, main: None, rough: 0, hearths, levels };
+
         let mut next = 0;
         for (at, tile) in chunk_tiles(chunk).enumerate() {
-            if tiles[at].1 || parts[at].is_some() {
-                continue;
-            }
-            parts[at] = Some(next);
-            let mut open = vec![(at, tile)];
-            while let Some((at, tile)) = open.pop() {
-                for d in qrz::DIRECTIONS.iter() {
-                    let beside = (tile.0 + d.q, tile.1 + d.r);
-                    let Some(to) = place(centre, beside) else { continue };
-                    if tiles[to].1 || parts[to].is_some() || tiles[to].0.abs_diff(tiles[at].0) > levels {
-                        continue;
-                    }
-                    parts[to] = Some(next);
-                    open.push((to, beside));
+            for k in leaf.column(at) {
+                if leaf.stands[k].full || leaf.parts[k].is_some() {
+                    continue;
                 }
+                leaf.parts[k] = Some(next);
+                let mut open = vec![(k, tile)];
+                while let Some((k, tile)) = open.pop() {
+                    for (to, beside) in leaf.stepped(k, tile).collect::<Vec<_>>() {
+                        if leaf.parts[to].is_none() {
+                            leaf.parts[to] = Some(next);
+                            open.push((to, beside));
+                        }
+                    }
+                }
+                next += 1;
             }
-            next += 1;
         }
         let mut sizes = vec![0u32; next as usize];
-        for part in parts.iter().flatten() {
-            sizes[*part as usize] += 1;
+        for part in leaf.open().filter_map(|k| leaf.parts[k]) {
+            sizes[part as usize] += 1;
         }
-        let main = (0..next).max_by_key(|&part| (sizes[part as usize], std::cmp::Reverse(part)));
+        leaf.main = (0..next).filter(|&part| sizes[part as usize] > 0).max_by_key(|&part| (sizes[part as usize], Reverse(part)));
+
+        let ground: Vec<Stand> = leaf.open().map(|k| leaf.stands[k]).collect();
         let (mut pairs, mut uneven) = (0u32, 0u32);
-        for (at, tile) in chunk_tiles(chunk).enumerate() {
+        for (here, tile) in ground.iter().zip(chunk_tiles(chunk)) {
             for d in qrz::DIRECTIONS.iter() {
-                let Some(to) = place(centre, (tile.0 + d.q, tile.1 + d.r)) else { continue };
+                let Some(to) = place(chunk.center(), (tile.0 + d.q, tile.1 + d.r)) else { continue };
                 pairs += 1;
-                uneven += (tiles[at].1 || tiles[to].1 || tiles[at].0 != tiles[to].0) as u32;
+                uneven += (here.full || ground[to].full || here.z != ground[to].z) as u32;
             }
         }
-        let rough = ((uneven * u8::MAX as u32 + pairs / 2) / pairs.max(1)) as u8;
-        Some(Leaf { chunk, tiles, parts, main, rough, hearths, levels })
+        leaf.rough = ((uneven * u8::MAX as u32 + pairs / 2) / pairs.max(1)) as u8;
+        Some(leaf)
     }
 
-    /// How rough the chunk's ground is, from none of it to all: the
+    /// Where the tiles of the column at place `at` lie among the leaf's.
+    fn column(&self, at: usize) -> Range<usize> {
+        self.columns[at] as usize..self.columns[at + 1] as usize
+    }
+
+    /// Where the tiles of its open ground lie among the leaf's, column by
+    /// column: none of them where only what is under rock is charted.
+    fn open(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.stands.len()).filter(|&k| !self.stands[k].under)
+    }
+
+    /// Its tiles, each with its column's place, in [`chunk_tiles`] order and
+    /// from the highest of a column down.
+    pub fn stands(&self) -> impl Iterator<Item = (usize, Stand)> + '_ {
+        (0..CHUNK_TILES).flat_map(move |at| self.column(at).map(move |k| (at, self.stands[k])))
+    }
+
+    /// The tiles of the chunk a step from the one at `k`, which stands on
+    /// `tile`, none of them full, each with where it stands.
+    fn stepped(&self, k: usize, tile: Tile) -> impl Iterator<Item = (usize, Tile)> + '_ {
+        let (centre, z) = (self.chunk.center(), self.stands[k].z);
+        qrz::DIRECTIONS.iter().filter_map(move |d| {
+            let beside = (tile.0 + d.q, tile.1 + d.r);
+            let to = self.column(place(centre, beside)?).find(|&to| !self.stands[to].full && self.steps_between(self.stands[to].z, z))?;
+            Some((to, beside))
+        })
+    }
+
+    /// How rough the chunk's open ground is, from none of it to all: the
     /// share of its pairs of tiles side by side that are not two open
-    /// tiles on one level. What a way pays to cross it ([`route`]).
+    /// tiles on one level. What a way pays to cross it ([`toll`]).
     pub fn rough(&self) -> u8 {
         self.rough
     }
 
-    /// The part most of the chunk's open tiles are of; none where every
-    /// tile is full.
+    /// The part most of the chunk's open ground is of; none where all of it
+    /// is full, or none of it is charted.
     pub fn main(&self) -> Option<u16> {
         self.main
     }
 
-    /// The chunk as `map` holds it now, or none while the map lacks any
-    /// tile of it.
-    pub fn read(map: &Map, chunk: ChunkId) -> Option<Leaf> {
-        let tiles = chunk_tiles(chunk).map(|(q, r)| map.get_by_qr(q, r).map(|(tile, _)| (tile.z, is_full(map, tile)))).collect::<Option<Vec<_>>>()?;
+    /// The chunk as `map` holds it now, `road` saying of each tile whether
+    /// one of the world's own ways runs over it; or none while the map lacks
+    /// any column of it.
+    pub fn read(map: &Map, chunk: ChunkId, road: impl Fn(Qrz) -> bool) -> Option<Leaf> {
+        let mut stands = Vec::with_capacity(CHUNK_TILES);
+        for (at, (q, r)) in chunk_tiles(chunk).enumerate() {
+            let column = map.column(q, r);
+            if column.is_empty() {
+                return None;
+            }
+            stands.extend(column.into_iter().enumerate().map(|(nth, tile)| (at, Stand { z: tile.z, full: is_full(map, tile), road: road(tile), under: nth > 0 })));
+        }
         let hearth = |&(_, (q, r)): &(usize, Tile)| common::building::standing(map.cover_at(q, r)).is_some_and(|construct| construct.kind == common::building::Kind::Hearth);
-        Leaf::of(chunk, tiles, chunk_tiles(chunk).enumerate().filter(hearth).map(|(at, _)| at as u16).collect())
+        let hearths = chunk_tiles(chunk).enumerate().filter(hearth).map(|(at, _)| at as u16).collect();
+        Leaf::laid(chunk, stands, hearths, Climb::WALK.levels as u32)
+    }
+
+    /// What a map that `held` this much of the chunk holds of it once its
+    /// holder is shown those of these tiles `shown` names: them as they lie
+    /// here, and the rest as it held them. The open ground is shown whole or
+    /// not at all, and its hearths with it. None where it holds nothing.
+    pub fn shown(&self, held: Option<&Leaf>, shown: impl Fn(Qrz, Stand) -> bool) -> Option<Leaf> {
+        let tiles: Vec<Tile> = chunk_tiles(self.chunk).collect();
+        let mut stands: Vec<(usize, Stand)> = self.stands().filter(|&(at, stand)| shown(Qrz { q: tiles[at].0, r: tiles[at].1, z: stand.z }, stand)).collect();
+        let open = stands.iter().any(|(_, stand)| !stand.under);
+        let named: HashSet<(usize, i32)> = stands.iter().map(|(at, stand)| (*at, stand.z)).collect();
+        stands.extend(held.into_iter().flat_map(Leaf::stands).filter(|(at, stand)| (stand.under || !open) && !named.contains(&(*at, stand.z))));
+        let hearths = if open { self.hearths.clone() } else { held.map_or(Vec::new(), |held| held.hearths.clone()) };
+        if stands.is_empty() { None } else { Leaf::laid(self.chunk, stands, hearths, self.levels) }
     }
 
     /// Each tile of the chunk a hub's hearth stood on as it was charted.
@@ -159,22 +259,29 @@ impl Leaf {
         self.chunk
     }
 
-    /// The leaf as a store keeps it: the first tile's level, every
-    /// tile's level from that, a bit to each tile that is full, then how
-    /// many hearths and the place of each.
+    /// The leaf as a store keeps it: a level the rest are told from, the
+    /// level of each tile of its open ground from that, a bit to each that is
+    /// full, then how many hearths and the place of each; then whether its open
+    /// ground is charted at all, a bit to each tile of it a way runs over, and
+    /// how many tiles under rock, each by its place, its level, and whether it
+    /// is full and has a way.
     pub fn kept(&self) -> Vec<u8> {
-        let base = self.tiles[0].0;
+        let base = self.stands.first().map_or(0, |stand| stand.z);
+        let level = |stand: &Stand| ((stand.z - base).clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes();
+        let ground: Vec<Stand> = self.open().map(|k| self.stands[k]).collect();
         let mut kept = base.to_le_bytes().to_vec();
-        for &(level, _) in &self.tiles {
-            kept.extend(((level - base).clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes());
-        }
-        let mut full = vec![0u8; CHUNK_TILES.div_ceil(8)];
-        for (at, _) in self.tiles.iter().enumerate().filter(|(_, tile)| tile.1) {
-            full[at / 8] |= 1 << (at % 8);
-        }
-        kept.extend(full);
+        kept.extend((0..CHUNK_TILES).flat_map(|at| ground.get(at).map_or([0; 2], level)));
+        kept.extend(bits(|at| ground.get(at).is_some_and(|stand| stand.full)));
         kept.extend((self.hearths.len() as u16).to_le_bytes());
         kept.extend(self.hearths.iter().flat_map(|at| at.to_le_bytes()));
+        kept.push(!ground.is_empty() as u8);
+        kept.extend(bits(|at| ground.get(at).is_some_and(|stand| stand.road)));
+        kept.extend(((self.stands.len() - ground.len()) as u16).to_le_bytes());
+        for (at, stand) in self.stands().filter(|(_, stand)| stand.under) {
+            kept.extend((at as u16).to_le_bytes());
+            kept.extend(level(&stand));
+            kept.push(stand.full as u8 | (stand.road as u8) << 1);
+        }
         kept
     }
 
@@ -197,23 +304,34 @@ impl Leaf {
     }
 
     /// The leaf of `chunk` that `kept` keeps ([`Leaf::kept`]); none where
-    /// it is no leaf.
+    /// it is no leaf. One that ends after its open ground or its hearths has
+    /// nothing under rock and no way.
     pub fn recalled(chunk: ChunkId, kept: &[u8]) -> Option<Leaf> {
-        let (ground, hearths) = kept.split_at_checked(GROUND_KEPT)?;
-        let hearths: Vec<u16> = hearths.chunks(2).map(|at| at.try_into().map(u16::from_le_bytes)).collect::<Result<_, _>>().ok()?;
-        if hearths.first().is_some_and(|&count| count as usize != hearths.len() - 1) {
-            return None;
+        let mut left = kept;
+        let mut take = |count: usize| {
+            let (taken, rest) = left.split_at_checked(count)?;
+            left = rest;
+            Some(taken)
+        };
+        let two = |bytes: &[u8]| [bytes[0], bytes[1]];
+        let set = |bits: &[u8], at: usize| bits[at / 8] >> (at % 8) & 1 == 1;
+        let base = i32::from_le_bytes(take(4)?.try_into().ok()?);
+        let (levels, full) = (take(2 * CHUNK_TILES)?, take(BITS_KEPT)?);
+        let hearths = match take(2) {
+            Some(count) => take(2 * u16::from_le_bytes(two(count)) as usize)?.chunks(2).map(|at| u16::from_le_bytes(two(at))).collect(),
+            None => Vec::new(),
+        };
+        let mut stands = Vec::with_capacity(CHUNK_TILES);
+        let open = take(1).map(|open| open[0] == 1);
+        let roads = if open.is_some() { take(BITS_KEPT)? } else { &[0; BITS_KEPT] };
+        if open.unwrap_or(true) {
+            stands.extend((0..CHUNK_TILES).map(|at| (at, Stand { z: base + i16::from_le_bytes(two(&levels[2 * at..])) as i32, full: set(full, at), road: set(roads, at), under: false })));
         }
-        let base = i32::from_le_bytes(ground[..4].try_into().ok()?);
-        let (levels, full) = ground[4..].split_at(2 * CHUNK_TILES);
-        let tiles = (0..CHUNK_TILES).map(|at| (base + i16::from_le_bytes([levels[2 * at], levels[2 * at + 1]]) as i32, full[at / 8] >> (at % 8) & 1 == 1)).collect();
-        Leaf::of(chunk, tiles, hearths.into_iter().skip(1).collect())
-    }
-
-    /// Each tile's level and whether it is full, in [`chunk_tiles`] order:
-    /// what [`Leaf::of`] takes.
-    pub fn tiles(&self) -> &[(i32, bool)] {
-        &self.tiles
+        if open.is_some() {
+            let count = u16::from_le_bytes(two(take(2)?)) as usize;
+            stands.extend(take(5 * count)?.chunks(5).map(|floor| (u16::from_le_bytes(two(floor)) as usize, Stand { z: base + i16::from_le_bytes(two(&floor[2..])) as i32, full: floor[4] & 1 == 1, road: floor[4] >> 1 == 1, under: true })));
+        }
+        if left.is_empty() { Leaf::laid(chunk, stands, hearths, Climb::WALK.levels as u32) } else { None }
     }
 
     /// Whether tiles side by side at the levels `a` and `b` are a step
@@ -222,30 +340,25 @@ impl Leaf {
         a.abs_diff(b) <= self.levels
     }
 
-    /// The level of `tile` and the part it is of, where it is of this
-    /// chunk and not full.
-    fn stood(&self, tile: Tile) -> Option<(i32, u16)> {
-        let at = place(self.chunk.center(), tile)?;
-        Some((self.tiles[at].0, self.parts[at]?))
+    /// Where `tile` lies among the leaf's, where it is charted and not full.
+    fn stood(&self, tile: Qrz) -> Option<usize> {
+        let at = place(self.chunk.center(), (tile.q, tile.r))?;
+        self.column(at).find(|&k| self.stands[k].z == tile.z && !self.stands[k].full)
     }
 
     /// How many steps each tile of the chunk is from `from` without
-    /// leaving it, in [`chunk_tiles`] order; none where it has no way.
-    fn steps(&self, from: Tile) -> Vec<Option<u32>> {
-        let centre = self.chunk.center();
-        let mut steps = vec![None; CHUNK_TILES];
-        let Some(at) = place(centre, from).filter(|&at| !self.tiles[at].1) else { return steps };
-        steps[at] = Some(0);
-        let mut open = VecDeque::from([(at, from, 0)]);
-        while let Some((at, tile, taken)) = open.pop_front() {
-            for d in qrz::DIRECTIONS.iter() {
-                let beside = (tile.0 + d.q, tile.1 + d.r);
-                let Some(to) = place(centre, beside) else { continue };
-                if self.tiles[to].1 || steps[to].is_some() || !self.steps_between(self.tiles[to].0, self.tiles[at].0) {
-                    continue;
+    /// leaving it, by where it lies among the leaf's; none where it has no way.
+    fn steps(&self, from: Qrz) -> Vec<Option<u32>> {
+        let mut steps = vec![None; self.stands.len()];
+        let Some(k) = self.stood(from) else { return steps };
+        steps[k] = Some(0);
+        let mut open = VecDeque::from([(k, (from.q, from.r), 0)]);
+        while let Some((k, tile, taken)) = open.pop_front() {
+            for (to, beside) in self.stepped(k, tile) {
+                if steps[to].is_none() {
+                    steps[to] = Some(taken + 1);
+                    open.push_back((to, beside, taken + 1));
                 }
-                steps[to] = Some(taken + 1);
-                open.push_back((to, beside, taken + 1));
             }
         }
         steps
@@ -253,20 +366,15 @@ impl Leaf {
 
     /// The tiles of a shortest walk inside the chunk from `from` to
     /// `to`, both ends in it; none where the chunk gives no way.
-    fn walk(&self, from: Tile, to: Tile) -> Option<Vec<Tile>> {
-        let centre = self.chunk.center();
+    fn walk(&self, from: Qrz, to: Qrz) -> Option<Vec<Qrz>> {
         let steps = self.steps(to);
-        let left = |tile: Tile| place(centre, tile).and_then(|at| Some((steps[at]?, self.tiles[at].0)));
-        let (mut left_here, mut level) = left(from)?;
-        let mut walk = vec![from];
-        while left_here > 0 {
+        let (mut k, mut walk) = (self.stood(from)?, vec![from]);
+        let mut left = steps[k]?;
+        while left > 0 {
             let here = walk[walk.len() - 1];
-            let (next, onto) = qrz::DIRECTIONS.iter().map(|d| (here.0 + d.q, here.1 + d.r)).find_map(|beside| {
-                let (left, onto) = left(beside)?;
-                (left + 1 == left_here && self.steps_between(onto, level)).then_some((beside, onto))
-            })?;
-            walk.push(next);
-            (left_here, level) = (left_here - 1, onto);
+            let (next, (q, r)) = self.stepped(k, (here.q, here.r)).find(|&(to, _)| steps[to] == Some(left - 1))?;
+            walk.push(Qrz { q, r, z: self.stands[next].z });
+            (k, left) = (next, left - 1);
         }
         Some(walk)
     }
@@ -285,19 +393,42 @@ pub fn side(chunk: ChunkId, beside: ChunkId) -> Option<usize> {
 /// A part of a chunk: what a way is searched over.
 pub type Node = (ChunkId, u16);
 
-/// What a way pays to come onto a chunk of smooth ground. The roughest
-/// ([`Leaf::rough`]) costs that and `u8::MAX` more, so this is how far
-/// round a way goes to keep off rough ground: the lower, the further.
+/// Where a way crosses from a part of a chunk to a part of the one beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate {
+    pub part: u16,
+    /// Which side of the chunk it is through ([`SIDES`]).
+    pub side: usize,
+    /// The part of the chunk on that side it comes into.
+    pub into: u16,
+    /// The tile left and the tile stepped onto.
+    pub by: Qrz,
+    pub onto: Qrz,
+    /// Whether one of the world's own ways runs through it.
+    pub road: bool,
+    /// Whether rock lies over it.
+    pub under: bool,
+}
+
+/// What a way pays to come onto a chunk over smooth ground. Over the
+/// roughest ([`Leaf::rough`]) it pays that and `u8::MAX` more, so this is how
+/// far round a way goes to keep off rough ground: the lower, the further.
 pub const SMOOTH: u32 = 128;
 
+/// What a way pays to cross from one chunk to the next, whose ground is as
+/// rough as `rough` says of the two: by one of the world's own ways, a `road`,
+/// what smooth ground costs whatever the ground about it is.
+pub fn toll(road: bool, rough: [u8; 2]) -> u32 {
+    if road { SMOOTH } else { SMOOTH + (rough[0] as u32 + rough[1] as u32) / 2 }
+}
+
 /// The parts a way from `from` to `to` crosses, both ends among them,
-/// where `next` gives the parts each is joined to and `rough` how rough
-/// each chunk's ground is: the cheapest there can be, each part come
-/// onto costing [`SMOOTH`] and its chunk's roughness, and of those the
+/// where `next` gives the parts each is joined to and what it pays to cross
+/// to each ([`toll`]): the cheapest there can be, and of those the
 /// ones met first, nearest `to` first. None where nothing joins them.
-/// The same parts, the same `next` in the same order and the same
-/// `rough` give the same way, whoever asks.
-pub fn route(from: Node, to: Node, mut next: impl FnMut(Node) -> Vec<Node>, rough: impl Fn(ChunkId) -> u8) -> Option<Vec<Node>> {
+/// The same parts and the same `next` in the same order give the same way,
+/// whoever asks.
+pub fn route(from: Node, to: Node, mut next: impl FnMut(Node) -> Vec<(Node, u32)>) -> Option<Vec<Node>> {
     let goal = to.0.center();
     let key = |node: Node| {
         let centre = node.0.center();
@@ -318,8 +449,8 @@ pub fn route(from: Node, to: Node, mut next: impl FnMut(Node) -> Vec<Node>, roug
             way.reverse();
             return Some(way);
         }
-        for onto in next(at) {
-            let owed = paid + SMOOTH + rough(onto.0) as u32;
+        for (onto, toll) in next(at) {
+            let owed = paid + toll;
             if came.get(&onto).is_some_and(|&(best, _)| best <= owed) {
                 continue;
             }
@@ -334,11 +465,11 @@ pub fn route(from: Node, to: Node, mut next: impl FnMut(Node) -> Vec<Node>, roug
 /// and then the one step onto `to`, the first tile of the next. The last
 /// leg ends inside its chunk, `by` and `to` the same tile. `steps` is how
 /// many it takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Leg {
-    pub from: Tile,
-    pub by: Tile,
-    pub to: Tile,
+    pub from: Qrz,
+    pub by: Qrz,
+    pub to: Qrz,
     pub steps: u32,
 }
 
@@ -392,112 +523,122 @@ impl Chart {
         self.leaves.get(&loc_to_chunk(Qrz { q: tile.0, r: tile.1, z: 0 }))
     }
 
-    /// The level of `tile` and whether it is full, as charted; none where
-    /// the chart does not hold it.
-    pub fn tile(&self, tile: Tile) -> Option<(i32, bool)> {
-        let leaf = self.leaf_of(tile)?;
-        place(leaf.chunk.center(), tile).map(|at| leaf.tiles[at])
+    /// The tiles charted of the column `tile`, from the highest down.
+    fn column(&self, tile: Tile) -> &[Stand] {
+        self.leaf_of(tile).and_then(|leaf| Some(&leaf.stands[leaf.column(place(leaf.chunk.center(), tile)?)])).unwrap_or(&[])
     }
 
-    /// `tile` where the chart holds it open, or else the first tile
-    /// beside it that is: where a way to something full, a hearth, ends.
-    pub fn beside(&self, tile: Tile) -> Option<Tile> {
-        let stood = |tile: Tile| self.leaf_of(tile).and_then(|leaf| leaf.stood(tile)).map(|_| tile);
-        stood(tile).or_else(|| qrz::DIRECTIONS.iter().find_map(|d| stood((tile.0 + d.q, tile.1 + d.r))))
+    /// The open ground of the column `tile`, full or not, as charted; none
+    /// where the chart does not hold it.
+    pub fn ground(&self, tile: Tile) -> Option<Qrz> {
+        self.column(tile).iter().find(|stand| !stand.under).map(|stand| Qrz { q: tile.0, r: tile.1, z: stand.z })
+    }
+
+    /// `tile` where the chart holds it and it is not full, or else the first
+    /// tile a step from it that is not: where a way to something full, a
+    /// hearth, ends.
+    pub fn beside(&self, tile: Qrz) -> Option<Qrz> {
+        let leaf = self.leaf_of((tile.q, tile.r))?;
+        if leaf.stood(tile).is_some() {
+            return Some(tile);
+        }
+        qrz::DIRECTIONS.iter().find_map(|d| {
+            let (q, r) = (tile.q + d.q, tile.r + d.r);
+            self.column((q, r)).iter().find(|stand| !stand.full && leaf.steps_between(stand.z, tile.z)).map(|stand| Qrz { q, r, z: stand.z })
+        })
     }
 
     /// Whether the chart holds every step of `leg`: its ends inside the
     /// chunk reach each other there, and the step out of it is a walker's.
     /// A way found on one chart is tried on another by this.
     pub fn open(&self, leg: Leg) -> bool {
-        let Some(leaf) = self.leaf_of(leg.from) else { return false };
-        let (Some((_, part)), Some((level, left))) = (leaf.stood(leg.from), leaf.stood(leg.by)) else { return false };
-        if part != left {
-            return false;
-        }
-        leg.by == leg.to
-            || (qrz::hex_distance(leg.by, leg.to) == 1
-                && self.leaf_of(leg.to).and_then(|next| next.stood(leg.to)).is_some_and(|(onto, _)| leaf.steps_between(onto, level)))
+        let Some(leaf) = self.leaf_of((leg.from.q, leg.from.r)) else { return false };
+        let (Some(from), Some(by)) = (leaf.stood(leg.from), leaf.stood(leg.by)) else { return false };
+        leaf.parts[from] == leaf.parts[by]
+            && (leg.by == leg.to || (leg.by.flat_distance(&leg.to) == 1 && leaf.steps_between(leg.by.z, leg.to.z) && self.node(leg.to).is_some()))
     }
 
     /// The tiles `leg` crosses, from its `from` to its `to`: a shortest
     /// walk inside its chunk, then the step out. Only the leg's ends
     /// where the chart no longer holds the walk.
-    pub fn walk(&self, leg: Leg) -> Vec<Tile> {
-        let mut walk = self.leaf_of(leg.from).and_then(|leaf| leaf.walk(leg.from, leg.by)).unwrap_or_else(|| vec![leg.from, leg.by]);
+    pub fn walk(&self, leg: Leg) -> Vec<Qrz> {
+        let mut walk = self.leaf_of((leg.from.q, leg.from.r)).and_then(|leaf| leaf.walk(leg.from, leg.by)).unwrap_or_else(|| vec![leg.from, leg.by]);
         if leg.to != leg.by {
             walk.push(leg.to);
         }
         walk
     }
 
-    /// The part of its chunk `tile` is of, where the chart holds it open.
-    pub fn node(&self, tile: Tile) -> Option<Node> {
-        let leaf = self.leaf_of(tile)?;
-        Some((leaf.chunk, leaf.stood(tile)?.1))
+    /// The part of its chunk `tile` is of, where the chart holds it and it
+    /// is not full.
+    pub fn node(&self, tile: Qrz) -> Option<Node> {
+        let leaf = self.leaf_of((tile.q, tile.r))?;
+        Some((leaf.chunk, leaf.parts[leaf.stood(tile)?]?))
     }
 
     /// The gates out of `leaf`: for each of its parts and each part of a
     /// leaf beside it that a step joins, the one such step nearest the
-    /// middle of the side the two chunks share: the part left, the side
-    /// crossed, the part come into, the tile left and the tile stepped
-    /// onto; by part, side and part come into.
-    fn gates(&self, leaf: &Leaf) -> Vec<(u16, usize, u16, Tile, Tile)> {
+    /// middle of the side the two chunks share, of those a way of the
+    /// world's runs over where any does; by part, side and part come into.
+    pub fn gates(&self, leaf: &Leaf) -> Vec<Gate> {
         let centre = leaf.chunk.center();
-        let mut gates: HashMap<(u16, usize, u16), (i32, Tile, Tile)> = HashMap::new();
+        let mut gates: HashMap<(u16, usize, u16), ((bool, i32, Tile, Tile), Gate)> = HashMap::new();
         for tile in centre.ring(CHUNK_RADIUS as u32).into_iter().map(|tile| (tile.q, tile.r)) {
-            let Some((level, part)) = leaf.stood(tile) else { continue };
+            let Some(at) = place(centre, tile) else { continue };
             for d in qrz::DIRECTIONS.iter() {
                 let onto = (tile.0 + d.q, tile.1 + d.r);
-                if place(centre, onto).is_some() {
-                    continue;
+                let Some((next, there)) = self.leaf_of(onto).and_then(|next| Some((next, place(next.chunk.center(), onto)?))) else { continue };
+                let Some(side) = side(leaf.chunk, next.chunk) else { continue };
+                for (from, to) in leaf.column(at).flat_map(|from| next.column(there).map(move |to| (from, to))) {
+                    let (Some(part), Some(into)) = (leaf.parts[from], next.parts[to]) else { continue };
+                    let (here, stepped) = (leaf.stands[from], next.stands[to]);
+                    if !leaf.steps_between(here.z, stepped.z) {
+                        continue;
+                    }
+                    // Twice the tile less the two centres: how far it is from
+                    // the middle of their side, with no half to round
+                    let other = next.chunk.center();
+                    let off = qrz::hex_distance((2 * tile.0, 2 * tile.1), (centre.q + other.q, centre.r + other.r));
+                    let road = here.road && stepped.road;
+                    let gate = Gate { part, side, into, by: Qrz { q: tile.0, r: tile.1, z: here.z }, onto: Qrz { q: onto.0, r: onto.1, z: stepped.z }, road, under: here.under };
+                    let found = ((!road, off, tile, onto), gate);
+                    gates.entry((part, side, into)).and_modify(|held| if found.0 < held.0 { *held = found }).or_insert(found);
                 }
-                let Some(next) = self.leaf_of(onto) else { continue };
-                let Some(crossed) = side(leaf.chunk, next.chunk) else { continue };
-                let Some((_, into)) = next.stood(onto).filter(|&(z, _)| leaf.steps_between(z, level)) else { continue };
-                // Twice the tile less the two centres: how far it is from
-                // the middle of their side, with no half to round
-                let other = next.chunk.center();
-                let off = qrz::hex_distance((2 * tile.0, 2 * tile.1), (centre.q + other.q, centre.r + other.r));
-                let found = (off, tile, onto);
-                gates.entry((part, crossed, into)).and_modify(|held| *held = (*held).min(found)).or_insert(found);
             }
         }
-        let mut gates: Vec<(u16, usize, u16, Tile, Tile)> = gates.into_iter().map(|((part, crossed, into), (_, by, to))| (part, crossed, into, by, to)).collect();
-        gates.sort();
+        let mut gates: Vec<Gate> = gates.into_values().map(|(_, gate)| gate).collect();
+        gates.sort_unstable_by_key(|gate| (gate.part, gate.side, gate.into));
         gates
-    }
-
-    /// Which part of `leaf` joins which part of each chunk beside it:
-    /// the part, the side, and the part of the chunk on that side; by
-    /// part, side and part joined.
-    pub fn links(&self, leaf: &Leaf) -> Vec<(u16, usize, u16)> {
-        self.gates(leaf).into_iter().map(|(part, crossed, into, ..)| (part, crossed, into)).collect()
     }
 
     /// The way from `from` to `to` over what the chart holds, a leg to a
     /// chunk; empty where they are one tile. None where either is not a
     /// tile the chart holds open, or no way joins them on it. It crosses
-    /// the chunks [`route`] gives over the chart's parts, round rough
-    /// ground where smooth is not much further, and inside each takes the fewest steps to
+    /// the chunks [`route`] gives over the chart's parts, by the world's own
+    /// ways and round rough ground where that is not much further, and
+    /// inside each takes the fewest steps to
     /// the gate out. The same chart gives the same way.
-    pub fn way(&self, from: Tile, to: Tile) -> Option<Vec<Leg>> {
+    pub fn way(&self, from: Qrz, to: Qrz) -> Option<Vec<Leg>> {
         let (start, goal) = (self.node(from)?, self.node(to)?);
-        let mut gates: HashMap<ChunkId, Vec<(u16, usize, u16, Tile, Tile)>> = HashMap::new();
+        let mut gates: HashMap<ChunkId, Vec<Gate>> = HashMap::new();
         let next = |(chunk, part): Node| {
-            let out = gates.entry(chunk).or_insert_with(|| self.leaves.get(&chunk).map_or(Vec::new(), |leaf| self.gates(leaf)));
-            out.iter().filter(|gate| gate.0 == part).map(|gate| (ChunkId(chunk.0 + SIDES[gate.1].0, chunk.1 + SIDES[gate.1].1), gate.2)).collect()
+            let Some(leaf) = self.leaves.get(&chunk) else { return Vec::new() };
+            let out = gates.entry(chunk).or_insert_with(|| self.gates(leaf));
+            let onto = |gate: &Gate| {
+                let beside = ChunkId(chunk.0 + SIDES[gate.side].0, chunk.1 + SIDES[gate.side].1);
+                ((beside, gate.into), toll(gate.road, [leaf.rough, self.leaves[&beside].rough]))
+            };
+            out.iter().filter(|gate| gate.part == part).map(onto).collect()
         };
-        let crossed = route(start, goal, next, |chunk| self.leaves.get(&chunk).map_or(0, |leaf| leaf.rough))?;
-        let steps = |leaf: &Leaf, from: Tile, to: Tile| leaf.steps(from)[place(leaf.chunk.center(), to)?];
+        let crossed = route(start, goal, next)?;
+        let steps = |leaf: &Leaf, from: Qrz, to: Qrz| leaf.steps(from)[leaf.stood(to)?];
         let mut way = Vec::new();
         let mut at = from;
         for pair in crossed.windows(2) {
             let ((chunk, part), (next, into)) = (pair[0], pair[1]);
-            let leaf = self.leaves.get(&chunk)?;
-            let &(.., by, onto) = gates.get(&chunk)?.iter().find(|gate| gate.0 == part && side(chunk, next) == Some(gate.1) && gate.2 == into)?;
-            way.push(Leg { from: at, by, to: onto, steps: steps(leaf, at, by)? + 1 });
-            at = onto;
+            let gate = gates.get(&chunk)?.iter().find(|gate| gate.part == part && side(chunk, next) == Some(gate.side) && gate.into == into)?;
+            way.push(Leg { from: at, by: gate.by, to: gate.onto, steps: steps(self.leaves.get(&chunk)?, at, gate.by)? + 1 });
+            at = gate.onto;
         }
         if at != to {
             way.push(Leg { from: at, by: to, to, steps: steps(self.leaves.get(&goal.0)?, at, to)? });
@@ -531,7 +672,7 @@ mod tests {
     fn charted(map: &Map, reach: u8) -> Chart {
         let mut chart = Chart::default();
         for chunk in calculate_visible_chunks(ChunkId(0, 0), reach) {
-            chart.lay(Arc::new(Leaf::read(map, chunk).expect("the map holds the chunk")));
+            chart.lay(Arc::new(Leaf::read(map, chunk, |_| false).expect("the map holds the chunk")));
         }
         chart
     }
@@ -545,20 +686,30 @@ mod tests {
         (centre.q, centre.r)
     }
 
+    /// The way over the open ground of `chart` from one column to another.
+    fn way(chart: &Chart, from: Tile, to: Tile) -> Option<Vec<Leg>> {
+        chart.way(chart.ground(from)?, chart.ground(to)?)
+    }
+
     /// A way's legs join end to end from its start to its goal, each
     /// within one chunk but for its last step, and the chart holds each.
-    fn whole(chart: &Chart, way: &[Leg], from: Tile, to: Tile) {
+    fn joined(chart: &Chart, way: &[Leg], from: Qrz, to: Qrz) {
         let mut at = from;
         for leg in way {
             assert_eq!(leg.from, at);
-            assert_eq!(loc_to_chunk(Qrz { q: leg.from.0, r: leg.from.1, z: 0 }), loc_to_chunk(Qrz { q: leg.by.0, r: leg.by.1, z: 0 }));
+            assert_eq!(loc_to_chunk(leg.from), loc_to_chunk(leg.by));
             assert!(chart.open(*leg), "{leg:?}");
             let walk = chart.walk(*leg);
             assert_eq!((walk[0], walk[walk.len() - 1], walk.len() as u32), (leg.from, leg.to, leg.steps + 1), "{leg:?}");
-            assert!(walk.windows(2).all(|step| qrz::hex_distance(step[0], step[1]) == 1 && (chart.tile(step[0]).unwrap().0 - chart.tile(step[1]).unwrap().0).abs() <= 1 && !chart.tile(step[1]).unwrap().1));
+            assert!(walk.windows(2).all(|step| step[0].flat_distance(&step[1]) == 1 && (step[0].z - step[1].z).abs() <= 1 && chart.node(step[1]).is_some()));
             at = leg.to;
         }
         assert_eq!(at, to);
+    }
+
+    /// [`joined`], from the open ground of one column to that of another.
+    fn whole(chart: &Chart, way: &[Leg], from: Tile, to: Tile) {
+        joined(chart, way, chart.ground(from).unwrap(), chart.ground(to).unwrap());
     }
 
     #[test]
@@ -588,7 +739,7 @@ mod tests {
                 };
                 for climb in [Climb::WALK, Climb::JUMP] {
                     let chart = laid(climb);
-                    let way = chart.way((-6, 0), (22, -8));
+                    let way = way(&chart, (-6, 0), (22, -8));
                     assert_eq!(way.is_some(), ledge <= climb.levels, "{climb:?}, a ledge of {ledge} at {at}");
                     for leg in way.into_iter().flatten() {
                         assert!(chart.open(leg));
@@ -605,16 +756,16 @@ mod tests {
     fn a_way_over_open_ground_runs_chunk_to_chunk() {
         let chart = charted(&ground(4, |_, _| (0, common::Cover::NONE)), 4);
         let (from, to) = (centre(-3, 1), centre(3, -2));
-        let way = chart.way(from, to).expect("open ground");
-        whole(&chart, &way, from, to);
-        let (steps, straight) = (way.iter().map(|leg| leg.steps).sum::<u32>(), qrz::hex_distance(from, to) as u32);
-        assert!(way.len() > 3 && steps >= straight && steps < straight * 3 / 2, "{steps} steps over {straight} tiles");
-        let back = reversed(&way);
+        let there = way(&chart, from, to).expect("open ground");
+        whole(&chart, &there, from, to);
+        let (steps, straight) = (there.iter().map(|leg| leg.steps).sum::<u32>(), qrz::hex_distance(from, to) as u32);
+        assert!(there.len() > 3 && steps >= straight && steps < straight * 3 / 2, "{steps} steps over {straight} tiles");
+        let back = reversed(&there);
         whole(&chart, &back, to, from);
         assert_eq!(back.iter().map(|leg| leg.steps).sum::<u32>(), steps, "home by the way it came, in as many steps");
-        assert_eq!(reversed(&back), way);
-        assert_eq!(chart.way(from, to), Some(way));
-        assert_eq!(chart.way(from, from), Some(Vec::new()));
+        assert_eq!(reversed(&back), there);
+        assert_eq!(way(&chart, from, to), Some(there));
+        assert_eq!(way(&chart, from, from), Some(Vec::new()));
     }
 
     /// A way keeps to what is charted: it goes round a chunk the chart
@@ -625,11 +776,11 @@ mod tests {
         let mut chart = charted(&map, 3);
         chart.leaves.remove(&ChunkId(0, 0));
         let (from, to) = (centre(-2, 0), centre(2, 0));
-        let way = chart.way(from, to).expect("round the gap");
-        whole(&chart, &way, from, to);
-        assert!(way.iter().all(|leg| loc_to_chunk(Qrz { q: leg.to.0, r: leg.to.1, z: 0 }) != ChunkId(0, 0)));
-        assert_eq!(chart.way(from, centre(0, 0)), None);
-        assert_eq!(chart.way(from, centre(9, 9)), None);
+        let round = way(&chart, from, to).expect("round the gap");
+        whole(&chart, &round, from, to);
+        assert!(round.iter().all(|leg| loc_to_chunk(leg.to) != ChunkId(0, 0)));
+        assert_eq!(way(&chart, from, centre(0, 0)), None);
+        assert_eq!(way(&chart, from, centre(9, 9)), None);
     }
 
     /// The chunks beside a chunk are each across from the one three on,
@@ -655,12 +806,12 @@ mod tests {
         let (from, to) = (centre(-2, 0), centre(2, 0));
 
         let chart = charted(&ground(4, |q, r| (ramp(q, r), common::Cover::NONE)), 4);
-        let way = chart.way(from, to).expect("up the ramp");
-        whole(&chart, &way, from, to);
-        assert!(way.iter().map(|leg| leg.steps).sum::<u32>() > qrz::hex_distance(from, to) as u32);
+        let up = way(&chart, from, to).expect("up the ramp");
+        whole(&chart, &up, from, to);
+        assert!(up.iter().map(|leg| leg.steps).sum::<u32>() > qrz::hex_distance(from, to) as u32);
 
         let sheer = charted(&ground(4, |q, _| (high(q), common::Cover::NONE)), 4);
-        assert_eq!(sheer.way(from, to), None);
+        assert_eq!(way(&sheer, from, to), None);
     }
 
     /// Ground is rougher the more of it steps or is full, and a way goes
@@ -673,9 +824,9 @@ mod tests {
         let strewn = |q: i32, r: i32| (0, if middle(q, r) && q % 3 == 0 && r % 3 == 0 { full() } else { common::Cover::NONE });
         let (from, to) = (centre(-2, 0), centre(2, 0));
         let through = |chart: &Chart| {
-            let way = chart.way(from, to).expect("every chunk can be crossed");
+            let way = way(chart, from, to).expect("every chunk can be crossed");
             whole(chart, &way, from, to);
-            way.iter().any(|leg| loc_to_chunk(Qrz { q: leg.from.0, r: leg.from.1, z: 0 }) == ChunkId(0, 0))
+            way.iter().any(|leg| loc_to_chunk(leg.from) == ChunkId(0, 0))
         };
 
         let smooth = charted(&ground(3, |_, _| (0, common::Cover::NONE)), 3);
@@ -695,15 +846,15 @@ mod tests {
     fn a_way_charted_is_tried_on_the_ground_as_it_lies() {
         let (from, to) = (centre(-1, 0), centre(1, 0));
         let was = charted(&ground(1, |_, _| (0, common::Cover::NONE)), 1);
-        let way = was.way(from, to).expect("open ground");
+        let gone = way(&was, from, to).expect("open ground");
 
         // Every tile of the middle chunk's rim is filled
         let rim = |q: i32, r: i32| qrz::hex_distance((q, r), (0, 0)) == CHUNK_RADIUS;
         let now = charted(&ground(1, |q, r| (0, if rim(q, r) { full() } else { common::Cover::NONE })), 1);
-        assert_eq!(was.way(from, to).as_ref(), Some(&way), "the map still shows the way");
-        assert!(way.iter().all(|&leg| was.open(leg)));
-        assert!(way.iter().any(|&leg| !now.open(leg)), "and the ground no longer gives it");
-        assert_ne!(now.way(from, to), Some(way), "a map charted now goes another way");
+        assert_eq!(way(&was, from, to).as_ref(), Some(&gone), "the map still shows the way");
+        assert!(gone.iter().all(|&leg| was.open(leg)));
+        assert!(gone.iter().any(|&leg| !now.open(leg)), "and the ground no longer gives it");
+        assert_ne!(way(&now, from, to), Some(gone), "a map charted now goes another way");
     }
 
     /// A leaf comes back from the store as it was kept.
@@ -715,9 +866,15 @@ mod tests {
             let cover = if at % 5 == 0 { full() } else { common::Cover::NONE };
             map.insert(Qrz { q, r, z: 900 + (at as i32 % 7) - 3 }, EntityType::Decorator(Decorator { cover, is_solid: true }));
         }
-        let leaf = Leaf::read(&map, chunk).unwrap();
+        for (at, (q, r)) in chunk_tiles(chunk).enumerate().filter(|(at, _)| at % 3 == 0) {
+            under(&map, (q, r), 870 + at as i32 % 2, if at % 2 == 0 { full() } else { common::Cover::NONE });
+        }
+        let leaf = Leaf::read(&map, chunk, |tile| tile.q % 2 == 0).unwrap();
+        assert_eq!(leaf.stands().filter(|(_, stand)| stand.under).count(), CHUNK_TILES.div_ceil(3));
         assert_eq!(Leaf::recalled(chunk, &leaf.kept()), Some(leaf.clone()));
         assert_eq!(Leaf::recalled(chunk, &leaf.kept()[1..]), None);
+        let hollow = leaf.shown(None, |_, stand| stand.under).unwrap();
+        assert_eq!(Leaf::recalled(chunk, &hollow.kept()), Some(hollow), "what is under rock is kept with no open ground over it");
     }
 
     /// A leaf holds each hearth that stood as it was charted, keeps them,
@@ -726,12 +883,13 @@ mod tests {
     fn a_leaf_holds_the_hearths_that_stood() {
         let hearth = common::building::Construct { kind: common::building::Kind::Hearth, of: common::Material::Sandstone }.raised(common::Cover::NONE).expect("open ground takes a hearth");
         let (bare, laid) = (ground(0, |_, _| (0, common::Cover::NONE)), ground(0, |q, r| (0, if (q, r) == (3, -2) { hearth } else { common::Cover::NONE })));
-        let (was, now) = (Leaf::read(&bare, ChunkId(0, 0)).unwrap(), Leaf::read(&laid, ChunkId(0, 0)).unwrap());
+        let (was, now) = (Leaf::read(&bare, ChunkId(0, 0), |_| false).unwrap(), Leaf::read(&laid, ChunkId(0, 0), |_| false).unwrap());
         assert_eq!((was.hearths().count(), now.hearths().collect::<Vec<_>>()), (0, vec![(3, -2)]));
         assert_ne!(was, now);
         assert_eq!(Leaf::recalled(ChunkId(0, 0), &now.kept()), Some(now.clone()));
         assert!(!Leaf::unmarked(&was.kept()) && Leaf::unmarked(&was.kept()[..GROUND_KEPT]));
         assert_eq!(Leaf::recalled(ChunkId(0, 0), &now.kept()[..GROUND_KEPT]).map(|bare| bare.hearths().count()), Some(0), "kept with nothing said of hearths, it has none");
+        assert_eq!(Leaf::recalled(ChunkId(0, 0), &now.kept()[..GROUND_KEPT + 4]), Some(now.clone()), "and kept with nothing said of floors or ways, it has none");
         assert_eq!(was.marked([(3, -2), (400, 400)].into_iter()).hearths().collect::<Vec<_>>(), vec![(3, -2)]);
         let mut chart = Chart::default();
         chart.lay(Arc::new(now));
@@ -743,19 +901,129 @@ mod tests {
     #[test]
     fn a_chart_says_how_a_tile_lay() {
         let chart = charted(&ground(0, |q, r| (q - r, if (q, r) == (2, 1) { full() } else { common::Cover::NONE })), 0);
-        assert_eq!(chart.tile((2, 1)), Some((1, true)));
-        assert_eq!(chart.tile((-3, 4)), Some((-7, false)));
-        assert_eq!(chart.tile(centre(1, 0)), None);
+        let (full, open) = (Qrz { q: 2, r: 1, z: 1 }, Qrz { q: -3, r: 4, z: -7 });
+        assert_eq!((chart.ground((2, 1)), chart.node(full)), (Some(full), None));
+        assert_eq!((chart.ground((-3, 4)), chart.node(open).is_some()), (Some(open), true));
+        assert_eq!(chart.ground(centre(1, 0)), None);
     }
 
     /// A way to something full ends beside it.
     #[test]
     fn a_full_tile_is_come_beside() {
         let chart = charted(&ground(1, |q, r| (0, if (q, r) == (0, 0) { full() } else { common::Cover::NONE })), 1);
-        assert_eq!(chart.way(centre(1, 0), (0, 0)), None);
-        let beside = chart.beside((0, 0)).expect("open ground round it");
-        assert_eq!(qrz::hex_distance(beside, (0, 0)), 1);
-        assert!(chart.way(centre(1, 0), beside).is_some());
-        assert_eq!(chart.beside(centre(1, 0)), Some(centre(1, 0)));
+        let (shut, off) = (Qrz::default(), chart.ground(centre(1, 0)).unwrap());
+        assert_eq!(chart.way(off, shut), None);
+        let beside = chart.beside(shut).expect("open ground round it");
+        assert_eq!(beside.flat_distance(&shut), 1);
+        assert!(chart.way(off, beside).is_some());
+        assert_eq!(chart.beside(off), Some(off));
+    }
+
+    /// Stands a floor at `z` under the ground of the column `at`, with
+    /// headroom over it.
+    fn under(map: &Map, at: Tile, z: i32, cover: common::Cover) {
+        let floor = common::grid::Floor { ground: common::grid::Ground::level(z), roof: common::grid::Ground::level(z + common::grid::HEADROOM), water: None };
+        map.insert_under(at.0, at.1, floor, EntityType::Decorator(Decorator { cover, is_solid: true }));
+    }
+
+    /// A hill no walker climbs across the middle of the ground, some chunks
+    /// wide, and a tunnel through it on the level of the ground round it.
+    fn tunnelled(cover: impl Fn(i32) -> common::Cover) -> Map {
+        let hill = |q: i32| (-20..=20).contains(&q);
+        let map = ground(4, |q, _| (if hill(q) { 30 } else { 0 }, common::Cover::NONE));
+        for q in (-40..=40).filter(|&q| hill(q)) {
+            under(&map, (q, -q.div_euclid(2)), 0, cover(q));
+        }
+        map
+    }
+
+    /// A way goes through a hill by the tunnel under it, as the ground over
+    /// it is left where it is; a tunnel shut lets nothing through.
+    #[test]
+    fn a_way_goes_through_a_hill_by_its_tunnel() {
+        let (from, to) = (centre(-3, 1), centre(3, -2));
+        let chart = charted(&tunnelled(|_| common::Cover::NONE), 4);
+        let through = way(&chart, from, to).expect("through the hill");
+        whole(&chart, &through, from, to);
+        let inside: Vec<Qrz> = through.iter().flat_map(|leg| chart.walk(*leg)).filter(|tile| tile.q == 0).collect();
+        assert!(!inside.is_empty() && inside.iter().all(|tile| tile.z == 0 && chart.ground((tile.q, tile.r)).unwrap().z == 30));
+        let (floor, over) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 0, r: 0, z: 30 });
+        assert_ne!(chart.node(floor), chart.node(over));
+        assert_eq!(chart.way(chart.ground(from).unwrap(), over), None, "no way leads up the hill");
+
+        let shut = charted(&tunnelled(|q| if q == 3 { full() } else { common::Cover::NONE }), 4);
+        assert_eq!(way(&shut, from, to), None);
+        assert!(through.iter().any(|&leg| !shut.open(leg)), "and one found before is no longer open");
+    }
+
+    /// Two tunnels one over the other, joined nowhere, are two parts: a
+    /// way in the one never comes out in the other.
+    #[test]
+    fn a_way_in_one_tunnel_is_in_no_other() {
+        let map = ground(1, |_, _| (60, common::Cover::NONE));
+        for q in -9..=9 {
+            under(&map, (q, 0), 30, common::Cover::NONE);
+            under(&map, (0, q), 10, common::Cover::NONE);
+        }
+        let chart = charted(&map, 1);
+        let ends = |z: i32, a: Tile, b: Tile| (Qrz { q: a.0, r: a.1, z }, Qrz { q: b.0, r: b.1, z });
+        let ((west, east), (north, south)) = (ends(30, (-9, 0), (9, 0)), ends(10, (0, -9), (0, 9)));
+        for (a, b) in [(west, east), (north, south)] {
+            joined(&chart, &chart.way(a, b).expect("along it"), a, b);
+        }
+        assert_eq!(chart.way(west, south), None);
+    }
+
+    /// A way keeps to the world's own ways through rough ground, and
+    /// crosses from chunk to chunk on them.
+    #[test]
+    fn a_way_keeps_to_the_worlds_ways() {
+        // Rough ground, and a way over it that goes a chunk's width round
+        let map = ground(4, |q, r| ((q + 2 * r).rem_euclid(3).min(1), common::Cover::NONE));
+        let (from, to) = (centre(-2, 0), centre(2, 0));
+        let bend = centre(0, 1);
+        let near = |tile: Qrz, a: Tile, b: Tile| qrz::hex_distance((tile.q, tile.r), a) + qrz::hex_distance((tile.q, tile.r), b) <= qrz::hex_distance(a, b) + 3;
+        let road = |tile: Qrz| near(tile, from, bend) || near(tile, bend, to);
+        let laid = |road: &dyn Fn(Qrz) -> bool| {
+            let mut chart = Chart::default();
+            for chunk in calculate_visible_chunks(ChunkId(0, 0), 4) {
+                chart.lay(Arc::new(Leaf::read(&map, chunk, road).unwrap()));
+            }
+            chart
+        };
+        let on = |chart: &Chart| {
+            let way = way(chart, from, to).expect("a way");
+            whole(chart, &way, from, to);
+            way.iter().filter(|leg| leg.by != leg.to).all(|leg| road(leg.by) && road(leg.to))
+        };
+        assert!(on(&laid(&road)));
+        assert!(!on(&laid(&|_| false)));
+    }
+
+    /// A map shown a chunk's open ground holds none of what is under it, and
+    /// shown some of its floors holds those beside what it held; what it held
+    /// stays as it was until it is shown it again.
+    #[test]
+    fn a_leaf_holds_what_it_was_shown() {
+        let chunk = ChunkId(0, 0);
+        let map = ground(0, |_, _| (20, common::Cover::NONE));
+        for q in -5..=5 {
+            under(&map, (q, 0), 0, common::Cover::NONE);
+        }
+        let lies = Leaf::read(&map, chunk, |_| false).unwrap();
+        let floors = |leaf: &Leaf| leaf.stands().filter(|(_, stand)| stand.under).count();
+        let open = lies.shown(None, |_, stand| !stand.under).unwrap();
+        assert_eq!((open.stands().count(), floors(&open)), (CHUNK_TILES, 0));
+        let some = lies.shown(Some(&open), |tile, stand| stand.under && tile.q <= 0).unwrap();
+        assert_eq!((some.stands().count(), floors(&some)), (CHUNK_TILES + 6, 6));
+        assert_eq!(lies.shown(Some(&some), |tile, stand| stand.under && tile.q > 0), Some(lies.clone()), "shown the rest it holds all");
+        let alone = lies.shown(None, |_, stand| stand.under).unwrap();
+        assert_eq!((alone.stands().count(), alone.main()), (11, None));
+        assert_eq!(lies.shown(None, |_, _| false), None);
+
+        map.insert(Qrz { q: 0, r: 0, z: 0 }, EntityType::Decorator(Decorator { cover: full(), is_solid: true }));
+        let now = Leaf::read(&map, chunk, |_| false).unwrap();
+        assert_eq!(now.shown(Some(&lies), |_, stand| !stand.under), Some(lies.clone()), "a floor filled since is not seen from over it");
+        assert_eq!(now.shown(Some(&lies), |_, stand| stand.under), Some(now.clone()));
     }
 }

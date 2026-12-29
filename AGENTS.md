@@ -1268,14 +1268,25 @@ walker step on.
 `Item::instance` is its number, and `server::systems::charts::Charts`
 holds what each number charted, a `common_bevy::chart::Leaf` to a chunk.
 A map is a snapshot: only being carried past a chunk again changes what
-it holds of it, the hearths that stood there with the ground. What a
-client is sent of a map is a sketch to a chunk (`common_bevy::picture`):
-a few samples of its ground, how its parts join the chunks beside it,
-and the hubs that stood in it. Never the leaves. Each goes once to
+it holds of it, the hearths that stood there with the ground. A leaf holds
+tiles and not columns, each by its level, so ways over and under each other
+are parts of their own and nothing about them is a special case; a tile of a
+way, a `Leg`'s, is a `Qrz`, or a wagon whose tunnel is shut is taken for one
+on the hill over it. From the open a map charts the open ground alone, and
+under rock the floors a few steps' walk from its holder (`charts::WALKED`),
+counted along the floor and never through the rock: a tunnel is walked to be
+charted, and a hall under another is not seen from it. What a
+client is sent of a map is a page to a chunk (`common_bevy::picture`):
+a few samples of its ground and of the floors under it, how its parts join the
+chunks beside it and by which tile, and the hubs that stood in it. Never the leaves. Each goes once to
 whoever carries the map, with nothing asked, and again when the map
 charts that chunk over (`charts::Carried`), so charting a chunk costs
 that chunk. One search finds a way's chunks (`chart::route`), over
-parts and how they join: the server runs it on a chart as a wagon is
+parts and how they join, and it is the search that is asked and never the
+solver's ways (`Island::ways`), which know no hub, no blockade and nothing
+players build. They are its cheap ground: where one runs from a chunk to the
+next (`world::Tile::road`, `ways_under`) the crossing costs what smooth ground does
+(`chart::toll`) and is made there, so wagons keep to roads. The server runs it on a chart as a wagon is
 sent and fills in the steps inside each chunk, the client runs it on
 its sketches to draw, and the two cross the same chunks. A second
 search, or one that reads what a sketch does not carry, parts them. A

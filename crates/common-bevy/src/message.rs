@@ -211,7 +211,7 @@ pub enum Event {
     /// Server → Client: chunks of map `map`, each drawn down to its
     /// sketch, laid in turn over what the client held of them
     /// (`picture::Atlas::lay`); with them each join of a part that is not
-    /// its chunk's main part, by its sketch's place among these, and each
+    /// its chunk's main part and each floor under rock, by its sketch's place among these, and each
     /// hub whose hearth stood in them or beside them as they were charted,
     /// with the part of the ground beside it. Sent to `ent`, a player carrying the map:
     /// each chunk once, and again when the map charts it over.
@@ -220,6 +220,7 @@ pub enum Event {
         map: u32,
         sketches: Vec<(ChunkId, crate::picture::Sketch)>,
         links: Vec<(u8, crate::picture::Link)>,
+        hollows: Vec<(u8, crate::picture::Hollow)>,
         hubs: Vec<((i32, i32), Option<crate::chart::Node>)>,
     },
     /// Client → Server (Try): `ent` hails `settler`, and with `give` hands

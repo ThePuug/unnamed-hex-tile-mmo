@@ -1,7 +1,7 @@
 //! Reading a map: M opens the map in the player's main hand, north up,
 //! and M again puts it away. What a map shows comes with the map: the
 //! server sends each chunk of every map the player carries drawn down to
-//! a sketch (`common_bevy::picture`), and each chunk the map charts
+//! a page (`common_bevy::picture`), and each chunk the map charts
 //! after, so a map opens with nothing asked.
 //!
 //! The map is read at one scale whatever its reach, through a window on
@@ -18,11 +18,14 @@
 //! the window to the next of them, and Enter sends the wagon there.
 //!
 //! The picture is coloured here: the ground by its height, lit from the
-//! north-west, darker the more of it is full, the sea apart. The way
+//! north-west, darker the more of it is full, the sea apart. What is hollow
+//! under it is washed over it, darker the deeper it lies, and lined where it
+//! ends or passes over another, so of two tunnels that cross the upper one's
+//! line runs on. The way
 //! between every two hubs the map joins is found here too, from how the
-//! map's chunks join (`picture::Atlas`), and inked chunk to chunk: the
-//! chunks a wagon sent by the map would cross, though not its steps
-//! inside each. A mark stands at each hub, and one where the player is,
+//! map's chunks join (`picture::Atlas`), and inked from where a wagon sent by
+//! the map leaves one chunk to where it leaves the next, though not by its steps
+//! inside each, in dashes where it goes under rock. A mark stands at each hub, and one where the player is,
 //! held at the window's edge while the player is off it. That last is
 //! the one thing shown of the world as it is now.
 
@@ -42,7 +45,7 @@ use common_bevy::{
         Actor,
     },
     message::{Do, Event, Try},
-    picture::{chunk_of, Atlas, Frame, Sketch},
+    picture::{chunk_of, Atlas, Frame, Page, Passed},
 };
 
 use crate::systems::{
@@ -106,9 +109,20 @@ const LOW: [f32; 3] = [0.76, 0.78, 0.58];
 const HIGH: [f32; 3] = [0.90, 0.80, 0.62];
 const FULL: [f32; 3] = [0.30, 0.27, 0.18];
 const HIGHEST: f32 = 600.;
-/// The ink a way is drawn in, and how many texels wide.
+/// What ground hollow under it is drawn toward and how far, just under it and
+/// `DEEPEST` levels down or more, and the line a hollow ends in.
+const HOLLOW: [f32; 3] = [0.36, 0.34, 0.44];
+const DEEP: [f32; 3] = [0.20, 0.20, 0.32];
+const DEEPEST: f32 = 60.;
+const HOLLOWED: f32 = 0.62;
+const HOLLOW_LINE: [u8; 4] = [33, 28, 43, 255];
+/// The ink a way is drawn in, that of its dashes under rock, how many texels
+/// wide it is, and how many long a dash and the gap behind it are.
 const WAY: [u8; 4] = [122, 28, 20, 255];
+const WAY_UNDER: [u8; 4] = [255, 217, 190, 255];
 const WAY_TEXELS: i32 = 2;
+const DASH: u32 = 5;
+const GAP: u32 = 3;
 /// How much of wholly full ground's colour is `FULL`, and how much
 /// lighter or darker a level's rise or fall toward the light draws it.
 const FULLNESS: f32 = 0.55;
@@ -256,28 +270,37 @@ pub fn keep(reading: Res<Reading>, mut was_open: Local<bool>) {
     }
 }
 
+/// A colour of [`HOLLOW`]'s kind as a texel.
+fn opaque(colour: [f32; 3]) -> [u8; 4] {
+    let [r, g, b] = colour.map(|part| (part.clamp(0., 1.) * 255.) as u8);
+    [r, g, b, 255]
+}
+
 /// The ground of `atlas` under `frame` coloured, `side` texels a side,
-/// as RGBA rows from the north: clear where no sketch lies, each of
-/// `ways` inked over it.
-pub fn texels(atlas: &Atlas, ways: &[Vec<Tile>], frame: Frame, side: u32) -> Vec<u8> {
+/// as RGBA rows from the north: clear where nothing is charted, what is
+/// hollow washed over it, each of `ways` inked over that.
+pub fn texels(atlas: &Atlas, ways: &[Vec<Passed>], frame: Frame, side: u32) -> Vec<u8> {
     let mut texels = Vec::with_capacity((side * side * 4) as usize);
+    // The highest floor under each texel, and how far under the ground there
+    let mut hollows: Vec<Option<(i32, i32)>> = Vec::with_capacity((side * side) as usize);
     // The level of each texel of the row above, where it has ground
     let mut above: Vec<Option<i32>> = vec![None; side as usize];
-    let mut last: Option<(ChunkId, Option<&Sketch>)> = None;
+    let mut last: Option<(ChunkId, Option<&Page>)> = None;
     for down in 0..side {
         let mut lit = None;
         for across in 0..side {
             let tile = frame.tile((UVec2::new(across, down).as_vec2() + 0.5) / side as f32);
             let chunk = chunk_of(tile);
-            let sketch = match last {
-                Some((held, sketch)) if held == chunk => sketch,
+            let page = match last {
+                Some((held, page)) if held == chunk => page,
                 _ => {
-                    let sketch = atlas.sketch(chunk);
-                    last = Some((chunk, sketch));
-                    sketch
+                    let page = atlas.page(chunk);
+                    last = Some((chunk, page));
+                    page
                 }
             };
-            let ground = sketch.and_then(|sketch| sketch.at(chunk, tile));
+            let ground = page.and_then(|page| page.at(chunk, tile));
+            hollows.push(page.and_then(|page| page.hollow(chunk, tile)).map(|floor| (floor, ground.map_or(0, |(level, _)| level - floor))));
             // The texel toward the light is the one up and to the left
             let toward = std::mem::replace(&mut lit, std::mem::replace(&mut above[across as usize], ground.map(|(level, _)| level)));
             let Some((level, full)) = ground else {
@@ -295,23 +318,41 @@ pub fn texels(atlas: &Atlas, ways: &[Vec<Tile>], frame: Frame, side: u32) -> Vec
                 *part += rise as f32 * RELIEF;
                 *part += (FULL[k] - *part) * FULLNESS * full;
             }
-            texels.extend(colour.map(|part| (part.clamp(0., 1.) * 255.) as u8));
-            texels.push(255);
+            texels.extend(opaque(colour));
         }
+    }
+    for (k, (texel, hollow)) in texels.chunks_exact_mut(4).zip(&hollows).enumerate() {
+        let &Some((floor, depth)) = hollow else { continue };
+        let (across, down) = (k as i32 % side as i32, k as i32 / side as i32);
+        // What lies beside it at its level, or over it: the line between two is the upper one's
+        let runs_on = |(x, y): (i32, i32)| {
+            let (across, down) = (across + x, down + y);
+            let held = (0..side as i32).contains(&across) && (0..side as i32).contains(&down);
+            !held || hollows[(down * side as i32 + across) as usize].is_some_and(|(beside, _)| beside >= floor - common::grid::HEADROOM)
+        };
+        if ![(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().all(runs_on) {
+            texel.copy_from_slice(&HOLLOW_LINE);
+            continue;
+        }
+        let paper = PAPER.to_srgba();
+        let under: [f32; 3] = if texel[3] == 0 { [paper.red, paper.green, paper.blue] } else { std::array::from_fn(|k| texel[k] as f32 / 255.) };
+        let deep = (depth as f32 / DEEPEST).clamp(0., 1.);
+        texel.copy_from_slice(&opaque(std::array::from_fn(|k| under[k] + (HOLLOW[k] + (DEEP[k] - HOLLOW[k]) * deep - under[k]) * HOLLOWED)));
     }
     let within = -(side as f32)..2. * side as f32;
     for step in ways.iter().flat_map(|way| way.windows(2)) {
-        let (from, to) = (frame.spot(step[0], Vec3::ZERO) * side as f32, frame.spot(step[1], Vec3::ZERO) * side as f32);
+        let (from, to) = (frame.spot(step[0].0, Vec3::ZERO) * side as f32, frame.spot(step[1].0, Vec3::ZERO) * side as f32);
         if ![from.x, from.y, to.x, to.y].iter().all(|part| within.contains(part)) {
             continue;
         }
+        let under = step[0].1 && step[1].1;
         let steps = (to - from).abs().max_element().ceil().max(1.) as u32;
-        for step in 0..=steps {
+        for step in (0..=steps).filter(|step| !under || step % (DASH + GAP) < DASH) {
             let middle = from.lerp(to, step as f32 / steps as f32).floor().as_ivec2();
             for (across, down) in (0..WAY_TEXELS).flat_map(|across| (0..WAY_TEXELS).map(move |down| (middle.x + across, middle.y + down))) {
                 if (0..side as i32).contains(&across) && (0..side as i32).contains(&down) {
                     let k = ((down as u32 * side + across as u32) * 4) as usize;
-                    texels[k..k + 4].copy_from_slice(&WAY);
+                    texels[k..k + 4].copy_from_slice(if under { &WAY_UNDER } else { &WAY });
                 }
             }
         }
@@ -404,11 +445,12 @@ pub fn do_charted(mut reader: MessageReader<Do>, mut maps: ResMut<Maps>) {
     for message in reader.read() {
         match &message.event {
             Event::Init { .. } if !maps.0.is_empty() => maps.0.clear(),
-            Event::Charted { map, sketches, links, hubs, .. } => {
+            Event::Charted { map, sketches, links, hollows, hubs, .. } => {
                 let atlas = Arc::make_mut(maps.0.entry(*map).or_default());
-                for (at, (chunk, sketch)) in sketches.iter().enumerate() {
+                for (at, &(chunk, sketch)) in sketches.iter().enumerate() {
                     let links = links.iter().filter(|link| link.0 as usize == at).map(|link| link.1).collect();
-                    atlas.lay(*chunk, *sketch, links);
+                    let hollows = hollows.iter().filter(|hollow| hollow.0 as usize == at).map(|hollow| hollow.1).collect();
+                    atlas.lay(chunk, Page { sketch, links, hollows });
                 }
                 atlas.mark(hubs.iter().copied());
             }
@@ -539,6 +581,8 @@ pub fn update(
 /// The signs of the player, and of what a thing goes to.
 const YOU: &str = "\u{f007}";
 const GOES: &str = "\u{f061}";
+/// The sign of what is hollow under the ground.
+const TUNNEL: &str = "\u{f183d}";
 
 /// Spawns the panel: the picture in the middle of the screen, over it the
 /// wagon's sign while its way is chosen (`sending`), and under it what the
@@ -574,7 +618,8 @@ fn spawn(commands: &mut Commands, asset_server: &AssetServer, sending: Display) 
                 });
                 panel.spawn((Drawn, Node { width: Val::Vh(SIDE_VH), height: Val::Vh(SIDE_VH), overflow: Overflow::clip(), ..default() }, BackgroundColor(PAPER)));
                 panel.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }).with_children(|legend| {
-                    for (colour, round) in [(HERE, true), (HEARTH, true), (Color::srgb_u8(WAY[0], WAY[1], WAY[2]), false)] {
+                    let hollow = Color::srgb(HOLLOW[0], HOLLOW[1], HOLLOW[2]);
+                    for (colour, round) in [(HERE, true), (HEARTH, true), (Color::srgb_u8(WAY[0], WAY[1], WAY[2]), false), (hollow, false)] {
                         legend.spawn((
                             Node { width: Val::Px(12.), height: Val::Px(12.), border: UiRect::all(Val::Px(2.)), border_radius: if round { BorderRadius::MAX } else { BorderRadius::ZERO }, ..default() },
                             BackgroundColor(colour),
@@ -586,6 +631,8 @@ fn spawn(commands: &mut Commands, asset_server: &AssetServer, sending: Display) 
                                 stands.spawn(sign(YOU));
                             } else if colour == HEARTH {
                                 stands.spawn(icon("hearth-sandstone"));
+                            } else if colour == hollow {
+                                stands.spawn(sign(TUNNEL));
                             } else {
                                 stands.spawn(sign(AWAY));
                             }
@@ -619,7 +666,7 @@ fn spawn(commands: &mut Commands, asset_server: &AssetServer, sending: Display) 
 mod tests {
     use super::*;
     use common_bevy::{
-        chart::{Chart, Leaf},
+        chart::{Chart, Leaf, Stand},
         chunk::{chunk_tiles, CHUNK_TILES},
     };
 
@@ -630,10 +677,14 @@ mod tests {
         for &chunk in chunks {
             chart.lay(Arc::new(Leaf::of(chunk, vec![(level, full); CHUNK_TILES], Vec::new()).unwrap()));
         }
+        read(&chart)
+    }
+
+    /// What a reader holds of `chart`.
+    fn read(chart: &Chart) -> Atlas {
         let mut atlas = Atlas::default();
         for leaf in chart.leaves() {
-            let (sketch, links): (Sketch, _) = Sketch::of(&chart, leaf);
-            atlas.lay(leaf.chunk(), sketch, links);
+            atlas.lay(leaf.chunk(), Page::of(chart, leaf));
         }
         atlas
     }
@@ -668,13 +719,44 @@ mod tests {
     fn a_way_is_inked_in_the_window() {
         let (side, frame) = (64, Frame { centre: (0, 0), across: 64. });
         let ground = sketched(&[ChunkId(0, 0)], 0, false);
-        let inked = |ways: &[Vec<Tile>]| texels(&ground, ways, frame, side).chunks(4).filter(|texel| *texel == WAY).count();
-        assert!(inked(&[vec![(-6, 3), (6, -3)]]) >= 12);
+        let inked = |ways: &[Vec<Passed>]| texels(&ground, ways, frame, side).chunks(4).filter(|texel| *texel == WAY).count();
+        assert!(inked(&[vec![((-6, 3), false), ((6, -3), false)]]) >= 12);
         assert_eq!(inked(&[]), 0);
-        assert_eq!(inked(&[vec![(5_000, 0), (5_010, 0)]]), 0);
+        assert_eq!(inked(&[vec![((5_000, 0), false), ((5_010, 0), false)]]), 0);
 
         let far = ChunkId(90_000, -40_000);
         let there = Frame { centre: (far.center().q, far.center().r), across: 64. };
         assert_eq!(texels(&sketched(&[far], 0, false), &[], there, side), texels(&ground, &[], frame, side));
+    }
+
+    /// What is hollow is drawn darker than the ground over it and darker the
+    /// deeper, with a line where it ends and where one floor passes over
+    /// another; on a map of it alone it is drawn on bare paper; and a way under
+    /// rock is dashed.
+    #[test]
+    fn what_is_hollow_is_drawn_under_the_ground() {
+        let (side, frame, chunk) = (256, Frame { centre: (0, 0), across: 40. }, ChunkId(0, 0));
+        // Two floors side by side, the one well under the other
+        let floor = |(q, _): Tile| match q { -9..=-1 => Some(60), 0..=9 => Some(20), _ => None };
+        let stand = |z: i32, under: bool| Stand { z, full: false, road: false, under };
+        let stands = |open: bool| chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| open.then(|| (at, stand(70, false))).into_iter().chain(floor(tile).map(|z| (at, stand(z, true))))).collect();
+        let drawn = |open: bool, ways: &[Vec<Passed>]| {
+            let mut chart = Chart::default();
+            chart.lay(Arc::new(Leaf::laid(chunk, stands(open), Vec::new(), 1).unwrap()));
+            texels(&read(&chart), ways, frame, side)
+        };
+        let bright = |texel: [u8; 4]| texel[..3].iter().map(|&part| part as u32).sum::<u32>();
+        let (whole, bare) = (drawn(true, &[]), texels(&sketched(&[chunk], 70, false), &[], frame, side));
+        let (shallow, deep) = ((-6, 3), (6, -3));
+        assert!(bright(texel(&bare, frame, shallow, side)) > bright(texel(&whole, frame, shallow, side)));
+        assert!(bright(texel(&whole, frame, shallow, side)) > bright(texel(&whole, frame, deep, side)));
+        let row = (side / 2 * side * 4) as usize;
+        let lines = whole[row..row + (side * 4) as usize].chunks(4).map(|texel| texel == HOLLOW_LINE).collect::<Vec<_>>();
+        assert_eq!(lines.windows(2).filter(|pair| !pair[0] && pair[1]).count(), 3, "at either end, and where the one passes under the other");
+
+        assert_eq!(texel(&drawn(false, &[]), frame, shallow, side)[3], 255);
+        let inked = |under: bool, ink: [u8; 4]| drawn(true, &[vec![(shallow, under), (deep, under)]]).chunks(4).filter(|texel| *texel == ink).count();
+        assert!(inked(true, WAY_UNDER) > 0 && inked(true, WAY_UNDER) < inked(false, WAY));
+        assert_eq!((inked(true, WAY), inked(false, WAY_UNDER)), (0, 0));
     }
 }

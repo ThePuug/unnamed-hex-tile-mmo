@@ -479,7 +479,7 @@ impl Camps {
 enum Goal {
     Hearth,
     Site(Step, (i32, i32)),
-    Road((i32, i32)),
+    Road(Qrz),
     Stroll,
 }
 
@@ -999,7 +999,7 @@ fn haul(site: &mut Site, camps: &mut Camps, settling: &Settling, charts: &Charts
                 // hub raises on its own ground is no blockade. Anywhere else it
                 // waits for the way its map held to open
                 let bound = if trip.back { site.hubs.of_hearth(hearth).and_then(|id| Some((id, site.hubs.hearth(id)?))) } else { hub };
-                let within = |tile: (i32, i32)| bound.is_some_and(|(id, _)| site.hubs.holding(tile) == Some(id));
+                let within = |tile: Qrz| bound.is_some_and(|(id, _)| site.hubs.holding((tile.q, tile.r)) == Some(id));
                 let there = trip.leg().is_some_and(|leg| within(leg.from) || within(leg.to));
                 if !there || !trip.aim(lies, bound.map(|(_, hearth)| hearth)) {
                     trip.stopped = true;
@@ -1105,7 +1105,8 @@ pub fn tend_camps(
         // sleeps on the ground there
         let hauling = camp.trip.is_some();
         let fire = hearth_of(&site.hubs, hearth);
-        let post = camp.trip.as_ref().and_then(Trip::at).unwrap_or(fire);
+        let road = camp.trip.as_ref().and_then(Trip::at);
+        let post = road.map_or(fire, |at| (at.q, at.r));
         let housed = asleep && raised(&site, hearth, What::Home).is_some() && !hauling;
         // No settler comes to a hearth with no hitching post
         let posted = hauling || planned(&site.hubs, hearth, What::Post).is_some();
@@ -1134,7 +1135,8 @@ pub fn tend_camps(
                 }
                 let camp = &camps.camps[&hearth];
                 let (hubs, map) = (&site.hubs, site.ground.map());
-                let Some((floor, _)) = map.get_by_qr(stands.0, stands.1) else { continue };
+                let ground = || map.get_by_qr(stands.0, stands.1).map(|(floor, _)| floor);
+                let Some(floor) = road.map_or_else(ground, |at| map.stood(at + Qrz::Z)) else { continue };
                 let beside = Some(floor)
                     .filter(|_| stands != fire)
                     .or_else(|| map.neighbors(floor).into_iter().map(|(tile, _)| tile).find(|tile| !common_bevy::systems::movement::is_full(map, *tile)));
@@ -1246,8 +1248,7 @@ pub fn settle(
         // On the road the first settler walks the leg its wagon's trip is
         // on, which the calendar carries on whether or not it keeps up
         if let Some(leg) = camp.trip.as_ref().filter(|_| lead).map(Trip::leg) {
-            let Some((floor, _)) = site.ground.map().get_by_qr(loc.q, loc.r) else { continue };
-            let here = (loc.q, loc.r);
+            let Some(floor) = site.ground.map().stood(**loc) else { continue };
             if !settler.hitched {
                 show(ent, HAULING, &mut commands);
                 settler.hitched = true;
@@ -1256,10 +1257,10 @@ pub fn settle(
             if night {
                 continue;
             }
-            let Some(leg) = leg.filter(|leg| leg.to != here) else { continue };
+            let Some(leg) = leg.filter(|leg| leg.to != floor) else { continue };
             settler.errand = match settler.errand.clone() {
                 Errand::Going { goal: Goal::Road(to), mut way, mut since } if to == leg.to => {
-                    if way.first().is_some_and(|next| (next.q, next.r) == here) {
+                    if way.first() == Some(&floor) {
                         way.remove(0);
                         since = now;
                     }
@@ -1276,7 +1277,7 @@ pub fn settle(
                 // as the ground lets it come
                 _ => {
                     let map = site.ground.map();
-                    let way = [leg.to, leg.by].into_iter().find_map(|tile| path::walk(map, floor, map.get_by_qr(tile.0, tile.1)?.0, 0).filter(|way| !way.is_empty()));
+                    let way = [leg.to, leg.by].into_iter().filter(|&tile| map.get(tile).is_some()).find_map(|tile| path::walk(map, floor, tile, 0).filter(|way| !way.is_empty()));
                     match way {
                         Some(way) => Errand::Going { goal: Goal::Road(leg.to), way, since: now },
                         None => Errand::Idle { think: now + STUCK },
@@ -1523,7 +1524,7 @@ fn hailed(settlers: &Query<(&Settler, &Loc)>, settler: Entity, loc: &Loc) -> Opt
 
 /// Where the wagon of the camp round `hearth` stands stopped on the
 /// road, where the settler in `place` is its driver.
-fn waits(camps: &Camps, hearth: (i32, i32), place: u8) -> Option<(i32, i32)> {
+fn waits(camps: &Camps, hearth: (i32, i32), place: u8) -> Option<Qrz> {
     camps.on(hearth)?.trip.as_ref().filter(|trip| place == 0 && trip.stopped)?.at()
 }
 
@@ -1538,7 +1539,7 @@ pub fn tell_stopped(
     mut told: Local<HashMap<Entity, Vec<(i32, i32)>>>,
     mut writer: MessageWriter<Do>,
 ) {
-    let stopped: Vec<((i32, i32), &Trip, (i32, i32))> = camps.camps.iter().filter_map(|(&hearth, camp)| camp.trip.as_ref().and_then(|trip| Some((hearth, trip, trip.at()?)))).collect();
+    let stopped: Vec<((i32, i32), &Trip, (i32, i32))> = camps.camps.iter().filter_map(|(&hearth, camp)| camp.trip.as_ref().and_then(|trip| Some((hearth, trip, trip.at().map(|at| (at.q, at.r))?)))).collect();
     told.retain(|ent, _| players.contains(*ent));
     for (ent, &Character(who), loc, lives) in &players {
         let own = lives.and_then(|lives| hubs.holding((lives.0.q, lives.0.r)));

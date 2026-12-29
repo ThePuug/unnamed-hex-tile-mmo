@@ -1,34 +1,36 @@
 //! What a client is sent of a map, in place of every tile it holds. A
-//! [`Sketch`] is one charted chunk drawn down: a few samples of how high
-//! its ground stands and how much of it is full, and which of its parts
-//! joins which part of each chunk beside it. It is made of its chunk and
+//! [`Page`] is one charted chunk drawn down: a few samples of how high
+//! its open ground stands and how much of it is full, how high the floors
+//! under it lie, and which of its parts
+//! joins which part of each chunk beside it, and where. It is made of its chunk and
 //! the seams it shares, at one resolution whatever the map, so a map
-//! charting a chunk costs that chunk's sketch and nothing of the rest.
+//! charting a chunk costs that chunk's page and nothing of the rest.
 //!
-//! An [`Atlas`] is the sketches a reader holds of one map. It is enough
+//! An [`Atlas`] is the pages a reader holds of one map. It is enough
 //! to find a way on: [`Atlas::route`] is the search a wagon's way is
 //! found by (`chart::route`), over the same parts joined the same, so
 //! the chunks a reader sees a way cross are the chunks the wagon
-//! crosses. What the atlas lacks is the tiles, and so the steps inside a
+//! crosses, and it crosses from each to the next where the reader sees it. What the atlas lacks is the tiles, and so the steps inside a
 //! chunk, which only the chart's holder fills in.
 //!
 //! Neither says anything of colour or of where on a screen it lies: a
-//! reader lays the sketches under a [`Frame`] of its own choosing.
+//! reader lays the pages under a [`Frame`] of its own choosing.
 
 use std::{collections::{BTreeMap, HashMap}, sync::LazyLock};
 
 use bevy::prelude::*;
+use common::grid::HEADROOM;
 use qrz::{Convert, Qrz};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    chart::{place, route, Chart, Leaf, Node, SIDES},
-    chunk::{chunk_tiles, loc_to_chunk, ChunkId, CHUNK_TILES},
+    chart::{place, route, toll, Chart, Gate, Leaf, Node, SIDES},
+    chunk::{chunk_tiles, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_TILES},
 };
 
 type Tile = (i32, i32);
 
-/// How many samples a sketch holds of its chunk, and how many tiles lie
+/// How many samples a page holds of its chunk, and how many tiles lie
 /// between one and the next: the tiles within two steps of the chunk's
 /// centre on a lattice that far apart, which reaches the chunk's rim.
 pub const SAMPLES: usize = 19;
@@ -37,7 +39,12 @@ const APART: i32 = 4;
 /// The most a sample's share of full tiles is told apart into.
 const SHARES: u8 = 15;
 
-/// The main part of a chunk with no open tile.
+/// A sample is drawn hollow where one in so many of its tiles have a floor under
+/// them: few enough that a tunnel is drawn whole however it runs between
+/// the samples, and more than the foot of most overhangs has.
+const HOLLOWED: usize = 2;
+
+/// The main part of a chunk with no open tile, or none charted.
 const NO_PART: u16 = u16::MAX;
 
 /// Which sample each tile of a chunk is drawn by, in [`chunk_tiles`]
@@ -49,9 +56,12 @@ static NEAREST: LazyLock<Vec<u8>> = LazyLock::new(|| {
     chunk_tiles(ChunkId(0, 0)).map(|tile| (0..SAMPLES).min_by_key(|&k| qrz::hex_distance(tile, centres[k])).unwrap_or(0) as u8).collect()
 });
 
-/// One charted chunk as a client is sent it.
+/// The tiles of a chunk's rim, each from its centre.
+static RIM: LazyLock<Vec<Tile>> = LazyLock::new(|| Qrz::default().ring(CHUNK_RADIUS as u32).into_iter().map(|tile| (tile.q, tile.r)).collect());
+
+/// The open ground of a chunk, drawn down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sketch {
+struct Ground {
     /// The level its samples are told from.
     base: i32,
     /// How far over `base` the ground round each sample stands.
@@ -59,11 +69,49 @@ pub struct Sketch {
     /// What share of the tiles round each sample is full, of [`SHARES`],
     /// two samples to a byte.
     full: [u8; SAMPLES.div_ceil(2)],
+}
+
+/// Where a part of a chunk is left for a part of the one beside it
+/// (`chart::Gate`), in a byte: the tile's turn on the chunk's rim, whether a way
+/// of the world's runs through, and whether rock lies over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Door(u8);
+
+impl Door {
+    const NONE: Door = Door(u8::MAX);
+    const ROAD: u8 = 1 << 6;
+    const UNDER: u8 = 1 << 7;
+
+    fn of(gate: &Gate, chunk: ChunkId) -> Door {
+        let centre = chunk.center();
+        let turn = RIM.iter().position(|&off| off == (gate.by.q - centre.q, gate.by.r - centre.r)).expect("a chunk is left by its rim") as u8;
+        Door(turn | if gate.road { Self::ROAD } else { 0 } | if gate.under { Self::UNDER } else { 0 })
+    }
+
+    /// The tile of `chunk` it leaves by.
+    fn tile(self, chunk: ChunkId) -> Tile {
+        let (centre, off) = (chunk.center(), RIM.get((self.0 & (Self::ROAD - 1)) as usize).copied().unwrap_or_default());
+        (centre.q + off.0, centre.r + off.1)
+    }
+
+    fn road(self) -> bool {
+        self.0 & Self::ROAD != 0
+    }
+
+    fn under(self) -> bool {
+        self.0 & Self::UNDER != 0
+    }
+}
+
+/// One charted chunk as a client is sent it, but for what few chunks have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sketch {
+    /// Its open ground, none where the map holds only what is under it.
+    ground: Option<Ground>,
     /// Its main part (`Leaf::main`), which nearly every chunk is all of.
     main: u16,
-    /// A bit to each side its main part joins the main part of the chunk
-    /// on.
-    open: u8,
+    /// Where its main part joins the main part of the chunk on each side.
+    doors: [Door; 6],
     /// How rough its ground is (`Leaf::rough`): what a way pays to
     /// cross it.
     rough: u8,
@@ -73,82 +121,139 @@ pub struct Sketch {
 /// where either is not its chunk's main part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
-    pub part: u16,
-    pub side: u8,
-    pub into: u16,
+    part: u16,
+    side: u8,
+    into: u16,
+    door: Door,
 }
 
-impl Sketch {
-    /// The sketch of `leaf` as `chart` holds it: round each sample, the
-    /// mean level of the tiles nearest it and the share of them that is
-    /// full; and how its parts join those of the chunks the chart holds
+/// Floors under rock round one of a chunk's samples, and the level they lie
+/// at. One sample has several where they lie one over another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hollow {
+    sample: u8,
+    level: i16,
+}
+
+/// One charted chunk drawn down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub sketch: Sketch,
+    pub links: Vec<Link>,
+    /// Those of one sample from the highest down.
+    pub hollows: Vec<Hollow>,
+}
+
+impl Page {
+    /// The page of `leaf` as `chart` holds it: round each sample, the
+    /// mean level of the open ground nearest it and the share of it that is
+    /// full, and the mean level of each floor under it that enough of it has;
+    /// and how its parts join those of the chunks the chart holds
     /// beside it, the joins of other than main part to main part apart.
-    pub fn of(chart: &Chart, leaf: &Leaf) -> (Sketch, Vec<Link>) {
-        let tiles = leaf.tiles();
-        let base = (tiles.iter().map(|tile| tile.0 as i64).sum::<i64>() / CHUNK_TILES as i64) as i32;
-        let mut round = [(0i64, 0u32, 0u32); SAMPLES];
-        for (at, &(level, full)) in tiles.iter().enumerate() {
-            let sample = &mut round[NEAREST[at] as usize];
-            *sample = (sample.0 + level as i64, sample.1 + full as u32, sample.2 + 1);
+    pub fn of(chart: &Chart, leaf: &Leaf) -> Page {
+        let mut tiles = [0usize; SAMPLES];
+        for &sample in NEAREST.iter() {
+            tiles[sample as usize] += 1;
         }
-        let mut sketch = Sketch { base, rise: [0; SAMPLES], full: [0; SAMPLES.div_ceil(2)], main: leaf.main().unwrap_or(NO_PART), open: 0, rough: leaf.rough() };
-        for (k, &(levels, full, count)) in round.iter().enumerate() {
-            let count = count.max(1);
-            sketch.rise[k] = (levels.div_euclid(count as i64) - base as i64).clamp(i8::MIN as i64, i8::MAX as i64) as i8;
-            let share = ((full * SHARES as u32 + count / 2) / count) as u8;
-            sketch.full[k / 2] |= share << (4 * (k % 2));
-        }
-        let mut links = Vec::new();
-        for (part, side, into) in chart.links(leaf) {
-            let beside = ChunkId(leaf.chunk().0 + SIDES[side].0, leaf.chunk().1 + SIDES[side].1);
-            if Some(part) == leaf.main() && chart.leaf(beside).and_then(|beside| beside.main()) == Some(into) {
-                sketch.open |= 1 << side;
+        let (mut round, mut under) = ([(0i64, 0u32, 0u32); SAMPLES], vec![Vec::new(); SAMPLES]);
+        for (at, stand) in leaf.stands() {
+            let k = NEAREST[at] as usize;
+            if stand.under {
+                under[k].push(stand.z);
             } else {
-                links.push(Link { part, side: side as u8, into });
+                round[k] = (round[k].0 + stand.z as i64, round[k].1 + stand.full as u32, round[k].2 + 1);
             }
         }
-        (sketch, links)
+        let charted = round.iter().map(|sample| sample.2).sum::<u32>() > 0;
+        let ground = charted.then(|| {
+            let base = (round.iter().map(|sample| sample.0).sum::<i64>() / CHUNK_TILES as i64) as i32;
+            let mut ground = Ground { base, rise: [0; SAMPLES], full: [0; SAMPLES.div_ceil(2)] };
+            for (k, &(levels, full, count)) in round.iter().enumerate() {
+                let count = count.max(1);
+                ground.rise[k] = (levels.div_euclid(count as i64) - base as i64).clamp(i8::MIN as i64, i8::MAX as i64) as i8;
+                let share = ((full * SHARES as u32 + count / 2) / count) as u8;
+                ground.full[k / 2] |= share << (4 * (k % 2));
+            }
+            ground
+        });
+        let mut hollows = Vec::new();
+        for (k, levels) in under.iter_mut().enumerate() {
+            levels.sort_unstable_by(|a, b| b.cmp(a));
+            // Floors nearer than a headroom are one, higher here and lower there
+            for floor in levels.chunk_by(|over, under| over - under <= HEADROOM).filter(|floor| floor.len() * HOLLOWED >= tiles[k]) {
+                let level = floor.iter().sum::<i32>().div_euclid(floor.len() as i32);
+                hollows.push(Hollow { sample: k as u8, level: level.clamp(i16::MIN as i32, i16::MAX as i32) as i16 });
+            }
+        }
+        let mut sketch = Sketch { ground, main: leaf.main().unwrap_or(NO_PART), doors: [Door::NONE; 6], rough: leaf.rough() };
+        let mut links = Vec::new();
+        for gate in chart.gates(leaf) {
+            let beside = ChunkId(leaf.chunk().0 + SIDES[gate.side].0, leaf.chunk().1 + SIDES[gate.side].1);
+            let door = Door::of(&gate, leaf.chunk());
+            if Some(gate.part) == leaf.main() && chart.leaf(beside).and_then(|beside| beside.main()) == Some(gate.into) {
+                sketch.doors[gate.side] = door;
+            } else {
+                links.push(Link { part: gate.part, side: gate.side as u8, into: gate.into, door });
+            }
+        }
+        Page { sketch, links, hollows }
     }
 
-    /// How high the ground stands at `tile` of `chunk`, whose sketch this
+    /// How high the open ground stands at `tile` of `chunk`, whose page this
     /// is, and what share of the ground round it is full, from 0 to 1;
-    /// none where the tile is not of the chunk.
+    /// none where the tile is not of the chunk, or its open ground is not charted.
     pub fn at(&self, chunk: ChunkId, tile: Tile) -> Option<(i32, f32)> {
-        let k = NEAREST[place(chunk.center(), tile)?] as usize;
-        let share = self.full[k / 2] >> (4 * (k % 2)) & 0xf;
-        Some((self.base + self.rise[k] as i32, share as f32 / SHARES as f32))
+        let (k, ground) = (NEAREST[place(chunk.center(), tile)?] as usize, self.sketch.ground?);
+        let share = ground.full[k / 2] >> (4 * (k % 2)) & 0xf;
+        Some((ground.base + ground.rise[k] as i32, share as f32 / SHARES as f32))
+    }
+
+    /// The level of the highest floor under rock at `tile` of `chunk`, whose
+    /// page this is; none where nothing is hollow there.
+    pub fn hollow(&self, chunk: ChunkId, tile: Tile) -> Option<i32> {
+        if self.hollows.is_empty() {
+            return None;
+        }
+        let k = NEAREST[place(chunk.center(), tile)?];
+        self.hollows.iter().find(|hollow| hollow.sample == k).map(|hollow| hollow.level as i32)
     }
 }
 
-/// The sketches a reader holds of one map: its ground, how its chunks
+/// A place a way goes through as it is drawn, and whether rock lies over it.
+pub type Passed = (Tile, bool);
+
+/// A part a reader finds joined to another: which, what a way pays to cross
+/// to it, and where it crosses.
+struct Joined {
+    into: Node,
+    toll: u32,
+    by: Passed,
+}
+
+/// The pages a reader holds of one map: its ground, how its chunks
 /// join, and the hubs that stood on it, each with the part of the ground
 /// beside its hearth a way to it ends on.
 #[derive(Clone, Debug, Default)]
 pub struct Atlas {
-    sketches: HashMap<ChunkId, Sketch>,
-    links: HashMap<ChunkId, Vec<Link>>,
+    pages: HashMap<ChunkId, Page>,
     /// By its hearth's tile, the part a way to each hub ends on
     hubs: BTreeMap<Tile, Option<Node>>,
 }
 
 impl Atlas {
-    /// Lays the sketch of `chunk` over what the atlas held of it, with
-    /// its `links`, and lets go of the hubs it held there: those that
-    /// stand in it still are marked anew ([`Atlas::mark`]). A sketch says
+    /// Lays the page of `chunk` over what the atlas held of it, and lets go of the hubs it held there: those that
+    /// stand in it still are marked anew ([`Atlas::mark`]). A page says
     /// how its chunk joins every chunk beside it, so what those said of
     /// joining it is let go too: they may be older.
-    pub fn lay(&mut self, chunk: ChunkId, sketch: Sketch, links: Vec<Link>) {
+    pub fn lay(&mut self, chunk: ChunkId, page: Page) {
         for (side, step) in SIDES.iter().enumerate() {
-            let (beside, back) = (ChunkId(chunk.0 + step.0, chunk.1 + step.1), ((side + 3) % 6) as u8);
-            if let Some(held) = self.sketches.get_mut(&beside) {
-                held.open &= !(1 << back);
-            }
-            if let Some(held) = self.links.get_mut(&beside) {
-                held.retain(|link| link.side != back);
+            let back = (side + 3) % 6;
+            if let Some(held) = self.pages.get_mut(&ChunkId(chunk.0 + step.0, chunk.1 + step.1)) {
+                held.sketch.doors[back] = Door::NONE;
+                held.links.retain(|link| link.side as usize != back);
             }
         }
-        self.sketches.insert(chunk, sketch);
-        self.links.insert(chunk, links);
+        self.pages.insert(chunk, page);
         self.hubs.retain(|&hub, _| chunk_of(hub) != chunk);
     }
 
@@ -157,8 +262,8 @@ impl Atlas {
         self.hubs.extend(hubs);
     }
 
-    pub fn sketch(&self, chunk: ChunkId) -> Option<&Sketch> {
-        self.sketches.get(&chunk)
+    pub fn page(&self, chunk: ChunkId) -> Option<&Page> {
+        self.pages.get(&chunk)
     }
 
     /// Each hub the map holds, by its hearth's tile, in one order
@@ -168,22 +273,22 @@ impl Atlas {
     }
 
     /// The parts `node` is joined to, by side and part: what its own
-    /// chunk's sketch says, and what each chunk beside it says of
+    /// chunk's page says, and what each chunk beside it says of
     /// joining it.
-    fn next(&self, (chunk, part): Node) -> Vec<Node> {
-        let Some(here) = self.sketches.get(&chunk) else { return Vec::new() };
-        let links = |chunk: &ChunkId| self.links.get(chunk).map_or(&[][..], Vec::as_slice);
+    fn next(&self, (chunk, part): Node) -> Vec<Joined> {
+        let Some(here) = self.pages.get(&chunk) else { return Vec::new() };
         let mut next = Vec::new();
         for (side, step) in SIDES.iter().enumerate() {
             let (beside, back) = (ChunkId(chunk.0 + step.0, chunk.1 + step.1), (side + 3) % 6);
-            let Some(there) = self.sketches.get(&beside) else { continue };
-            let mains = part == here.main && (here.open >> side | there.open >> back) & 1 == 1;
-            let mut into: Vec<u16> = mains.then_some(there.main).into_iter().collect();
-            into.extend(links(&chunk).iter().filter(|link| link.part == part && link.side as usize == side).map(|link| link.into));
-            into.extend(links(&beside).iter().filter(|link| link.into == part && link.side as usize == back).map(|link| link.part));
-            into.sort();
-            into.dedup();
-            next.extend(into.into_iter().map(|into| (beside, into)));
+            let Some(there) = self.pages.get(&beside) else { continue };
+            let mains = [(chunk, here.sketch.doors[side]), (beside, there.sketch.doors[back])].into_iter().filter(|(_, door)| part == here.sketch.main && *door != Door::NONE);
+            let mut doors: Vec<(u16, ChunkId, Door)> = mains.map(|(of, door)| (there.sketch.main, of, door)).collect();
+            doors.extend(here.links.iter().filter(|link| link.part == part && link.side as usize == side).map(|link| (link.into, chunk, link.door)));
+            doors.extend(there.links.iter().filter(|link| link.into == part && link.side as usize == back).map(|link| (link.part, beside, link.door)));
+            doors.sort_by_key(|(into, ..)| *into);
+            doors.dedup_by_key(|(into, ..)| *into);
+            let rough = [here.sketch.rough, there.sketch.rough];
+            next.extend(doors.into_iter().map(|(into, of, door)| Joined { into: (beside, into), toll: toll(door.road(), rough), by: (door.tile(of), door.under()) }));
         }
         next
     }
@@ -191,21 +296,20 @@ impl Atlas {
     /// The parts a way from `from` to `to` crosses on this map
     /// (`chart::route`): the chunks the way a wagon is sent by crosses.
     pub fn route(&self, from: Node, to: Node) -> Option<Vec<Node>> {
-        route(from, to, |node| self.next(node), |chunk| self.sketches.get(&chunk).map_or(0, |sketch| sketch.rough))
+        route(from, to, |node| self.next(node).into_iter().map(|joined| (joined.into, joined.toll)).collect())
     }
 
     /// The way the map gives between every two hubs it joins, each from
-    /// one hearth to the other through the middle of every chunk crossed
-    /// between the two they stand by.
-    pub fn ways(&self) -> Vec<Vec<Tile>> {
+    /// one hearth to the other by where it crosses from each chunk to the
+    /// next.
+    pub fn ways(&self) -> Vec<Vec<Passed>> {
         let hubs: Vec<(Tile, Node)> = self.hubs.iter().filter_map(|(&hub, &node)| Some((hub, node?))).collect();
         let pairs = (0..hubs.len()).flat_map(|a| (a + 1..hubs.len()).map(move |b| (a, b)));
         pairs
             .filter_map(|(a, b)| {
                 let crossed = self.route(hubs[a].1, hubs[b].1)?;
-                let between = crossed.get(1..crossed.len().saturating_sub(1)).unwrap_or(&[]);
-                let middles = between.iter().map(|node| (node.0.center().q, node.0.center().r));
-                Some(std::iter::once(hubs[a].0).chain(middles).chain(std::iter::once(hubs[b].0)).collect())
+                let by = crossed.windows(2).filter_map(|pair| self.next(pair[0]).into_iter().find(|joined| joined.into == pair[1])).map(|joined| joined.by);
+                Some(std::iter::once((hubs[a].0, false)).chain(by).chain(std::iter::once((hubs[b].0, false))).collect())
             })
             .collect()
     }
@@ -219,7 +323,7 @@ pub fn hubs(chart: &Chart, leaf: &Leaf) -> Vec<(Tile, Option<Node>)> {
     let beside = SIDES.iter().filter_map(|step| chart.leaf(ChunkId(chunk.0 + step.0, chunk.1 + step.1)));
     let by = |hearth: &Tile| qrz::DIRECTIONS.iter().any(|d| chunk_of((hearth.0 + d.q, hearth.1 + d.r)) == chunk);
     let hearths = leaf.hearths().chain(beside.flat_map(|leaf| leaf.hearths()).filter(by));
-    hearths.map(|hearth| (hearth, chart.beside(hearth).and_then(|beside| chart.node(beside)))).collect()
+    hearths.map(|hearth| (hearth, chart.ground(hearth).and_then(|hearth| chart.beside(hearth)).and_then(|beside| chart.node(beside)))).collect()
 }
 
 /// The chunk `tile` is of.
@@ -292,8 +396,7 @@ mod tests {
         let mut atlas = Atlas::default();
         for chunk in chunks {
             let leaf = chart.leaf(chunk).unwrap();
-            let (sketch, links) = Sketch::of(chart, leaf);
-            atlas.lay(chunk, sketch, links);
+            atlas.lay(chunk, Page::of(chart, leaf));
             atlas.mark(hubs(chart, leaf));
         }
         atlas
@@ -303,10 +406,15 @@ mod tests {
         (ChunkId(n, m).center().q, ChunkId(n, m).center().r)
     }
 
+    /// The part the open ground of the column `tile` is of.
+    fn node(chart: &Chart, tile: Tile) -> Option<Node> {
+        chart.node(chart.ground(tile)?)
+    }
+
     /// The chunks a way crosses, in turn.
     fn crossed(chart: &Chart, from: Tile, to: Tile) -> Option<Vec<ChunkId>> {
-        let way = chart.way(from, to)?;
-        let mut chunks: Vec<ChunkId> = way.iter().map(|leg| chunk_of(leg.from)).chain(std::iter::once(chunk_of(to))).collect();
+        let way = chart.way(chart.ground(from)?, chart.ground(to)?)?;
+        let mut chunks: Vec<ChunkId> = way.iter().map(|leg| loc_to_chunk(leg.from)).chain(std::iter::once(chunk_of(to))).collect();
         chunks.dedup();
         Some(chunks)
     }
@@ -321,7 +429,7 @@ mod tests {
         let alone = |lies: fn(Tile) -> (i32, bool)| {
             let mut chart = Chart::default();
             chart.lay(Arc::new(leaf(ChunkId(0, 0), lies)));
-            Sketch::of(&chart, chart.leaf(ChunkId(0, 0)).unwrap()).0
+            Page::of(&chart, chart.leaf(ChunkId(0, 0)).unwrap())
         };
         let (flat, slope) = (alone(|_| (0, false)), alone(|(q, _)| (q, false)));
         assert_ne!(flat, slope);
@@ -337,7 +445,7 @@ mod tests {
         let of = |chunk: ChunkId, lies: &dyn Fn(Tile) -> (i32, bool)| {
             let mut chart = Chart::default();
             chart.lay(Arc::new(leaf(chunk, lies)));
-            Sketch::of(&chart, chart.leaf(chunk).unwrap()).0
+            Page::of(&chart, chart.leaf(chunk).unwrap())
         };
         let chunk = ChunkId(3, -2);
         let middle = centre(3, -2);
@@ -371,13 +479,84 @@ mod tests {
         for chart in [charted(4, |_| (0, false), &[]), charted(4, ramp, &[]), charted(4, stepped, &[])] {
             let wagons = crossed(&chart, from, to).expect("a way");
             for atlas in [sent(&chart, |chunk| (chunk.0, chunk.1)), sent(&chart, |chunk| (-chunk.1, chunk.0 * 7 % 5))] {
-                let read = atlas.route(chart.node(from).unwrap(), chart.node(to).unwrap()).expect("the reader finds one too");
+                let read = atlas.route(node(&chart, from).unwrap(), node(&chart, to).unwrap()).expect("the reader finds one too");
                 assert_eq!(read.iter().map(|node| node.0).collect::<Vec<_>>(), wagons);
             }
         }
         let sheer = charted(4, |(q, _)| (high(q), false), &[]);
         assert_eq!(crossed(&sheer, from, to), None);
-        assert_eq!(sent(&sheer, |chunk| (chunk.0, chunk.1)).route(sheer.node(from).unwrap(), sheer.node(to).unwrap()), None);
+        assert_eq!(sent(&sheer, |chunk| (chunk.0, chunk.1)).route(node(&sheer, from).unwrap(), node(&sheer, to).unwrap()), None);
+    }
+
+    /// The chunks within `reach` of the origin's charted whole: the open ground at
+    /// the level `hill` gives, the floors `under` it, and the ways `road` says.
+    fn hollowed(reach: u8, hill: impl Fn(Tile) -> i32, under: impl Fn(Tile) -> Vec<i32>, road: impl Fn(Tile, i32) -> bool, hearths: &[Tile]) -> Chart {
+        let mut chart = Chart::default();
+        for chunk in calculate_visible_chunks(ChunkId(0, 0), reach) {
+            let stand = |tile: Tile, z: i32, under: bool| crate::chart::Stand { z, full: false, road: road(tile, z), under };
+            let stands = chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| std::iter::once(stand(tile, hill(tile), false)).chain(under(tile).into_iter().map(|z| stand(tile, z, true)).collect::<Vec<_>>()).map(move |stand| (at, stand))).collect();
+            chart.lay(Arc::new(Leaf::laid(chunk, stands, Vec::new(), 1).unwrap().marked(hearths.iter().copied())));
+        }
+        chart
+    }
+
+    /// Whether `tile` is within `wide` of the straight line from `a` to `b`.
+    fn by(tile: Tile, a: Tile, b: Tile, wide: i32) -> bool {
+        qrz::hex_distance(tile, a) + qrz::hex_distance(tile, b) <= qrz::hex_distance(a, b) + wide
+    }
+
+    /// Through a hill a reader finds the way the wagon goes, by the tunnel
+    /// under it, crosses each chunk where the wagon does, and is told where
+    /// rock lies over it; and over open ground it keeps to the world's own ways
+    /// as the wagon does.
+    #[test]
+    fn a_reader_follows_a_way_under_a_hill_and_by_a_road() {
+        let (west, east) = (centre(-3, 0), centre(3, 0));
+        // A ridge no way goes round
+        let ridge = |tile: Tile| if tile.0.abs() <= 20 { 40 } else { 0 };
+        let tunnel = |tile: Tile| if ridge(tile) > 0 && by(tile, west, east, 2) { vec![0] } else { Vec::new() };
+        let bored = hollowed(4, ridge, tunnel, |tile, z| z == 0 && by(tile, west, east, 2), &[west, east]);
+        // Rough ground with a way that goes round
+        let bend = centre(0, 1);
+        let rough = |tile: Tile| (tile.0 + 2 * tile.1).rem_euclid(3).min(1);
+        let paved = hollowed(4, rough, |_| Vec::new(), |tile, _| by(tile, west, bend, 3) || by(tile, bend, east, 3), &[west, east]);
+        for (chart, under) in [(bored, true), (paved, false)] {
+            let wagons = crossed(&chart, west, east).expect("a way");
+            let legs = chart.way(chart.ground(west).unwrap(), chart.ground(east).unwrap()).unwrap();
+            for atlas in [sent(&chart, |chunk| (chunk.0, chunk.1)), sent(&chart, |chunk| (-chunk.1, chunk.0 * 7 % 5))] {
+                let read = atlas.route(node(&chart, west).unwrap(), node(&chart, east).unwrap()).expect("the reader finds one too");
+                assert_eq!(read.iter().map(|node| node.0).collect::<Vec<_>>(), wagons);
+                let ways = atlas.ways();
+                assert_eq!(ways.len(), 1);
+                assert_eq!(ways[0].iter().any(|(_, under)| *under), under);
+                assert!(ways[0].iter().all(|&(tile, rock)| rock == (under && ridge(tile) > 0)));
+                let inside = &ways[0][1..ways[0].len() - 1];
+                assert_eq!(inside.len(), legs.iter().filter(|leg| leg.by != leg.to).count());
+                for (passed, leg) in inside.iter().zip(&legs) {
+                    assert!(qrz::hex_distance(passed.0, (leg.by.q, leg.by.r)) <= 2, "{passed:?} is where {leg:?} leaves its chunk");
+                }
+            }
+        }
+    }
+
+    /// Floors one over another are drawn each at its level, the highest of
+    /// them where one is asked for; a floor too few tiles have is not drawn;
+    /// and a map of what is under rock alone draws no ground over it.
+    #[test]
+    fn a_page_draws_what_is_hollow() {
+        let chunk = ChunkId(0, 0);
+        let chart = hollowed(0, |_| 90, |tile| match tile { (q, _) if q >= 5 => vec![50, 10], (q, _) if q <= -5 => vec![30 - q], (0, 0) => vec![20], _ => Vec::new() }, |_, _| false, &[]);
+        let page = Page::of(&chart, chart.leaf(chunk).unwrap());
+        let levels = |k: u8| page.hollows.iter().filter(|hollow| hollow.sample == k).map(|hollow| hollow.level).collect::<Vec<_>>();
+        let sample = |tile: Tile| NEAREST[place(chunk.center(), tile).unwrap()];
+        assert_eq!((page.hollow(chunk, (8, -4)), levels(sample((8, -4)))), (Some(50), vec![50, 10]));
+        assert!(page.hollow(chunk, (-8, 4)).is_some_and(|level| (35..=39).contains(&level)), "a slope is one floor");
+        assert_eq!((page.hollow(chunk, (0, 0)), page.at(chunk, (0, 0))), (None, Some((90, 0.))));
+
+        let mut alone = Chart::default();
+        alone.lay(Arc::new(chart.leaf(chunk).unwrap().shown(None, |_, stand| stand.under).unwrap()));
+        let page = Page::of(&alone, alone.leaf(chunk).unwrap());
+        assert_eq!((page.hollow(chunk, (8, -4)), page.at(chunk, (8, -4))), (Some(50), None));
     }
 
     /// A chunk cut in two by a wall joins its sides only part to part: a
@@ -391,10 +570,10 @@ mod tests {
             chart.lay(Arc::new(leaf(chunk, wall)));
         }
         let (from, to) = (centre(-1, 0), centre(1, 0));
-        assert_eq!(chart.way(from, to), None);
+        assert_eq!(crossed(&chart, from, to), None);
         let atlas = sent(&chart, |chunk| (chunk.0, chunk.1));
-        assert_eq!(atlas.route(chart.node(from).unwrap(), chart.node(to).unwrap()), None);
-        assert!(atlas.route(chart.node(from).unwrap(), chart.node((-3, 0)).unwrap()).is_some(), "it reaches its own side of the wall");
+        assert_eq!(atlas.route(node(&chart, from).unwrap(), node(&chart, to).unwrap()), None);
+        assert!(atlas.route(node(&chart, from).unwrap(), node(&chart, (-3, 0)).unwrap()).is_some(), "it reaches its own side of the wall");
     }
 
     /// A map charted over is read as it now lies: a chunk walled since
@@ -404,13 +583,12 @@ mod tests {
     fn a_sketch_laid_over_takes_its_seams_with_it() {
         let open = charted(1, |_| (0, false), &[]);
         let mut atlas = sent(&open, |chunk| (chunk.0, chunk.1));
-        let (from, to) = (open.node(centre(-1, 0)).unwrap(), open.node(centre(1, 0)).unwrap());
+        let (from, to) = (node(&open, centre(-1, 0)).unwrap(), node(&open, centre(1, 0)).unwrap());
         assert!(atlas.route(from, to).is_some_and(|crossed| crossed.iter().any(|node| node.0 == ChunkId(0, 0))));
 
         let mut walled = open.clone();
         walled.lay(Arc::new(leaf(ChunkId(0, 0), |_| (0, true))));
-        let (sketch, links) = Sketch::of(&walled, walled.leaf(ChunkId(0, 0)).unwrap());
-        atlas.lay(ChunkId(0, 0), sketch, links);
+        atlas.lay(ChunkId(0, 0), Page::of(&walled, walled.leaf(ChunkId(0, 0)).unwrap()));
         let read = atlas.route(from, to).expect("round it");
         assert!(read.iter().all(|node| node.0 != ChunkId(0, 0)));
         assert_eq!(Some(read.iter().map(|node| node.0).collect::<Vec<_>>()), crossed(&walled, centre(-1, 0), centre(1, 0)));
@@ -427,12 +605,11 @@ mod tests {
         let next = chunk_of((hearth.0 + step.q, hearth.1 + step.r));
         let mut chart = Chart::default();
         let mut atlas = Atlas::default();
-        let end = |chart: &Chart| chart.node(chart.beside(hearth).unwrap()).unwrap();
+        let end = |chart: &Chart| chart.node(chart.beside(chart.ground(hearth).unwrap()).unwrap()).unwrap();
         let mut ends = Vec::new();
         for (chunk, full) in [(ChunkId(0, 0), false), (next, false), (next, true)] {
             chart.lay(Arc::new(leaf(chunk, |tile| (0, full || tile == hearth)).marked(std::iter::once(hearth))));
-            let (sketch, links) = Sketch::of(&chart, chart.leaf(chunk).unwrap());
-            atlas.lay(chunk, sketch, links);
+            atlas.lay(chunk, Page::of(&chart, chart.leaf(chunk).unwrap()));
             atlas.mark(hubs(&chart, chart.leaf(chunk).unwrap()));
             assert_eq!(atlas.hubs.get(&hearth), Some(&Some(end(&chart))));
             ends.push(end(&chart).0);
@@ -449,8 +626,10 @@ mod tests {
         assert_eq!(joined.hubs(), vec![west, east]);
         let ways = joined.ways();
         assert_eq!(ways.len(), 1);
-        assert_eq!((ways[0][0], ways[0][ways[0].len() - 1]), (west, east));
+        assert_eq!((ways[0][0], ways[0][ways[0].len() - 1]), ((west, false), (east, false)));
         assert!(ways[0].len() > 2);
+        let on = |(tile, _): &Passed| [west, east].iter().map(|&hub| qrz::hex_distance(*tile, hub)).sum::<i32>() < qrz::hex_distance(west, east) * 3 / 2;
+        assert!(ways[0].iter().all(on), "it goes by where each chunk is left, between the two");
         assert!(sent(&charted(3, |_| (0, false), &[west]), |chunk| (chunk.0, chunk.1)).ways().is_empty());
     }
 

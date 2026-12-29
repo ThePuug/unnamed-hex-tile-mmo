@@ -203,11 +203,22 @@ fn pace(settings: &Settings) -> f32 {
 fn along(chart: &Chart, way: &[Leg], mut steps: u32) -> Option<Tile> {
     for leg in way {
         if steps < leg.steps {
-            return chart.walk(*leg).get(steps as usize).copied();
+            return chart.walk(*leg).get(steps as usize).map(|tile| (tile.q, tile.r));
         }
         steps -= leg.steps;
     }
-    way.last().map(|leg| leg.to)
+    way.last().map(|leg| (leg.to.q, leg.to.r))
+}
+
+/// The way over `chart` from the open ground of `from` to that of `to`.
+fn way(chart: &Chart, from: Tile, to: Tile) -> Option<Vec<Leg>> {
+    chart.way(chart.ground(from)?, chart.ground(to)?)
+}
+
+/// The open ground of `tile`, or that of the first tile beside it, a herd can
+/// stand on.
+fn standing(chart: &Chart, tile: Tile) -> Option<Tile> {
+    chart.beside(chart.ground(tile)?).map(|tile| (tile.q, tile.r))
 }
 
 impl Country {
@@ -224,11 +235,11 @@ impl Country {
         let dens = sited(cloud);
         let mut seen = HashSet::new();
         let open: Vec<(Tile, Option<Tile>)> =
-            cloud.landings().map(|(tile, _)| tile).filter(|tile| !dens.contains(tile)).map(|tile| (tile, chart.beside(tile).filter(|&beside| seen.insert(beside)))).collect();
+            cloud.landings().map(|(tile, _)| tile).filter(|tile| !dens.contains(tile)).map(|tile| (tile, standing(&chart, tile).filter(|&beside| seen.insert(beside)))).collect();
         // How many steps a walk takes, where it is not too many: each found once
         let mut walks: HashMap<(Tile, Tile), Option<u32>> = HashMap::new();
         let mut walk = |a: Tile, b: Tile| {
-            let steps = walks.entry((a.min(b), a.max(b))).or_insert_with_key(|&(a, b)| Some(chart.way(a, b)?.iter().map(|leg| leg.steps).sum()));
+            let steps = walks.entry((a.min(b), a.max(b))).or_insert_with_key(|&(a, b)| Some(way(&chart, a, b)?.iter().map(|leg| leg.steps).sum()));
             steps.filter(|&steps| steps <= most)
         };
         let many = HERDS.0 + (draw(cloud.seed, u8::MAX, 0) % (HERDS.1 - HERDS.0 + 1) as u64) as u8;
@@ -278,9 +289,9 @@ impl Country {
         if self.journeys.as_ref().is_none_or(|&(of, _)| of != stretch) {
             let landings = std::iter::zip(self.bound(stretch.saturating_sub(1)), self.bound(stretch));
             let journeys = std::iter::zip(&self.herds, landings).map(|(herd, (last, bound))| {
-                let left = left(herd.nth).filter(|&(of, ..)| of == stretch).and_then(|(_, gone, at)| Some((self.chart.beside(at)?, gone)));
+                let left = left(herd.nth).filter(|&(of, ..)| of == stretch).and_then(|(_, gone, at)| Some((standing(&self.chart, at)?, gone)));
                 let (from, began) = left.unwrap_or((last, Duration::ZERO));
-                Journey { from, began, way: self.chart.way(from, bound), bound }
+                Journey { from, began, way: way(&self.chart, from, bound), bound }
             });
             self.journeys = Some((stretch, journeys.collect()));
         }
@@ -298,7 +309,7 @@ impl Country {
     /// The tiles from `from` to `to`, `from` left out; none where nothing
     /// joins them.
     fn route(&self, from: Tile, to: Tile) -> Option<VecDeque<Tile>> {
-        Some(self.chart.way(from, to)?.into_iter().flat_map(|leg| self.chart.walk(leg).into_iter().skip(1)).collect())
+        Some(way(&self.chart, from, to)?.into_iter().flat_map(|leg| self.chart.walk(leg).into_iter().skip(1)).map(|tile| (tile.q, tile.r)).collect())
     }
 }
 
@@ -549,7 +560,7 @@ fn walk(out: &mut Out, country: &mut Country, bound: Tile, night: bool, since: D
     }
     if out.bound != Some(bound) {
         // Off the route its chart gives, it waits for one read anew
-        let Some(from) = country.chart.beside(out.at) else { return };
+        let Some(from) = standing(&country.chart, out.at) else { return };
         (out.bound, out.way, out.spent) = (Some(bound), country.route(from, bound).unwrap_or_default(), Duration::ZERO);
     }
     out.spent += since;
@@ -720,8 +731,8 @@ mod tests {
                     assert!(country.route(landing, herd.landings[0]).is_some(), "and one back");
                     let mut at = herd.landings[0];
                     for step in there {
-                        let (from, onto) = (country.chart.tile(at).unwrap(), country.chart.tile(step).unwrap());
-                        assert!(qrz::hex_distance(at, step) == 1 && !onto.1 && onto.0 >= 0 && from.0.abs_diff(onto.0) <= common::grid::JUMP);
+                        let (from, onto) = (country.chart.ground(at).unwrap(), country.chart.ground(step).unwrap());
+                        assert!(from.flat_distance(&onto) == 1 && country.chart.node(onto).is_some() && onto.z >= 0 && from.z.abs_diff(onto.z) <= common::grid::JUMP);
                         at = step;
                     }
                     assert_eq!(at, landing);

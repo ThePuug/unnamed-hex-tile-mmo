@@ -855,7 +855,7 @@ fn receive(
                     }
                 }
                 for (hearth, state) in recalled.camps {
-                    match camp::recalled(state) {
+                    match camp::recalled(state, |q, r| registry.ground_at(q, r).z) {
                         Some((camp, dormant)) => {
                             camps.recall(hearth, camp);
                             if dormant.count() > 0 {
