@@ -237,6 +237,39 @@ impl RegionCover {
         }
         RegionCover { parts, bounds: Aabb::from_min_max(lo.into(), hi.into()) }
     }
+
+    /// This cover in several that together stand the same, each of whole
+    /// patches and no more than `most` instances, but where one patch is.
+    pub fn cut(self, most: usize) -> Vec<RegionCover> {
+        let (mut covers, mut parts, mut held) = (Vec::new(), Vec::new(), 0);
+        for CoverPart { key, mesh, cards, mut instances, patches } in self.parts {
+            let mut patches = &patches[..];
+            while !patches.is_empty() {
+                let mut count = 0;
+                let fit = patches.iter().take_while(|patch| {
+                    count += patch.count as usize;
+                    held + count <= most
+                });
+                let fit = match fit.count() {
+                    0 if held > 0 => {
+                        covers.push(RegionCover::new(std::mem::take(&mut parts)));
+                        held = 0;
+                        continue;
+                    }
+                    fit => fit.max(1),
+                };
+                let (these, rest) = patches.split_at(fit);
+                let count = these.iter().map(|patch| patch.count as usize).sum();
+                let left = instances.split_off(count);
+                parts.push(CoverPart { key, mesh: mesh.clone(), cards: cards.clone(), instances: std::mem::replace(&mut instances, left), patches: these.into() });
+                (patches, held) = (rest, held + count);
+            }
+        }
+        if !parts.is_empty() {
+            covers.push(RegionCover::new(parts));
+        }
+        covers
+    }
 }
 
 /// What one region stands in a stand: its run of the instance buffer, and
@@ -938,14 +971,15 @@ fn queue_stands<S: Stand, P: BatchPipeline, D: 'static, I: BatchPhase>(
 /// regions themselves as the render world takes the frame, so the render
 /// origin's moves arrive with it. A region's frame moves it and never
 /// turns it, so its box goes with where it is moved to. A slot no region
-/// holds has no box.
+/// holds has no box, nor has one whose region is hidden, and nothing without
+/// a box is drawn.
 #[derive(Resource, Default)]
 pub struct RegionTable {
     frames: Vec<Mat4>,
     bounds: Vec<Option<(Vec3A, Aabb)>>,
 }
 
-fn extract_region_table(mut table: ResMut<RegionTable>, stands: Extract<Res<Stands>>, transforms: Extract<Query<&GlobalTransform>>) {
+fn extract_region_table(mut table: ResMut<RegionTable>, stands: Extract<Res<Stands>>, transforms: Extract<Query<(&GlobalTransform, &InheritedVisibility)>>) {
     let slots = stands.slots as usize;
     table.frames.clear();
     // A binding is never empty, so the table holds one frame at least.
@@ -953,7 +987,7 @@ fn extract_region_table(mut table: ResMut<RegionTable>, stands: Extract<Res<Stan
     table.bounds.clear();
     table.bounds.resize(slots, None);
     for (entity, slot, bounds) in stands.regions() {
-        let Ok(transform) = transforms.get(entity) else { continue };
+        let Some((transform, _)) = transforms.get(entity).ok().filter(|(_, shown)| shown.get()) else { continue };
         table.frames[slot as usize] = transform.to_matrix();
         table.bounds[slot as usize] = Some((transform.translation_vec3a(), *bounds));
     }
@@ -1337,6 +1371,39 @@ mod tests {
             runs.give(taken.swap_remove(taken.len() / 2));
         }
         assert!(runs.free.is_empty() && runs.end == 0);
+    }
+
+    /// A cover cut in several stands every instance once, each patch whole
+    /// with its box, and none of them holds more than it may.
+    #[test]
+    fn a_cover_in_pieces_stands_the_same() {
+        let part = |k: usize, count: usize| {
+            let placed = (0..count).map(|i| Placed { instance: Instance::model(Vec3::new(k as f32, 0.0, i as f32), 0.0, Quat::IDENTITY, 1.0), reach: 1.0, hangs: false, patch: (i as i32 / 6, 0) });
+            CoverPart::new(StandKey::Model(Kind::Pine, k), Handle::default(), None, placed.collect())
+        };
+        let told = |covers: &[RegionCover]| {
+            let mut told = Vec::new();
+            for part in covers.iter().flat_map(|cover| &cover.parts) {
+                let mut first = 0;
+                for patch in part.patches.iter() {
+                    let run = &part.instances[first..][..patch.count as usize];
+                    first += run.len();
+                    told.push(format!("{:?} {:?} {:?}", part.key, patch.bounds, run.iter().map(|i| i.pos_scale).collect::<Vec<_>>()));
+                }
+                assert_eq!(first, part.instances.len());
+            }
+            told.sort();
+            told
+        };
+        let counts = [50, 3, 0, 40, 17];
+        let cover = || RegionCover::new(counts.iter().enumerate().filter(|(_, count)| **count > 0).map(|(k, &count)| part(k, count)).collect());
+        for (most, pieces) in [(20, 6..=9), (1000, 1..=1), (4, 19..=20)] {
+            let cut = cover().cut(most);
+            assert!(pieces.contains(&cut.len()), "{} covers of {most}", cut.len());
+            let sizes = cut.iter().map(|cover| cover.parts.iter().map(|part| part.instances.len()).sum::<usize>());
+            assert!(sizes.clone().all(|size| size > 0 && size <= most.max(6)), "{:?}", sizes.collect::<Vec<_>>());
+            assert_eq!(told(&cut), told(&[cover()]));
+        }
     }
 
     /// Each stand draws what every region standing has of its model and

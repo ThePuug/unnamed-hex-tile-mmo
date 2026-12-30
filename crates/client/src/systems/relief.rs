@@ -1,9 +1,12 @@
-//! The far ground, drawn: every island in reach as one mesh of its own
-//! tiles, its rivers and lakes a mesh beside it, thinned by how far each
+//! The far ground, drawn: every island in reach as one surface of its own
+//! tiles, its rivers and lakes another beside it, thinned by how far each
 //! part of it stands from the player (`common_bevy::relief`). An island's
 //! tiles are read from the world as solved here and its regions ranked
-//! once, off the main thread; its meshes are made again from them as the
-//! tiles' edge moves a share of the way to it. Nothing of it is drawn
+//! once, off the main thread; its surfaces are made again from them as the
+//! tiles' edge moves a share of the way to it. A drawing of one is more
+//! than a frame has time to send to the GPU, so it is cut in pieces, which
+//! go up over the frames after with nothing of them shown, and takes the
+//! place of the one before it once they are up. Nothing of it is drawn
 //! under the tiles, and round their edge it is the tiles' own surface, a
 //! little under them where the two lap. What stands on it is read with
 //! its tiles and stands on its ground as cards, the very ones the
@@ -49,9 +52,10 @@ const SLOPE: f32 = 0.002;
 const STEP_WU: f32 = 16.0;
 const MOVED: f32 = 0.2;
 
-/// How far the edge may move while an island is being drawn again, and
-/// how far the player may stand from the middle of their tile.
-const PAD_WU: f32 = 6.0;
+/// How far the edge may move while an island is being drawn again and its
+/// pieces go up, and how far the player may stand from the middle of their
+/// tile.
+const PAD_WU: f32 = 9.0;
 
 /// The strip the tiles' edge stays in until an island is drawn again:
 /// under its near side the tiles stand over the island, and through it
@@ -62,12 +66,17 @@ const STRIP_WU: (f32, f32) = (TILES_REACH_WU - 2.0 - STEP_WU - PAD_WU, TILES_REA
 /// How many islands are read and ranked at once.
 const RANKING: usize = 4;
 
+/// The most that goes to the GPU of the far ground in one frame, in
+/// triangles of a surface or things standing, and so the most in one piece:
+/// some two megabytes of either.
+const PIECE: usize = 1 << 15;
+
 /// How far past an island's shore its tiles are read, in tiles: the
 /// shore is told on the bent plane, a few tiles off where the tiles lie.
 const PAST_SHORE: i32 = 24;
 
-/// A far island's mesh. Its rivers and lakes are a mesh of their own, its
-/// child.
+/// A drawing of a far island: the pieces of its ground, its water and what
+/// stands on it are its children. It is hidden until all of them are up.
 #[derive(Component)]
 pub struct ReliefMesh;
 
@@ -79,28 +88,44 @@ struct Standing {
     stand: Vec<CoverInstance>,
 }
 
-/// What an island is drawn as: its ground's mesh, its water's and the
-/// cards of what stands on it, where it has any.
-struct Drawn {
-    ground: Mesh,
-    water: Option<Mesh>,
-    cover: Option<RegionCover>,
+/// A piece of a drawing of an island: of its ground, all of its water, or
+/// so many of the cards of what stands on it.
+enum Piece {
+    Ground(Mesh),
+    Water(Mesh),
+    Cover(RegionCover),
+}
+
+/// A drawing of an island on its way to the GPU: its entity, hidden, and
+/// the pieces still to go up, each with how much of [`PIECE`] it is.
+struct Landing {
+    entity: Entity,
+    pieces: Vec<(usize, Piece)>,
 }
 
 /// An island of the far ground: the tile its mesh is drawn from, its
-/// regions once ranked and what the world grew on it, what it is drawn as
-/// while that is being made, and where the tiles' edge was centred, from
-/// its centre, when it was last asked for, none where it is to be drawn
-/// again wherever that is.
+/// regions once ranked and what the world grew on it, its next drawing
+/// while that is being made and then while it goes up, where the tiles'
+/// edge was centred, from its centre, when that was last asked for, none
+/// where it is to be drawn again wherever that is, and the drawing shown.
 struct Shown {
     centre: (i32, i32),
     ranked: Option<Arc<Ranked>>,
     standing: Arc<Standing>,
     ranking: Option<Task<(Arc<Ranked>, Arc<Standing>)>>,
-    meshing: Option<Task<Drawn>>,
+    meshing: Option<Task<Vec<(usize, Piece)>>>,
+    landing: Option<Landing>,
     eye: Option<Vec2>,
     entity: Option<Entity>,
-    water: Option<Entity>,
+}
+
+impl Shown {
+    /// Takes down every drawing of it.
+    fn take_down(self, commands: &mut Commands) {
+        for entity in self.entity.into_iter().chain(self.landing.map(|landing| landing.entity)) {
+            commands.entity(entity).despawn();
+        }
+    }
 }
 
 /// The far islands held, by their cells.
@@ -155,7 +180,7 @@ impl Reliefs {
     }
 
     pub fn working(&self) -> usize {
-        self.islands.values().filter(|shown| shown.ranking.is_some() || shown.meshing.is_some()).count()
+        self.islands.values().filter(|shown| shown.ranking.is_some() || shown.meshing.is_some() || shown.landing.is_some()).count()
     }
 
     /// Has the island of `cell` drawn again: what stands on it changed.
@@ -176,9 +201,7 @@ impl Reliefs {
     /// Lets go of every island and its mesh: they are another world's.
     pub fn clear(&mut self, commands: &mut Commands) {
         for (_, shown) in self.islands.drain() {
-            if let Some(entity) = shown.entity {
-                commands.entity(entity).despawn();
-            }
+            shown.take_down(commands);
         }
     }
 }
@@ -336,15 +359,15 @@ pub fn draw(
     }
     let gone: Vec<CellId> = reliefs.islands.keys().filter(|cell| !wanted.contains_key(cell)).copied().collect();
     for cell in gone {
-        if let Some(entity) = reliefs.islands.remove(&cell).and_then(|shown| shown.entity) {
-            commands.entity(entity).despawn();
+        if let Some(shown) = reliefs.islands.remove(&cell) {
+            shown.take_down(&mut commands);
         }
     }
 
     // Each island not yet read is read and ranked, the nearest first.
     let pool = AsyncComputeTaskPool::get();
     for (&cell, &(_, centre, _)) in &wanted {
-        reliefs.islands.entry(cell).or_insert(Shown { centre, ranked: None, standing: Arc::default(), ranking: None, meshing: None, eye: None, entity: None, water: None });
+        reliefs.islands.entry(cell).or_insert(Shown { centre, ranked: None, standing: Arc::default(), ranking: None, meshing: None, landing: None, eye: None, entity: None });
     }
     let mut busy = reliefs.islands.values().filter(|shown| shown.ranking.is_some()).count();
     let mut unread: Vec<(f32, CellId)> = reliefs.islands.iter().filter(|(_, shown)| shown.ranked.is_none() && shown.ranking.is_none()).map(|(&cell, _)| (wanted[&cell].0, cell)).collect();
@@ -362,51 +385,40 @@ pub fn draw(
         }));
     }
 
-    for (&cell, shown) in reliefs.islands.iter_mut() {
+    // The nearest first, so what a frame has room for goes to the island the
+    // tiles' edge crosses before any other.
+    let mut room = PIECE;
+    let mut islands: Vec<(CellId, &mut Shown)> = reliefs.islands.iter_mut().map(|(&cell, shown)| (cell, shown)).collect();
+    islands.sort_by(|a, b| wanted[&a.0].0.total_cmp(&wanted[&b.0].0));
+    for (cell, shown) in islands {
         if let Some((ranked, standing)) = shown.ranking.as_mut().and_then(|task| block_on(future::poll_once(task))) {
             (shown.ranked, shown.standing, shown.ranking) = (Some(ranked), standing, None);
         }
-        if let Some(Drawn { ground, water, cover }) = shown.meshing.as_mut().and_then(|task| block_on(future::poll_once(task))) {
-            shown.meshing = None;
-            let mesh = meshes.add(ground);
-            let entity = match shown.entity {
-                Some(entity) => {
-                    commands.entity(entity).insert(Mesh3d(mesh));
-                    entity
-                }
-                None => {
-                    let entity = commands.spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(terrain_material.for_level(LEVEL, &mut materials)),
-                        Transform::from_translation(origin.render_tile(&map, Qrz { q: shown.centre.0, r: shown.centre.1, z: 0 })),
-                        // The land's shadows are drawn from its heights
-                        // (`plugins::horizon`), never from a shadow map.
-                        NotShadowCaster,
-                        ReliefMesh,
-                    ));
-                    shown.entity = Some(entity.id());
-                    entity.id()
-                }
-            };
-            match cover {
-                Some(cover) => commands.entity(entity).insert(cover),
-                None => commands.entity(entity).remove::<RegionCover>(),
-            };
-            // Its rivers and lakes, solid as the tiles' water is at
-            // their edge.
-            match (shown.water, water) {
-                (Some(held), Some(water)) => {
-                    commands.entity(held).insert(Mesh3d(meshes.add(water)));
-                }
-                (Some(held), None) => {
-                    commands.entity(held).despawn();
-                    shown.water = None;
-                }
-                (None, Some(water)) => {
-                    let water = commands.spawn((Mesh3d(meshes.add(water)), MeshMaterial3d(water_material.1.clone()), Transform::default(), NotShadowCaster, ChildOf(entity)));
-                    shown.water = Some(water.id());
-                }
-                (None, None) => {}
+        if let Some(pieces) = shown.meshing.as_mut().and_then(|task| block_on(future::poll_once(task))) {
+            let at = origin.render_tile(&map, Qrz { q: shown.centre.0, r: shown.centre.1, z: 0 });
+            let entity = commands.spawn((ReliefMesh, Transform::from_translation(at), Visibility::Hidden)).id();
+            (shown.meshing, shown.landing) = (None, Some(Landing { entity, pieces }));
+        }
+        // Shown the frame after the last piece went up: what stands on it is
+        // taken into its stands in a frame of its own (`cover::draw`).
+        if let Some(landing) = shown.landing.take_if(|landing| landing.pieces.is_empty()) {
+            commands.entity(landing.entity).insert(Visibility::default());
+            if let Some(before) = shown.entity.replace(landing.entity) {
+                commands.entity(before).despawn();
+            }
+        }
+        if let Some(Landing { entity, pieces }) = &mut shown.landing {
+            while room > 0 {
+                let Some((size, piece)) = pieces.pop() else { break };
+                room = room.saturating_sub(size);
+                // The land's shadows are drawn from its heights
+                // (`plugins::horizon`), never from a shadow map. Its rivers
+                // and lakes are solid, as the tiles' water is at their edge.
+                match piece {
+                    Piece::Ground(mesh) => commands.entity(*entity).with_child((Mesh3d(meshes.add(mesh)), MeshMaterial3d(terrain_material.for_level(LEVEL, &mut materials)), NotShadowCaster)),
+                    Piece::Water(mesh) => commands.entity(*entity).with_child((Mesh3d(meshes.add(mesh)), MeshMaterial3d(water_material.1.clone()), NotShadowCaster)),
+                    Piece::Cover(cover) => commands.entity(*entity).with_child((cover, Transform::default(), Visibility::default())),
+                };
             }
         }
         // Drawn again once the edge has moved out of the strip it was
@@ -415,7 +427,7 @@ pub fn draw(
         let eye = from(shown.centre);
         let off = (wanted[&cell].0 - STRIP_WU.1).max(0.0);
         let moved = shown.eye.is_none_or(|was| was.distance(eye) > STEP_WU + MOVED * off);
-        if let (Some(ranked), None, true) = (&shown.ranked, &shown.meshing, moved) {
+        if let (Some(ranked), None, None, true) = (&shown.ranked, &shown.meshing, &shown.landing, moved) {
             let Some(biome) = solved.0.biome(cell) else { continue };
             let (ranked, grown, kit, world, centre) = (ranked.clone(), shown.standing.clone(), kit.kit.clone(), solved.0.clone(), shown.centre);
             let (places, map): (Vec<_>, _) = (places.0.iter().filter(|(at, _)| world.cell_of(at.q, at.r) == Some(cell)).map(|(at, place)| (*at, place.clone())).collect(), map.clone());
@@ -428,11 +440,11 @@ pub fn draw(
                 // drawn off its own height.
                 let raised = standing.stand.iter().zip(&relief.raised).map(|(&stood, raised)| CoverInstance { translation: stood.translation + Vec3::Y * *raised, biome, ..stood });
                 let placed = standing.tiles.iter().map(|&(tile, _)| tile).zip(raised);
-                Drawn {
-                    cover: cover::far_cover(placed, &kit, cell, |at| tolerance(eye, SLOPE, STRIP_WU.1, at)),
-                    ground: ground_mesh(&relief.ground, biome),
-                    water: (!relief.water.positions.is_empty()).then(|| water_mesh(&relief.water)),
-                }
+                let cover = cover::far_cover(placed, &kit, cell, |at| tolerance(eye, SLOPE, STRIP_WU.1, at));
+                let ground = cut(&relief.ground, PIECE).into_iter().map(|piece| (piece.indices.len() / 3, Piece::Ground(ground_mesh(&piece, biome))));
+                let water = (!relief.water.positions.is_empty()).then(|| ((relief.water.indices.len() + relief.water.faces.len()) / 3, Piece::Water(water_mesh(&relief.water))));
+                let cover = cover.into_iter().flat_map(|cover| cover.cut(PIECE)).map(|piece| (piece.parts.iter().map(|part| part.instances.len()).sum(), Piece::Cover(piece)));
+                ground.chain(water).chain(cover).collect()
             }));
         }
     }
@@ -443,6 +455,54 @@ pub fn draw(
 fn sunk(surface: &Surface) -> (Vec<[f32; 3]>, Vec<u32>) {
     let bias = level_depth_bias(LEVEL);
     (surface.positions.iter().map(|&[x, y, z]| [x, y - bias, z]).collect(), [surface.indices.as_slice(), surface.faces.as_slice()].concat())
+}
+
+/// `surface` in pieces of `most` triangles at the most, each of triangles
+/// that lie together, in the order they had, with the vertices it takes.
+fn cut(surface: &Surface, most: usize) -> Vec<Surface> {
+    let corners: Vec<&[u32]> = surface.indices.chunks_exact(3).chain(surface.faces.chunks_exact(3)).collect();
+    let place = |triangle: u32, axis: usize| surface.positions[corners[triangle as usize][0] as usize][axis];
+    let mut triangles: Vec<u32> = (0..corners.len() as u32).collect();
+    let (mut whole, mut small) = (vec![&mut triangles[..]], Vec::new());
+    while let Some(piece) = whole.pop() {
+        if piece.len() <= most {
+            piece.sort_unstable();
+            small.push(piece);
+            continue;
+        }
+        let wide = |axis: usize| {
+            let (lo, hi) = piece.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &t| (lo.min(place(t, axis)), hi.max(place(t, axis))));
+            hi - lo
+        };
+        let axis = if wide(0) > wide(2) { 0 } else { 2 };
+        let middle = piece.len() / 2;
+        piece.select_nth_unstable_by(middle, |&a, &b| place(a, axis).total_cmp(&place(b, axis)));
+        let (one, other) = piece.split_at_mut(middle);
+        whole.extend([one, other]);
+    }
+    let mut at = vec![u32::MAX; surface.positions.len()];
+    small
+        .into_iter()
+        .filter(|piece| !piece.is_empty())
+        .map(|piece| {
+            let mut out = Surface::default();
+            let own = || piece.iter().flat_map(|&t| corners[t as usize]).map(|&corner| corner as usize);
+            for corner in own() {
+                if at[corner] == u32::MAX {
+                    at[corner] = out.positions.len() as u32;
+                    out.positions.push(surface.positions[corner]);
+                    out.normals.push(surface.normals[corner]);
+                    out.falls.extend(surface.falls.get(corner));
+                    out.shut.extend(surface.shut.get(corner));
+                }
+                out.indices.push(at[corner]);
+            }
+            for corner in own() {
+                at[corner] = u32::MAX;
+            }
+            out
+        })
+        .collect()
 }
 
 /// The mesh the terrain's material draws of an island's ground, morphing
@@ -584,9 +644,9 @@ mod tests {
             standing: Arc::default(),
             ranking: None,
             meshing: None,
+            landing: None,
             eye: Some(Vec2::ZERO),
             entity: Some(drawn),
-            water: None,
         };
         app.world_mut().resource_mut::<Reliefs>().islands.insert(held.cell, shown);
         // Whether the island stands drawn, and whether it is held as read.
@@ -602,6 +662,37 @@ mod tests {
         assert_eq!(stands(&app), (true, false), "its own came changed");
         tell(&mut app, entered());
         assert_eq!(stands(&app), (false, false), "another world was entered");
+    }
+
+    /// A surface cut in pieces is the same triangles, each once, with the
+    /// corners it had and all that is told of them, and no piece over the
+    /// most.
+    #[test]
+    fn a_surface_in_pieces_is_the_same_surface() {
+        const WIDE: u32 = 40;
+        let mut surface = Surface::default();
+        for (i, j) in (0..=WIDE).flat_map(|j| (0..=WIDE).map(move |i| (i, j))) {
+            surface.positions.push([i as f32, (i * j % 7) as f32, j as f32 * 0.5]);
+            surface.normals.push([i as f32, 1.0, j as f32]);
+            surface.shut.push((i + j) as f32);
+        }
+        for (i, j) in (0..WIDE).flat_map(|j| (0..WIDE).map(move |i| (i, j))) {
+            let at = j * (WIDE + 1) + i;
+            surface.indices.extend([at, at + 1, at + WIDE + 1]);
+            surface.faces.extend([at + 1, at + WIDE + 2, at + WIDE + 1]);
+        }
+        let told = |surface: &Surface| {
+            let corner = |&k: &u32| (surface.positions[k as usize], surface.normals[k as usize], surface.shut[k as usize]);
+            let mut told: Vec<String> = surface.indices.chunks(3).chain(surface.faces.chunks(3)).map(|t| format!("{:?}", t.iter().map(corner).collect::<Vec<_>>())).collect();
+            told.sort();
+            told
+        };
+        let pieces = cut(&surface, 500);
+        assert!(pieces.len() > 1 && pieces.iter().all(|piece| (1..=500).contains(&(piece.indices.len() / 3))));
+        let mut together: Vec<String> = pieces.iter().flat_map(told).collect();
+        together.sort();
+        assert_eq!(together, told(&surface));
+        assert!(cut(&Surface::default(), 500).is_empty());
     }
 
     /// An island's tiles are read far enough out to hold all its land:

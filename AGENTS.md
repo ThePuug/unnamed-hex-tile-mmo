@@ -261,7 +261,7 @@ tiles (`client::systems::relief`), and lets go of one whose land lies
 past the reach.
 
 **INV-006 — The far ground is the tiles' own surface.** An island past
-the tiles is one mesh of its own tiles (`common_bevy::relief`): its
+the tiles is one surface of its own tiles (`common_bevy::relief`): its
 regions merged and their outlines thinned only under a tolerance that
 grows from nothing at the tiles' edge, every corner placed by the corner
 rule (`common::corner::meet`). Through the strip the edge moves in before
@@ -555,7 +555,9 @@ ground is drawn about are in one buffer that every ground and water material
 binds (`resources::GroundCuts`), which is written and changes none of them.
 Nor is it in an `Image`, which is copied and sent whole as anything in it
 changes: a reading of the land's shade writes over the layers it found
-otherwise (`horizon::Written`).
+otherwise (`horizon::Written`). And what is too much for one frame is cut off
+the main thread into what is not: an island drawn again goes up in pieces,
+hidden, and is shown whole (`relief::Landing`).
 
 **Client-side prediction.** `InputQueue` distinguishes local from remote
 players. `input::update_keybits` pushes a new `seq` at the front on any key
@@ -929,7 +931,7 @@ nearest, and `tiles_within` every one.
 
 **What the cover draws.** A region's trees are drawn a patch at a time
 (`cover::draw::Patch`), each with a box of its own, since a far island is
-one region of many thousand trees and a corner of it in sight would draw
+a few regions of many thousand trees and a corner of it in sight would draw
 them all. A patch is dropped where it is out of the frustum or under the
 sea's horizon (`cover::cull::Sight`), and on the GPU where its box was
 behind what the last frame drew (`cull::cull`, `cull::read_depth`). It is
