@@ -162,9 +162,9 @@ enum Kind {
     Water,
 }
 
-/// The rock's skin over the tiles within a radius of a centre: its panes,
-/// and which of the tiles under the ground are open. Where one is not, the
-/// rock is solid.
+/// The rock's skin over an island's tiles, each by its place from a centre:
+/// its panes, and which of the tiles under the ground are open. Where one is
+/// not, the rock is solid.
 struct Skin {
     panes: Arc<Panes>,
     /// The number of every tile under the ground that is open, a column's
@@ -179,7 +179,13 @@ struct Skin {
 /// open: the open ground of every column first, a pane to a column, and then
 /// two panes to each tile under it, its floor and the rock over that.
 struct Panes {
-    radius: i32,
+    /// The tiles held, a row to each `q` from this one on, and one row more,
+    /// where they end.
+    q: i32,
+    rows: Vec<Row>,
+    /// The row of every so-manieth pane of the open ground
+    /// ([`Panes::STRIDE`]), which a pane's own is found from.
+    row_of: Vec<u32>,
     /// Each pane's own ground, a roof's where the rock begins; none where
     /// it is not the island's.
     ground: Vec<Option<Ground>>,
@@ -193,6 +199,13 @@ struct Panes {
     lies: Vec<(i32, i32)>,
 }
 
+/// The tiles of one `q` that are held, from the first of the island's to the
+/// last and those beside them: the `r` of the first of them, and its number.
+struct Row {
+    r: i32,
+    at: usize,
+}
+
 impl std::ops::Deref for Skin {
     type Target = Panes;
 
@@ -203,29 +216,46 @@ impl std::ops::Deref for Skin {
 
 impl Skin {
     fn read(radius: i32, mut column_at: impl FnMut(i32, i32) -> Option<Column>) -> Skin {
-        let cells = ((2 * radius + 1) * (2 * radius + 1)) as usize;
-        let mut panes = Panes { radius, ground: vec![None; cells], water: vec![None; cells], hollow: vec![0; cells], floors: Vec::new(), lies: Vec::new() };
         // Water at nought is the sea's, the one plane.
         let fresh = |water: Option<Ground>| water.filter(|water| water.z > 0);
+        let (mut read, mut floors, mut lies) = (Vec::new(), Vec::new(), Vec::new());
         let mut columns = 0;
         for q in -radius..=radius {
             for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
                 let Some(column) = column_at(q, r) else { continue };
-                let i = panes.index(q, r);
-                panes.ground[i] = Some(column.ground);
-                panes.water[i] = fresh(column.water);
-                if !column.under.is_empty() {
-                    columns += 1;
-                    panes.hollow[i] = columns;
-                    panes.lies.extend(column.under.iter().map(|_| (q, r)));
-                    panes.floors.extend(column.under);
-                }
+                let hollow = !column.under.is_empty();
+                columns += u32::from(hollow);
+                read.push(((q, r), column.ground, fresh(column.water), if hollow { columns } else { 0 }));
+                lies.extend(column.under.iter().map(|_| (q, r)));
+                floors.extend(column.under);
             }
         }
+        let first = -radius - 1;
+        let mut spans = vec![(i32::MAX, i32::MIN); (2 * radius + 3) as usize];
+        for &((q, r), ..) in &read {
+            for [(dq, dr), _] in CORNER_NEIGHBOURS {
+                let (from, to) = &mut spans[(q + dq - first) as usize];
+                (*from, *to) = ((*from).min(r + dr), (*to).max(r + dr + 1));
+            }
+        }
+        let mut open = 0;
+        let mut rows: Vec<Row> = Vec::with_capacity(spans.len() + 1);
+        for (from, to) in spans {
+            rows.push(Row { r: from, at: open });
+            open += (from..to).len();
+        }
+        rows.push(Row { r: 0, at: open });
+        let row_of = (0..open).step_by(Panes::STRIDE).map(|pane| rows.partition_point(|row| row.at <= pane) as u32 - 1).collect();
         // An island is held for as long as it is in reach, so with no room to
         // spare: a list that grows by itself doubles.
-        panes.ground.reserve_exact(2 * panes.floors.len());
-        panes.water.reserve_exact(2 * panes.floors.len());
+        let all = open + 2 * floors.len();
+        let mut panes = Panes { q: first, rows, row_of, ground: Vec::with_capacity(all), water: Vec::with_capacity(all), hollow: vec![0; open], floors, lies };
+        panes.ground.resize(open, None);
+        panes.water.resize(open, None);
+        for (tile, ground, water, hollow) in read {
+            let pane = panes.top(tile).expect("every tile read is held");
+            (panes.ground[pane], panes.water[pane], panes.hollow[pane]) = (Some(ground), water, hollow);
+        }
         for floor in &panes.floors {
             panes.ground.extend([Some(floor.ground), Some(floor.roof)]);
             panes.water.extend([fresh(floor.water.map(|water| water.surface)), None]);
@@ -252,7 +282,7 @@ impl Skin {
 
     /// Where in `held` a column's tiles under its ground are.
     fn range(&self, tile: (i32, i32)) -> std::ops::Range<usize> {
-        match self.hollow[self.index(tile.0, tile.1)] {
+        match self.top(tile).map_or(0, |top| self.hollow[top]) {
             0 => 0..0,
             n => {
                 let (from, count) = self.columns[n as usize - 1];
@@ -261,17 +291,16 @@ impl Skin {
         }
     }
 
-    /// The tiles under a column's ground, highest first, and none past the
-    /// radius.
+    /// The tiles under a column's ground, highest first.
     fn under(&self, tile: (i32, i32)) -> &[Floor] {
-        if self.inside(tile) { &self.under[self.range(tile)] } else { &[] }
+        &self.under[self.range(tile)]
     }
 
-    /// The tiles of a column, highest first: the pane of each and that of the
-    /// rock over it, none over the open ground.
+    /// The tiles of a column held, highest first: the pane of each and that of
+    /// the rock over it, none over the open ground.
     fn tiles_of(&self, tile: (i32, i32)) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
         let under = self.held[self.range(tile)].iter().map(|&floor| (self.floor_pane(floor), Some(self.floor_pane(floor) + 1)));
-        std::iter::once((self.index(tile.0, tile.1), None)).chain(under)
+        self.top(tile).map(|top| (top, None)).into_iter().chain(under)
     }
 
     fn panes_of(&self, tile: (i32, i32)) -> impl Iterator<Item = usize> + '_ {
@@ -280,16 +309,25 @@ impl Skin {
 }
 
 impl Panes {
-    fn side(&self) -> usize {
-        (2 * self.radius + 1) as usize
+    const STRIDE: usize = 64;
+
+    /// The pane of a column's open ground, none where it is not held: that is
+    /// the sea.
+    fn top(&self, (q, r): (i32, i32)) -> Option<usize> {
+        let row = usize::try_from(q - self.q).ok()?;
+        let (row, next) = (self.rows.get(row)?, self.rows.get(row + 1)?);
+        let pane = row.at + usize::try_from(r.checked_sub(row.r)?).ok()?;
+        (pane < next.at).then_some(pane)
     }
 
-    fn index(&self, q: i32, r: i32) -> usize {
-        (q + self.radius) as usize * self.side() + (r + self.radius) as usize
+    /// Whether a column has tiles under its ground, open or not.
+    fn is_hollow(&self, tile: (i32, i32)) -> bool {
+        self.top(tile).is_some_and(|top| self.hollow[top] != 0)
     }
 
-    fn inside(&self, (q, r): (i32, i32)) -> bool {
-        hex_distance(q, r) <= self.radius
+    /// Every tile held, in the order of their panes.
+    fn tiles(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.rows.windows(2).zip(self.q..).flat_map(|(row, q)| (row[0].r..).take(row[1].at - row[0].at).map(move |r| (q, r)))
     }
 
     /// Whether a pane is the open ground's.
@@ -304,7 +342,11 @@ impl Panes {
     /// The tile a pane is of, by its place from the centre.
     fn tile(&self, pane: usize) -> (i32, i32) {
         if self.open(pane) {
-            return ((pane / self.side()) as i32 - self.radius, (pane % self.side()) as i32 - self.radius);
+            let mut row = self.row_of[pane / Self::STRIDE] as usize;
+            while self.rows[row + 1].at <= pane {
+                row += 1;
+            }
+            return (self.q + row as i32, self.rows[row].r + (pane - self.rows[row].at) as i32);
         }
         self.lies[self.floor(pane)]
     }
@@ -336,12 +378,9 @@ impl Panes {
 
 impl Skin {
     /// The tile of a column that one with its feet on the level `feet`
-    /// beside it meets (`common::grid::stood`): none past the radius.
+    /// beside it meets (`common::grid::stood`): none where it is not held.
     fn met(&self, tile: (i32, i32), feet: i32) -> Option<usize> {
-        if !self.inside(tile) {
-            return None;
-        }
-        let top = self.index(tile.0, tile.1);
+        let top = self.top(tile)?;
         let under = self.under(tile);
         if under.is_empty() {
             return Some(top);
@@ -358,16 +397,13 @@ impl Skin {
     /// tile goes down to the ground across or to the rock over the next tile
     /// under this one, whichever is higher; and from a roof so the other way
     /// up. Every edge of the skin has two panes, each across it from the
-    /// other. None past the radius.
+    /// other. None past what is held.
     fn across(&self, pane: usize, k: usize) -> Option<usize> {
         let own = self.tile(pane);
         let (dq, dr) = CORNER_NEIGHBOURS[k][0];
         let beside = (own.0 + dq, own.1 + dr);
-        if !self.inside(beside) {
-            return None;
-        }
-        let there = self.index(beside.0, beside.1);
-        if self.hollow[there] == 0 && self.hollow[self.index(own.0, own.1)] == 0 {
+        let there = self.top(beside)?;
+        if !self.is_hollow(beside) && !self.is_hollow(own) {
             return Some(there);
         }
         let level = self.level(pane);
@@ -442,15 +478,14 @@ fn others(corner: Corner, own: (i32, i32)) -> [(i32, i32); 2] {
     [tiles[1], tiles[2]]
 }
 
-/// The tiles within `radius` of a centre, parted into regions and the
-/// regions ranked.
+/// An island's tiles, parted into regions and the regions ranked.
 pub struct Ranked {
     skin: Skin,
     /// What is hollow, each with all that is open to it under the rock, and
     /// which of them each tile under the ground is of.
     hollows: Vec<Hollow>,
     hollow_of: Vec<u32>,
-    /// Each pane's region; [`VOID`] past the radius.
+    /// Each pane's region.
     region: Vec<u32>,
     /// Each region's level, its water's where it is water, and what it is
     /// of.
@@ -584,10 +619,6 @@ pub struct Relief {
     pub raised: Vec<f32>,
 }
 
-fn hex_distance(q: i32, r: i32) -> i32 {
-    q.abs().max(r.abs()).max((q + r).abs())
-}
-
 /// How wide so many tiles are that so many tile edges bound, in world units.
 fn width(tiles: f32, edges: f32) -> f32 {
     4.0 * tiles / edges * 3f32.sqrt()
@@ -600,14 +631,13 @@ fn width(tiles: f32, edges: f32) -> f32 {
 pub fn rank(radius: i32, column_at: impl FnMut(i32, i32) -> Option<Column>) -> Ranked {
     let skin = Skin::read(radius, column_at);
     let panes = skin.ground.len();
-    let inside = |pane: usize| !skin.open(pane) || skin.inside(skin.tile(pane));
     let shows: Vec<(Kind, i32)> = (0..panes).map(|pane| skin.shows(pane)).collect();
 
     let mut region = vec![VOID; panes];
     let (mut level, mut kind, mut area, mut centre) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut sums: Vec<Sums> = Vec::new();
     let mut stack = Vec::new();
-    for first in (0..panes).filter(|&pane| inside(pane)) {
+    for first in 0..panes {
         if region[first] != VOID {
             continue;
         }
@@ -640,7 +670,7 @@ pub fn rank(radius: i32, column_at: impl FnMut(i32, i32) -> Option<Column>) -> R
     let mut extent = vec![0f32; count];
     let mut beside: Vec<BTreeMap<u32, Border>> = vec![BTreeMap::new(); count];
     let mut edges = vec![0f32; count];
-    for pane in (0..panes).filter(|&pane| inside(pane)) {
+    for pane in 0..panes {
         let own = region[pane];
         let (q, r) = skin.tile(pane);
         extent[own as usize] = extent[own as usize].max(spot(q, r).distance(centre[own as usize]));
@@ -823,17 +853,16 @@ impl Ranked {
     }
 
     /// The island's own ground at a tile, by its place from the centre:
-    /// none where the tile is not the island's or lies past what was
-    /// read.
+    /// none where the tile is not the island's.
     pub fn ground_at(&self, q: i32, r: i32) -> Option<Ground> {
-        self.skin.inside((q, r)).then(|| self.skin.ground[self.skin.index(q, r)]).flatten()
+        self.skin.ground[self.skin.top((q, r))?]
     }
 
     /// Where the rock over the highest of the tiles under a column's ground
     /// begins, as [`Ranked::ground_at`] gives the ground: none where nothing
     /// is hollow there.
     pub fn highest_roof(&self, q: i32, r: i32) -> Option<Ground> {
-        let floor = *self.skin.inside((q, r)).then(|| self.skin.held[self.skin.range((q, r))].first()).flatten()?;
+        let floor = *self.skin.held[self.skin.range((q, r))].first()?;
         self.skin.ground[self.skin.floor_pane(floor) + 1]
     }
 
@@ -841,7 +870,7 @@ impl Ranked {
     fn pane(&self, tile: (i32, i32), on: Foothold) -> usize {
         let floor = |nth: u8| self.skin.floor_pane(self.skin.held[self.skin.range(tile)][nth as usize]);
         match on {
-            Foothold::Open => self.skin.index(tile.0, tile.1),
+            Foothold::Open => self.skin.top(tile).expect("a tile of the island"),
             Foothold::Floor(nth) => floor(nth),
             Foothold::Roof(nth) => floor(nth) + 1,
         }
@@ -895,22 +924,19 @@ impl Ranked {
                 drawn[link] = end;
             }
         }
-        let radius = skin.radius;
-        let inside = |q: i32, r: i32| skin.inside((q, r));
+        let inside = |q: i32, r: i32| skin.top((q, r)).is_some();
         // What each pane is drawn as: nothing under the eye's own tiles,
         // itself round their edge, and past it its region.
         let mut shown = vec![VOID; self.region.len()];
-        for q in -radius..=radius {
-            for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
-                let far = eye.distance(spot(q, r));
-                for pane in skin.panes_of((q, r)) {
-                    shown[pane] = if far < tiles.0 { VOID } else if far < tiles.1 { FANNED } else { drawn[self.region[pane] as usize] };
-                }
+        for (q, r) in skin.tiles() {
+            let far = eye.distance(spot(q, r));
+            for pane in skin.panes_of((q, r)) {
+                shown[pane] = if far < tiles.0 { VOID } else if far < tiles.1 { FANNED } else { drawn[self.region[pane] as usize] };
             }
         }
         // What a tile is drawn as where it is drawn as no region, its panes
         // all alike.
-        let at = |q: i32, r: i32| if inside(q, r) { shown[skin.index(q, r)] } else { VOID };
+        let at = |q: i32, r: i32| skin.top((q, r)).map_or(VOID, |pane| shown[pane]);
         // What lies across a side of a pane drawn as a region, none where
         // that is the region itself.
         let across = |pane: usize, k: usize| -> Option<u32> {
@@ -1032,7 +1058,7 @@ impl Ranked {
         // it is drawn off its own level.
         let rock_y = |pane: usize, corner: Corner| if wet(pane) { ground_y(pane, corner).min(water_y(pane, corner)) } else { ground_y(pane, corner) };
         // The pane of a region at a corner of its outline.
-        let of = |corner: Corner, region: u32| about(corner).into_iter().filter(|&(q, r)| inside(q, r)).flat_map(|tile| skin.panes_of(tile)).find(|&pane| shown[pane] == region).expect("a region's corner is one of its tiles'");
+        let of = |corner: Corner, region: u32| about(corner).into_iter().flat_map(|tile| skin.panes_of(tile)).find(|&pane| shown[pane] == region).expect("a region's corner is one of its tiles'");
 
         let raised = standing.iter().map(|&(tile, on)| {
             let pane = self.pane(tile, on);
@@ -1047,7 +1073,7 @@ impl Ranked {
         // how many of the two sides go on is counted here.
         let slit = |edge: &Edge| {
             let (q, r) = skin.tile(edge.pane);
-            [(0, 0), CORNER_NEIGHBOURS[edge.side][0], CORNER_NEIGHBOURS[edge.side][1]].iter().any(|&(dq, dr)| inside(q + dq, r + dr) && skin.hollow[skin.index(q + dq, r + dr)] != 0)
+            [(0, 0), CORNER_NEIGHBOURS[edge.side][0], CORNER_NEIGHBOURS[edge.side][1]].iter().any(|&(dq, dr)| skin.is_hollow((q + dq, r + dr)))
         };
         let pair = |corner: Corner, a: u32, b: u32| (corner, a.min(b), a.max(b));
         let mut goes_on: HashMap<(Corner, u32, u32), u8> = HashMap::new();
@@ -1240,17 +1266,12 @@ impl Ranked {
         let mut fans = Tiles::new(summary_lattice(0), qrz::Qrz { q: 0, r: 0, z: 0 }, 0.0, &ground, &hollow, bends);
         fans.rock = Some(&rock);
         let mut toward: BTreeMap<(i32, i32), (bool, [bool; 6])> = BTreeMap::new();
-        for q in -radius..=radius {
-            for r in (-radius).max(-radius - q)..=radius.min(radius - q) {
-                if at(q, r) != FANNED {
-                    continue;
-                }
-                toward.insert((q, r), (true, std::array::from_fn(|k| inside(q + CORNER_NEIGHBOURS[k][0].0, r + CORNER_NEIGHBOURS[k][0].1))));
-                for k in 0..6 {
-                    let (dq, dr) = CORNER_NEIGHBOURS[k][0];
-                    if at(q + dq, r + dr) < FANNED {
-                        toward.entry((q + dq, r + dr)).or_insert((false, [false; 6])).1[(k + 3) % 6] = true;
-                    }
+        for (q, r) in skin.tiles().filter(|&(q, r)| at(q, r) == FANNED) {
+            toward.insert((q, r), (true, std::array::from_fn(|k| inside(q + CORNER_NEIGHBOURS[k][0].0, r + CORNER_NEIGHBOURS[k][0].1))));
+            for k in 0..6 {
+                let (dq, dr) = CORNER_NEIGHBOURS[k][0];
+                if at(q + dq, r + dr) < FANNED {
+                    toward.entry((q + dq, r + dr)).or_insert((false, [false; 6])).1[(k + 3) % 6] = true;
                 }
             }
         }
@@ -1429,6 +1450,10 @@ mod tests {
     use super::*;
     use crate::summary_mesh::cell_fan;
 
+    fn hex_distance(q: i32, r: i32) -> i32 {
+        q.abs().max(r.abs()).max((q + r).abs())
+    }
+
     /// No corner bent.
     fn straight(_: i32, _: i32) -> Bends {
         Bends::default()
@@ -1472,7 +1497,7 @@ mod tests {
         let mut hollow = 0;
         for seed in 0..20 {
             let skin = Skin::read(12, hollowed(seed));
-            for pane in (0..skin.ground.len()).filter(|&pane| skin.inside(skin.tile(pane))) {
+            for pane in 0..skin.ground.len() {
                 for k in 0..6 {
                     let Some(there) = skin.across(pane, k) else { continue };
                     let back = if skin.tile(there) == skin.tile(pane) { k } else { (k + 3) % 6 };
