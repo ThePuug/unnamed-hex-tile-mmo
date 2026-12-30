@@ -1,6 +1,5 @@
-use bevy::prelude::*;
+use bevy::{platform::hash::FixedHasher, prelude::*};
 use dashmap::DashMap;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,6 +12,12 @@ use crate::{
     components::entity_type::*,
     outline::Outline,
 };
+
+/// The tiles' own tables. Their keys are places and come from the world, so
+/// they are hashed for speed: every step, every mesh and every chunk laid is
+/// some hundreds of looks into them.
+type Shards<K, V> = DashMap<K, V, FixedHasher>;
+type HashMap<K, V> = std::collections::HashMap<K, V, FixedHasher>;
 
 /// A circle a walker goes round, of a den's piece: its centre from the
 /// centre of its den's tile, `anchor`, in world units along the ground, its
@@ -120,24 +125,24 @@ pub struct Map {
     radius: f32,
     rise: f32,
     /// Each column's levels: single shard probe, no chunk derivation.
-    flat: Arc<DashMap<(i32, i32), Column>>,
+    flat: Arc<Shards<(i32, i32), Column>>,
     /// Flooded tiles only: the water over each, its surface and the way it
     /// runs. A tile absent here is dry.
-    water: Arc<DashMap<(i32, i32, i32), common::grid::Water>>,
+    water: Arc<Shards<(i32, i32, i32), common::grid::Water>>,
     /// How far each tile's surface runs from its level
     /// (`common::grid::Ground::fine`), where it is off it at all.
-    fine: Arc<DashMap<(i32, i32, i32), i8>>,
+    fine: Arc<Shards<(i32, i32, i32), i8>>,
     /// Where the rock over a tile begins, for each tile with another over
     /// it in its column.
-    roofs: Arc<DashMap<(i32, i32, i32), common::grid::Ground>>,
+    roofs: Arc<Shards<(i32, i32, i32), common::grid::Ground>>,
     /// Chunk-sharded storage for mesh generation and EntityType lookups.
-    chunks: Arc<DashMap<ChunkId, HashMap<(i32, i32, i32), EntityType>>>,
+    chunks: Arc<Shards<ChunkId, HashMap<(i32, i32, i32), EntityType>>>,
     changed: Arc<AtomicBool>,
     revision: Arc<std::sync::atomic::AtomicU64>,
     /// The dens' circles, each under every tile a walker in which may meet
     /// it, and the tiles each den's are under, by its tile.
-    solids: Arc<DashMap<(i32, i32), Vec<Solid>>>,
-    solid_tiles: Arc<DashMap<(i32, i32), Vec<(i32, i32)>>>,
+    solids: Arc<Shards<(i32, i32), Vec<Solid>>>,
+    solid_tiles: Arc<Shards<(i32, i32), Vec<(i32, i32)>>>,
     /// The grid's geometry: conversion, vertices, faces.
     geo: Arc<qrz::Map>,
 }
@@ -148,15 +153,15 @@ impl Map {
         Map {
             radius: map.radius(),
             rise: map.rise(),
-            flat: Arc::new(DashMap::new()),
-            water: Arc::new(DashMap::new()),
-            fine: Arc::new(DashMap::new()),
-            roofs: Arc::new(DashMap::new()),
-            chunks: Arc::new(DashMap::new()),
+            flat: Arc::default(),
+            water: Arc::default(),
+            fine: Arc::default(),
+            roofs: Arc::default(),
+            chunks: Arc::default(),
             changed: Arc::new(AtomicBool::new(false)),
             revision: Arc::default(),
-            solids: Arc::new(DashMap::new()),
-            solid_tiles: Arc::new(DashMap::new()),
+            solids: Arc::default(),
+            solid_tiles: Arc::default(),
             geo: Arc::new(map),
         }
     }
@@ -298,9 +303,14 @@ impl Map {
         if let Some(mut bucket) = self.chunks.get_mut(&chunk) {
             bucket.remove(&tile);
         }
-        self.fine.remove(&tile);
-        self.roofs.remove(&tile);
-        self.water.remove(&tile);
+        self.unlie(&tile);
+    }
+
+    /// Lets go of a tile's surface, the rock over it and the water on it.
+    fn unlie(&self, tile: &(i32, i32, i32)) {
+        self.fine.remove(tile);
+        self.roofs.remove(tile);
+        self.water.remove(tile);
     }
 
     /// Stands the corners of the column `(q, r)` where `bends` has them,
@@ -481,8 +491,8 @@ impl Map {
         for &(q, r, _) in &tiles {
             self.flat.remove(&(q, r));
         }
-        for tile in tiles {
-            self.forget(tile, chunk_id);
+        for tile in &tiles {
+            self.unlie(tile);
         }
         self.chunks.remove(&chunk_id);
         self.touch();
