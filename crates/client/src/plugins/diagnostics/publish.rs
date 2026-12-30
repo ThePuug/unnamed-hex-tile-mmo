@@ -26,7 +26,7 @@ const MB: f64 = 1_048_576.0;
 /// How often the metrics are published.
 const EVERY: Duration = Duration::from_millis(500);
 
-/// The span the frame time's p95 is taken over.
+/// The span the frame time's p95 and the frames a second are taken over.
 const FRAME_WINDOW: Duration = Duration::from_secs(2);
 
 /// How long a diagnostic may go unmeasured and still be published: a pass
@@ -49,6 +49,12 @@ impl Publication {
         let mut times: Vec<f64> = self.frames.iter().map(|&(_, ms)| ms).collect();
         times.sort_by(f64::total_cmp);
         common::quantile(&times, 0.95).unwrap_or(0.0)
+    }
+
+    /// The frames kept over the time they took.
+    fn fps(&self) -> f64 {
+        let took: f64 = self.frames.iter().map(|&(_, ms)| ms).sum();
+        if took > 0.0 { self.frames.len() as f64 * 1000.0 / took } else { 0.0 }
     }
 }
 
@@ -82,9 +88,8 @@ pub fn publish(
     publication.due = EVERY;
     let gathering = metrics.time(&m::GATHERING);
 
-    let p95 = publication.frame_p95();
-    metrics.record(&m::FRAME_P95, p95);
-    metrics.record(&m::FPS, if p95 > 0.0 { 1000.0 / p95 } else { 0.0 });
+    metrics.record(&m::FRAME_P95, publication.frame_p95());
+    metrics.record(&m::FPS, publication.fps());
 
     let memory = metrics::memory();
     metrics.record(&m::WORKING, memory.working_set as f64 / MB);
@@ -164,4 +169,32 @@ pub fn publish(
 
     drop(gathering);
     metrics.publish(now.as_secs_f64());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(times: impl IntoIterator<Item = f64>) -> Publication {
+        Publication { frames: times.into_iter().map(|ms| (Duration::ZERO, ms)).collect(), ..default() }
+    }
+
+    /// Sixty a second on a display at 165 Hz: three frames of three
+    /// refreshes to one of two.
+    #[test]
+    fn frames_shown_for_uneven_refreshes_are_no_fewer() {
+        let even = drawn([1000.0 / 60.0; 120]);
+        let uneven = drawn((0..120).map(|i| [2.0, 3.0, 3.0, 3.0][i % 4] * 1000.0 / 165.0));
+        assert!((uneven.fps() - even.fps()).abs() < 0.5, "{} against {}", uneven.fps(), even.fps());
+        assert!(uneven.frame_p95() > even.frame_p95());
+    }
+
+    /// One frame in a hundred and twenty is none of the slowest twentieth.
+    #[test]
+    fn a_freeze_the_p95_passes_over_costs_frames() {
+        let steady = drawn([1000.0 / 60.0; 120]);
+        let froze = drawn((0..120).map(|i| if i == 60 { 100.0 } else { 1000.0 / 60.0 }));
+        assert_eq!(froze.frame_p95(), steady.frame_p95());
+        assert!(froze.fps() < steady.fps());
+    }
 }

@@ -5,7 +5,8 @@ use super::{Family, Metric};
 
 crate::metrics! {
     /// The frame time's p95 over the last two seconds, in milliseconds,
-    /// and the frames a second that is.
+    /// and the frames drawn a second over the same two: the one tells a
+    /// late frame, the other a rate not held.
     FRAME_P95 = Metric::gauge("frame", "p95_ms");
     FPS = Metric::gauge("frame", "fps");
 

@@ -13,9 +13,14 @@ use crate::{panel::*, widgets::*};
 
 const MB5: NumFmt = NumFmt { width: 5, precision: Precision::Integer, overflow: Overflow::Suffix };
 
-/// A frame against 144 and 60 frames a second.
-const ALARM_FRAME: Alarm = Alarm { bands: &[(6.944, COLOR_NORMAL), (16.667, COLOR_WARN), (f64::INFINITY, COLOR_CRITICAL)] };
-const ALARM_FPS: Alarm = Alarm { bands: &[(60.0, COLOR_CRITICAL), (144.0, COLOR_WARN), (f64::INFINITY, COLOR_NORMAL)] };
+/// A frame's p95 where sixty are drawn a second. A display whose refresh
+/// sixty does not divide shows a frame for two refreshes or for three, three
+/// of a 165 Hz one's being 18.2 ms and four 24.2: over this one came late.
+const ALARM_FRAME: Alarm = Alarm { bands: &[(20.0, COLOR_NORMAL), (f64::INFINITY, COLOR_CRITICAL)] };
+/// The frames drawn a second, under sixty by more than the clock's slack.
+const ALARM_FPS: Alarm = Alarm { bands: &[(58.0, COLOR_CRITICAL), (f64::INFINITY, COLOR_NORMAL)] };
+/// Work that has to fit in one of sixty frames a second.
+const ALARM_WORK: Alarm = Alarm { bands: &[(16.667, COLOR_NORMAL), (f64::INFINITY, COLOR_CRITICAL)] };
 /// A system's p95 against the frame.
 const ALARM_TIMING: Alarm = Alarm { bands: &[(16.667, COLOR_NORMAL), (33.333, COLOR_WARN), (f64::INFINITY, COLOR_CRITICAL)] };
 /// A draw call costs the thread that encodes it, every frame, and a wood
@@ -59,7 +64,7 @@ fn frame(ui: &mut egui::Ui, v: &View) {
 /// look.
 fn frame_summary(ui: &mut egui::Ui, v: &View) {
     frame(ui, v);
-    v.gauge(ui, "RENDER", &m::RENDER, &TIME5, "ms", SparkScale::Fixed(33.0), &ALARM_FRAME);
+    v.gauge(ui, "RENDER", &m::RENDER, &TIME5, "ms", SparkScale::Fixed(33.0), &ALARM_WORK);
 }
 
 /// The render thread's schedule a phase at a time, in the schedule's
@@ -334,8 +339,8 @@ fn passes_sum(ui: &mut egui::Ui, v: &View, label: &str, passes: &[(&str, f64, f6
     let gpu: f64 = passes.iter().map(|p| p.2).sum();
     v.row(ui, |s| {
         s.wide(&format!("{label:<31}"), COLOR_DIM);
-        s.half(&format!("{:>5}{:<2}", PASS_MS.fmt(cpu), "c"), ALARM_FRAME.color(cpu));
-        s.half(&format!("{:>5}{:<2}", PASS_MS.fmt(gpu), "g"), ALARM_FRAME.color(gpu));
+        s.half(&format!("{:>5}{:<2}", PASS_MS.fmt(cpu), "c"), ALARM_WORK.color(cpu));
+        s.half(&format!("{:>5}{:<2}", PASS_MS.fmt(gpu), "g"), ALARM_WORK.color(gpu));
     });
 }
 
