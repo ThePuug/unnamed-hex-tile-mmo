@@ -30,6 +30,14 @@ use crate::systems::{far::Solved, relief::Reliefs};
 pub struct Places(pub Arc<HashMap<Qrz, Place>>);
 
 impl Places {
+    /// The tiles of what the settlers of every hub are to take down.
+    pub fn falls(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.0.iter().flat_map(|(at, place)| {
+            let falls: &[(i16, i16)] = if let Place::Hub { falls, .. } = place { falls } else { &[] };
+            falls.iter().map(|&(q, r)| (at.q + q as i32, at.r + r as i32))
+        })
+    }
+
     /// The dens among them, by the tile each one's pack stands on.
     pub fn dens(&self) -> impl Iterator<Item = (Qrz, DenLook)> + '_ {
         self.0.iter().filter_map(|(&at, place)| den(place).map(|look| (at, look)))
@@ -39,7 +47,15 @@ impl Places {
 fn den(place: &Place) -> Option<DenLook> {
     match place {
         Place::Den(look) => Some(*look),
-        Place::Hub(_) | Place::Bridge(_) => None,
+        Place::Hub { .. } | Place::Bridge(_) => None,
+    }
+}
+
+/// What stands on the ground of a hub.
+fn hub(place: &Place) -> Option<&Vec<(i16, i16, common::Cover)>> {
+    match place {
+        Place::Hub { stands, .. } => Some(stands),
+        Place::Den(_) | Place::Bridge(_) => None,
     }
 }
 
@@ -91,12 +107,15 @@ pub fn apply(
             info!("bridge told of at ({}, {}): {}", at.q, at.r, match place { Some(_) => format!("{:?} of {} spans", bridge.built, bridge.spans), None => "gone".to_owned() });
             continue;
         }
-        if let Some(cell) = solved.0.cell_of(at.q, at.r) {
+        // What a hub is to take down stands as it did
+        let [stood, stands] = [was.as_ref(), place.as_ref()].map(|place| place.and_then(hub));
+        if let Some(cell) = solved.0.cell_of(at.q, at.r).filter(|_| stood.is_none() || stood != stands) {
             reliefs.redraw(cell);
         }
         let dens = [&was, place].map(|place| place.as_ref().and_then(den));
         if dens == [None, None] {
-            info!("hub at ({}, {}): {} tiles", at.q, at.r, match place { Some(Place::Hub(tiles)) => tiles.len(), _ => 0 });
+            let (tiles, falls) = if let Some(Place::Hub { stands, falls }) = place { (stands.len(), falls.len()) } else { (0, 0) };
+            info!("hub at ({}, {}): {tiles} tiles, {falls} to be taken down", at.q, at.r);
             continue;
         }
         info!("den at ({}, {}): {:?}", at.q, at.r, dens[1]);

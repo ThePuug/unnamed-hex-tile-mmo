@@ -1,7 +1,8 @@
 //! What is not built yet, drawn where it will stand: a ghost of the thing a
 //! player is choosing to build, where it would go ([`Ghost::Planned`]), and
 //! one of each thing anyone in sight has placed, at work on it or not
-//! ([`Ghost::Rising`]). A thing being taken down, or chosen to be, stands as it
+//! ([`Ghost::Rising`]). A thing being taken down, or chosen to be, or that a
+//! hub's settlers are to take down since a plan gave it up, stands as it
 //! is with a red line round it ([`Line::Falls`]). What shows a work stays until
 //! what is drawn is as the work leaves it, so nothing is ever between the two,
 //! and goes where the work is broken off.
@@ -40,8 +41,19 @@ pub enum Shown {
 #[derive(Resource, Default)]
 pub struct Unbuilt {
     pub sites: Vec<(Site, Shown)>,
-    /// Each work seen, by who is at it, and when it ended where it has.
-    works: Vec<(Entity, (Site, Shown), Option<Duration>)>,
+    /// Each work seen, by who is at it, none for what a hub is to take down,
+    /// and when it ended where it has.
+    works: Vec<(Option<Entity>, (Site, Shown), Option<Duration>)>,
+}
+
+/// What stands on `tile` as it falls: a thing raised, or as far as it is.
+fn falling(tile: (i32, i32), map: &Map) -> Option<(Site, Shown)> {
+    let cover = map.cover_at(tile.0, tile.1);
+    let what = match cover::built_on(cover, tile)?.kind {
+        Kind::Raised(fixture, _) => Raised::Fixture(fixture),
+        _ => Raised::Construct(building::standing(cover)?),
+    };
+    Some((Site { at: tile, turn: building::turn(cover), what }, Shown::Falls))
 }
 
 /// The model a thing on a tile of its own stands as; none for a piece of a bridge.
@@ -74,7 +86,7 @@ fn drawn(site: Site, meshes: &SummaryMeshes) -> bool {
 }
 
 /// Finds what is not built yet and what is on its way down: what the player is choosing or has just
-/// asked to build or take down, and what each in sight is at work on.
+/// asked to build or take down, what each in sight is at work on, and what each hub is to take down.
 pub fn find(
     mut unbuilt: ResMut<Unbuilt>,
     panel: Res<BuildPanel>,
@@ -90,14 +102,18 @@ pub fn find(
         Activity::Raze(site) => Some((site, Shown::Falls)),
         _ => None,
     });
+    let under_way: Vec<(Option<Entity>, (Site, Shown))> = workers.iter()
+        .filter_map(|(ent, ..)| Some((Some(ent), at_work(ent)?)))
+        .chain(places.falls().filter_map(|tile| Some((None, falling(tile, &map)?))))
+        .collect();
     let mut works = unbuilt.works.clone();
-    for (ent, ..) in &workers {
-        if let Some(work) = at_work(ent).filter(|&work| !works.iter().any(|&(who, of, ended)| (who, of, ended) == (ent, work, None))) {
-            works.push((ent, work, None));
+    for &(who, work) in &under_way {
+        if !works.contains(&(who, work, None)) {
+            works.push((who, work, None));
         }
     }
-    works.retain_mut(|(ent, work, ended)| {
-        if ended.is_none() && at_work(*ent) == Some(*work) {
+    works.retain_mut(|(who, work, ended)| {
+        if ended.is_none() && under_way.contains(&(*who, *work)) {
             return true;
         }
         let since = now.saturating_sub(*ended.get_or_insert(now));
@@ -143,9 +159,12 @@ pub fn stand(
     }
     let Some((kit, lines)) = kit.zip(lines) else { return };
     for &(site, shown) in unbuilt.sites.iter().filter(|(site, shown)| !standing.iter().any(|(_, Showing(of, is))| (of, is) == (site, shown))) {
-        let Some((kind, (tile, _))) = kind(site.what).zip(map.get_by_qr(site.at.0, site.at.1)) else { continue };
-        // The model that stands on the tile, as it is drawn once it does
-        let variation = if matches!(site.what, Raised::Fixture(_)) { building::variation(site.at) } else { 0 };
+        let as_drawn = match shown {
+            Shown::Falls => cover::built_on(map.cover_at(site.at.0, site.at.1), site.at).map(|stood| (stood.kind, stood.variation, stood.yaw)),
+            // The model that stands on the tile, as it is drawn once it does
+            Shown::Ghost(_) => kind(site.what).map(|kind| (kind, if matches!(site.what, Raised::Fixture(_)) { building::variation(site.at) } else { 0 }, turn_yaw(site.turn))),
+        };
+        let Some(((kind, variation, yaw), (tile, _))) = as_drawn.zip(map.get_by_qr(site.at.0, site.at.1)) else { continue };
         let Some((mesh, scale)) = kit.kit.model(kind, variation) else { continue };
         // Its colours are its mesh's own
         let white = white.get_or_insert_with(|| materials.add(CelMaterial { base: StandardMaterial::default(), extension: Cel::solid(&horizon) }));
@@ -153,7 +172,7 @@ pub fn stand(
         let stands = Transform {
             translation: origin.render_tile(&map, tile) + Vec3::Y * up,
             // An instance's turn runs the other way about the vertical
-            rotation: Quat::from_rotation_y(-turn_yaw(site.turn)),
+            rotation: Quat::from_rotation_y(-yaw),
             scale: Vec3::splat(scale),
         };
         let thing = commands.spawn((Showing(site, shown), stands, Visibility::default())).id();
@@ -168,7 +187,7 @@ pub fn stand(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use common::building::{Construct, Kind as Built};
+    use common::building::{Construct, Fixture, Kind as Built};
     use common_bevy::components::entity_type::{decorator::Decorator, EntityType};
     use qrz::Qrz;
 
@@ -220,5 +239,37 @@ mod tests {
         app.world_mut().entity_mut(builder).remove::<Gathering>();
         map.insert(tile, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
         assert_eq!(find(&mut app, 0), vec![], "gone, and drawn no more");
+    }
+
+    /// What a hub is to take down has its line from when the hub is told of until it is down, whoever
+    /// is or is not at it, raised or as far as it is; and none where nothing stands.
+    #[test]
+    fn what_a_plan_gave_up_is_lined_until_it_is_down() {
+        let mut app = App::new();
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let lay = |q: i32, cover: common::Cover| map.insert(Qrz { q, r: 4, z: 3 }, EntityType::Decorator(Decorator { cover, is_solid: true }));
+        let begun = Fixture::Tent.begun(common::Cover::NONE).unwrap();
+        let tent = std::iter::successors(Some(begun), |&cover| building::advanced(cover)).last().unwrap();
+        lay(5, building::turning(tent, 2));
+        lay(6, begun);
+        lay(7, common::Cover::NONE);
+        lay(8, tent);
+        let hearth = Qrz { q: 4, r: 4, z: 0 };
+        let hub = |falls: Vec<(i16, i16)>| Places(std::sync::Arc::new([(hearth, Place::Hub { stands: Vec::new(), falls })].into()));
+        app.insert_resource(map.clone()).insert_resource(Time::<Real>::default()).insert_resource(hub(vec![(1, 0), (2, 0), (3, 0)]));
+        app.init_resource::<Unbuilt>().init_resource::<BuildPanel>().init_resource::<SummaryMeshes>();
+        let find = |app: &mut App| {
+            app.world_mut().run_system_once(super::find).unwrap();
+            app.world().resource::<Unbuilt>().sites.clone()
+        };
+        let site = |q: i32, turn: u8| (Site { at: (q, 4), turn, what: Raised::Fixture(Fixture::Tent) }, Shown::Falls);
+        assert_eq!(find(&mut app), vec![site(5, 2), site(6, 0)]);
+        lay(5, common::Cover::NONE);
+        assert_eq!(find(&mut app), vec![site(6, 0)], "down, though the hub is not told of again yet");
+        app.insert_resource(hub(Vec::new()));
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(1));
+        find(&mut app);
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(1));
+        assert_eq!(find(&mut app), vec![], "kept after all");
     }
 }

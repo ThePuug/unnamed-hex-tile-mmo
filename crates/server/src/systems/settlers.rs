@@ -570,10 +570,15 @@ fn planned(hubs: &Hubs, key: (i32, i32), what: What) -> Option<(i32, i32)> {
 }
 
 /// What stands on `tile` that a settler takes down, as the tile is left
-/// and what its camp has of it: a fixture or a hearth, and never a
-/// blockade, which is its builder's.
+/// and what its camp has of it ([`cleared`]).
 fn clearable(site: &Site, tile: (i32, i32)) -> Option<(common::Cover, Needs)> {
-    let cover = site.ground.cover(tile.0, tile.1)?;
+    cleared(site.ground.cover(tile.0, tile.1)?)
+}
+
+/// `cover` as a settler leaves it that takes down what is built there, and what
+/// its camp has of that: a fixture or a hearth, and never a blockade, which is
+/// its builder's.
+pub(crate) fn cleared(cover: common::Cover) -> Option<(common::Cover, Needs)> {
     building::cleared(cover).filter(|_| building::standing(cover).is_none_or(|construct| construct.kind == Kind::Hearth))
 }
 

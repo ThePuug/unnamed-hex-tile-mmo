@@ -1125,7 +1125,8 @@ hub.
 **Ghosts.** What is drawn see-through is a `client::systems::ghost::Ghost`, a component on the
 thing that every mesh under it is drawn by, and nothing else swaps a material for one: a lurker,
 what is planned and what is being raised. What is being taken down is no ghost: it stands as it is,
-a red line round it (`cover::outline::Line::Falls`). Whatever a player raises or
+a red line round it (`cover::outline::Line::Falls`), and so does what a plan gave up until its settlers
+have it down, which is a camp's to say (`Camp::clearing`) and told with its hub (`Place::Hub`). Whatever a player raises or
 takes down by hand is an `Activity::Raise`, `Raze` or `Placed` of its `common::building::Site`, which
 the server says as it does any work, so its ghost is seen by all who see its
 builder. Asking to build places a thing (`Hands::place`) and no more: `building::work_on_placed` sets

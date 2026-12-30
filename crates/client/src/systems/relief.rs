@@ -266,7 +266,7 @@ fn settled(grown: &Standing, places: &[(Qrz, Place)], world: &world::World, cent
     for (at, place) in places {
         let from = (at.q - centre.0, at.r - centre.1);
         match place {
-            Place::Hub(tiles) => covers.extend(tiles.iter().map(|&(q, r, cover)| ((from.0 + q as i32, from.1 + r as i32), cover))),
+            Place::Hub { stands, .. } => covers.extend(stands.iter().map(|&(q, r, cover)| ((from.0 + q as i32, from.1 + r as i32), cover))),
             Place::Den(look) => covers.extend(cleared_ground(*at, look).map(|(tile, ring)| {
                 let grew = world.known(tile.q, tile.r).map_or(Cover::NONE, |tile| tile.cover);
                 ((tile.q - centre.0, tile.r - centre.1), cleared_cover(grew, (tile.q, tile.r), ring, look.clearing() + OPEN))
@@ -537,7 +537,7 @@ mod tests {
         let (hub, _) = *grown.tiles.iter().find(|((q, _), on)| *on == Foothold::Open && (q - tq).abs() > 60).expect("a tree far from the den");
         let hearth = Qrz { q: centre.0 + hub.0, r: centre.1 + hub.1, z: 0 };
         let laid = common::building::Construct { kind: common::building::Kind::Hearth, of: common::gathering::Material::Limestone }.raised(Cover::NONE).unwrap();
-        let places = [(den, Place::Den(look)), (hearth, Place::Hub(vec![(0, 0, laid), (1, 0, Cover::NONE)]))];
+        let places = [(den, Place::Den(look)), (hearth, Place::Hub { stands: vec![(0, 0, laid), (1, 0, Cover::NONE)], falls: Vec::new() })];
         let standing = settled(&grown, &places, &world, centre, &ranked, &map);
 
         assert_eq!(standing.tiles.len(), standing.stand.len());

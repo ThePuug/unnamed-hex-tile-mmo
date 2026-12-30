@@ -22,7 +22,10 @@ use qrz::Qrz;
 
 use crate::{
     resources::{islands::Islands, Lobby},
-    systems::gathering::WorldChanges,
+    systems::{
+        gathering::WorldChanges,
+        settlers::{camp_of, cleared, Camps},
+    },
 };
 
 /// Every den, hub and bridge there is to tell of, by the tile it is about, each
@@ -67,10 +70,13 @@ pub enum Ground {
 }
 
 /// Has every hub within reach of a player stand among the [`Places`] as
-/// players have left its ground. What is kept of that ground is asked for
+/// players have left its ground, with what its settlers are to take down of it,
+/// which a plan gave up. What is kept of that ground is asked for
 /// first, whoever is or is not near it: a server started since holds none.
+#[allow(clippy::too_many_arguments)]
 pub fn stand_hubs(
     hubs: Res<Hubs>,
+    camps: Res<Camps>,
     islands: Res<Islands>,
     lobby: Res<Lobby>,
     players: Query<&Loc>,
@@ -81,7 +87,7 @@ pub fn stand_hubs(
     let hearths: HashMap<HubId, Qrz> = hubs.each().map(|(id, (q, r), _)| (id, Qrz { q, r, z: 0 })).collect();
     grounds.retain(|id, _| hearths.contains_key(id));
     let stand: HashSet<Qrz> = hearths.values().copied().collect();
-    places.keep(|at, place| !matches!(place, Place::Hub(_)) || stand.contains(at));
+    places.keep(|at, place| !matches!(place, Place::Hub { .. }) || stand.contains(at));
     let near = |hearth: Qrz| lobby.right_values().filter_map(|&player| players.get(player).ok()).any(|loc| hearth.flat_distance(loc) <= reach_tiles());
     for (&id, &hearth) in hearths.iter().filter(|(_, &hearth)| near(hearth)) {
         let ground = grounds.entry(id).or_insert_with(|| {
@@ -97,14 +103,19 @@ pub fn stand_hubs(
             *ground = Ground::Solved;
         }
         let Some(ground) = hubs.ground(id) else { continue };
-        let chunks: HashSet<ChunkId> = ground.tiles.iter().map(|&(q, r)| loc_to_chunk(Qrz { q, r, z: 0 })).collect();
+        // What a plan gave up may lie past the ground the hub has kept
+        let given: &[(i32, i32)] = camp_of(&hubs, &camps, id).and_then(|key| camps.on(key)).map_or(&[], |camp| &camp.clearing);
+        let chunks: HashSet<ChunkId> = ground.tiles.iter().chain(given).map(|&(q, r)| loc_to_chunk(Qrz { q, r, z: 0 })).collect();
         // Every one is asked for at once, not each as the last has come
         if chunks.into_iter().filter(|&chunk| !changes.holds(chunk)).count() > 0 {
             continue;
         }
         // What lies about is seen by no one so far off
         let stands = ground.tiles.iter().filter_map(|&(q, r)| Some(((q - hearth.q) as i16, (r - hearth.r) as i16, changes.over(q, r)?.without_piles()))).collect();
-        places.put(hearth, Place::Hub(stands));
+        // A building on more tiles than one falls on the one that holds it
+        let falls = given.iter().filter(|&&(q, r)| changes.over(q, r).is_some_and(|cover| cleared(cover).is_some() && !common::building::annex(cover)));
+        let falls = falls.map(|&(q, r)| ((q - hearth.q) as i16, (r - hearth.r) as i16)).collect();
+        places.put(hearth, Place::Hub { stands, falls });
     }
 }
 
@@ -142,17 +153,20 @@ mod tests {
     #[test]
     fn a_place_is_told_again_only_as_it_changes() {
         let at = Qrz { q: 4, r: -2, z: 0 };
-        let hub = |cover| Place::Hub(vec![(1, 0, cover)]);
+        let hub = |cover| Place::Hub { stands: vec![(1, 0, cover)], falls: Vec::new() };
         let mut places = Places::default();
         places.put(at, hub(Cover::NONE));
         let first = places.stand[&at].1;
         places.put(at, hub(Cover::NONE));
         assert_eq!(places.stand[&at].1, first, "the same again is no change");
         places.put(at, hub(Cover::NONE.with(0, Content::Pine)));
-        assert!(places.stand[&at].1 > first);
+        let second = places.stand[&at].1;
+        assert!(second > first);
+        places.put(at, Place::Hub { stands: vec![(1, 0, Cover::NONE.with(0, Content::Pine))], falls: vec![(1, 0)] });
+        assert!(places.stand[&at].1 > second, "what is to fall is told of, too");
         places.keep(|_, place| !matches!(place, Place::Den(_)));
         assert!(places.holds(at));
-        places.keep(|_, place| !matches!(place, Place::Hub(_)));
+        places.keep(|_, place| !matches!(place, Place::Hub { .. }));
         assert!(!places.holds(at));
     }
 }

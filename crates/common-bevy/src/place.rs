@@ -15,8 +15,9 @@ pub enum Place {
     /// A hub, about its hearth: each tile of its ground players changed,
     /// by its place from the hearth's, as it stands now, open to the sky.
     /// A tile of these holds nothing the world grew there but what its
-    /// cover says.
-    Hub(Vec<(i16, i16, Cover)>),
+    /// cover says. And the tiles of what its settlers are to take down, of its
+    /// ground or no more.
+    Hub { stands: Vec<(i16, i16, Cover)>, falls: Vec<(i16, i16)> },
     /// A bridge, about the tile its first end lies on: as far as it is built,
     /// or where one may be and is not begun.
     Bridge(Bridge),

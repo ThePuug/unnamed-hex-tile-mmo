@@ -655,6 +655,18 @@ pub fn standing_on(cover: common::Cover, (q, r): (i32, i32), from: (i32, i32), m
     }
 }
 
+/// What is built on a tile with `cover` as it is drawn there, about the tile's
+/// centre: a construct, or what a hub raised or is raising.
+pub fn built_on(cover: common::Cover, tile: (i32, i32)) -> Option<Stood> {
+    let mut found = None;
+    standing_on(cover, tile, tile, |stood| {
+        if stood.kind.faces() {
+            found = Some(stood);
+        }
+    });
+    found
+}
+
 /// The cover of a mesh region, from the map's covers: one instance per
 /// filled site, stump, pile and boulder slot of every tile of the region,
 /// standing on the drawn surface at its slot, from the region's origin
