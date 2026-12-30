@@ -237,6 +237,8 @@ fn read(world: &world::World, cell: CellId, centre: (i32, i32), radius: i32) -> 
         let mut standing = Standing::default();
         standing.covered(centre, covered, surface);
         standing.beneath(centre, beneath, &ranked);
+        standing.tiles.shrink_to_fit();
+        standing.stand.shrink_to_fit();
         standing
     });
     (ranked, standing)

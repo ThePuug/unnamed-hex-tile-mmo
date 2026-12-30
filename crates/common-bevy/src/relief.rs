@@ -222,6 +222,10 @@ impl Skin {
                 }
             }
         }
+        // An island is held for as long as it is in reach, so with no room to
+        // spare: a list that grows by itself doubles.
+        panes.ground.reserve_exact(2 * panes.floors.len());
+        panes.water.reserve_exact(2 * panes.floors.len());
         for floor in &panes.floors {
             panes.ground.extend([Some(floor.ground), Some(floor.roof)]);
             panes.water.extend([fresh(floor.water.map(|water| water.surface)), None]);
