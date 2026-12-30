@@ -1251,23 +1251,22 @@ const EDGE_SAMPLES: u32 = 180;
 /// where its level is due, and for the finest level its tiles may be gone.
 const EDGE_MAX_LAG: f32 = 0.5;
 
-/// Upload the band cut: each edge's centre, each level's band, and the
+/// Tells the shaders the band cut: each edge's centre, each level's band, and the
 /// morph strip inside its outer edge. Regions are built whole and the
 /// shaders drop fragments outside the band, so band edges follow the
 /// player with no rebuild. An edge moves only where both its levels are
 /// drawn, and only as the player does.
 /// The edges live in world coordinates, the frame of the region lattice;
-/// the uniform carries them as rendered, the frame the shaders see.
+/// the shaders are told them as rendered, the frame they see.
 pub fn update_terrain_cut(
-    mut materials: ResMut<Assets<crate::resources::TerrainMaterialAsset>>,
-    terrain_material: Res<TerrainMaterial>,
+    mut cuts: ResMut<crate::resources::GroundCuts>,
+    mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     summary_meshes: Res<SummaryMeshes>,
     mut edges: ResMut<crate::resources::EdgeCenters>,
     mut card_band: ResMut<crate::resources::CardBand>,
     render_origin: Res<crate::resources::RenderOrigin>,
     player_query: Query<&Transform, With<crate::components::Viewed>>,
     mut stood: Local<Option<Vec2>>,
-    (water_material, mut waters): (Res<crate::plugins::water::WaterMaterial>, ResMut<Assets<crate::plugins::water::Water>>),
     mut inks: Query<&mut crate::plugins::ink::Ink, Without<crate::resources::OffWorld>>,
 ) {
     let Some(origin) = player_query.single().ok().map(|t| render_origin.world(t.translation)) else { return };
@@ -1289,44 +1288,23 @@ pub fn update_terrain_cut(
         }
     }
 
-    // A material is written only where its cut, a switch or the render
-    // origin has changed: a changed material is prepared again and every
-    // region wearing it specialised again, which for the terrain is every
-    // mesh it has.
-    let terrain_origin = crate::resources::TerrainOrigin::of(&render_origin);
-    let mut band = *card_band;
-    for (&r, handle) in &terrain_material.by_level {
+    let levels = common_bevy::summary::LOD_LEVELS.map(|r| {
         // The far ground begins under the tiles' last stretch and runs
         // out whole: the world's curve is what ends it.
-        let cut = match r {
+        match r {
             0 => level_cut(r, &bands, &edges.0, target),
             _ => crate::resources::TerrainCut { outer: f32::MAX, fade: 0.0, settle: 0.0, ..level_cut(r, &bands, &edges.0, target) },
         }
-        .rendered(render_origin.world_vec().xz());
-        let Some(material) = materials.get(handle) else { continue };
-        let extension = &material.extension;
-        if extension.cut != cut || extension.origin != terrain_origin {
-            if let Some(mut material) = materials.get_mut(handle) {
-                material.extension.cut = cut;
-                material.extension.origin = terrain_origin;
-            }
-        }
-        // The ring is the tiles' own outer edge, with their ground's
-        // overlap.
-        if r == 0 {
-            // The tiles' water goes solid as their ground lands.
-            let seam = if cut.fade > 0.0 { cut.outer_center.extend(cut.outer - cut.fade).extend(cut.outer - cut.settle) } else { Vec4::ZERO };
-            if waters.get(&water_material.0).is_some_and(|water| water.extension.seam() != seam) {
-                if let Some(mut water) = waters.get_mut(&water_material.0) {
-                    water.extension.meet(seam);
-                }
-            }
-            band.center = cut.outer_center;
-            band.inner = if cut.fade > 0.0 { cut.outer } else { 0.0 };
-            band.overlap = cut.fade;
-        }
-    }
-    card_band.set_if_neq(band);
+        .rendered(render_origin.world_vec().xz())
+    });
+    cuts.tell(crate::resources::Cuts { origin: crate::resources::TerrainOrigin::of(&render_origin), levels }, &mut buffers);
+    // The ring is the tiles' own outer edge, with their ground's overlap.
+    let tiles = &levels[0];
+    card_band.set_if_neq(crate::resources::CardBand {
+        center: tiles.outer_center,
+        inner: if tiles.fade > 0.0 { tiles.outer } else { 0.0 },
+        overlap: tiles.fade,
+    });
 }
 
 /// Move the tiles' edge's centre toward `target`, where the player now
@@ -1408,7 +1386,6 @@ fn level_cut(
         outer,
         fade,
         settle,
-        rank: common_bevy::summary::LOD_LEVELS.iter().position(|&level| level == r).unwrap_or(0) as f32,
     }
 }
 

@@ -548,6 +548,12 @@ wire are world. Cross at the read with `origin.render*` and `origin.world`, as
 `camera::update` and `world::update_terrain_cut` do: a system that reads the
 actor's `Transform` for the map has the origin to add.
 
+**What changes as one walks.** It is never in a material: a changed one has
+every mesh that wears it measured, specialised and queued again, which for
+the ground is all of it, every frame. The bands' cuts and the tile the
+ground is drawn about are in one buffer that every ground and water material
+binds (`resources::GroundCuts`), which is written and changes none of them.
+
 **Client-side prediction.** `InputQueue` distinguishes local from remote
 players. `input::update_keybits` pushes a new `seq` at the front on any key
 change, `input::tick` attributes the fixed tick to the front and puts it on

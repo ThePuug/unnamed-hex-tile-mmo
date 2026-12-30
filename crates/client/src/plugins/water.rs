@@ -18,6 +18,7 @@ use bevy::{
     ecs::system::SystemParam,
     prelude::*,
     render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+    render::storage::ShaderBuffer,
     shader::ShaderRef,
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
@@ -29,7 +30,7 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    resources::{LoadedChunks, RenderOrigin, TerrainOrigin},
+    resources::{GroundCuts, LoadedChunks, RenderOrigin, TerrainOrigin},
     systems::closeup::CloseupCamera,
 };
 use bevy_camera::visibility::NoFrustumCulling;
@@ -137,17 +138,24 @@ pub struct Level {
     /// The land's horizons (`plugins::horizon::HorizonCells`).
     #[texture(105, dimension = "2d_array", sample_type = "float", filterable = false)]
     horizon: Handle<Image>,
+    /// [`GroundCuts::buffer`].
+    #[storage(106, read_only)]
+    cuts: Handle<ShaderBuffer>,
 }
 
 /// How much of the surf a water takes, each none to whole, and the origin
 /// its shards are laid on the world's tiles from, so they hold through a
 /// rebase: `lap` the foam along everything the water meets, `swell` the
-/// shallows' lighter tone and the breakers coming in over them.
+/// shallows' lighter tone and the breakers coming in over them. `seamed` is
+/// one for the tiles' water, which shows less of its bed across the strip
+/// their ground morphs over, and none for any other: the sea lies on over
+/// the level past it.
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 struct Surf {
     origin: TerrainOrigin,
     lap: f32,
     swell: f32,
+    seamed: f32,
     /// How far inland and how far out to sea the shore map tells
     /// distance, in world units.
     reach: Vec2,
@@ -159,40 +167,26 @@ struct Surf {
     /// the swell deepens over.
     waves: [Vec4; 2],
     swell_told: Vec4,
-    /// The strip the tiles' ground morphs across ([`Level::meet`]).
-    seam: Vec4,
     /// Each level of the shore map: the tile it is centred on, then the
     /// tiles to one of its texels, none before it is first read.
     shores: [IVec4; SHORE_GRAINS.len()],
 }
 
 impl Level {
-    fn surfed(lap: f32, swell: f32, shore: Handle<Image>, bed: Handle<Image>, horizon: Handle<Image>) -> Self {
+    fn surfed(lap: f32, swell: f32, seamed: f32, shore: Handle<Image>, bed: Handle<Image>, horizon: Handle<Image>, cuts: Handle<ShaderBuffer>) -> Self {
         let surf = Surf {
             origin: TerrainOrigin::default(),
             lap,
             swell,
+            seamed,
             reach: Vec2::new(SHORE_LAND, SHORE_SEA),
             bed: IVec2::ZERO,
             bed_told: Vec2::new(BED_GRAIN as f32, BED_DEEPEST),
             waves: Swell::about(TerrainOrigin::default()).waves,
             swell_told: Vec4::new(SWELLS[0].3, SWELLS[1].3, SWELL_DEEPENS, 0.0),
-            seam: Vec4::ZERO,
             shores: [IVec4::ZERO; SHORE_GRAINS.len()],
         };
-        Self { surf, shore, bed, horizon }
-    }
-
-    /// The strip the tiles' ground morphs across, which the water over it
-    /// shows less of its bed across: the centre of its circle as rendered,
-    /// then how far out the morph begins and how far out it is done. The
-    /// tiles' water alone has one; the sea lies on over the level past it.
-    pub fn seam(&self) -> Vec4 {
-        self.surf.seam
-    }
-
-    pub fn meet(&mut self, seam: Vec4) {
-        self.surf.seam = seam;
+        Self { surf, shore, bed, horizon, cuts }
     }
 }
 
@@ -782,9 +776,8 @@ fn setup_water_surface(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Water>>,
     mut images: ResMut<Assets<Image>>,
-    horizon: Res<crate::plugins::horizon::HorizonCells>,
+    (horizon, cuts): (Res<crate::plugins::horizon::HorizonCells>, Res<GroundCuts>),
 ) {
-    let horizon = &horizon.0;
     // Far out to sea everywhere, and open, until the first reading lands.
     let size = Extent3d { width: SHORE_SIDE as u32, height: SHORE_SIDE as u32, depth_or_array_layers: SHORE_GRAINS.len() as u32 };
     let mut image = Image::new_fill(size, TextureDimension::D2, &[255, 255], TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
@@ -812,15 +805,16 @@ fn setup_water_surface(
         cull_mode: None,
         ..default()
     };
-    let sea = materials.add(Water { base: clear.clone(), extension: Level::surfed(1.0, 1.0, shore.clone(), bed.clone(), horizon.clone()) });
+    let surfed = |lap, swell, seamed| Level::surfed(lap, swell, seamed, shore.clone(), bed.clone(), horizon.0.clone(), cuts.buffer.clone());
+    let sea = materials.add(Water { base: clear.clone(), extension: surfed(1.0, 1.0, 0.0) });
     // A river is shallow from bank to bank, and breakers would cover it.
-    let inland = materials.add(Water { base: clear, extension: Level::surfed(1.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
+    let inland = materials.add(Water { base: clear, extension: surfed(1.0, 0.0, 1.0) });
     let whole = StandardMaterial { base_color: Color::srgb(0.07, 0.26, 0.42), double_sided: true, cull_mode: None, ..default() };
     // Masked, or the depth pass runs no fragment shader and cuts nothing.
     let torn = StandardMaterial { alpha_mode: AlphaMode::Mask(0.5), ..whole.clone() };
-    let falls = materials.add(Water { base: torn, extension: Level::surfed(0.0, 0.0, shore.clone(), bed.clone(), horizon.clone()) });
+    let falls = materials.add(Water { base: torn, extension: surfed(0.0, 0.0, 0.0) });
     commands.insert_resource(WaterMaterial(inland, falls));
-    let solid = materials.add(Water { base: whole, extension: Level::surfed(0.0, 1.0, shore, bed, horizon.clone()) });
+    let solid = materials.add(Water { base: whole, extension: surfed(0.0, 1.0, 0.0) });
 
     for (mesh, material) in [(near, sea), (far, solid)] {
         commands.spawn((

@@ -6,7 +6,8 @@ use bevy::{
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat},
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
-    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+    render::render_resource::{encase, AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
+    render::storage::ShaderBuffer,
     shader::ShaderRef,
 };
 use bimap::BiMap;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 
 use common_bevy::chunk::ChunkId;
 use common_bevy::moment::Moment;
+use common_bevy::summary::LOD_LEVELS;
 use common_bevy::summary_mesh::MeshRegionKey;
 
 /// The band cut for one LoD level: two circles on the ground, the inner
@@ -30,7 +32,7 @@ use common_bevy::summary_mesh::MeshRegionKey;
 /// `settle` is one of the level's own cells: every triangle that reaches
 /// the edge then lies wholly on the coarser surface, the two levels meet
 /// parallel, and no sightline passes between them where they part. Field
-/// order is the uniform layout in `terrain_cut.wesl`. No name in an
+/// order is the layout in `terrain_cut.wesl`. No name in an
 /// imported shader module may end in a digit or start with an underscore:
 /// the composer rejects any identifier naga's namer would rewrite.
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
@@ -41,15 +43,12 @@ pub struct TerrainCut {
     pub outer: f32,
     pub fade: f32,
     pub settle: f32,
-    /// The level's place in the ladder, the tiles' none: the level of the
-    /// land's horizons its ground reads (`shaders/horizon.wesl`).
-    pub rank: f32,
 }
 
 impl Default for TerrainCut {
     /// No cut: everything shows.
     fn default() -> Self {
-        Self { inner_center: Vec2::ZERO, outer_center: Vec2::ZERO, inner: 0.0, outer: f32::MAX, fade: 0.0, settle: 0.0, rank: 0.0 }
+        Self { inner_center: Vec2::ZERO, outer_center: Vec2::ZERO, inner: 0.0, outer: f32::MAX, fade: 0.0, settle: 0.0 }
     }
 }
 
@@ -58,6 +57,53 @@ impl TerrainCut {
     /// render origin's ground position.
     pub fn rendered(self, origin: Vec2) -> Self {
         Self { inner_center: self.inner_center - origin, outer_center: self.outer_center - origin, ..self }
+    }
+}
+
+/// What of the ground's drawing changes as the player walks, as the
+/// shaders read it (`shaders/terrain_cut.wesl`): the tile it is drawn about
+/// and each level's cut, in the order of `LOD_LEVELS`.
+#[derive(ShaderType, Debug, Clone, Copy, Default, PartialEq)]
+pub struct Cuts {
+    pub origin: TerrainOrigin,
+    pub levels: [TerrainCut; LOD_LEVELS.len()],
+}
+
+impl Cuts {
+    fn laid_out(&self) -> ShaderBuffer {
+        let mut bytes = encase::StorageBuffer::new(Vec::<u8>::new());
+        bytes.write(self).expect("plain numbers lay out");
+        ShaderBuffer::from(bytes.into_inner())
+    }
+}
+
+/// [`Cuts`] in the one buffer every ground and water material binds, and
+/// as last written there. A material that held them would change with
+/// every step, and a changed material has every mesh that wears it
+/// measured, specialised and queued again. The buffer keeps its size, so
+/// writing it changes no material.
+#[derive(Resource)]
+pub struct GroundCuts {
+    told: Cuts,
+    pub buffer: Handle<ShaderBuffer>,
+}
+
+impl FromWorld for GroundCuts {
+    fn from_world(world: &mut World) -> Self {
+        let told = Cuts::default();
+        Self { told, buffer: world.resource_mut::<Assets<ShaderBuffer>>().add(told.laid_out()) }
+    }
+}
+
+impl GroundCuts {
+    pub fn tell(&mut self, cuts: Cuts, buffers: &mut Assets<ShaderBuffer>) {
+        if self.told == cuts {
+            return;
+        }
+        if let Some(mut buffer) = buffers.get_mut(&self.buffer) {
+            *buffer = cuts.laid_out();
+            self.told = cuts;
+        }
     }
 }
 
@@ -114,8 +160,8 @@ impl Default for TerrainOrigin {
 
 /// Terrain material extension: the sand of the sea's floor and the grass on the
 /// tops, stone on the faces, atmospheric fade from the view position,
-/// and the band cut. The shaders are shared; the cut is per material, one
-/// material per LoD level.
+/// and the band cut. The shaders are shared, and one material is made per
+/// LoD level, which says whose cut it takes.
 ///
 /// Every texture is sampled in world space, so its sampler must wrap: a
 /// clamped sampler smears the edge texel across the terrain. Each asset is
@@ -125,8 +171,6 @@ impl Default for TerrainOrigin {
 /// cannot read it from the asset.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub struct TerrainExtension {
-    #[uniform(100)]
-    pub cut: TerrainCut,
     /// `assets/textures/grass-plain.dds`, on tile tops over world XZ.
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
@@ -136,8 +180,13 @@ pub struct TerrainExtension {
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     pub cliff: Handle<Image>,
-    #[uniform(110)]
-    pub origin: TerrainOrigin,
+    /// The level's place in `LOD_LEVELS`: its cut in [`Cuts`], and the level
+    /// of the land's horizons its ground reads (`shaders/horizon.wesl`).
+    #[uniform(107)]
+    pub rank: i32,
+    /// [`GroundCuts::buffer`].
+    #[storage(106, read_only)]
+    pub cuts: Handle<ShaderBuffer>,
     /// The land's horizons (`plugins::horizon::HorizonCells`).
     #[texture(111, dimension = "2d_array", sample_type = "float", filterable = false)]
     pub horizon: Handle<Image>,
@@ -294,11 +343,13 @@ pub struct TerrainMaterial {
     grass: Handle<Image>,
     cliff: Handle<Image>,
     horizon: Handle<Image>,
+    cuts: Handle<ShaderBuffer>,
 }
 
 impl FromWorld for TerrainMaterial {
     fn from_world(world: &mut World) -> Self {
         let horizon = world.get_resource_or_init::<crate::plugins::horizon::HorizonCells>().0.clone();
+        let cuts = world.get_resource_or_init::<GroundCuts>().buffer.clone();
         let assets = world.resource::<AssetServer>();
         let repeating = |path: &'static str| {
             assets
@@ -320,12 +371,13 @@ impl FromWorld for TerrainMaterial {
             grass: repeating("textures/grass-plain.dds"),
             cliff: repeating("textures/cliff-stone.dds"),
             horizon,
+            cuts,
         }
     }
 }
 
 impl TerrainMaterial {
-    /// Level `r`'s material, made on first asking.
+    /// Level `r`'s material, made on first asking. `r` is one of `LOD_LEVELS`.
     pub fn for_level(&mut self, r: u32, materials: &mut Assets<TerrainMaterialAsset>) -> Handle<TerrainMaterialAsset> {
         self.by_level
             .entry(r)
@@ -345,7 +397,8 @@ impl TerrainMaterial {
                         grass: self.grass.clone(),
                         cliff: self.cliff.clone(),
                         horizon: self.horizon.clone(),
-                        ..default()
+                        rank: LOD_LEVELS.iter().position(|&level| level == r).expect("a level of the ladder") as i32,
+                        cuts: self.cuts.clone(),
                     },
                 })
             })
