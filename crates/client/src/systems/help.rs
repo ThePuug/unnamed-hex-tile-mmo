@@ -249,8 +249,10 @@ pub fn show(
         }
         None => ((screen.x - wide) / 2.0, screen.y * SHARED_VH / 100.0),
     };
-    node.left = Val::Px(left.clamp(GAP_PX, (screen.x - wide - GAP_PX).max(GAP_PX)));
-    node.bottom = Val::Px(bottom);
+    let (left, bottom) = (Val::Px(left.clamp(GAP_PX, (screen.x - wide - GAP_PX).max(GAP_PX))), Val::Px(bottom));
+    if node.left != left || node.bottom != bottom {
+        (node.left, node.bottom) = (left, bottom);
+    }
     visibility.set_if_neq(Visibility::Visible);
 }
 

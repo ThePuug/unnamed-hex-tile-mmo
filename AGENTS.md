@@ -560,6 +560,12 @@ otherwise (`horizon::Written`). And what is too much for one frame is cut off
 the main thread into what is not: an island drawn again goes up in pieces,
 hidden, and is shown whole (`relief::Landing`).
 
+**What the interface writes.** A `Node`, a `Text` or a resource whose readers
+ask `is_changed` is written only where it comes to be another. The engine
+takes any write for a change: a node is laid out again with all above it, and
+a text shaped again, though each says what it did. What stands over an actor
+is put there by `combat_ui::stand`.
+
 **Client-side prediction.** `InputQueue` distinguishes local from remote
 players. `input::update_keybits` pushes a new `seq` at the front on any key
 change, `input::tick` attributes the fixed tick to the front and puts it on

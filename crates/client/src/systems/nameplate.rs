@@ -7,7 +7,7 @@ use common_bevy::components::{entity_type::EntityType, name::CharacterName, stat
 
 use crate::{
     components::Viewed,
-    systems::{closeup::{CloseupCamera, Figure}, combat_ui::{node_at, over, OFF_SCREEN}, status_marks::CHIP_PX, target_frame::NAME_FONT},
+    systems::{closeup::{CloseupCamera, Figure}, combat_ui::{node_at, over, stand, OFF_SCREEN}, status_marks::CHIP_PX, target_frame::NAME_FONT},
 };
 
 /// The room a name has, centred over its character, and its letters' size.
@@ -43,8 +43,7 @@ pub fn update(
         plated.insert(of);
         let shown = ((SEEN - eye.translation.distance(stands.translation)) / (SEEN - FADES)).clamp(0.0, 1.0);
         let at = node_at(camera, eye, &scale, over(stands, typ, status)).filter(|_| shown > 0.0);
-        node.left = Val::Px(at.map_or(OFF_SCREEN, |at| at.x - WIDTH / 2.0));
-        node.top = Val::Px(at.map_or(0.0, |at| at.y - LIFT));
+        stand(&mut node, at.map(|at| at - Vec2::new(WIDTH / 2.0, LIFT)));
         colour.set_if_neq(TextColor(Color::WHITE.with_alpha(shown)));
     }
     for (character, name, ..) in characters.iter().filter(|(character, ..)| !plated.contains(character)) {

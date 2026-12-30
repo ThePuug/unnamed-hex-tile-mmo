@@ -302,11 +302,24 @@ pub fn update(
             .and_then(|ent| targets.get(ent).ok())
     });
 
+    // A part that shows what it did is not written: its text would be shaped
+    // again, and the frame laid out.
+    let say = |text: Option<Mut<Text>>, now: &str| {
+        if let Some(mut text) = text.filter(|text| text.0 != now) {
+            text.0 = now.to_string();
+        }
+    };
+    let fill = |node: Option<Mut<Node>>, share: f32| {
+        let width = Val::Percent(share);
+        if let Some(mut node) = node.filter(|node| node.width != width) {
+            node.width = width;
+        }
+    };
     for (lane, part, mut visibility, text, color, node, background) in &mut parts {
         let Some((typ, name, health, endurance, attrs, activating)) = shown[*lane as usize] else {
             // A frame hides its parts with it
             if *part == Part::Frame {
-                *visibility = Visibility::Hidden;
+                visibility.set_if_neq(Visibility::Hidden);
             }
             continue;
         };
@@ -316,33 +329,25 @@ pub fn update(
         };
         let level = attrs.map(|attrs| attrs.total_level() as i32);
         match part {
-            Part::Frame => *visibility = Visibility::Visible,
+            Part::Frame => {
+                visibility.set_if_neq(Visibility::Visible);
+            }
             Part::Name => {
-                if let Some(mut text) = text {
-                    **text = called(typ, name).to_string();
-                }
+                say(text, called(typ, name));
                 if let (Some(mut color), Some(actor)) = (color, actor) {
-                    color.0 = lane.name(actor.origin.color());
+                    color.set_if_neq(TextColor(lane.name(actor.origin.color())));
                 }
             }
             Part::Triumvirate => {
-                if let (Some(mut text), Some(mut color), Some(actor)) = (text, color, actor) {
-                    **text = format!("{} / {}", actor.approach.display_name(), actor.resilience.display_name());
+                if let (Some(mut color), Some(actor)) = (color, actor) {
+                    say(text, &format!("{} / {}", actor.approach.display_name(), actor.resilience.display_name()));
                     // The origin's colour, dimmer than the name
                     let (r, g, b) = actor.origin.color();
-                    color.0 = Color::srgb(r * 0.8, g * 0.8, b * 0.8);
+                    color.set_if_neq(TextColor(Color::srgb(r * 0.8, g * 0.8, b * 0.8)));
                 }
             }
-            Part::HealthBar => {
-                if let Some(mut node) = node {
-                    node.width = Val::Percent(health.map_or(0.0, |health| share(health.state, health.max)));
-                }
-            }
-            Part::HealthText => {
-                if let Some(mut text) = text {
-                    **text = health.map_or(String::new(), |health| format!("{:.0}/{:.0}", health.state, health.max));
-                }
-            }
+            Part::HealthBar => fill(node, health.map_or(0.0, |health| share(health.state, health.max))),
+            Part::HealthText => say(text, &health.map_or(String::new(), |health| format!("{:.0}/{:.0}", health.state, health.max))),
             Part::Endurance => {
                 if let Some(mut node) = node {
                     let display = if endurance.is_some() { Display::Flex } else { Display::None };
@@ -352,30 +357,22 @@ pub fn update(
                 }
             }
             Part::EnduranceBar => {
-                if let (Some(mut node), Some(endurance)) = (node, endurance) {
-                    node.width = Val::Percent(share(endurance.state, endurance.max));
+                if let Some(endurance) = endurance {
+                    fill(node, share(endurance.state, endurance.max));
                 }
             }
             Part::Activating => {
-                if let Some(mut text) = text {
-                    let now = activating.and_then(|activating| activating.0)
-                        .map_or(String::new(), |activation| crate::systems::skill_text::name(activation.ability));
-                    if text.0 != now {
-                        text.0 = now;
-                    }
-                }
+                let now = activating.and_then(|activating| activating.0)
+                    .map_or(String::new(), |activation| crate::systems::skill_text::name(activation.ability));
+                say(text, &now);
             }
             // The level its attributes give it, coloured by the gap to the viewed actor's own
             Part::LevelHex => {
                 if let (Some(mut background), Some(level)) = (background, level) {
-                    background.0 = level_color(level - own_attrs.map_or(level, |own| own.total_level() as i32));
+                    background.set_if_neq(BackgroundColor(level_color(level - own_attrs.map_or(level, |own| own.total_level() as i32))));
                 }
             }
-            Part::LevelText => {
-                if let Some(mut text) = text {
-                    **text = level.map_or(String::new(), |level| level.to_string());
-                }
-            }
+            Part::LevelText => say(text, &level.map_or(String::new(), |level| level.to_string())),
         }
     }
 }

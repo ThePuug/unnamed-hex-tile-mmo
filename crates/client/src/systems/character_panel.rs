@@ -181,6 +181,12 @@ impl CharacterPanelState {
         self.pending_respec.is_some()
     }
 
+    /// Shows `tab`, letting go of the skill picked in the one before.
+    pub fn show(&mut self, tab: PanelTab) {
+        self.tab = tab;
+        self.picked = None;
+    }
+
     /// The skill the bar's keys place rather than use: one picked while the
     /// skills tab shows.
     pub fn placing(&self) -> Option<common_bevy::message::AbilityType> {
@@ -716,37 +722,28 @@ pub fn update_attributes(
     // scale holds still while a draft is laid out
     let max_attr_scaled = attrs.ceiling() as i16;
 
-    // Update title rows (reach values)
-    for (title_entity, title) in &title_query {
-        let (left, right) = title.0.ends();
-        let (left_reach, right_reach) = (display_attrs.reach(left), display_attrs.reach(right));
-
-        // Update the reach text values (first and last child)
-        if let Ok(title_children) = children.get(title_entity) {
-            if title_children.len() >= 4 {
-                // First child: left reach value
-                if let Ok(mut text) = text_query.get_mut(title_children[0]) {
-                    **text = format!("{}", left_reach);
-                }
-                // Last child: right reach value
-                if let Ok(mut text) = text_query.get_mut(title_children[3]) {
-                    **text = format!("{}", right_reach);
-                }
+    // A text that says what it did is not written: it would be shaped again,
+    // and the panel laid out.
+    let mut say = |entity: Entity, now: String| {
+        if let Ok(mut text) = text_query.get_mut(entity) {
+            if text.0 != now {
+                text.0 = now;
             }
         }
-    }
-
-    for (left_entity, value) in &left_value_query {
-        if let Ok(mut text) = text_query.get_mut(left_entity) {
-            **text = format!("{}", display_attrs.value(value.0.ends().0));
+    };
+    // A title's reaches are its first child and its last
+    for (title_entity, title) in &title_query {
+        let (left, right) = title.0.ends();
+        if let Ok(&[left_reach, _, _, right_reach, ..]) = children.get(title_entity).map(|children| &**children) {
+            say(left_reach, display_attrs.reach(left).to_string());
+            say(right_reach, display_attrs.reach(right).to_string());
         }
     }
-
-    // Update right current values
-    for (right_entity, value) in &right_value_query {
-        if let Ok(mut text) = text_query.get_mut(right_entity) {
-            **text = format!("{}", display_attrs.value(value.0.ends().1));
-        }
+    for (entity, value) in &left_value_query {
+        say(entity, display_attrs.value(value.0.ends().0).to_string());
+    }
+    for (entity, value) in &right_value_query {
+        say(entity, display_attrs.value(value.0.ends().1).to_string());
     }
 
     for (bar_entity, bar) in &bar_query {
@@ -775,12 +772,7 @@ pub fn update_attributes(
         }
     }
     for (entity, value) in &values {
-        if let Ok(mut text) = text_query.get_mut(entity) {
-            let now = shown(display_attrs, value.0, &tuning);
-            if text.0 != now {
-                text.0 = now;
-            }
-        }
+        say(entity, shown(display_attrs, value.0, &tuning));
     }
 }
 
@@ -841,13 +833,14 @@ fn attr_to_percent(value: i16, ceiling: i16) -> f32 {
 /// Lays `node` over the bar from `left` on the negative side (vitality,
 /// power, talent) to `right` on the positive (knowledge, technique,
 /// resolve), on a bar reaching `ceiling` each way.
-fn place_span(node: &mut Node, left: u16, right: u16, ceiling: i16) {
+fn place_span(node: &mut Mut<Node>, left: u16, right: u16, ceiling: i16) {
     let left_percent = attr_to_percent(-(left as i16), ceiling);
     let right_percent = attr_to_percent(right as i16, ceiling);
-    let width_percent = right_percent - left_percent;
 
-    node.left = Val::Percent(left_percent);
-    node.width = Val::Percent(width_percent);
+    let (left, width) = (Val::Percent(left_percent), Val::Percent(right_percent - left_percent));
+    if node.left != left || node.width != width {
+        (node.left, node.width) = (left, width);
+    }
 }
 
 /// Writes the apply label's budget counter, and colours it red while steps
@@ -878,13 +871,15 @@ pub fn update_apply_label(
 
     for child in children.iter() {
         if let Ok(mut text) = text_query.get_mut(child) {
-            if unallocated > 0 {
-                **text = format!("{unallocated} left");
-                *bg_color = BackgroundColor(Color::srgb(0.6, 0.3, 0.3));
+            let (now, color) = if unallocated > 0 {
+                (format!("{unallocated} left"), Color::srgb(0.6, 0.3, 0.3))
             } else {
-                **text = "apply".to_string();
-                *bg_color = BackgroundColor(Color::srgb(0.3, 0.7, 0.3));
+                ("apply".to_string(), Color::srgb(0.3, 0.7, 0.3))
+            };
+            if text.0 != now {
+                text.0 = now;
             }
+            bg_color.set_if_neq(BackgroundColor(color));
         }
     }
 }

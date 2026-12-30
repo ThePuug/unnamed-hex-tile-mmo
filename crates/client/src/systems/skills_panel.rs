@@ -315,14 +315,12 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
 
 /// On the skills tab: `.` shows the next row of skills,
 /// letting the one picked go; a digit picks the skill in its column of the
-/// row shown, or lets it go if it is the one picked. Off the tab, nothing
-/// stays picked.
+/// row shown, or lets it go if it is the one picked.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
     mut state: ResMut<CharacterPanelState>,
 ) {
     if state.tab != PanelTab::Skills || !state.visible {
-        state.picked = None;
         return;
     }
     let mut keys = keys.of(Panel::Character);
@@ -551,6 +549,35 @@ fn kind_line(skill: AbilityType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the panel shows is drawn again as its state changes, so a shut
+    /// one that changed each frame would be laid out each frame.
+    #[test]
+    fn a_panel_no_key_works_is_not_changed() {
+        #[derive(Resource, Default)]
+        struct Changes(u32);
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::systems::help::Help>()
+            .init_resource::<bevy::diagnostic::FrameCount>()
+            .init_resource::<crate::systems::focus::Focus>()
+            .init_resource::<CharacterPanelState>()
+            .init_resource::<Changes>()
+            .add_systems(Update, (handle_numpad, |state: Res<CharacterPanelState>, mut changes: ResMut<Changes>| changes.0 += u32::from(state.is_changed())).chain());
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Changes>().0, 1, "only as it was made");
+    }
+
+    #[test]
+    fn a_skill_picked_is_let_go_as_another_tab_shows() {
+        let picked = Loadout::pool().next();
+        let mut state = CharacterPanelState { visible: true, tab: PanelTab::Skills, picked, ..default() };
+        assert_eq!(state.placing(), picked);
+        state.show(PanelTab::Equipment);
+        assert_eq!(state.picked, None);
+    }
 
     #[test]
     fn the_rows_hold_every_skill_a_bar_may_once_and_each_fits_the_digits() {

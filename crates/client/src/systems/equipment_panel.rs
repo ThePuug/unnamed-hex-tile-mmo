@@ -227,10 +227,12 @@ pub fn handle_numpad(
         return;
     }
     if keys.pressed(KeyCode::NumpadSubtract, "Show the tab above") {
-        state.tab = state.tab.above();
+        let above = state.tab.above();
+        state.show(above);
     }
     if keys.pressed(KeyCode::NumpadAdd, "Show the tab below") {
-        state.tab = state.tab.below();
+        let below = state.tab.below();
+        state.show(below);
     }
     if state.tab != PanelTab::Equipment {
         return;
@@ -314,12 +316,12 @@ pub fn update_bag(
     let in_row = |index: usize| index / BAG_WIDTH == state.bag_row;
     for (cell, mut background, mut border) in &mut cells {
         let Some(&item) = bag.items.get(cell.0) else { continue };
-        *background = BackgroundColor(if in_row(cell.0) { CURSOR_ROW } else { OTHER_ROW });
-        *border = BorderColor::all(if equipment.is_worn(item) { WORN } else { UNWORN });
+        background.set_if_neq(BackgroundColor(if in_row(cell.0) { CURSOR_ROW } else { OTHER_ROW }));
+        border.set_if_neq(BorderColor::all(if equipment.is_worn(item) { WORN } else { UNWORN }));
     }
     for (child_of, mut visibility) in &mut keys {
         let shown = cells.get(child_of.parent()).is_ok_and(|(cell, ..)| in_row(cell.0));
-        *visibility = if shown { Visibility::Inherited } else { Visibility::Hidden };
+        visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 

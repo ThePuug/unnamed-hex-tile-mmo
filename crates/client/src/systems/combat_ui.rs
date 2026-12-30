@@ -24,6 +24,16 @@ pub fn node_at(camera: &Camera, stands: &Transform, scale: &UiScale, at: Vec3) -
     camera.world_to_viewport(&GlobalTransform::from(*stands), at).ok().map(|at| at / scale.0)
 }
 
+/// Stands `node` with its corner at `at`, or off the screen where that is
+/// none. One that has not moved is not written: it would be laid out again.
+pub fn stand(node: &mut Mut<Node>, at: Option<Vec2>) {
+    let at = at.unwrap_or(Vec2::new(OFF_SCREEN, 0.0));
+    let (left, top) = (Val::Px(at.x), Val::Px(at.y));
+    if node.left != left || node.top != top {
+        (node.left, node.top) = (left, top);
+    }
+}
+
 /// Lifts each number and word risen from an actor, fades it, and lets it go
 /// at its time.
 pub fn update_floating_text(
@@ -48,12 +58,7 @@ pub fn update_floating_text(
         let delta = time.delta_secs();
         floating_text.at.y += floating_text.velocity * delta;
 
-        if let Some(at) = node_at(camera, camera_transform, &scale, floating_text.at) {
-            node.left = Val::Px(at.x);
-            node.top = Val::Px(at.y);
-        } else {
-            node.left = Val::Px(OFF_SCREEN);
-        }
+        stand(&mut node, node_at(camera, camera_transform, &scale, floating_text.at));
 
         let alpha = 1.0 - (elapsed / floating_text.lifetime);
         text_color.0 = text_color.0.with_alpha(alpha);
@@ -164,8 +169,11 @@ pub fn update_guard(
         Some(guard) if guard.broken() => (guard.rest / tuning.guard_open_secs.max(f32::EPSILON), OPEN),
         Some(guard) => (guard.state / guard.max.max(f32::EPSILON), GUARD),
     };
+    let width = Val::Px(BAR_WIDTH * full.clamp(0.0, 1.0));
     for (mut node, mut background) in &mut fills {
-        node.width = Val::Px(BAR_WIDTH * full.clamp(0.0, 1.0));
+        if node.width != width {
+            node.width = width;
+        }
         background.set_if_neq(BackgroundColor(color));
     }
 }
@@ -190,24 +198,23 @@ pub fn update_world_bars(
 
     for (lane, mut bar, children, mut node, mut visibility) in &mut bars {
         let Some((health, transform, typ, status)) = lane.held(target, ally).and_then(|ent| targets.get(ent).ok()) else {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
-        *visibility = Visibility::Visible;
+        visibility.set_if_neq(Visibility::Visible);
 
         let measured = (health.state / health.max).clamp(0.0, 1.0);
         bar.current_fill = crate::systems::ease(bar.current_fill, measured, FILL_SPEED, time.delta_secs());
 
         // Over the target's head, centred on it
-        let Some(at) = node_at(camera, camera_transform, &scale, over(transform, typ, status)) else {
-            node.left = Val::Px(OFF_SCREEN);
-            continue;
-        };
-        node.left = Val::Px(at.x - BAR_WIDTH / 2.0);
-        node.top = Val::Px(at.y);
+        let at = node_at(camera, camera_transform, &scale, over(transform, typ, status));
+        stand(&mut node, at.map(|at| at - Vec2::X * (BAR_WIDTH / 2.0)));
+        let width = Val::Px(BAR_WIDTH * bar.current_fill);
         for child in children.iter() {
             if let Ok(mut fill) = fills.get_mut(child) {
-                fill.width = Val::Px(BAR_WIDTH * bar.current_fill);
+                if fill.width != width {
+                    fill.width = width;
+                }
             }
         }
     }
@@ -364,19 +371,16 @@ pub fn update_activation_bars(
         if let (Some(_), Some((_, _, transform, typ, status, _))) = (shows.0, of) {
             let over = over(transform, typ, status);
             let at = camera.and_then(|(camera, transform)| node_at(camera, transform, &scale, over));
-            match at {
-                Some(at) => {
-                    node.left = Val::Px(at.x - NAME_WIDTH / 2.0);
-                    node.top = Val::Px(at.y + BAR_HEIGHT + NAME_GAP);
-                }
-                None => node.left = Val::Px(OFF_SCREEN),
-            }
+            stand(&mut node, at.map(|at| at + Vec2::new(-NAME_WIDTH / 2.0, BAR_HEIGHT + NAME_GAP)));
         }
         visibility.set_if_neq(Visibility::Inherited);
         let verdict = matches!(next, Showing::Verdict(..));
+        let width = Val::Percent(full * 100.0);
         for part in children.iter_descendants(bar) {
             if let Ok((mut fill, mut background)) = fills.get_mut(part) {
-                fill.width = Val::Percent(full * 100.0);
+                if fill.width != width {
+                    fill.width = width;
+                }
                 background.set_if_neq(BackgroundColor(color));
             }
             if let Ok((mut text, mut text_color)) = names.get_mut(part) {
@@ -402,6 +406,20 @@ mod tests {
 
     use super::*;
     use common_bevy::{components::activation::Activation, message::AbilityType};
+
+    #[test]
+    fn a_node_that_has_not_moved_is_not_written() {
+        let mut world = World::new();
+        let node = world.spawn(Node::default()).id();
+        let mut written = |at| {
+            world.clear_trackers();
+            let mut node = world.get_mut::<Node>(node).unwrap();
+            stand(&mut node, at);
+            node.is_changed()
+        };
+        let at = Some(Vec2::new(3.0, 4.0));
+        assert_eq!([at, at, None, None, at].map(&mut written), [true, false, true, false, true]);
+    }
 
     fn bars(app: &mut App) -> Vec<Option<Entity>> {
         let mut query = app.world_mut().query::<&ActivationBar>();

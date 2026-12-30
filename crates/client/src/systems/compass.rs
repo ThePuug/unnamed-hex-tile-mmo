@@ -367,13 +367,16 @@ pub fn update(
             Mark::Home => toward(home.0.map(|at| origin.render_tile(&map, at))),
         };
         let Some(rel) = rel else {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
-        *visibility = Visibility::Inherited;
+        visibility.set_if_neq(Visibility::Inherited);
         let half = mark.px() / 2.;
         let x = if mark.held() { px(rel).clamp(half + 2., BAR_PX - half - 2.) } else { px(rel) };
-        node.left = Val::Px(x - half);
+        let left = Val::Px(x - half);
+        if node.left != left {
+            node.left = left;
+        }
     }
 }
 

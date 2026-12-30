@@ -115,11 +115,7 @@ pub fn toggle_apply_label(
         return;
     };
 
-    *vis = if state.has_pending_changes() {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    };
+    vis.set_if_neq(if state.has_pending_changes() { Visibility::Visible } else { Visibility::Hidden });
 }
 
 #[cfg(test)]

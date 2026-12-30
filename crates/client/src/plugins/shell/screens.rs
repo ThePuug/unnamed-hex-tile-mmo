@@ -223,7 +223,10 @@ pub fn draw_lines(
     }
     for (LineFill(line), mut node) in &mut fills {
         let share = said.get(*line).filter(|l| l.want > 0).map_or(0.0, |l| l.have as f32 / l.want as f32);
-        node.width = Val::Percent(100.0 * share.clamp(0.0, 1.0));
+        let width = Val::Percent(100.0 * share.clamp(0.0, 1.0));
+        if node.width != width {
+            node.width = width;
+        }
     }
     for (LineCount(line), mut text) in &mut counts {
         let count = said.get(*line).map_or(String::new(), |l| format!("{} / {}", l.have, l.want));

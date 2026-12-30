@@ -206,8 +206,7 @@ pub fn offer(
         let at = at.filter(|(offered, _)| offered == cap).map(|(_, at)| at);
         visibility.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(at) = at {
-            node.left = Val::Px(at.x - KEY_WIDTH / 2.0);
-            node.top = Val::Px(at.y - KEY_HEIGHT);
+            combat_ui::stand(&mut node, Some(at - Vec2::new(KEY_WIDTH / 2.0, KEY_HEIGHT)));
         }
     }
 }

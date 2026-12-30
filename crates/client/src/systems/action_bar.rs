@@ -467,7 +467,10 @@ pub fn update(
         }
         for child in children.iter() {
             if let Ok(mut node) = overlay_query.get_mut(child) {
-                node.height = Val::Percent(left * 100.0);
+                let height = Val::Percent(left * 100.0);
+                if node.height != height {
+                    node.height = height;
+                }
             }
             if let (Ok(mut icon), Some(state)) = (icon_query.get_mut(child), &state) {
                 if icon.color != state.tint() {
