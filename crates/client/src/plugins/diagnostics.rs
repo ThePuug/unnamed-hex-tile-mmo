@@ -93,7 +93,9 @@ fn time_render_phases(app: &mut App) {
             .after(S::PostCleanup),
         ),
     );
-    // The schedule's phases run as one chain; a mark between each pair.
+    // The engine lets one phase run on into the next where they share
+    // nothing; a mark between each pair keeps them apart, so an admin build's
+    // render thread overlaps a little less than a shipped one's.
     let phases: [(S, S, &'static common::metrics::Metric); 10] = [
         (S::ExtractCommands, S::PrepareMeshes, &m::RENDER_EXTRACT_COMMANDS),
         (S::PrepareMeshes, S::CreateViews, &m::RENDER_PREPARE_MESHES),
