@@ -553,6 +553,9 @@ every mesh that wears it measured, specialised and queued again, which for
 the ground is all of it, every frame. The bands' cuts and the tile the
 ground is drawn about are in one buffer that every ground and water material
 binds (`resources::GroundCuts`), which is written and changes none of them.
+Nor is it in an `Image`, which is copied and sent whole as anything in it
+changes: a reading of the land's shade writes over the layers it found
+otherwise (`horizon::Written`).
 
 **Client-side prediction.** `InputQueue` distinguishes local from remote
 players. `input::update_keybits` pushes a new `seq` at the front on any key

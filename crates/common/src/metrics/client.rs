@@ -69,10 +69,10 @@ crate::metrics! {
     CARDS = Metric::gauge("cover", "cards");
     CARD_DRAWS = Metric::gauge("cover", "card_draws");
 
-    /// The land's shadows (`client::plugins::horizon`): times its texture
-    /// was uploaded whole, the levels the last reading looked over, the
-    /// seconds since it landed, whether one is being read, and the
-    /// texture's megabytes.
+    /// The land's shadows (`client::plugins::horizon`): how many layers of
+    /// its texture were written over, the levels the last reading looked
+    /// over, the seconds since it landed, whether one is being read, and
+    /// the texture's megabytes.
     HORIZON_UPLOADS = Metric::count("shadows", "uploads");
     HORIZON_LEVELS = Metric::gauge("shadows", "levels");
     HORIZON_AGE = Metric::gauge("shadows", "age_secs");

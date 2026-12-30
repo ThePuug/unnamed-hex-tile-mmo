@@ -274,11 +274,11 @@ pub fn horizons(ground: &[Level; LEVELS], bearings: [(f32, f32); WAYS], least: f
 /// What was `found` of the ground `before`, placed as `now` lies: a cell
 /// that is in both keeps its horizon, wherever a level's square has moved,
 /// and a cell new to a square has none.
-pub fn placed(found: &[Vec<[f32; WAYS]>; LEVELS], before: &[Level; LEVELS], now: &[Level; LEVELS]) -> [Vec<[f32; WAYS]>; LEVELS] {
+pub fn placed(found: [&[[f32; WAYS]]; LEVELS], before: &[Level; LEVELS], now: &[Level; LEVELS]) -> [Vec<[f32; WAYS]>; LEVELS] {
     std::array::from_fn(|k| {
         let shift = (now[k].origin.0 - before[k].origin.0, now[k].origin.1 - before[k].origin.1);
         if shift == (0, 0) || found[k].len() != SIDE * SIDE {
-            return found[k].clone();
+            return found[k].to_vec();
         }
         let on = |x: i32| (0..SIDE as i32).contains(&x);
         (0..SIDE * SIDE)
@@ -483,7 +483,7 @@ mod tests {
         };
         let (before, now) = (fill((0, 0)), fill((BLOCK as i32, 0)));
         let found = looked(&before, WAYS_EW, 0.0);
-        let kept = placed(&found, &before, &now);
+        let kept = placed(found.each_ref().map(Vec::as_slice), &before, &now);
         let at = SIDE / 2 * SIDE + SIDE / 2;
         assert_eq!(kept[0][at], found[0][at + BLOCK], "a tile's horizon moves with its tile");
         let again = due(&before, &now, WAYS_EW, 0.0);
