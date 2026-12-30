@@ -32,6 +32,7 @@ say in the proposal why neither did.
 cargo build
 cargo run --bin console            # the admin console: it starts, stops and restarts the server, and shows its metrics and settings
 cargo run --bin client
+cargo run --bin client --no-default-features --features client/heap  # with where its Rust heap is held on the admin console
 HAVEN=<q>,<r> cargo run --bin console  # the haven and the spawn elsewhere, for the server it starts; the viewer's centre follows it too
 cargo run --bin music-player       # needs a SoundFont: $SOUNDFONT or ~/soundfonts/GeneralUser.sf2
 crates/music-player/android/apk.sh # the same for a phone: target/android/music-player.apk; the script says what it needs

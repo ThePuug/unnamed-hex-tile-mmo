@@ -5,7 +5,7 @@
 #[cfg(feature = "admin")]
 pub mod census;
 mod config;
-#[cfg(all(feature = "admin", debug_assertions, not(feature = "dynamic")))]
+#[cfg(feature = "heap")]
 mod heap;
 mod milestones;
 pub mod network_ui;

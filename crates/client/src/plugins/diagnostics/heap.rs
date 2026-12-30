@@ -1,7 +1,7 @@
-//! Debug builds that link the engine in: where the Rust heap is held. An
-//! engine in a library of its own (`dynamic`) allocates unseen from here,
-//! and what one side makes the other frees, so beside one every count here
-//! would be wrong.
+//! Builds with the `heap` feature: where the Rust heap is held. An engine
+//! in a library of its own (`dynamic`) allocates unseen from here, and what
+//! one side makes the other frees, so beside one every count here would be
+//! wrong.
 //!
 //! Every allocation is counted while it lives; each of `LARGE` bytes or
 //! more is kept with the stack that made it until it is freed, and the
@@ -11,6 +11,9 @@
 //!
 //! A thread resolves the stacks to names, never the allocating one, so
 //! reading the symbols holds no frame up.
+
+#[cfg(feature = "dynamic")]
+compile_error!("the heap is counted only with the engine linked in: build with --no-default-features");
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},

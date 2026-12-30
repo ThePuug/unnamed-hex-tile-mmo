@@ -14,8 +14,8 @@ crate::metrics! {
     /// which is what runs out when an allocation fails; megabytes.
     WORKING = Metric::gauge("process", "memory_mb");
     COMMITTED = Metric::gauge("process", "committed_mb");
-    /// Debug builds without the client's `dynamic` feature: the Rust heap,
-    /// and its allocations of a megabyte or more.
+    /// Builds with the client's `heap` feature: the Rust heap, and its
+    /// allocations of a megabyte or more.
     HEAP = Metric::gauge("heap", "rust_mb");
     HEAP_LARGE = Metric::gauge("heap", "large_mb");
 

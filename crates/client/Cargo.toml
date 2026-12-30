@@ -10,6 +10,9 @@ admin = []
 # release profile's LTO, which needs bitcode the dylib does not carry — drop it
 # with `--no-default-features` for an optimized build.
 dynamic = ["bevy/dynamic_linking", "common-bevy/dynamic"]
+# Where the Rust heap is held, counted and shown on the admin console. Not
+# beside `dynamic`: an engine in a library of its own allocates uncounted.
+heap = ["admin", "dep:backtrace"]
 trace = ["bevy/trace", "bevy/trace_tracy", "bevy/debug"]
 # Every system and span on every thread, written on exit to a
 # `trace-<time>.json` in the working directory that chrome://tracing or
@@ -33,7 +36,7 @@ renet_netcode = "2"
 login = { path = "../login" }
 bimap = "0"
 rand = "0.9"
-backtrace = "0.3"
+backtrace = { version = "0.3", optional = true }
 bincode = { version = "2", default-features = false, features = ["std", "serde"] }
 chrono = "0"
 renet = "2"
