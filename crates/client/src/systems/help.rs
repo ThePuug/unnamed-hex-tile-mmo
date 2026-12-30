@@ -23,8 +23,8 @@ const ASKING: &str = "Press a key to see what it does";
 /// Room between a tooltip and the cap it stands over, and the screen's edge.
 const GAP_PX: f32 = 6.0;
 /// The shared spot's height over the screen's bottom, for keys no cap names:
-/// over the resource bars' line and the action bar's.
-const SHARED_VW: f32 = 2.0 * crate::systems::resource_bars::LINE_VW + 2.0;
+/// over the action bar and what stands on it, in hundredths of the window's.
+const SHARED_VH: f32 = 20.0;
 const TIP_WIDTH_PX: f32 = 320.0;
 const TIP_FONT: f32 = 14.0;
 const TIP_TEXT: Color = Color::srgb(0.95, 0.95, 0.95);
@@ -247,7 +247,7 @@ pub fn show(
             let top = centre.y - cap.size().y * scale / 2.0;
             (centre.x - wide / 2.0, screen.y - top + GAP_PX)
         }
-        None => ((screen.x - wide) / 2.0, screen.x * SHARED_VW / 100.0),
+        None => ((screen.x - wide) / 2.0, screen.y * SHARED_VH / 100.0),
     };
     node.left = Val::Px(left.clamp(GAP_PX, (screen.x - wide - GAP_PX).max(GAP_PX)));
     node.bottom = Val::Px(bottom);

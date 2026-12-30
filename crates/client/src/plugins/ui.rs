@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crate::plugins::shell::Stays;
-use crate::systems::{action_bar, aim, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, resource_bars, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
+use crate::systems::{action_bar, aim, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, pools, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
 
 /// The game's UI: the panels, the HUD, the target rings and the combat
 /// feedback drawn over the world.
@@ -8,6 +8,7 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(UiMaterialPlugin::<pools::PoolsMaterial>::default());
         app.init_resource::<character_panel::CharacterPanelState>();
         app.init_resource::<closeup::Turn>();
         app.init_resource::<closeup::Said>();
@@ -23,7 +24,6 @@ impl Plugin for UiPlugin {
                 ui::setup.after(crate::systems::camera::setup),
                 closeup::setup,
                 character_panel::setup,
-                resource_bars::setup.after(crate::systems::camera::setup),
                 action_bar::setup.after(crate::systems::camera::setup),
                 compass::setup.after(crate::systems::camera::setup),
                 target_frame::setup.after(crate::systems::camera::setup),
@@ -38,7 +38,7 @@ impl Plugin for UiPlugin {
         app.add_systems(Update, (compass::sync_dens, compass::sync_wagons, compass::update));
         app.add_systems(Update, ui::scale_to_window);
         app.add_systems(Update, shortcuts::update);
-        app.add_systems(Update, resource_bars::update);
+        app.add_systems(Update, pools::update);
         app.add_systems(Update, (action_bar::do_queued, action_bar::sync_loadout, action_bar::update).chain());
         app.add_systems(Update, target_frame::update);
         app.add_systems(Update, (status_marks::mark, status_marks::update_rows).chain());

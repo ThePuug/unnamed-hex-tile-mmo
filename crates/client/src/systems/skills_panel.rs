@@ -1,5 +1,6 @@
 //! The character panel's skills tab, worked as the equipment tab is: the
-//! bar as the action bar draws it, a picture whose caps name no key; every
+//! bar in slots as the action bar draws them, laid as their keys lie on the
+//! keyboard, a picture whose caps name no key; every
 //! skill a bar may hold in a slot of the same look under its name, in a
 //! row of its kind, `.` stepping through the rows and a digit picking from
 //! the row shown; then a bar key puts the skill picked on it, any skill on
@@ -21,7 +22,7 @@ use common_bevy::{
 use crate::{
     components::Viewed,
     systems::{
-        action_bar::{bar_grid, icon_path, slot_frame, SlotIcon, SlotKeybind, KEYS, READY, SLOT_PX},
+        action_bar::{icon_path, slot_frame, SlotIcon, SlotKeybind, KEYS, READY},
         character_panel::{CharacterPanelState, PanelTab, TabContent},
         focus::Panel,
         gathering::ENTRY_KEYS,
@@ -60,6 +61,9 @@ const ACTIVATION: Color = Color::srgb(0.90, 0.76, 0.20);
 const RECHARGE: Color = Color::srgb(0.45, 0.62, 0.85);
 const ON_COST: Color = Color::srgb(0.08, 0.08, 0.06);
 const RULES_FONT: f32 = 15.0;
+/// Side of the bar's slots in the tab, and the room between them
+const SLOT_PX: f32 = 80.0;
+const SLOT_GAP_PX: f32 = 10.0;
 /// A row's slot, and the width of its tile: the slot over its name
 const POOL_PX: f32 = 64.0;
 const TILE_PX: f32 = POOL_PX + 20.0;
@@ -152,7 +156,7 @@ fn pool_tile(parent: &mut ChildSpawnerCommands, entry: PoolEntry, asset_server: 
     parent
         .spawn(Node { width: Val::Px(TILE_PX), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.), ..default() })
         .with_children(|tile| {
-            slot_frame(tile, crate::caps!(ENTRY_KEYS)[entry.column], Some(asset_server.load(icon_path(skill))), POOL_PX, true).insert(entry);
+            slot_frame(tile, crate::caps!(ENTRY_KEYS)[entry.column], Some(asset_server.load(icon_path(skill))), Val::Px(POOL_PX), true).insert(entry);
             tile.spawn((
                 entry,
                 Text::new(name(skill)),
@@ -279,7 +283,16 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
             // The bar, and beside it what the skill picked is
             tab.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), ..default() }).with_children(|top| {
                 top.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.), ..default() }).with_children(|bar| {
-                    bar.spawn((bar_grid(), PanelBar));
+                    bar.spawn((
+                        Node {
+                            display: Display::Grid,
+                            grid_template_columns: RepeatedGridTrack::px(KEYS.len() / 2, SLOT_PX),
+                            column_gap: Val::Px(SLOT_GAP_PX),
+                            row_gap: Val::Px(SLOT_GAP_PX),
+                            ..default()
+                        },
+                        PanelBar,
+                    ));
                     bar.spawn((BarLoad, text(PLAIN, 16.0)));
                 });
                 top.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), ..default() }).with_children(|side| {
@@ -402,7 +415,7 @@ pub fn sync_bar(
     commands.entity(bar).despawn_related::<Children>();
     commands.entity(bar).with_children(|bar| {
         for (at, (key, skill)) in crate::caps!(KEYS).into_iter().zip(held.0).enumerate() {
-            slot_frame(bar, key, skill.map(|skill| asset_server.load(icon_path(skill))), SLOT_PX, false).insert(BarSlot(at));
+            slot_frame(bar, key, skill.map(|skill| asset_server.load(icon_path(skill))), Val::Px(SLOT_PX), false).insert(BarSlot(at));
         }
     });
 }

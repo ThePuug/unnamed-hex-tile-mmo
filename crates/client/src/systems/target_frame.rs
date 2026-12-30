@@ -259,7 +259,7 @@ pub fn setup(
             .with_children(|parent| {
                 parent.spawn((
                     Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() },
-                    BackgroundColor(crate::systems::resource_bars::ENDURANCE),
+                    BackgroundColor(crate::systems::pools::ENDURANCE),
                     (lane, Part::EnduranceBar),
                 ));
             });

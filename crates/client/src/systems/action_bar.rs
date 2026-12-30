@@ -11,7 +11,7 @@ use common_bevy::{
 };
 use common_bevy::tuning::Tuning;
 
-use crate::systems::{skill_text, struck};
+use crate::systems::{combat_ui, pools, skill_text, status_marks, struck, text_box};
 
 /// Marker component for individual ability slot UI
 #[derive(Component)]
@@ -19,9 +19,9 @@ pub struct AbilitySlot {
     pub ability: Option<AbilityType>,
 }
 
-/// The row the viewed actor's ability slots stand in
+/// Half the viewed actor's bar, the four slots from this one of its `KEYS`
 #[derive(Component)]
-pub struct AbilitySlots;
+pub struct AbilitySlots(usize);
 
 /// The skill an actor has queued behind the one it is activating, as the
 /// server last said (`Event::Queued`): on the client's own character alone.
@@ -41,18 +41,26 @@ pub struct SlotKeybind;
 #[derive(Component)]
 pub struct CooldownOverlay;
 
-/// Side of an ability slot and its border, in px.
-pub const SLOT_PX: f32 = 80.;
+/// Side of one of the bar's slots, in hundredths of the window's height: at
+/// this the bar clears the text box and the shortcuts either side of it on
+/// a screen 1366 wide.
+const SLOT_VH: f32 = 6.4;
+/// The pools' hexagon's height, in slots
+const HEXAGON: f32 = 1.4;
 const SLOT_BORDER_PX: f32 = 3.;
-/// Room between the bar's slots, along a line and between its lines
-const SLOT_GAP_PX: f32 = 10.;
+/// Room between the bar's slots
+const SLOT_GAP_PX: f32 = 6.;
+/// Width of the viewed actor's activation bar, in px
+const ACTIVATION_PX: f32 = 300.;
 
-/// Lays out the action bar, hung below the resource bars' line: an empty
-/// grid, four slots to a row, which `sync_loadout` fills with the viewed
-/// actor's.
+/// Lays out what the viewed actor fights by, along the bottom of the
+/// screen: its action bar in one row, the pools' hexagon between its halves,
+/// each half empty until `sync_loadout` fills it; over the row its
+/// activation bar, and over that the marks of its status.
 pub fn setup(
     mut commands: Commands,
     query: Query<Entity, With<IsDefaultUiCamera>>,
+    mut materials: ResMut<Assets<pools::PoolsMaterial>>,
 ) {
     let camera = query.single().expect("query did not return exactly one result");
 
@@ -61,28 +69,24 @@ pub fn setup(
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.),
-            height: Val::Vw(crate::systems::resource_bars::LINE_VW),
-            bottom: Val::Px(0.),
+            bottom: Val::Px(text_box::MARGIN),
             left: Val::Px(0.),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::FlexStart,
-            padding: UiRect::top(Val::Px(10.)),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(6.),
             ..default()
         },
         Pickable::IGNORE,
         crate::components::ViewHud,
     ))
     .with_children(|parent| {
-        parent.spawn((
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::FlexStart,
-                column_gap: Val::Px(10.),
-                ..default()
-            },
-        ))
-        .with_children(|parent| {
-            parent.spawn((bar_grid(), AbilitySlots));
+        status_marks::row(parent, status_marks::Of::Viewed, Node::default());
+        combat_ui::activation_bar(parent.spawn_empty(), None, ACTIVATION_PX, Node::default());
+        let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(SLOT_GAP_PX), ..default() };
+        parent.spawn(row.clone()).with_children(|bar| {
+            bar.spawn((row.clone(), AbilitySlots(0)));
+            pools::hexagon(bar, &mut materials, Val::Vh(HEXAGON * SLOT_VH));
+            bar.spawn((row, AbilitySlots(KEYS.len() / 2)));
         });
     });
 }
@@ -120,23 +124,24 @@ pub fn sync_loadout(
     asset_server: Res<AssetServer>,
     mut commands: Commands,
     seer: Query<(Entity, &EntityType, Option<&Loadout>), With<crate::components::Viewed>>,
-    slots: Query<Entity, With<AbilitySlots>>,
+    halves: Query<(Entity, &AbilitySlots)>,
     mut shown: Local<Option<(Entity, Option<Loadout>)>>,
 ) {
-    let Ok(container) = slots.single() else { return };
     let seer = seer.single().ok();
     let seen = seer.map(|(ent, _, held)| (ent, held.copied()));
     if seen == *shown {
         return;
     }
     *shown = seen;
-    commands.entity(container).despawn_related::<Children>();
-    let Some((_, typ, held)) = seer else { return };
-    commands.entity(container).with_children(|parent| {
-        for (keybind, ability) in crate::caps!(KEYS).into_iter().zip(loadout(typ, held)) {
-            spawn_slot(parent, keybind, ability, ability.map(|a| asset_server.load(icon_path(a))));
-        }
-    });
+    for (half, &AbilitySlots(first)) in &halves {
+        commands.entity(half).despawn_related::<Children>();
+        let Some((_, typ, held)) = seer else { continue };
+        commands.entity(half).with_children(|parent| {
+            for (keybind, ability) in crate::caps!(KEYS).into_iter().zip(loadout(typ, held)).skip(first).take(KEYS.len() / 2) {
+                spawn_slot(parent, keybind, ability, ability.map(|a| asset_server.load(icon_path(a))));
+            }
+        });
+    }
 }
 
 /// Where a skill's icon is: `icons/skills/` and its name in kebab case,
@@ -159,28 +164,18 @@ pub const READY: Color = Color::srgb(0.3, 0.8, 0.3);
 const QUEUED: Color = Color::srgb(0.45, 0.8, 1.0);
 const EMPTY: Color = Color::srgb(0.2, 0.2, 0.2);
 
-/// How the bar lays its slots: four to a line.
-pub fn bar_grid() -> Node {
-    Node {
-        display: Display::Grid,
-        grid_template_columns: RepeatedGridTrack::px(4, SLOT_PX),
-        column_gap: Val::Px(SLOT_GAP_PX),
-        row_gap: Val::Px(SLOT_GAP_PX),
-        ..default()
-    }
-}
-
-/// A slot `side` px across under `parent`: its border and fill, `icon`
+/// A slot `side` across under `parent`: its border and fill, `icon`
 /// (`SlotIcon`) filling its inside when it holds a skill, and the cap of
 /// `keybind` (`SlotKeybind`) in its corner. A slot `named` is the key's
 /// own, where help shows what the key does; one not is a picture of a
 /// slot, as a panel shows the bar. Returns the slot, for what else it
 /// holds.
-pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::systems::keycap::Cap, icon: Option<Handle<Image>>, side: f32, named: bool) -> EntityCommands<'a> {
+pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::systems::keycap::Cap, icon: Option<Handle<Image>>, side: Val, named: bool) -> EntityCommands<'a> {
     let mut slot = parent.spawn((
         Node {
-            width: Val::Px(side),
-            height: Val::Px(side),
+            width: side,
+            height: side,
+            flex_shrink: 0.,
             border: UiRect::all(Val::Px(SLOT_BORDER_PX)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -191,8 +186,7 @@ pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::syst
     ));
     slot.with_children(|parent| {
         if let Some(icon) = icon {
-            let inside = Val::Px(side - 2. * SLOT_BORDER_PX);
-            parent.spawn((ImageNode::new(icon), Node { width: inside, height: inside, ..default() }, SlotIcon));
+            parent.spawn((ImageNode::new(icon), Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() }, SlotIcon));
         }
         let mut cap = crate::systems::keycap::corner_keycap(parent, keybind);
         cap.insert(SlotKeybind);
@@ -204,7 +198,7 @@ pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::syst
 }
 
 fn spawn_slot(parent: &mut ChildSpawnerCommands, keybind: crate::systems::keycap::Cap, ability: Option<AbilityType>, icon: Option<Handle<Image>>) {
-    slot_frame(parent, keybind, icon, SLOT_PX, true).insert(AbilitySlot { ability }).with_children(|parent| {
+    slot_frame(parent, keybind, icon, Val::Vh(SLOT_VH), true).insert(AbilitySlot { ability }).with_children(|parent| {
         parent.spawn((
             Node {
                 position_type: PositionType::Absolute,

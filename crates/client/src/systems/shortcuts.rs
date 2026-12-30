@@ -1,5 +1,5 @@
-//! The row of signs in the bottom right corner: the keys that fight, open a
-//! panel or do a thing nothing else on screen names, a sign over the cap of each,
+//! The signs in the bottom right corner: the keys that fight, and those that
+//! open a panel or do a thing nothing else on screen names, a sign over the cap of each,
 //! so a player finds them without being told. A sign is lit while what its
 //! key opens is open and dim while its key would do nothing here, never
 //! gone, so what a map or a hub allows is known before there is one. The
@@ -45,6 +45,13 @@ pub enum Shortcut {
     Help,
     Menu,
 }
+
+/// How many of the row's first are the keys that fight: a group of their
+/// own, which stands over the rest on a screen too narrow for one row
+const FIGHT: usize = 4;
+/// The most the row may take, in hundredths of the window's width: what the
+/// action bar leaves beside it
+const ROW_VW: f32 = 30.0;
 
 /// The row, left to right: each with the cap of its key and its sign in
 /// the glyph font.
@@ -109,21 +116,25 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
                 position_type: PositionType::Absolute,
                 right: Val::Px(MARGIN),
                 bottom: Val::Px(MARGIN),
-                padding: UiRect::all(Val::Px(PADDING)),
-                column_gap: Val::Px(10.0),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
+                max_width: Val::Vw(ROW_VW),
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::FlexEnd,
                 ..default()
             },
-            BackgroundColor(FILL),
             Visibility::Hidden,
             Pickable::IGNORE,
             Row,
         ))
         .with_children(|row| {
-            for (shortcut, cap, sign) in ROW {
-                row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
-                    entry.spawn((shortcut, Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(SIGN_PX), ..default() }, TextColor(PLAIN)));
-                    keycap(entry, cap);
+            let (fight, rest) = ROW.split_at(FIGHT);
+            for group in [fight, rest] {
+                row.spawn((Node { padding: UiRect::all(Val::Px(PADDING)), column_gap: Val::Px(10.0), ..default() }, BackgroundColor(FILL))).with_children(|row| {
+                    for &(shortcut, cap, sign) in group {
+                        row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
+                            entry.spawn((shortcut, Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(SIGN_PX), ..default() }, TextColor(PLAIN)));
+                            keycap(entry, cap);
+                        });
+                    }
                 });
             }
         });
