@@ -433,11 +433,9 @@ impl LoadedChunks {
         self.chunks.insert(chunk_id);
     }
 
-    /// Remove evicted chunks from tracking
-    pub fn evict(&mut self, chunk_ids: &[ChunkId]) {
-        for chunk_id in chunk_ids {
-            self.chunks.remove(chunk_id);
-        }
+    /// Remove an evicted chunk from tracking
+    pub fn evict(&mut self, chunk_id: ChunkId) {
+        self.chunks.remove(&chunk_id);
     }
 }
 

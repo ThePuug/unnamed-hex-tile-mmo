@@ -283,7 +283,13 @@ impl ClientNet {
             *leaving = leaving.saturating_sub(1);
             return false;
         }
-        entered.0 && *leaving == 0
+        self.in_world(channel, entered)
+    }
+
+    /// Whether what comes on `channel` now is of the world the client has
+    /// asked to be in.
+    pub fn in_world(&self, channel: Channel, entered: &Entered) -> bool {
+        entered.0 && self.leaving[channel as usize] == 0
     }
 
     // ── Receive ──

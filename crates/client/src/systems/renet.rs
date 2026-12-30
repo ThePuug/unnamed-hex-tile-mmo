@@ -1,3 +1,5 @@
+use std::{collections::VecDeque, time::{Duration, Instant}};
+
 use bevy::prelude::*;
 use common::network::Channel;
 
@@ -279,10 +281,18 @@ pub fn write_do(
 
 }
 
+/// How long of a frame goes to laying the ground. A crossing of a chunk's
+/// edge sends a whole row and takes one away, more than a frame has time
+/// for; what is left waits its turn. In a second of frames this lays more
+/// than the server may stream in one, or what waits would only grow.
+const LAYING: Duration = Duration::from_millis(3);
+
 /// Lays the ground on the map as the server streams it: each chunk, what
 /// changes on it and its eviction in the order they were sent, so the map
 /// holds what the server says the client does (INV-005) and each tile as
-/// the server last had it (INV-008).
+/// the server last had it (INV-008). It goes a chunk at a time, for as long
+/// of a frame as `LAYING`: `gone` is what is left of an eviction, and
+/// nothing after it is read before it is done.
 pub fn read_stream(
     mut do_writer: MessageWriter<Do>,
     conn: Option<ResMut<ClientNet>>,
@@ -291,10 +301,22 @@ pub fn read_stream(
     map: Res<common_bevy::resources::map::Map>,
     mut network_metrics: ResMut<NetworkMetrics>,
     client_timers: Res<crate::resources::Metrics>,
+    mut gone: Local<VecDeque<ChunkId>>,
 ) {
-    let Some(mut conn) = conn else { return };
+    let Some(mut conn) = conn else { return gone.clear() };
     let _t = client_timers.time(&common::metrics::client::READ_STREAM);
-    while let Some(serialized) = conn.receive_message(Channel::Stream) {
+    // An eviction is of the world it was said in.
+    if !conn.in_world(Channel::Stream, &entered) {
+        gone.clear();
+    }
+    let began = Instant::now();
+    while began.elapsed() < LAYING {
+        if let Some(chunk_id) = gone.pop_front() {
+            map.remove_chunk(chunk_id);
+            loaded_chunks.evict(chunk_id);
+            continue;
+        }
+        let Some(serialized) = conn.receive_message(Channel::Stream) else { break };
         let (message, _) = bincode::serde::decode_from_slice(&serialized, bincode::config::legacy()).unwrap();
         network_metrics.record_received(get_message_type_name(&message), serialized.len());
         if !conn.of_this_world(Channel::Stream, &message, &entered) {
@@ -306,19 +328,10 @@ pub fn read_stream(
                 map.lay(chunk_id, &tiles, &under, &bends, &decks);
                 loaded_chunks.insert(chunk_id);
             }
-            Do { event: Event::EvictChunks { ent: _, chunks } } => {
-                for &chunk_id in &chunks {
-                    map.remove_chunk(chunk_id);
-                }
-                loaded_chunks.evict(&chunks);
-            }
+            Do { event: Event::EvictChunks { ent: _, chunks } } => gone.extend(chunks),
             Do { event: Event::View { ent: _, qrz } } => {
                 let streamed: std::collections::HashSet<ChunkId> = calculate_visible_chunks(loc_to_chunk(qrz), FIXED_STREAM_RADIUS).into_iter().collect();
-                let gone: Vec<ChunkId> = loaded_chunks.chunks.difference(&streamed).copied().collect();
-                for &chunk_id in &gone {
-                    map.remove_chunk(chunk_id);
-                }
-                loaded_chunks.evict(&gone);
+                gone.extend(loaded_chunks.chunks.difference(&streamed));
             }
             // A change to a tile of a chunk still to come is in the chunk
             Do { event: Event::CoverChanged { ent: _, tile, cover } } => {
