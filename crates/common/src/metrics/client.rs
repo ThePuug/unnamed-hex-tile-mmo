@@ -14,8 +14,8 @@ crate::metrics! {
     /// which is what runs out when an allocation fails; megabytes.
     WORKING = Metric::gauge("process", "memory_mb");
     COMMITTED = Metric::gauge("process", "committed_mb");
-    /// Debug builds: the Rust heap, and its allocations of a megabyte or
-    /// more.
+    /// Debug builds without the client's `dynamic` feature: the Rust heap,
+    /// and its allocations of a megabyte or more.
     HEAP = Metric::gauge("heap", "rust_mb");
     HEAP_LARGE = Metric::gauge("heap", "large_mb");
 
@@ -128,15 +128,16 @@ crate::metrics! {
     SUMMARY_POLL = Metric::timer("sum_poll");
 
     /// What the metrics take beyond the recorder's own: the census of
-    /// the scene, the gauges gathered for a publication, and, in a debug
-    /// build, the stacks walked for its large allocations.
+    /// the scene, the gauges gathered for a publication, and, where the
+    /// heap is counted, the stacks walked for its large allocations.
     CENSUS = Metric::timer("census").overhead();
     GATHERING = Metric::timer("gathering").overhead();
     HEAP_TRACING = Metric::timer("heap_tracing").overhead();
 }
 
-/// Debug builds: the sites holding the most of the large allocations,
-/// each by the functions that made them: megabytes, and how many.
+/// Where the heap is counted, the sites holding the most of its large
+/// allocations, each by the functions that made them: megabytes, and how
+/// many.
 pub static HEAP_SITE: Family = Metric::gauge("heap", "site").family();
 pub static HEAP_SITE_COUNT: Family = Metric::gauge("heap", "site_n").family();
 

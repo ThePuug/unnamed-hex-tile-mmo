@@ -116,7 +116,8 @@ fn memory_summary(ui: &mut egui::Ui, v: &View) {
     held(ui, v, &[("WORKING", &m::WORKING), ("COMMIT", &m::COMMITTED)]);
 }
 
-/// A debug build's Rust heap beside the process, its allocations of a
+/// The Rust heap beside the process where the build counts it
+/// (`client::plugins::diagnostics::heap`), its allocations of a
 /// megabyte or more, and the sites holding the most of those: megabytes,
 /// how many, and who asked. A leak is a site whose megabytes only grow.
 fn memory_detail(ui: &mut egui::Ui, v: &View) {

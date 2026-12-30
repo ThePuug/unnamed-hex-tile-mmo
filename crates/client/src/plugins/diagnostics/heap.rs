@@ -1,8 +1,13 @@
-//! Debug builds: where the Rust heap is held. Every allocation is counted
-//! while it lives; each of `LARGE` bytes or more is kept with the stack
-//! that made it until it is freed, and the stacks holding the most are
-//! recorded by the functions that made them (`caller < its caller < …`):
-//! megabytes, and how many. A leak is a site whose bytes only grow.
+//! Debug builds that link the engine in: where the Rust heap is held. An
+//! engine in a library of its own (`dynamic`) allocates unseen from here,
+//! and what one side makes the other frees, so beside one every count here
+//! would be wrong.
+//!
+//! Every allocation is counted while it lives; each of `LARGE` bytes or
+//! more is kept with the stack that made it until it is freed, and the
+//! stacks holding the most are recorded by the functions that made them
+//! (`caller < its caller < …`): megabytes, and how many. A leak is a site
+//! whose bytes only grow.
 //!
 //! A thread resolves the stacks to names, never the allocating one, so
 //! reading the symbols holds no frame up.

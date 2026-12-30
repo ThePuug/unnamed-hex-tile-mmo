@@ -94,7 +94,7 @@ pub fn publish(
     let memory = metrics::memory();
     metrics.record(&m::WORKING, memory.working_set as f64 / MB);
     metrics.record(&m::COMMITTED, memory.committed as f64 / MB);
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(feature = "dynamic")))]
     super::heap::report(&metrics);
 
     metrics.record(&m::TILES, map.len() as f64);
