@@ -43,26 +43,29 @@ pub enum Line {
     Flashes,
     /// And one pressed now does still
     Strikes,
+    /// It is being taken down, or chosen to be
+    Falls,
 }
 
 impl Line {
-    const ALL: [Line; 4] = [Line::Aimed, Line::Warns, Line::Flashes, Line::Strikes];
+    const ALL: [Line; 5] = [Line::Aimed, Line::Warns, Line::Flashes, Line::Strikes, Line::Falls];
 
     /// Its colour, brighter than anything lit: the mark's
-    /// (`shaders/cover_shared.wesl`), a warning's, and white
+    /// (`shaders/cover_shared.wesl`), a warning's, white, and red
     fn color(self) -> LinearRgba {
         match self {
             Line::Aimed => LinearRgba::rgb(1.6, 1.3, 0.35),
             Line::Warns => LinearRgba::rgb(1.9, 0.42, 0.08),
             Line::Flashes => LinearRgba::rgb(8.0, 8.0, 8.0),
             Line::Strikes => LinearRgba::rgb(3.0, 3.0, 3.0),
+            Line::Falls => LinearRgba::rgb(1.9, 0.06, 0.04),
         }
     }
 
     /// Its width, in pixels on a frame 720 high
     fn width(self) -> f32 {
         match self {
-            Line::Aimed | Line::Warns => WIDTH_PX,
+            Line::Aimed | Line::Warns | Line::Falls => WIDTH_PX,
             Line::Flashes => 5.0 * WIDTH_PX,
             Line::Strikes => 2.0 * WIDTH_PX,
         }
@@ -135,7 +138,17 @@ struct ActorCopy;
 
 /// The materials the copies are drawn with, for each line one to each way.
 #[derive(Resource)]
-struct Ways(std::collections::HashMap<Line, Vec<Handle<OutlineMaterial>>>);
+pub struct Ways(std::collections::HashMap<Line, Vec<Handle<OutlineMaterial>>>);
+
+impl Ways {
+    /// Draws `line` round the thing `mesh` is of that stands where `thing` does,
+    /// for as long as that is there: its copies, its children.
+    pub fn draw(&self, commands: &mut Commands, thing: Entity, mesh: &Handle<Mesh>, line: Line) {
+        for way in &self.0[&line] {
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(way.clone()), Transform::default(), NotShadowCaster, NotShadowReceiver, ChildOf(thing)));
+        }
+    }
+}
 
 pub struct OutlinePlugin;
 

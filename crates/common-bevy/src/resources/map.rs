@@ -37,20 +37,41 @@ pub type Sky = (common::grid::Ground, EntityType, Option<common::grid::Water>);
 /// ([`crate::chunk::chunk_tiles`]), how it lies there and what it is.
 pub type Under = (u16, Floor, EntityType);
 
+/// A tile of a bridge's deck as its chunk brings it: the place of its column, its surface and what
+/// it is.
+pub type Decked = (u16, common::grid::Ground, EntityType);
+
 /// The levels of the tiles in one column, one under another: the open
-/// ground on top and whatever lies under it, highest first. A column
-/// with nothing under its top keeps no list. And where its corners stand,
+/// ground on top and whatever lies under it, highest first, and beside
+/// those the decks of bridges over any of them. A column
+/// with nothing under its top and no deck keeps no list. And where its corners stand,
 /// one plan for every tile of it.
 #[derive(Clone)]
 struct Column {
     top: i32,
     under: Vec<i32>,
+    decks: Vec<i32>,
     bends: Bends,
 }
 
 impl Column {
-    fn levels(&self) -> impl Iterator<Item = i32> + '_ {
+    fn of(top: i32, bends: Bends) -> Self {
+        Column { top, under: Vec::new(), decks: Vec::new(), bends }
+    }
+
+    /// The levels of its rock, highest first: the ground, whatever players
+    /// built over it.
+    fn ground(&self) -> impl Iterator<Item = i32> + '_ {
         std::iter::once(self.top).chain(self.under.iter().copied())
+    }
+
+    /// The levels of the tiles a body may be on, highest first: its decks,
+    /// and its ground but what lies nearer under a deck than anything goes,
+    /// which the deck stands on.
+    fn levels(&self) -> impl Iterator<Item = i32> + '_ {
+        let clear = |level: &i32| !self.decks.iter().any(|deck| (0..=common::grid::HEADROOM).contains(&(deck - level)));
+        let (mut decks, mut ground) = (self.decks.iter().copied().peekable(), self.ground().filter(clear).peekable());
+        std::iter::from_fn(move || if decks.peek() > ground.peek() { decks.next() } else { ground.next() })
     }
 
     /// Stands a tile at `z`, and gives the levels of those it takes the
@@ -58,8 +79,8 @@ impl Column {
     /// rock under the one or the air over the other.
     fn put(&mut self, z: i32) -> Vec<i32> {
         let near = |level: &i32| (level - z).abs() <= common::grid::HEADROOM;
-        let gone: Vec<i32> = self.levels().filter(|level| *level != z && near(level)).collect();
-        let mut levels: Vec<i32> = self.levels().filter(|level| !near(level)).chain([z]).collect();
+        let gone: Vec<i32> = self.ground().filter(|level| *level != z && near(level)).collect();
+        let mut levels: Vec<i32> = self.ground().filter(|level| !near(level)).chain([z]).collect();
         levels.sort_unstable_by(|a, b| b.cmp(a));
         self.top = levels[0];
         self.under = levels.split_off(1);
@@ -68,9 +89,9 @@ impl Column {
 
     /// The column without the tile at `z`, none where that was its last.
     fn without(&self, z: i32) -> Option<Column> {
-        let mut levels = self.levels().filter(|&level| level != z);
+        let mut levels = self.ground().filter(|&level| level != z);
         let top = levels.next()?;
-        Some(Column { top, under: levels.collect(), bends: self.bends })
+        Some(Column { top, under: levels.collect(), decks: self.decks.iter().copied().filter(|&deck| deck != z).collect(), bends: self.bends })
     }
 }
 
@@ -81,6 +102,12 @@ impl Column {
 /// is hollow beneath it. Whether one tile is stepped to from another is
 /// the walk between their levels (`common::grid::walked`), whichever
 /// columns they stand in.
+///
+/// The deck of a bridge ([`Map::deck`]) is such a tile and no rock. What
+/// asks by a height meets it as it does a floor ([`Map::stood`],
+/// [`Map::column`]). What asks for the ground, the open ground or what is
+/// hollow under it, is told of that alone: a bridge neither shades the
+/// land nor is drawn as it.
 ///
 /// `flat` answers which tiles a column holds in one shard probe, the hot
 /// path of physics; `chunks` holds what each tile is, by chunk, for
@@ -135,12 +162,14 @@ impl Map {
     }
 
     /// Stands a tile at `qrz`, in place of any in its column within the
-    /// headroom of it (`common::grid::HEADROOM`) and beside the rest.
+    /// headroom of it (`common::grid::HEADROOM`) and beside the rest. A tile
+    /// of a deck already there is `typ` from then on.
     pub fn insert(&self, qrz: Qrz, typ: EntityType) {
         let gone = match self.flat.entry((qrz.q, qrz.r)) {
+            dashmap::Entry::Occupied(column) if column.get().decks.contains(&qrz.z) => Vec::new(),
             dashmap::Entry::Occupied(mut column) => column.get_mut().put(qrz.z),
             dashmap::Entry::Vacant(none) => {
-                none.insert(Column { top: qrz.z, under: Vec::new(), bends: Bends::default() });
+                none.insert(Column::of(qrz.z, Bends::default()));
                 Vec::new()
             }
         };
@@ -187,13 +216,34 @@ impl Map {
         self.set_water(qrz, floor.water);
     }
 
+    /// Lays a bridge's deck over the column of `tile`, its surface `fine` off
+    /// that level, where the map holds the column: the ground there stays as
+    /// it is.
+    pub fn deck(&self, tile: Qrz, fine: i8, typ: EntityType) {
+        if !self.flat.contains_key(&(tile.q, tile.r)) {
+            return;
+        }
+        self.chunks.entry(loc_to_chunk(tile)).or_default().insert((tile.q, tile.r, tile.z), typ);
+        self.set_fine(tile, fine);
+        if let Some(mut column) = self.flat.get_mut(&(tile.q, tile.r)).filter(|column| !column.decks.contains(&tile.z)) {
+            column.decks.push(tile.z);
+            column.decks.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        self.touch();
+    }
+
+    /// Whether the tile at `tile` is a bridge's deck.
+    pub fn decked(&self, tile: Qrz) -> bool {
+        self.flat.get(&(tile.q, tile.r)).is_some_and(|column| column.decks.contains(&tile.z))
+    }
+
     /// Lays the tiles of `chunk`, those open to the sky in the order of its columns
     /// ([`crate::chunk::chunk_tiles`]), in place of whatever its columns held.
     ///
     /// What is read on other threads finds each column whole or not there, or it takes ground whose
     /// hollows are still to come for solid: a column is found by its levels, so they are the last
     /// of it to be put in, and the first to be taken out ([`Map::remove_chunk`]).
-    pub fn lay(&self, chunk: ChunkId, tiles: &[Sky], under: &[Under], bends: &[(u16, Bends)]) {
+    pub fn lay(&self, chunk: ChunkId, tiles: &[Sky], under: &[Under], bends: &[(u16, Bends)], decks: &[Decked]) {
         let mut floors: Vec<Vec<(Floor, EntityType)>> = vec![Vec::new(); tiles.len()];
         for &(place, floor, typ) in under {
             if let Some(column) = floors.get_mut(place as usize) {
@@ -206,13 +256,13 @@ impl Map {
                 *column = bends;
             }
         }
-        for (((q, r), &(ground, typ, water)), (floors, bends)) in crate::chunk::chunk_tiles(chunk).zip(tiles).zip(floors.into_iter().zip(bent)) {
+        for (at, (((q, r), &(ground, typ, water)), (floors, bends))) in crate::chunk::chunk_tiles(chunk).zip(tiles).zip(floors.into_iter().zip(bent)).enumerate() {
             let sky = (Floor { ground, roof: ground, water }, typ);
-            let mut column = Column { top: ground.z, under: Vec::new(), bends };
+            let mut column = Column::of(ground.z, bends);
             for (floor, _) in &floors {
                 column.put(floor.ground.z);
             }
-            let stood: Vec<i32> = column.levels().collect();
+            let mut stood: Vec<i32> = column.ground().collect();
             for (floor, typ) in std::iter::once(sky).chain(floors).filter(|(floor, _)| stood.contains(&floor.ground.z)) {
                 let tile = (q, r, floor.ground.z);
                 self.chunks.entry(chunk).or_default().insert(tile, typ);
@@ -228,8 +278,15 @@ impl Map {
                     self.roofs.insert(tile, floor.roof);
                 }
             }
+            for &(_, deck, typ) in decks.iter().filter(|(place, ..)| *place as usize == at) {
+                self.chunks.entry(chunk).or_default().insert((q, r, deck.z), typ);
+                self.fine.insert((q, r, deck.z), deck.fine);
+                column.decks.push(deck.z);
+                stood.push(deck.z);
+            }
+            column.decks.sort_unstable_by(|a, b| b.cmp(a));
             let before = self.flat.insert((q, r), column);
-            for z in before.iter().flat_map(Column::levels).filter(|z| !stood.contains(z)) {
+            for z in before.iter().flat_map(|column| column.ground().chain(column.decks.iter().copied())).filter(|z| !stood.contains(z)) {
                 self.forget((q, r, z), chunk);
             }
         }
@@ -291,11 +348,27 @@ impl Map {
         self.flat.get(&(tile.q, tile.r)).is_some_and(|column| column.top == tile.z)
     }
 
-    /// Where the rock over the tile at `tile` begins, its level and the
-    /// height it runs through, none where the tile is its column's open
-    /// ground.
+    /// Whether rock lies over the tile at `tile`.
+    pub fn under_rock(&self, tile: Qrz) -> bool {
+        self.flat.get(&(tile.q, tile.r)).is_some_and(|column| column.top > tile.z)
+    }
+
+    /// Where what lies over the tile at `tile` begins, rock or a bridge's
+    /// deck, its level and the
+    /// height it runs through, none where the tile is open to the sky.
     pub fn roof_over(&self, tile: Qrz) -> Option<common::grid::Ground> {
-        self.roofs.get(&(tile.q, tile.r, tile.z)).map(|roof| *roof).filter(|_| !self.open(tile))
+        let column = self.flat.get(&(tile.q, tile.r))?;
+        self.roofed(&column, tile)
+    }
+
+    fn roofed(&self, column: &Column, tile: Qrz) -> Option<common::grid::Ground> {
+        // Over a deck lies the rock that is over what it goes over
+        let floor = if column.decks.contains(&tile.z) { column.ground().find(|&level| level < tile.z) } else { Some(tile.z) };
+        let rock = floor.filter(|&floor| floor != column.top).and_then(|floor| self.roofs.get(&(tile.q, tile.r, floor)).map(|roof| *roof));
+        let deck = column.decks.iter().copied().filter(|&deck| deck > tile.z).min().map(|z| self.ground_of(Qrz { z, ..tile }));
+        // A deck is no thicker than it takes to be a wall to feet at its own level
+        let deck = deck.map(|deck| common::grid::Ground { z: deck.z - 1, ..deck });
+        [rock, deck].into_iter().flatten().min_by_key(|roof| roof.z)
     }
 
     /// Where the rock over the highest of the tiles under a column's open
@@ -303,7 +376,7 @@ impl Map {
     /// in the column than that is under rock.
     pub fn highest_roof(&self, q: i32, r: i32) -> Option<common::grid::Ground> {
         let z = *self.flat.get(&(q, r))?.under.first()?;
-        self.roof_over(Qrz { q, r, z })
+        self.roofs.get(&(q, r, z)).map(|roof| *roof)
     }
 
     /// The ground open to the sky in a column: its level and the height
@@ -429,17 +502,28 @@ impl Map {
     /// it.
     pub fn stood(&self, at: Qrz) -> Option<Qrz> {
         let column = self.flat.get(&(at.q, at.r))?;
-        let roof = |level: i32| self.roofs.get(&(at.q, at.r, level)).map(|roof| roof.z).filter(|_| level != column.top);
+        let roof = |level: i32| if level == column.top && column.decks.is_empty() { None } else { self.roofed(&column, Qrz { z: level, ..at }).map(|roof| roof.z) };
         common::grid::stood(column.levels().map(|level| (level, roof(level))), at.z - 1).map(|z| Qrz { z, ..at })
     }
 
     /// The tiles under a column's open ground, highest first.
     pub fn under_at(&self, q: i32, r: i32) -> Vec<Floor> {
-        let floor = |tile: Qrz| Some(Floor { ground: self.ground_of(tile), roof: self.roof_over(tile)?, water: self.water.get(&(q, r, tile.z)).map(|w| *w) });
-        self.column(q, r).into_iter().filter_map(floor).collect()
+        let floor = |tile: Qrz| Some(Floor { ground: self.ground_of(tile), roof: *self.roofs.get(&(q, r, tile.z))?, water: self.water.get(&(q, r, tile.z)).map(|w| *w) });
+        self.ground_under(q, r).into_iter().filter_map(floor).collect()
     }
 
-    /// Every tile of a column, highest first.
+    /// The ground under a column's open ground, highest first.
+    pub fn ground_under(&self, q: i32, r: i32) -> Vec<Qrz> {
+        self.flat.get(&(q, r)).map_or(Vec::new(), |column| column.under.iter().map(|&z| Qrz { q, r, z }).collect())
+    }
+
+    /// The decks over a column, highest first.
+    pub fn decks(&self, q: i32, r: i32) -> Vec<Qrz> {
+        self.flat.get(&(q, r)).map_or(Vec::new(), |column| column.decks.iter().map(|&z| Qrz { q, r, z }).collect())
+    }
+
+    /// Every tile of a column a body may be on, highest first: its decks
+    /// among them, and not the ground those stand on.
     pub fn column(&self, q: i32, r: i32) -> Vec<Qrz> {
         self.flat.get(&(q, r)).map_or(Vec::new(), |column| column.levels().map(|z| Qrz { q, r, z }).collect())
     }
@@ -623,6 +707,59 @@ mod tests {
         assert_eq!(map.cover_at(50, 50), Cover::NONE);
     }
 
+    /// A deck is met by what is at its height and by nothing that asks for
+    /// the ground, which stays as it was: one over it stands on the deck,
+    /// one far under it on the ground, and rock over both is over the deck.
+    #[test]
+    fn a_deck_is_a_tile_and_no_ground() {
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let bare = EntityType::Decorator(default());
+        let (q, r) = (3, -2);
+        let at = |z: i32| Qrz { q, r, z };
+        map.insert(at(-12), bare);
+        map.deck(at(9), 40, bare);
+        assert_eq!((map.column(q, r), map.get_by_qr(q, r).map(|(tile, _)| tile)), (vec![at(9), at(-12)], Some(at(-12))));
+        assert!(map.decked(at(9)) && !map.decked(at(-12)) && !map.open(at(9)) && map.open(at(-12)));
+        assert_eq!((map.ground_at(q, r).map(|ground| ground.z), map.under_at(q, r), map.highest_roof(q, r)), (Some(-12), vec![], None));
+        assert_eq!(map.ground_of(at(9)).fine, 40);
+        for (feet, meets) in [(30, 9), (9, 9), (7, 9), (6, -12), (0, -12)] {
+            assert_eq!(map.stood(at(feet + 1)), Some(at(meets)), "feet at {feet}");
+        }
+        assert_eq!(map.stood(at(9)), Some(at(9)), "feet at the deck's own thickness meet its side");
+        assert_eq!((map.roof_over(at(-12)).map(|roof| roof.z), map.roof_over(at(9))), (Some(8), None));
+        assert!(!map.under_rock(at(-12)) && !map.under_rock(at(9)));
+
+        // Into the mouth of a cave, a cliff over it and its floor under it
+        map.insert(at(30), bare);
+        map.insert_under(q, r, Floor { ground: (-12).into(), roof: 20.into(), water: None }, bare);
+        assert_eq!(map.column(q, r), vec![at(30), at(9), at(-12)]);
+        assert_eq!((map.roof_over(at(9)).map(|roof| roof.z), map.under_at(q, r).len()), (Some(20), 1));
+        assert!(map.under_rock(at(9)) && map.open(at(30)));
+        assert_eq!(map.highest_roof(q, r).map(|roof| roof.z), Some(20));
+
+        // What lies on it changes it alone
+        let laden = EntityType::Decorator(crate::components::entity_type::decorator::Decorator { cover: common::Cover::NONE.with_boulder(2), is_solid: true });
+        map.insert(at(9), laden);
+        assert_eq!((map.get(at(9)), map.get(at(-12)), map.column(q, r).len()), (Some(laden), Some(bare), 3));
+        map.remove_chunk(loc_to_chunk(at(9)));
+        assert_eq!((map.column(q, r), map.get(at(9))), (vec![], None));
+    }
+
+    /// Ground nearer under a deck than anything goes is what the deck stands
+    /// on: no body is on it, and it is the column's ground all the same.
+    #[test]
+    fn a_deck_stands_on_ground_close_under_it() {
+        let map = Map::new(qrz::Map::new(1.0, 0.8));
+        let bare = EntityType::Decorator(default());
+        for (q, deep) in [(0, common::grid::HEADROOM), (1, common::grid::HEADROOM + 1)] {
+            map.insert(Qrz { q, r: 0, z: 0 }, bare);
+            map.deck(Qrz { q, r: 0, z: deep }, 0, bare);
+        }
+        assert_eq!((map.column(0, 0).len(), map.column(1, 0).len()), (1, 2));
+        assert_eq!(map.stood(Qrz { q: 0, r: 0, z: 1 }), Some(Qrz { q: 0, r: 0, z: common::grid::HEADROOM }), "a wall to one beside it");
+        assert_eq!(map.ground_at(0, 0).map(|ground| ground.z), Some(0));
+    }
+
     /// A path steps a tile nearer the goal each step, on the flat and up a
     /// slope of one level a tile.
     #[test]
@@ -714,7 +851,7 @@ mod tests {
                 let count = crate::chunk::chunk_tiles(chunk).count();
                 let under: Vec<Under> = (0..count as u16).flat_map(|column| floors.map(|floor| (column, floor, kind))).collect();
                 let bends: Vec<(u16, Bends)> = (0..count as u16).map(|column| (column, bent)).collect();
-                map.lay(chunk, &vec![sky; count], &under, &bends);
+                map.lay(chunk, &vec![sky; count], &under, &bends, &[]);
             }
         });
     }

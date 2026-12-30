@@ -9,11 +9,14 @@
 //! The server finds the tile itself, from where the player stands and
 //! faces. On a hub's ground the panel also offers the fixtures a player
 //! raises for it by hand, its hitching post and its first tents: the
-//! server stands each on the nearest tile the hub takes it on.
+//! server stands each on the nearest tile the hub takes it on. On a landing a
+//! bridge may stand at it offers the bridge's tower there, and once its cables
+//! hang, there and at the end of what is laid of it, the next span.
 
 use bevy::prelude::*;
-use common::building::{self, Construct, Fixture, Kind};
+use common::building::{self, Construct, Fixture, Kind, Raised, Site};
 use common_bevy::{
+    bridge,
     components::{
         equipment::{Equipment, Inventory, Item, Piece, Slot},
         heading::Heading,
@@ -29,7 +32,12 @@ use crate::systems::{
     equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
     focus::{Focus, Panel},
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE},
+    ghost::Ghost,
+    raising,
 };
+
+/// How long the server has to set the player to work on what it asked for.
+const ANSWERED: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// The key that opens the build panel, and shuts it.
 pub const KEYCODE_BUILD: KeyCode = KeyCode::KeyB;
@@ -43,6 +51,10 @@ pub enum Choice {
     TakeDown(Construct),
     /// A fixture raised for the hub whose ground the player stands on.
     Raise(Fixture),
+    /// What is next built of the bridge the player stands at the end of: a
+    /// tower, or a span.
+    Tower,
+    Span,
     Draw { copy: bool },
 }
 
@@ -53,6 +65,8 @@ impl Choice {
             Choice::Build(construct) => construct.name(),
             Choice::TakeDown(construct) => format!("Take down the {}", construct.name().to_lowercase()),
             Choice::Raise(fixture) => fixture.name().to_owned(),
+            Choice::Tower => "Bridge tower".to_owned(),
+            Choice::Span => "Bridge span".to_owned(),
             Choice::Draw { copy: false } => "Blank map".to_owned(),
             Choice::Draw { copy: true } => "Copy of the map in hand".to_owned(),
         }
@@ -66,6 +80,7 @@ impl Choice {
                 Kind::Blockade => "icons/blockade.png".to_owned(),
             },
             Choice::Raise(fixture) => format!("icons/{}.png", fixture.stem()),
+            Choice::Tower | Choice::Span => "icons/bridge.png".to_owned(),
             Choice::Draw { .. } => crate::plugins::icon::path(Item::of(Piece::named("map"), 0)),
         }
     }
@@ -77,11 +92,21 @@ impl Choice {
         match self {
             Choice::Build(construct) => vec![construct.cost()],
             Choice::TakeDown(_) => Vec::new(),
-            Choice::Raise(fixture) => {
-                let needs = fixture.needs();
+            Choice::Raise(_) | Choice::Tower | Choice::Span => {
+                let needs = self.needs();
                 [of(common::Material::Hide, needs.hide), of(common::Material::Softwood, needs.wood), of(common::Material::Sandstone, needs.stone)].into_iter().filter(|stack| stack.count > 0).collect()
             }
             Choice::Draw { .. } => vec![building::MAP_COST],
+        }
+    }
+
+    /// What it takes of any material of a class.
+    fn needs(self) -> building::Needs {
+        match self {
+            Choice::Raise(fixture) => fixture.needs(),
+            Choice::Tower => building::TOWER,
+            Choice::Span => building::SPAN,
+            _ => building::Needs::default(),
         }
     }
 
@@ -89,8 +114,8 @@ impl Choice {
     /// of the class does.
     fn ingredients(self) -> String {
         let listed: Vec<String> = match self {
-            Choice::Raise(fixture) => {
-                let needs = fixture.needs();
+            Choice::Raise(_) | Choice::Tower | Choice::Span => {
+                let needs = self.needs();
                 [(needs.hide, "hide"), (needs.wood, "wood (any)"), (needs.stone, "stone (any)")].into_iter().filter(|&(count, _)| count > 0).map(|(count, of)| format!("{count} {of}")).collect()
             }
             _ => self.takes().iter().map(|stack| format!("{} {}", stack.count, stack.kind.name().to_lowercase())).collect(),
@@ -98,9 +123,14 @@ impl Choice {
         if listed.is_empty() { "Free".to_owned() } else { format!("Cost: {}", listed.join(", ")) }
     }
 
+    /// Whether it is a piece of a bridge.
+    fn bridges(self) -> bool {
+        matches!(self, Choice::Tower | Choice::Span)
+    }
+
     /// Whether it is placed: built where its ghost stands.
     fn placed(self) -> bool {
-        matches!(self, Choice::Build(_) | Choice::Raise(_))
+        matches!(self, Choice::Build(_) | Choice::Raise(_)) || self.bridges()
     }
 }
 
@@ -114,14 +144,31 @@ pub struct BuildPanel {
     /// its ghost stands on: none where it would stand nowhere as the
     /// player stands now.
     placing: Option<(Choice, Option<(i32, i32)>)>,
+    /// What is chosen as it would stand from here, and what was last asked
+    /// for, and when.
+    stands: Option<(Site, raising::Shown)>,
+    asked: Option<((Site, raising::Shown), std::time::Duration)>,
 }
 
 impl BuildPanel {
-    /// The tile the ghost of the thing chosen stands on, and the thing.
-    pub fn ghost(&self) -> Option<((i32, i32), Choice)> {
-        let (choice, tile) = self.placing.filter(|(choice, _)| choice.placed())?;
-        Some((tile?, choice))
+    /// The tile the thing chosen would stand on; none for a piece of a
+    /// bridge, which has none of its own.
+    pub fn stands_on(&self) -> Option<(i32, i32)> {
+        self.placing.filter(|(choice, _)| choice.placed() && !choice.bridges())?.1
     }
+
+    /// Whether what is chosen is the thing faced taken down, which shows so by
+    /// itself (`raising`).
+    pub fn razes(&self) -> bool {
+        matches!(self.placing, Some((Choice::TakeDown(_), _)))
+    }
+
+    /// What is chosen, where it would stand, or stands where it is to be taken
+    /// down, and what was asked for at last, until the server has had the time to set the player to work on it.
+    pub fn site(&self, now: std::time::Duration) -> Option<(Site, raising::Shown)> {
+        self.stands.or(self.asked.filter(|(_, asked)| now.saturating_sub(*asked) < ANSWERED).map(|(site, _)| site))
+    }
+
 
     /// Whether a row is chosen.
     pub fn placing(&self) -> bool {
@@ -351,6 +398,8 @@ pub fn request(
     sheltered: Res<Sheltered>,
     mut ghosts: ResMut<Ghosts>,
     settings: Res<common_bevy::settings::Settings>,
+    places: Res<crate::systems::places::Places>,
+    time: Res<Time<Real>>,
 ) {
     let Ok((ent, position, heading, bag, worn)) = player.single() else {
         panel.open = false;
@@ -361,16 +410,17 @@ pub fn request(
     }
     if !panel.open {
         ghosts.asked = None;
-        if panel.placing.is_some() {
-            panel.placing = None;
+        if panel.placing.is_some() || panel.stands.is_some() {
+            (panel.placing, panel.stands) = (None, None);
         }
         return;
     }
-    let tile = faced(&map, &predicted.position().unwrap_or(*position), *heading);
+    let stands = predicted.position().unwrap_or(*position);
+    let tile = faced(&map, &stands, *heading);
     // With materials provided the panel offers what a full bag would, and the server gives what is chosen
     let mut full = bag.clone();
     if settings.get(common::settings::Setting::FreeMaterials) != 0 {
-        for (material, count) in [(common::Material::Hide, 4), (common::Material::Softwood, 6), (common::Material::Sandstone, 6)] {
+        for (material, count) in [(common::Material::Hide, 4), (common::Material::Softwood, building::SPAN.wood), (common::Material::Sandstone, 6)] {
             full.add(common::Stack { kind: common::Stackable::Material(material), count });
         }
         full.add(building::MAP_COST);
@@ -392,6 +442,10 @@ pub fn request(
     } else if ghosts.asked.take().is_some() {
         ghosts.sites.clear();
     }
+    let piece = crate::systems::bridges::next(&places, &map, &stands, *heading);
+    if let Some((_, piece)) = piece.filter(|(_, piece)| piece.needs().taken(&bag.stock).is_some()) {
+        offered.push(if matches!(piece, bridge::Piece::Tower(_)) { Choice::Tower } else { Choice::Span });
+    }
     offered.extend(drawn(bag, worn));
     // The row chosen stays while the panel offers it. A thing to build
     // stands where it would be built from here: a construct on the tile
@@ -399,6 +453,7 @@ pub fn request(
     if let Some((choice, stood)) = panel.placing {
         let stands = match choice {
             Choice::Raise(fixture) => ghosts.site(fixture),
+            Choice::Tower | Choice::Span => piece.filter(|_| offered.contains(&choice)).map(|(at, _)| (at.q, at.r)),
             _ => offered.contains(&choice).then_some((tile.q, tile.r)),
         };
         if !choice.placed() && stands.is_none() {
@@ -409,6 +464,19 @@ pub fn request(
     }
     if panel.choices != offered {
         panel.choices = offered;
+    }
+    let stands = panel.placing.and_then(|(choice, at)| {
+        let (turn, what) = match choice {
+            Choice::Build(construct) => (0, Raised::Construct(construct)),
+            Choice::Raise(fixture) => (ghosts.turn(fixture), Raised::Fixture(fixture)),
+            Choice::Tower | Choice::Span => (0, Raised::Piece(piece?.1)),
+            Choice::TakeDown(construct) => (0, Raised::Construct(construct)),
+            Choice::Draw { .. } => return None,
+        };
+        Some((Site { at: at?, turn, what }, if matches!(choice, Choice::TakeDown(_)) { raising::Shown::Falls } else { raising::Shown::Ghost(Ghost::Planned) }))
+    });
+    if panel.stands != stands {
+        panel.stands = stands;
     }
     let mut keys = keys.of(Panel::Build);
     if let Some((choice, stood)) = panel.placing {
@@ -422,13 +490,16 @@ pub fn request(
             let event = match choice {
                 Choice::Build(construct) => Event::Build { ent, construct: Some(construct) },
                 Choice::Raise(fixture) => Event::Raise { ent, fixture, q: at.0, r: at.1 },
+                Choice::Tower | Choice::Span => Event::Bridge { ent },
                 Choice::TakeDown(_) => Event::Build { ent, construct: None },
                 Choice::Draw { copy } => Event::Draw { ent, copy },
             };
-            if !matches!(event, Event::Draw { .. }) {
+            // What is placed is worked on once the player stands by it, and what comes down at once
+            if matches!(choice, Choice::TakeDown(_)) {
                 settling.begin();
             }
             writer.write(Try { event });
+            panel.asked = panel.stands.take().map(|site| (site, time.elapsed()));
             panel.placing = None;
             panel.open = false;
             return;
@@ -527,60 +598,6 @@ pub fn do_home(mut reader: MessageReader<Do>, mut home: ResMut<HomeHearth>, mut 
 /// The key that builds the thing being placed where its ghost stands.
 const KEYCODE_PLACE: KeyCode = KeyCode::NumpadEnter;
 
-/// The ghost of the thing being placed, drawn as it would stand.
-#[derive(Component)]
-pub struct GhostStand;
-
-/// Draws the thing being placed where it would be built, as its model
-/// stands, and takes it away when it is built or put away.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_ghost(
-    mut commands: Commands,
-    (panel, ghosts): (Res<BuildPanel>, Res<Ghosts>),
-    map: Res<Map>,
-    origin: Res<crate::resources::RenderOrigin>,
-    kit: Option<Res<crate::plugins::cover::CoverKit>>,
-    predicted: crate::systems::movement::Predicted,
-    mut stands: Query<(Entity, &mut Transform), With<GhostStand>>,
-    mut shown: Local<Option<((i32, i32), Choice, u8)>>,
-) {
-    use crate::plugins::cover::{turn_yaw, CoverInstance, Kind};
-    let ghost = panel.ghost().map(|(at, choice)| (at, choice, if let Choice::Raise(fixture) = choice { ghosts.turn(fixture) } else { 0 }));
-    let (Some(((q, r), choice, turn)), Some(kit), Some(position)) = (ghost, kit, predicted.position()) else {
-        for (stand, _) in &stands {
-            commands.entity(stand).despawn();
-        }
-        *shown = None;
-        return;
-    };
-    let Some((tile, _)) = map.get_by_qr(q, r) else { return };
-    // In the frame of the player's tile, as the tile lit under it is (`aim::mark`)
-    let at = Vec2::from(common_bevy::geometry::flat_top_tile_center(tile.q - position.tile.q, tile.r - position.tile.r, 1.0));
-    let rise = common_bevy::systems::movement::surface_y_from(position.tile, at, tile, &map);
-    let foot = origin.render_tile(&map, position.tile) + Vec3::new(at.x, rise, at.y);
-    let stand = match stands.single_mut() {
-        Ok((stand, mut transform)) => {
-            if transform.translation != foot {
-                transform.translation = foot;
-            }
-            stand
-        }
-        Err(_) => commands.spawn((GhostStand, Transform::from_translation(foot), Visibility::default())).id(),
-    };
-    if *shown != ghost {
-        let kind = match choice {
-            Choice::Build(construct) => crate::plugins::cover::built(construct),
-            Choice::Raise(fixture) => Kind::Raised(fixture, 0),
-            Choice::TakeDown(_) | Choice::Draw { .. } => return,
-        };
-        // The model that stands on the tile, as it is drawn once it does
-        let variation = if matches!(choice, Choice::Raise(_)) { building::variation((q, r)) } else { 0 };
-        let instance = CoverInstance { translation: Vec3::ZERO, yaw: turn_yaw(turn), tilt: Quat::IDENTITY, growth: 1.0, kind, variation, shut: 0.0, biome: common::Biome::Meadow };
-        crate::plugins::cover::spawn_models(&mut commands, stand, &[instance], &kit);
-        *shown = ghost;
-    }
-}
-
 /// The panel's root, spawned with its first open and shown while open.
 #[derive(Component)]
 pub struct BuildRows;
@@ -650,8 +667,8 @@ pub fn update(mut commands: Commands, panel: Res<BuildPanel>, mut rows: Query<(E
             Some((choice, stood)) => {
                 list.spawn(line(choice.ingredients()));
                 let does = match choice {
-                    Choice::Build(_) | Choice::Raise(_) if stood.is_none() => "can't be placed here",
-                    Choice::Build(_) | Choice::Raise(_) => "build",
+                    _ if choice.placed() && stood.is_none() => "can't be placed here",
+                    Choice::Build(_) | Choice::Raise(_) | Choice::Tower | Choice::Span => "build",
                     Choice::TakeDown(_) => "take down",
                     Choice::Draw { .. } => "draw",
                 };

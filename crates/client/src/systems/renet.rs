@@ -54,6 +54,8 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Gather { .. } => "Gather",
         Event::Mount { .. } => "Mount",
         Event::CoverChanged { .. } => "CoverChanged",
+        Event::Decked { .. } => "Decked",
+        Event::Bridge { .. } => "Bridge",
         Event::Place { .. } => "Place",
         Event::Loot { .. } => "Loot",
         Event::Activity { .. } => "Activity",
@@ -300,8 +302,8 @@ pub fn read_stream(
         }
 
         match message {
-            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under, bends } } => {
-                map.lay(chunk_id, &tiles, &under, &bends);
+            Do { event: Event::ChunkData { ent: _, chunk_id, tiles, under, bends, decks } } => {
+                map.lay(chunk_id, &tiles, &under, &bends, &decks);
                 loaded_chunks.insert(chunk_id);
             }
             Do { event: Event::EvictChunks { ent: _, chunks } } => {
@@ -323,6 +325,12 @@ pub fn read_stream(
                 let Some(EntityType::Decorator(decorator)) = map.get(tile) else { continue };
                 map.insert(tile, EntityType::Decorator(decorator::Decorator { cover, ..decorator }));
                 do_writer.write(Do { event: Event::CoverChanged { ent: Entity::PLACEHOLDER, tile, cover } });
+            }
+            // Nor a deck of one: it is in the chunk
+            Do { event: Event::Decked { ent: _, decks } } => {
+                for (tile, fine) in decks {
+                    map.deck(tile, fine, EntityType::Decorator(decorator::Decorator { cover: common::Cover::NONE, is_solid: true }));
+                }
             }
             Do { event: Event::Cloud { ent: _, cloud } } => {
                 do_writer.write(Do { event: Event::Cloud { ent: Entity::PLACEHOLDER, cloud } });
@@ -359,6 +367,7 @@ pub fn send_try(
             | Event::Hail { .. }
             | Event::Plan { .. }
             | Event::Raise { .. }
+            | Event::Bridge { .. }
             | Event::Sited { .. }
             | Event::Planning { .. }
             | Event::Draw { .. }

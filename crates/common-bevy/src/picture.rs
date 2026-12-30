@@ -146,6 +146,9 @@ pub struct Page {
     pub links: Vec<Link>,
     /// Those of one sample from the highest down.
     pub hollows: Vec<Hollow>,
+    /// The tiles bridges lie over, each by its place in the chunk: a deck is
+    /// too narrow to be told by samples.
+    pub decks: Vec<u16>,
 }
 
 impl Page {
@@ -162,9 +165,9 @@ impl Page {
         let (mut round, mut under) = ([(0i64, 0u32, 0u32); SAMPLES], vec![Vec::new(); SAMPLES]);
         for (at, stand) in leaf.stands() {
             let k = NEAREST[at] as usize;
-            if !stand.under {
+            if stand.open() {
                 round[k] = (round[k].0 + stand.z as i64, round[k].1 + stand.drawn as u32, round[k].2 + 1);
-            } else if stand.drawn {
+            } else if stand.under && stand.drawn {
                 under[k].push(stand.z);
             }
         }
@@ -200,7 +203,8 @@ impl Page {
                 links.push(Link { part: gate.part, side: gate.side as u8, into: gate.into, door });
             }
         }
-        Page { sketch, links, hollows }
+        let decks = leaf.stands().filter(|(_, stand)| stand.deck).map(|(at, _)| at as u16).collect();
+        Page { sketch, links, hollows, decks }
     }
 
     /// How high the open ground stands at `tile` of `chunk`, whose page this
@@ -225,6 +229,13 @@ impl Page {
         }
         let k = NEAREST[place(chunk.center(), tile)?];
         self.hollows.iter().find(|hollow| hollow.sample == k).map(|hollow| hollow.level as i32)
+    }
+}
+
+impl Page {
+    /// Whether a bridge lies over `tile` of `chunk`, whose page this is.
+    pub fn deck(&self, chunk: ChunkId, tile: Tile) -> bool {
+        !self.decks.is_empty() && place(chunk.center(), tile).is_some_and(|at| self.decks.contains(&(at as u16)))
     }
 }
 
@@ -502,7 +513,7 @@ mod tests {
     fn hollowed(reach: u8, hill: impl Fn(Tile) -> i32, under: impl Fn(Tile) -> Vec<i32>, road: impl Fn(Tile, i32) -> bool, hearths: &[Tile]) -> Chart {
         let mut chart = Chart::default();
         for chunk in calculate_visible_chunks(ChunkId(0, 0), reach) {
-            let stand = |tile: Tile, z: i32, under: bool| crate::chart::Stand { z, full: false, road: road(tile, z), under, drawn: under };
+            let stand = |tile: Tile, z: i32, under: bool| crate::chart::Stand { z, full: false, road: road(tile, z), under, deck: false, drawn: under };
             let stands = chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| std::iter::once(stand(tile, hill(tile), false)).chain(under(tile).into_iter().map(|z| stand(tile, z, true)).collect::<Vec<_>>()).map(move |stand| (at, stand))).collect();
             chart.lay(Arc::new(Leaf::laid(chunk, stands, Vec::new(), 1).unwrap().marked(hearths.iter().copied())));
         }

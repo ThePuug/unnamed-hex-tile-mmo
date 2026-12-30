@@ -28,13 +28,15 @@ pub enum Event {
     /// runs, or None where dry. `under` is the tiles beneath those, where
     /// the ground is hollow: each the place of its column in that order,
     /// how it lies there, and what it is. `bends` is where the corners of
-    /// the columns a cliff goes by stand, by the same places.
+    /// the columns a cliff goes by stand, and `decks` the bridges laid over
+    /// any, by the same places.
     ChunkData {
         ent: Entity,
         chunk_id: ChunkId,
         tiles: ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>,
         under: Vec<(u16, common::grid::Floor, EntityType)>,
         bends: Vec<(u16, common::corner::Bends)>,
+        decks: Vec<crate::resources::map::Decked>,
     },
     /// Server → Client: the client's actor, the game clock `dt` as it was
     /// sent, the world's calendar, which the date, the sky and the weather
@@ -140,7 +142,15 @@ pub enum Event {
     /// applying it twice or after the chunk's own copy leaves the same
     /// tile.
     CoverChanged { ent: Entity, tile: qrz::Qrz, cover: common::Cover },
-    /// Server → Client: the den or the hub that stands about tile `at`, as
+    /// Client → Server (Try): build what is next of the bridge the player
+    /// faces along from where it stands (`bridge::Bridge::next`)
+    Bridge { ent: Entity },
+    /// Server → Client: a bridge's deck now lies on each of `decks`, a tile
+    /// and how far its surface runs from its level, sent to `ent`, a player
+    /// holding a chunk of any. One of a chunk it does not hold is in the
+    /// chunk.
+    Decked { ent: Entity, decks: Vec<(qrz::Qrz, i8)> },
+    /// Server → Client: the den, the hub or the bridge that stands about tile `at`, as
     /// it now is, or None where none does any more. Sent to `ent`, a player
     /// within the far ground's reach of it; whole, so applying it twice
     /// leaves the same.
@@ -211,7 +221,7 @@ pub enum Event {
     /// Server → Client: chunks of map `map`, each drawn down to its
     /// sketch, laid in turn over what the client held of them
     /// (`picture::Atlas::lay`); with them each join of a part that is not
-    /// its chunk's main part and each floor under rock, by its sketch's place among these, and each
+    /// its chunk's main part, each floor under rock and each tile of a bridge, by its sketch's place among these, and each
     /// hub whose hearth stood in them or beside them as they were charted,
     /// with the part of the ground beside it. Sent to `ent`, a player carrying the map:
     /// each chunk once, and again when the map charts it over.
@@ -221,6 +231,7 @@ pub enum Event {
         sketches: Vec<(ChunkId, crate::picture::Sketch)>,
         links: Vec<(u8, crate::picture::Link)>,
         hollows: Vec<(u8, crate::picture::Hollow)>,
+        decks: Vec<(u8, u16)>,
         hubs: Vec<((i32, i32), Option<crate::chart::Node>)>,
     },
     /// Client → Server (Try): `ent` hails `settler`, and with `give` hands
@@ -341,6 +352,8 @@ impl Event {
             | Event::Inventory { ent, .. }
             | Event::Gather { ent, .. }
             | Event::CoverChanged { ent, .. }
+            | Event::Bridge { ent }
+            | Event::Decked { ent, .. }
             | Event::Place { ent, .. }
             | Event::Loot { ent, .. }
             | Event::Take { ent, .. }

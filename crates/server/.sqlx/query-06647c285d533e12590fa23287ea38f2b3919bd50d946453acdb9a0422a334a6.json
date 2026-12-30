@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT aq, ar, bq, br, towers, spans FROM bridge",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "aq",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bridge",
+            "name": "aq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ar",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bridge",
+            "name": "ar"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "bq",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bridge",
+            "name": "bq"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "br",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bridge",
+            "name": "br"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "towers",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bridge",
+            "name": "towers"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "spans",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bridge",
+            "name": "spans"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "06647c285d533e12590fa23287ea38f2b3919bd50d946453acdb9a0422a334a6"
+}

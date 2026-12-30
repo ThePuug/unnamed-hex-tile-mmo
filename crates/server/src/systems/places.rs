@@ -1,10 +1,10 @@
-//! The dens and hubs a client is told of from afar.
+//! The dens, hubs and bridges a client is told of from afar.
 //!
 //! A client draws the far ground from the clouds, which know nothing of
 //! what lives on it. So each den and each hub the server knows of is told
 //! to every player within the far ground's reach, whole, and again each
 //! time it stands otherwise ([`Places`], [`tell`]). A den puts itself here
-//! (`dens::show_dens`); a hub is read off its own ground ([`stand_hubs`]).
+//! (`dens::show_dens`), and a bridge itself (`bridges::stand_bridges`); a hub is read off its own ground ([`stand_hubs`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +25,7 @@ use crate::{
     systems::gathering::WorldChanges,
 };
 
-/// Every den and hub there is to tell of, by the tile it is about, each
+/// Every den, hub and bridge there is to tell of, by the tile it is about, each
 /// with the count at which it last came to stand as it does.
 #[derive(Resource, Default)]
 pub struct Places {
@@ -40,6 +40,11 @@ impl Places {
             self.changes += 1;
             self.stand.insert(at, (place, self.changes));
         }
+    }
+
+    /// What stands about `at`.
+    pub fn on(&self, at: Qrz) -> Option<&Place> {
+        self.stand.get(&at).map(|(place, _)| place)
     }
 
     /// Whether anything stands about `at`.

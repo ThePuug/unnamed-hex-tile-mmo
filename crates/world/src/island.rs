@@ -159,7 +159,7 @@ use common::shaping::Shaping;
 use common::{throw, Biome, Content, Cover, HexLattice, Rock, SITES, TILE_SLOTS};
 
 use crate::biome;
-use crate::compose::{self, compose, landed, Character, Composed, Way};
+use crate::compose::{compose, landed, Character, Composed};
 use crate::continent::{self, Continent};
 use crate::noise::{hash_channel_f64, simplex_2d};
 use crate::{hex_to_world, smoothstep, CellId};
@@ -1674,21 +1674,13 @@ impl Cloud {
         let isle = &continent.isles[own];
         let h = |cell: CellId| move |channel: u64| drawn(cell, seed, channel);
         let stands = |cell: CellId, up: f64| character(cell, seed).stands(up) * biome::tall(biome::biome(cell, seed)) * f64::from(shaping.height) / 100.0;
-        let ways = |k: usize| continent.isles[k].near.iter().map(|&(_, way)| way).collect::<Vec<Way>>();
-        // Its side of the crossing to each island beside it. The two work out both sides alike,
-        // the first of them first, and it stands as high as the lower of them would have it.
-        let crossings: Vec<Point> = isle.near.iter().filter_map(|&(other, to)| {
-            let there = &continent.isles[other];
-            let from = (-to.0, -to.1);
-            let (ours, theirs) = (ways(own), ways(other));
-            let (near, far) = ((&isle.outline, &ours[..]), (&there.outline, &theirs[..]));
-            let ([at, over], share) = if own < other {
-                (compose::crossing(near, to, far, from)?, h(cell)(draw::CROSSINGS + other as u64))
-            } else {
-                let [over, at] = compose::crossing(far, from, near, to)?;
-                ([at, over], h(there.cell)(draw::CROSSINGS + own as u64))
-            };
-            Some(landed(at, stands(cell, isle.outline.up(at, share)).min(stands(there.cell, there.outline.up(over, share))).max(LOWEST)))
+        // Its side of the crossing to each island beside it, as high as the lower of the two would
+        // have it.
+        let crossings: Vec<Point> = continent.crossings.iter().filter_map(|lands| {
+            let side = lands.of.iter().position(|&k| k == own)?;
+            let share = h(continent.isles[lands.of[0]].cell)(draw::CROSSINGS + lands.of[1] as u64);
+            let [one, other] = [0, 1].map(|k| (&continent.isles[lands.of[k]], lands.at[k])).map(|(isle, at)| stands(isle.cell, isle.outline.up(at, share)));
+            Some(landed(lands.at[side], one.min(other).max(LOWEST)))
         }).collect();
         let (biome, h) = (biome::biome(cell, seed), h(cell));
         let Composed { mut points, slopes, juts } = compose(&character(cell, seed), &h, &isle.outline, shaping);
@@ -3325,7 +3317,7 @@ mod tests {
         for (cell, cloud) in CELLS.into_iter().filter_map(|cell| Some((cell, drawn(cell)?))) {
             let others: Vec<At> = lattice.cells_within_distance(cell, 4).into_iter().filter(|&other| other != cell && continent::region(other) == continent::region(cell)).filter_map(drawn).flat_map(|other| crossings(&other)).collect();
             for (x, y, z) in crossings(&cloud) {
-                assert!(others.iter().any(|other| other.2 == z && (other.0 - x).span(other.1 - y) <= compose::SPANS + 0.01), "the crossing at ({x:.0}, {y:.0}, {z:.0}) of {cell:?} has no other side");
+                assert!(others.iter().any(|other| other.2 == z && (other.0 - x).span(other.1 - y) <= crate::compose::SPANS + 0.01), "the crossing at ({x:.0}, {y:.0}, {z:.0}) of {cell:?} has no other side");
                 looked += 1;
             }
         }

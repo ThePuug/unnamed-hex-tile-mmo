@@ -70,14 +70,18 @@ pub struct TerrainChunk {
     /// The columns a cliff bends out of their hexagons, each by its place
     /// among `tiles`.
     pub bends: Vec<(u16, common::corner::Bends)>,
+    /// Where a bridge's deck may lie, by the same places, whether or not
+    /// it is laid.
+    pub decks: Vec<(u16, world::bridge::Deck)>,
 }
 
 impl TerrainChunk {
-    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>, under: Vec<(u16, common::grid::Floor, EntityType)>, bends: Vec<(u16, common::corner::Bends)>) -> Self {
+    pub fn new(tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]>, under: Vec<(u16, common::grid::Floor, EntityType)>, bends: Vec<(u16, common::corner::Bends)>, decks: Vec<(u16, world::bridge::Deck)>) -> Self {
         Self {
             tiles,
             under,
             bends,
+            decks,
         }
     }
 }

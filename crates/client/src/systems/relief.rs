@@ -271,6 +271,8 @@ fn settled(grown: &Standing, places: &[(Qrz, Place)], world: &world::World, cent
                 let grew = world.known(tile.q, tile.r).map_or(Cover::NONE, |tile| tile.cover);
                 ((tile.q - centre.0, tile.r - centre.1), cleared_cover(grew, (tile.q, tile.r), ring, look.clearing() + OPEN))
             })),
+            // It stands by itself, near and far alike
+            Place::Bridge(_) => {}
         }
     }
     let mut standing = Standing::default();

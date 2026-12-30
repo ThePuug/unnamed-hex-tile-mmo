@@ -464,6 +464,7 @@ fn by_hand(event: &Event) -> bool {
             | Event::Drop { .. }
             | Event::Build { .. }
             | Event::Raise { .. }
+            | Event::Bridge { .. }
             | Event::Hail { .. }
             | Event::Plan { .. }
             | Event::Draw { .. }
@@ -557,6 +558,7 @@ pub fn write_try(
                 | Event::Hail { .. }
                 | Event::Plan { .. }
                 | Event::Raise { .. }
+                | Event::Bridge { .. }
                 | Event::Sited { .. }
                 | Event::Planning { .. }
                 | Event::Draw { .. }
@@ -648,6 +650,7 @@ fn route(event: &Event) -> Option<Route> {
         Event::ChunkData { ent, .. }
         | Event::EvictChunks { ent, .. }
         | Event::CoverChanged { ent, .. }
+        | Event::Decked { ent, .. }
         | Event::Cloud { ent, .. } => Some(Route::Streamed(*ent)),
         Event::MovementIntent { ent, .. } => Some(Route::Moving(*ent)),
         Event::Calendar { .. } | Event::Settings { .. } => Some(Route::Everyone),

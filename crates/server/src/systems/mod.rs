@@ -1,5 +1,6 @@
 pub mod actor;
 pub mod aoi;
+pub mod bridges;
 pub mod building;
 pub mod characters;
 pub mod charts;

@@ -13,8 +13,9 @@ use common::shaping::Shaping;
 use common::throw::Bounds;
 use common::{Biome, Cover, HexLattice, Rock};
 
+use crate::bridge::{self, Crossing};
 use crate::continent::{self, Continent};
-use crate::island::{self, Cloud, Island, Spot, ISLAND_CELL};
+use crate::island::{self, Cloud, Island, Kind, Spot, ISLAND_CELL};
 use crate::CellId;
 
 /// A tile of the world.
@@ -72,6 +73,8 @@ pub struct World {
     /// The corners read that a cliff goes by, each by the tile whose east
     /// one, or else west one, it is.
     bends: DashMap<((i32, i32), bool), Bend>,
+    /// How high each crossing asked after stands, by its islands' cells.
+    crossings: DashMap<[CellId; 2], f64>,
 }
 
 impl World {
@@ -82,7 +85,7 @@ impl World {
 
     /// The world under `seed` as one holds it who is sent its clouds.
     pub fn given(seed: u64) -> Self {
-        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), continents: DashMap::new(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new() }
+        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), continents: DashMap::new(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new(), crossings: DashMap::new() }
     }
 
     /// The same world, its bouncers laid by `bounds`.
@@ -131,8 +134,43 @@ impl World {
             self.islands.remove(&cell);
             self.tiles.clear();
             self.bends.clear();
+            self.crossings.clear();
         }
         changed
+    }
+
+    /// The crossings of the continent whose region the tile at (q, r) lies in, but those whose
+    /// islands' clouds this world does not hold: how high one stands is theirs to say.
+    pub fn crossings(&self, q: i32, r: i32) -> Vec<Crossing> {
+        let continent = self.continent(self.lattice.cell_id(q, r));
+        continent.crossings.iter().filter_map(|lands| self.crosses(&continent, lands)).collect()
+    }
+
+    /// The crossing between the islands of two cells: none where there is none any more.
+    pub fn crossing(&self, of: [CellId; 2]) -> Option<Crossing> {
+        let (q, r) = self.lattice.cell_center(of[0]);
+        self.crossings(q, r).into_iter().find(|crossing| crossing.of == of)
+    }
+
+    /// The first crossing whose line the tile at (q, r) may lie within `far` tiles of that `found`
+    /// finds something of.
+    pub(crate) fn crossed_by<T>(&self, (q, r): (i32, i32), far: f64, found: impl Fn(Crossing) -> Option<T>) -> Option<T> {
+        let continent = self.continent(self.lattice.cell_id(q, r));
+        let at = crate::hex_to_world(q, r);
+        continent.crossings.iter().filter(|lands| lands.near(at, far)).find_map(|lands| found(self.crosses(&continent, lands)?))
+    }
+
+    fn crosses(&self, continent: &Continent, lands: &continent::Lands) -> Option<Crossing> {
+        let of = lands.of.map(|k| continent.isles[k].cell);
+        if let Some(height) = self.crossings.get(&of) {
+            return Some(Crossing { of, ends: lands.ends, height: *height });
+        }
+        let height = (0..2).find_map(|k| {
+            let cloud = self.cloud(of[k])?;
+            cloud.points.iter().find(|point| point.kind == Kind::Crossing && (point.x, point.y) == lands.at[k]).map(|point| point.z)
+        })?;
+        self.crossings.insert(of, height);
+        Some(Crossing { of, ends: lands.ends, height })
     }
 
     /// The continent whose region `cell` is of.
@@ -247,7 +285,9 @@ impl World {
     }
 
     /// Where the corners of the tile at (q, r) stand off its hexagon's,
-    /// on the lines of the cliffs that go by it ([`Island::bend`]): each
+    /// on the lines of the cliffs that go by it ([`Island::bend`]), and on the
+    /// edges of the deck a bridge may have there ([`World::deck`]), built or
+    /// not: each
     /// corner one place, whichever of its three tiles it is read from. A
     /// cliff is an island's own, so none stands off where the three are
     /// not one island's, or where this world does not hold it.
@@ -265,7 +305,7 @@ impl World {
         let level = |(q, r): (i32, i32)| self.tiles.get(&(q, r)).map(|tile| tile.ground.z).or_else(|| self.known(q, r).map(|tile| tile.ground.z));
         let [Some(a), Some(b), Some(c)] = about.map(level) else { return Bend::default() };
         if parted([a, b, c]).is_none() {
-            return Bend::default();
+            return self.edged(about);
         }
         let key = (tile, corner == EAST);
         if let Some(bend) = self.bends.get(&key) {
@@ -280,6 +320,29 @@ impl World {
         }
         self.bends.insert(key, bend);
         bend
+    }
+
+    /// Where the corner three tiles share stands off their hexagons' for the
+    /// edge of a deck that goes by it, as the first of them has it: on that
+    /// edge, or as near it as a corner slides, from the one of the three the
+    /// edge parts from the other two.
+    fn edged(&self, tiles: [(i32, i32); 3]) -> Bend {
+        // The three lie a tile apart
+        let on = |crossing: Crossing| tiles.iter().any(|&(q, r)| crossing.span_at(crate::hex_to_world(q, r)).is_some()).then_some(crossing);
+        let Some(crossing) = self.crossed_by(tiles[0], bridge::WIDE / 2.0 + 1.0, on) else { return Bend::default() };
+        let decked = tiles.map(|(q, r)| self.deck(q, r).is_some());
+        let many = decked.iter().filter(|&&decked| decked).count();
+        let Some(of) = decked.iter().position(|&decked| decked == (many == 1)).filter(|_| many % 3 != 0) else { return Bend::default() };
+        let [(x, y), a, b] = [of, (of + 1) % 3, (of + 2) % 3].map(|k| crate::hex_to_world(tiles[k].0, tiles[k].1));
+        let out = ((a.0 + b.0 - 2.0 * x) / 3.0, (a.1 + b.1 - 2.0 * y) / 3.0);
+        // How much nearer its edge each radius further out from that one's middle is
+        let short = |far: f64| crossing.short_of_edge((x + out.0 * far, y + out.1 * far));
+        let nearer = short(1.0) - short(1.0 + f64::from(Bend::MOST));
+        if nearer.abs() < 1e-6 {
+            return Bend::default();
+        }
+        let steps = f64::from(Bend::STEPS);
+        Bend::slid(of, (short(1.0) / nearer * steps).round().clamp(-steps, steps) as i32)
     }
 }
 
@@ -302,7 +365,7 @@ fn lies(spot: &Spot) -> (Ground, Option<Water>) {
 
 /// Ground at level `z` whose surface runs through `fine`, held to within
 /// the half level about `z` that rounds to it.
-fn through(z: i32, fine: f64) -> Ground {
+pub(crate) fn through(z: i32, fine: f64) -> Ground {
     let steps = if fine.is_finite() { ((fine - z as f64) * Ground::FINE).round() } else { 0.0 };
     Ground { z, fine: steps.clamp(-128.0, 127.0) as i8 }
 }
@@ -483,5 +546,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x6e62b3e778be2ab2), ((1, 1), 0x80c718578cfbee4c), ((-14, 4), 0x67fae9556c79aa01)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0xc149ccd343e03b27), ((1, 1), 0xe8da6def169dca9e), ((-14, 4), 0x33caad1bd1ca8bcd)];
 }

@@ -3,6 +3,7 @@
 //! stood again.
 
 use bevy::prelude::*;
+use common::gathering::Activity;
 use common_bevy::{
     components::{
         position::Position,
@@ -90,7 +91,12 @@ pub fn request(
 /// What an actor is doing at a gather, as the server says: at its work,
 /// looping the work's clip with the tool in hand, or stooped to its pile.
 #[derive(Component, Clone, Copy, Debug)]
-pub struct Gathering(pub common::gathering::Activity);
+pub struct Gathering(pub Activity);
+
+/// What an actor placed to be built, while it is not at work on it: it is at
+/// nothing, and goes where it likes.
+#[derive(Component)]
+pub struct Placed(pub common::building::Site);
 
 /// Keeps each actor's gathering as the server says, and drops it when the
 /// actor stops.
@@ -99,8 +105,9 @@ pub fn do_activity(mut commands: Commands, mut reader: MessageReader<Do>) {
         let Do { event: Event::Activity { ent, activity } } = message else { continue };
         let Ok(mut actor) = commands.get_entity(*ent) else { continue };
         match activity {
-            Some(activity) => { actor.insert(Gathering(*activity)); }
-            None => { actor.remove::<Gathering>(); }
+            Some(Activity::Placed(site)) => { actor.remove::<Gathering>().insert(Placed(*site)); }
+            Some(activity) => { actor.remove::<Placed>().insert(Gathering(*activity)); }
+            None => { actor.remove::<(Gathering, Placed)>(); }
         }
     }
 }

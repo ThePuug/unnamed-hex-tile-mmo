@@ -134,9 +134,10 @@ fn main() {
         (crate::systems::gathering::leave_off, crate::systems::gathering::show_hands),
         (
             crate::systems::gathering::try_drop,
-            crate::systems::building::try_build,
+            (crate::systems::building::try_build, crate::systems::building::work_on_placed).chain(),
             crate::systems::building::try_site,
             (crate::systems::building::finish_building, crate::systems::gathering::spill).chain(),
+            (crate::systems::bridges::try_bridge, crate::systems::bridges::finish_bridge).chain(),
             crate::systems::building::try_use,
             crate::systems::building::house,
             crate::systems::building::shelter.run_if(on_timer(Duration::from_millis(500))),
@@ -158,7 +159,9 @@ fn main() {
         engagement_cleanup::cleanup_engagements.run_if(on_timer(Duration::from_secs(5))),
         (crate::systems::dens::age_hubs.run_if(on_timer(Duration::from_secs(1))), crate::systems::dens::tend_dens).chain(),
         (crate::systems::herds::heed_ground, crate::systems::herds::read_countries.run_if(on_timer(Duration::from_secs(1))), crate::systems::herds::tend_herds).chain(),
-        (crate::systems::dens::show_dens, crate::systems::places::stand_hubs, crate::systems::places::tell).chain().run_if(on_timer(Duration::from_secs(1))),
+        (crate::systems::dens::show_dens, crate::systems::places::stand_hubs, crate::systems::bridges::stand_bridges).chain().run_if(on_timer(Duration::from_secs(1))),
+        // A player comes within reach of what has not changed, too
+        crate::systems::places::tell.after(crate::systems::bridges::stand_bridges).after(crate::systems::bridges::finish_bridge).run_if(on_timer(Duration::from_secs(1)).or_eager(resource_changed::<crate::systems::places::Places>)),
         world::do_spawn,
     ));
 
@@ -187,6 +190,7 @@ fn main() {
     let haven = common_bevy::haven::launch();
     info!("the haven stands at ({}, {})", haven.q, haven.r);
     app.init_resource::<crate::systems::building::Constructs>();
+    app.init_resource::<crate::systems::bridges::Bridges>();
     app.init_resource::<crate::systems::settlers::Camps>();
     app.init_resource::<crate::systems::charts::Charts>();
     app.init_resource::<crate::systems::haul::Depots>();

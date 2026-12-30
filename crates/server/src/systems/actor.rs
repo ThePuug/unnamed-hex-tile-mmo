@@ -181,6 +181,7 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> TerrainCh
     let mut tiles: tinyvec::ArrayVec<[(Qrz, EntityType, Option<common::grid::Water>, i8); 272]> = tinyvec::ArrayVec::new();
     let mut under = Vec::new();
     let mut bends = Vec::new();
+    let mut decks = Vec::new();
     let coords: Vec<(i32, i32)> = chunk::chunk_tiles(chunk_id).collect();
     for &(q, r) in &coords {
         let ground = registry.ground_at(q, r);
@@ -195,13 +196,14 @@ pub(crate) fn generate_chunk(chunk_id: ChunkId, registry: &Islands) -> TerrainCh
         if !bent.is_none() {
             bends.push((tiles.len() as u16 - 1, bent));
         }
+        decks.extend(registry.deck_at(q, r).map(|deck| (tiles.len() as u16 - 1, deck)));
     }
 
-    TerrainChunk::new(tiles, under, bends)
+    TerrainChunk::new(tiles, under, bends, decks)
 }
 
-/// A chunk's tiles as sent: those open to the sky, and those under them.
-type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>, Vec<(u16, common::grid::Floor, EntityType)>);
+/// A chunk's tiles as sent: those open to the sky, those under them, and the decks laid over any.
+type Packed = (tinyvec::ArrayVec<[(common::grid::Ground, EntityType, Option<common::grid::Water>); 272]>, Vec<(u16, common::grid::Floor, EntityType)>, Vec<common_bevy::resources::map::Decked>);
 
 /// Lay a chunk's tiles in the server Map for physics, collision and AI, where it does not hold
 /// them yet, and build the tiles as sent: each as generated with what players changed laid
@@ -212,11 +214,15 @@ pub(crate) fn merge_and_pack(chunk: &TerrainChunk, map: &Map, changes: &WorldCha
         let qrz = Qrz { z: floor.ground.z, ..chunk.tiles[place as usize].0 };
         (place, floor, changes.laid_over(qrz, typ))
     }).collect();
+    let decks: Vec<_> = chunk.decks.iter().filter(|(_, deck)| changes.built(deck.of).spans >> deck.span & 1 == 1).map(|&(place, deck)| {
+        let qrz = Qrz { z: deck.ground.z, ..chunk.tiles[place as usize].0 };
+        (place, deck.ground, changes.laid_over(qrz, crate::systems::gathering::BARE))
+    }).collect();
     let chunk_id = chunk::loc_to_chunk(chunk.tiles[0].0);
     if !map.holds(chunk_id) {
-        map.lay(chunk_id, &tiles, &under, &chunk.bends);
+        map.lay(chunk_id, &tiles, &under, &chunk.bends, &decks);
     }
-    (tiles, under)
+    (tiles, under, decks)
 }
 
 /// Dispatch chunk generation: cache hits → immediate Do, cache misses →
@@ -322,10 +328,10 @@ fn send_cached_chunk(
 ) {
     world_cache.access_order.get_or_insert(chunk_id, || ());
     let chunk = Arc::clone(world_cache.chunks.get(&chunk_id).unwrap());
-    let (tiles, under) = merge_and_pack(&chunk, map, changes);
+    let (tiles, under, decks) = merge_and_pack(&chunk, map, changes);
     for &ent in ents {
         writer.write(Do {
-            event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone(), bends: chunk.bends.clone() }
+            event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone(), bends: chunk.bends.clone(), decks: decks.clone() }
         });
     }
 }
@@ -361,10 +367,10 @@ pub fn poll_chunk_tasks(
             world_cache.access_order.get_or_insert(chunk_id, || ());
             den_sites.found(dens);
 
-            let (tiles, under) = merge_and_pack(&chunk, &map, &changes);
+            let (tiles, under, decks) = merge_and_pack(&chunk, &map, &changes);
             for ent in task_queue.release(chunk_id, |ent| holders.get(ent).is_ok_and(|held| held.sent.contains(&chunk_id))) {
                 writer.write(Do {
-                    event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone(), bends: chunk.bends.clone() }
+                    event: Event::ChunkData { ent, chunk_id, tiles: tiles.clone(), under: under.clone(), bends: chunk.bends.clone(), decks: decks.clone() }
                 });
             }
 

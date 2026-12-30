@@ -1820,10 +1820,7 @@ pub fn stand_point(
     let cover = map.stood(Qrz { q, r, z: here.z }).map_or(common::Cover::NONE, |met| map.cover_on(met));
     let (x, z) = crate::geometry::slot_point(cover, (q, r), k, (tile.q, tile.r));
     let target = Vec2::new(x, z);
-    let edge = match activity {
-        common::gathering::Activity::Pickup | common::gathering::Activity::Sleep | common::gathering::Activity::Haul => 0.0,
-        common::gathering::Activity::Work(_) => solid_extent(cover, q, r, k).map_or(0.0, |(radius, _)| radius),
-    };
+    let edge = activity.work().and_then(|_| solid_extent(cover, q, r, k)).map_or(0.0, |(radius, _)| radius);
     let stand = target - heading.to_world_dir() * (common::gathering::reach(activity) + edge);
 
     let at = Qrz { z: here.z, ..map.tile_at(tile, Vec3::new(stand.x, 0.0, stand.y)) };
@@ -4693,6 +4690,103 @@ mod tests {
         }
         assert!(missed.is_empty(), "{} of {made} throws miss:\n{}", missed.len(), missed.join("\n"));
         made
+    }
+
+    /// The ground about a crossing of the world as the server lays it, the deck of its bridge over
+    /// it as far as the spans `laid` say.
+    fn bridged(tiles: &world::World, crossing: &world::bridge::Crossing, laid: impl Fn(u8) -> bool) -> Map {
+        let map = create_test_map();
+        let ends = crossing.ends.map(|(x, y)| world::world_to_hex(x, y));
+        let range = |of: fn((i32, i32)) -> i32| ends.map(of).into_iter().min().unwrap() - 8..=ends.map(of).into_iter().max().unwrap() + 8;
+        for (q, r) in range(|at| at.0).flat_map(|q| range(|at| at.1).map(move |r| (q, r))) {
+            let tile = tiles.tile(q, r);
+            let at = Qrz { q, r, z: tile.ground.z };
+            map.insert(at, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
+            map.set_water(at, tile.water);
+            map.set_fine(at, tile.ground.fine);
+            map.set_bends(q, r, tiles.bends(q, r));
+            for (floor, _) in tile.under {
+                map.insert_under(q, r, floor, EntityType::Decorator(default()));
+            }
+            if let Some(deck) = tiles.deck(q, r).filter(|deck| laid(deck.span)) {
+                map.deck(Qrz { q, r, z: deck.ground.z }, deck.ground.fine, EntityType::Decorator(default()));
+            }
+        }
+        map
+    }
+
+    /// A bridge is walked from the one landing to the other on foot and on its feet, on every
+    /// bearing one runs; a wagon's way goes over it; and one that is not whole ends in the sea.
+    #[test]
+    fn a_bridge_is_walked_from_shore_to_shore() {
+        let tiles = world::World::new(world::WORLD_SEED);
+        let crossings: Vec<_> = tiles.crossings(0, 0).into_iter().take(5).collect();
+        assert!(!crossings.is_empty());
+        for crossing in crossings {
+            let bridge = crate::bridge::Bridge::over(&crossing, &[]);
+            let at = crate::bridge::Bridge::at(&crossing);
+            let walk = |map: &Map, most: u32| {
+                let start = Position { tile: at + Qrz::Z, offset: Vec3::new(bridge.ends[0].x, 0.0, bridge.ends[0].y) };
+                let mut input = MovementInput { position: start, draft: 0.9, ..walking(Heading::NORTH, true) };
+                let mut ms = 0;
+                loop {
+                    let stands = (map.convert(Qrz { z: 0, ..input.position.tile - at }) + input.position.offset).xz();
+                    let left = bridge.ends[1] - stands;
+                    if left.length() < 1.5 || ms > most {
+                        return (input, left.length());
+                    }
+                    input.heading = Heading::from_world_dir(left).unwrap();
+                    let out = advance(input, 125, map);
+                    input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                    assert!(input.airtime.grounded() || most < 60_000, "off its feet {:.1} from the end of {crossing:?}", left.length());
+                    ms += 125;
+                }
+            };
+            let whole = bridged(&tiles, &crossing, |_| true);
+            let (_, left) = walk(&whole, 60_000);
+            assert!(left < 1.5, "stopped {left:.1} short of the end of {crossing:?}");
+
+            let ends = crossing.ends.map(|(x, y)| world::world_to_hex(x, y)).map(|(q, r)| whole.stood(Qrz { q, r, z: at.z + 1 }).unwrap());
+            let way = crate::path::find(&whole, ends[0], ends[1], 0).expect("a wagon goes over it");
+            assert!(way.iter().any(|&tile| whole.decked(tile)) && way.iter().all(|tile| (tile.z - at.z).abs() <= 2), "{way:?}");
+
+            let half = crossing.spans() / 2;
+            let begun = bridged(&tiles, &crossing, |span| span != half);
+            assert_eq!(crate::path::find(&begun, ends[0], ends[1], 0), None, "a way over a bridge with a span missing");
+            let (fell, _) = walk(&begun, 40_000);
+            let floor = begun.stood(fell.position.reached(&begun)).unwrap();
+            assert!(!begun.decked(floor) && floor.z < at.z, "stands on {floor:?} past the end of a bridge at {}", at.z);
+        }
+    }
+
+    /// A swimmer goes on under a deck that nothing is close beneath, at the water's height.
+    #[test]
+    fn a_swimmer_goes_under_a_bridge() {
+        for high in [2, 4, 9] {
+            let map = create_test_map();
+            let bare = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true });
+            for (q, r) in (-3..=3).flat_map(|q| (-14..=3).map(move |r| (q, r))) {
+                map.insert(Qrz { q, r, z: -11 }, bare);
+                map.set_water(Qrz { q, r, z: -11 }, Some(0));
+                if (-8..=-6).contains(&r) {
+                    map.deck(Qrz { q, r, z: high }, 0, bare);
+                }
+            }
+            let draft = 0.9;
+            let afloat = support_y_from(Qrz { q: 0, r: 0, z: 0 }, Vec2::ZERO, Qrz { q: 0, r: 0, z: -11 }, draft, &map);
+            let start = Position { tile: Qrz { q: 0, r: 0, z: 0 }, offset: Vec3::new(0.0, afloat, 0.0) };
+            let mut input = MovementInput { position: start, draft, ..walking(Heading::NORTH, true) };
+            for _ in 0..200 {
+                let out = advance(input, 125, &map);
+                input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                let feet = input.position.tile.z as f32 * RISE + input.position.offset.y;
+                assert!((feet - afloat).abs() < 0.05, "under a deck at {high} its feet go from {afloat} to {feet} on {:?}", input.position.tile);
+                if input.position.tile.r <= -11 {
+                    break;
+                }
+            }
+            assert!(input.position.tile.r <= -11, "a deck at {high} held it at {:?}", input.position.tile);
+        }
     }
 
     /// A player runs further in a throw than the world lays bouncers by.

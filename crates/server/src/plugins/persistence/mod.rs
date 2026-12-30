@@ -76,7 +76,7 @@ use crate::{
         charts::Charts,
         dens::Dens,
         economy::Moved,
-        gathering::{Piles, TileChanged, WorldChanges},
+        gathering::{Joins, Piles, TileChanged, WorldChanges},
         haul::Depots,
         herds::Herds,
         settlers::Camps,
@@ -148,6 +148,8 @@ struct Carried {
     colonies: Vec<(i32, i32)>,
     /// Each island whose herds lost an animal or came whole, by its number.
     herds: Vec<(i32, i32)>,
+    /// Each bridge, by the islands it joins.
+    bridges: Vec<Joins>,
     /// Each camp, by its hearth.
     camps: Vec<(i32, i32)>,
     /// Each character, and its state as written.
@@ -169,7 +171,7 @@ struct Carried {
 
 impl Carried {
     fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.dens.is_empty() && self.colonies.is_empty() && self.herds.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
+        self.tiles.is_empty() && self.dens.is_empty() && self.colonies.is_empty() && self.herds.is_empty() && self.bridges.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
     }
 }
 
@@ -189,6 +191,8 @@ struct Keeper {
     changed_colonies: HashSet<(i32, i32)>,
     /// Islands whose herds' losses changed since the last write.
     changed_herds: HashSet<(i32, i32)>,
+    /// Bridges built on since the last write.
+    changed_bridges: HashSet<Joins>,
     /// Hearths whose camp changed since the last write.
     changed_camps: HashSet<(i32, i32)>,
     /// What each camp holds that this build cannot play.
@@ -267,6 +271,7 @@ impl Keeper {
             changed_dens: HashSet::new(),
             changed_colonies: HashSet::new(),
             changed_herds: HashSet::new(),
+            changed_bridges: HashSet::new(),
             changed_camps: HashSet::new(),
             camped: HashMap::new(),
             changed_hubs: false,
@@ -386,6 +391,8 @@ impl Keeper {
         let colonies: Vec<(i32, i32)> = self.changed_colonies.drain().collect();
         let islands: Vec<(i32, i32)> = self.changed_herds.drain().collect();
         batch.herds = islands.iter().map(|&id| (id, herds.losses(id).map(|losses| serde_json::to_string(losses).expect("a herd's losses serialize")))).collect();
+        let bridges: Vec<Joins> = self.changed_bridges.drain().collect();
+        batch.bridges = bridges.iter().map(|&of| (of, changes.built(of))).map(|(of, built)| (of, [i32::from(built.towers), built.spans as i32])).collect();
         batch.colonies = colonies.iter().map(|&id| (id, dens.colony(id).map(|colony| serde_json::to_string(colony).expect("a colony serializes")))).collect();
 
         // What this build cannot play follows a hub taken in to the one that took it
@@ -470,7 +477,7 @@ impl Keeper {
                 None => error!("store: {moved:?} names a player whose account this server does not hold; the ledger lacks it"),
             }
         }
-        (Carried { tiles, dens: sites, colonies, herds: islands, camps: hearths, characters, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
+        (Carried { tiles, dens: sites, colonies, herds: islands, bridges, camps: hearths, characters, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
     }
 
     /// The write carrying `carried` landed, was refused or failed.
@@ -532,6 +539,7 @@ impl Keeper {
         self.changed_dens.extend(carried.dens);
         self.changed_colonies.extend(carried.colonies);
         self.changed_herds.extend(carried.herds);
+        self.changed_bridges.extend(carried.bridges);
         self.changed_camps.extend(carried.camps);
         self.changed_hubs |= carried.hubs;
         self.changed_calendar |= carried.calendar;
@@ -647,6 +655,11 @@ fn keep(
             Err(e) => error!("store: what the herds of island {id:?} lost cannot be read, and they are whole: {e}"),
         }
     }
+    let bridges = block_on(keeper.store.bridges()).unwrap_or_else(|e| panic!("the store's bridges cannot be read: {e}"));
+    info!("store: recalled {} bridges", bridges.len());
+    for (of, [towers, spans]) in bridges {
+        changes.recall_bridge(of, common_bevy::bridge::Built { towers: towers as u8, spans: spans as u32 });
+    }
     // A wagon on the road is carried whether or not anyone is near its hearth
     for chunk in block_on(keeper.store.trips()).unwrap_or_else(|e| panic!("the store's wagons cannot be read: {e}")) {
         changes.holds(chunk);
@@ -739,7 +752,7 @@ fn note(
     mut reader: MessageReader<TileChanged>,
     mut moved: MessageReader<Moved>,
     bags: Query<&Character, Changed<Inventory>>,
-    (mut dens, mut herds): (ResMut<Dens>, ResMut<Herds>),
+    (mut dens, mut herds, mut changes): (ResMut<Dens>, ResMut<Herds>, ResMut<WorldChanges>),
     mut camps: ResMut<Camps>,
     mut hubs: ResMut<Hubs>,
     mut charts: ResMut<Charts>,
@@ -784,6 +797,7 @@ fn note(
     keeper.changed_dens.extend(dens.take_changed());
     keeper.changed_colonies.extend(dens.take_changed_colonies());
     keeper.changed_herds.extend(herds.take_changed());
+    keeper.changed_bridges.extend(changes.take_bridged());
     keeper.changed_camps.extend(camps.take_changed());
     keeper.changed_hubs |= hubs.take_changed();
     keeper.homes.extend(hubs.take_moved());
@@ -818,14 +832,15 @@ fn receive(
     registry: Res<Islands>,
     mut keeper: ResMut<Keeper>,
 ) {
-    // A tile as the world made it, the open ground or one under it: its cover
-    // and whether it is the open one, and none where the column has no tile at
+    // A tile as the world made it, the open ground, one under it or a deck's, laid or not: its
+    // cover and whether it is the open one, and none where the column has no tile at
     // that level.
     let generated = |tile: Qrz| {
         if registry.ground_at(tile.q, tile.r).z == tile.z {
             Some((registry.cover_at(tile.q, tile.r), true))
         } else {
-            registry.under_at(tile.q, tile.r).into_iter().find(|(floor, _)| floor.ground.z == tile.z).map(|(_, cover)| (cover, false))
+            let under = registry.under_at(tile.q, tile.r).into_iter().find(|(floor, _)| floor.ground.z == tile.z).map(|(_, cover)| cover);
+            under.or_else(|| registry.deck_at(tile.q, tile.r).filter(|deck| deck.ground.z == tile.z).map(|_| common::Cover::NONE)).map(|cover| (cover, false))
         }
     };
     for (chunks, mut task) in std::mem::take(&mut keeper.recalls) {

@@ -75,7 +75,7 @@ fn hollow(map: &Map, from: Qrz) -> HashMap<ChunkId, HashSet<Qrz>> {
     let mut open = VecDeque::from([(from, 0)]);
     while let Some((at, steps)) = open.pop_front() {
         for (beside, _) in map.neighbors(at) {
-            if !map.open(beside) && met.entry(loc_to_chunk(beside)).or_default().insert(beside) && steps + 1 < WALKED && !is_full(map, beside) {
+            if map.under_rock(beside) && met.entry(loc_to_chunk(beside)).or_default().insert(beside) && steps + 1 < WALKED && !is_full(map, beside) {
                 open.push_back((beside, steps + 1));
             }
         }
@@ -200,7 +200,7 @@ impl Charts {
     /// Returns the chunks it charted anew or over.
     pub fn chart(&mut self, number: u32, map: &Map, made: &impl Fn(Qrz) -> Made, at: Qrz) -> Vec<ChunkId> {
         let Some(floor) = map.stood(at) else { return Vec::new() };
-        let floors = (!map.open(floor)).then(|| hollow(map, floor));
+        let floors = map.under_rock(floor).then(|| hollow(map, floor));
         let chunks = floors.as_ref().map_or_else(|| calculate_visible_chunks(loc_to_chunk(at), REACH), |floors| floors.keys().copied().collect());
         let mut charted = Vec::new();
         for chunk in chunks {
@@ -345,7 +345,7 @@ pub fn tell(
             }
             room -= news.len();
             for news in news.chunks(PAGES_SENT) {
-                let (mut sketches, mut links, mut hollows, mut hubs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                let (mut sketches, mut links, mut hollows, mut decks, mut hubs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 for (at, leaf) in news.iter().enumerate() {
                     let cell = leaf.highest().and_then(|(q, r)| islands.cell_of(q, r));
                     let biome = *biomes.entry(cell).or_insert_with(|| cell.and_then(|cell| islands.biome(cell)).unwrap_or(Biome::Meadow));
@@ -353,12 +353,13 @@ pub fn tell(
                     sketches.push((leaf.chunk(), page.sketch));
                     links.extend(page.links.into_iter().map(|link| (at as u8, link)));
                     hollows.extend(page.hollows.into_iter().map(|hollow| (at as u8, hollow)));
+                    decks.extend(page.decks.into_iter().map(|deck| (at as u8, deck)));
                     hubs.extend(picture::hubs(chart, leaf));
                 }
                 // One beside two chunks of these is said once
                 hubs.sort_by_key(|hub| hub.0);
                 hubs.dedup();
-                writer.write(Do { event: Event::Charted { ent, map: number, sketches, links, hollows, hubs } });
+                writer.write(Do { event: Event::Charted { ent, map: number, sketches, links, hollows, decks, hubs } });
             }
         }
     }
@@ -422,9 +423,10 @@ pub fn try_draw(
 
 /// Keeps the ground as it lies now up with every tile that changes.
 pub fn relay(mut charts: ResMut<Charts>, map: Res<Map>, islands: Res<Islands>, mut changed: MessageReader<TileChanged>, mut laid: MessageReader<Do>) {
-    let tiles = changed.read().map(|changed| changed.tile).chain(laid.read().filter_map(|message| match message.event {
-        Event::CoverChanged { tile, .. } => Some(tile),
-        _ => None,
+    let tiles = changed.read().map(|changed| changed.tile).chain(laid.read().flat_map(|message| match &message.event {
+        Event::CoverChanged { tile, .. } => vec![*tile],
+        Event::Decked { decks, .. } => decks.iter().map(|(tile, _)| *tile).collect(),
+        _ => Vec::new(),
     }));
     let chunks: HashSet<ChunkId> = tiles.map(loc_to_chunk).collect();
     for chunk in chunks {

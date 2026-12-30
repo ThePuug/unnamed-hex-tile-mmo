@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO bridge (aq, ar, bq, br, towers, spans)\n             SELECT * FROM UNNEST($1::INT[], $2::INT[], $3::INT[], $4::INT[], $5::INT[], $6::INT[])\n             ON CONFLICT (aq, ar, bq, br) DO UPDATE SET towers = EXCLUDED.towers, spans = EXCLUDED.spans",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d61286a5882958ab6b7729161cdffb3f52191460c80a414e29b303d8c0d4a845"
+}

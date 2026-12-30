@@ -12,8 +12,9 @@ use std::{
 };
 
 use bevy::{ecs::system::SystemParam, prelude::*};
-use common::gathering::{Activity, Work};
+use common::gathering::Activity;
 use common_bevy::{
+    bridge::{Built, Piece},
     chunk::{loc_to_chunk, ChunkId},
     components::{
         entity_type::{actor::ActorIdentity, decorator::Decorator, EntityType},
@@ -46,9 +47,17 @@ use crate::systems::{
 ///
 /// Where changes outlive the server, a chunk's arrive when it is recalled:
 /// a chunk is built only once [`WorldChanges::holds`] it.
+///
+/// What players built of bridges is here with them, and known whole
+/// from the first: a deck is a tile the world has none of, laid over the
+/// column its chunk is built with.
 #[derive(Resource, Default)]
 pub struct WorldChanges {
     tiles: Columns,
+    /// How much of each bridge is built, by the cells of the islands it joins.
+    bridges: HashMap<Joins, Built>,
+    /// The bridges built on since [`WorldChanges::take_bridged`].
+    bridged: HashSet<Joins>,
     /// The chunks whose kept changes are laid here, where changes are kept;
     /// none where every change was made in this run, and every chunk's are.
     recalled: Option<HashSet<ChunkId>>,
@@ -70,6 +79,12 @@ struct Laid {
 /// The changed tiles, by their column.
 type Columns = HashMap<(i32, i32), Vec<Laid>>;
 
+/// The two islands a bridge joins, by their cells, as its crossing has them.
+pub type Joins = [world::CellId; 2];
+
+/// A tile with nothing on it.
+pub const BARE: EntityType = EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true });
+
 impl WorldChanges {
     /// The tile `typ` at `qrz` as players have left it.
     pub fn laid_over(&self, qrz: Qrz, typ: EntityType) -> EntityType {
@@ -77,6 +92,26 @@ impl WorldChanges {
             (EntityType::Decorator(d), Some(cover)) => EntityType::Decorator(Decorator { cover, ..d }),
             _ => typ,
         }
+    }
+
+    /// How much is built of the bridge that joins `of`.
+    pub fn built(&self, of: Joins) -> Built {
+        self.bridges.get(&of).copied().unwrap_or_default()
+    }
+
+    /// Every bridge anything is built of.
+    pub fn bridges(&self) -> impl Iterator<Item = Joins> + '_ {
+        self.bridges.keys().copied()
+    }
+
+    /// Stands a bridge kept from an earlier run as far as it was built.
+    pub fn recall_bridge(&mut self, of: Joins, built: Built) {
+        self.bridges.insert(of, built);
+    }
+
+    /// The bridges built on since the last call.
+    pub fn take_bridged(&mut self) -> HashSet<Joins> {
+        std::mem::take(&mut self.bridged)
     }
 
     /// The cover players left on the tile at `tile`, where they changed
@@ -265,6 +300,19 @@ pub struct Hands {
     window: Option<Qrz>,
     /// How it stood as it last took up either.
     stance: Option<Stance>,
+    /// What it placed to be built and has not built yet.
+    pub placed: Option<Placed>,
+}
+
+/// A thing a player placed to be built, which it works on whenever it stands by
+/// it (`building::work_on_placed`), until it stands. It is let go as another is
+/// placed, as the player is struck, and as it goes far off.
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    pub task: Task,
+    pub site: common::building::Site,
+    /// Where the player stands, and since when.
+    pub still: Option<(Position, Moment)>,
 }
 
 impl Hands {
@@ -274,10 +322,20 @@ impl Hands {
         self.stance = Some(Stance { at, facing, began: now });
     }
 
+    /// Has a player build `task` once it stands by `site`.
+    pub fn place(&mut self, task: Task, site: common::building::Site) {
+        self.placed = Some(Placed { task, site, still: None });
+    }
+
+    /// Whether its loot window is open.
+    pub fn looting(&self) -> bool {
+        self.window.is_some()
+    }
+
     /// What it is seen at: its work, or stooped to the pile its window is
-    /// open on.
+    /// open on, or neither and with a thing placed.
     fn shows(&self) -> Option<Activity> {
-        self.work.map(|work| Activity::Work(work.shows)).or(self.window.map(|_| Activity::Pickup))
+        self.work.map(|work| work.shows).or(self.window.map(|_| Activity::Pickup)).or(self.placed.map(|placed| Activity::Placed(placed.site)))
     }
 
     /// Whether its window is open on another tile than its work is on.
@@ -291,7 +349,8 @@ impl Hands {
 #[derive(Clone, Copy, Debug)]
 pub struct Working {
     pub task: Task,
-    pub shows: Work,
+    /// What the player is seen at meanwhile.
+    pub shows: Activity,
     pub until: Moment,
 }
 
@@ -301,6 +360,8 @@ pub enum Task {
     Gather { tile: Qrz, slot: usize },
     /// `job` on column `(q, r)`.
     Build { q: i32, r: i32, job: Job },
+    /// Building `piece` of the bridge that joins `of`.
+    Bridge { of: Joins, piece: Piece },
 }
 
 /// Where a player stood and faced as it last began a work or opened its
@@ -395,6 +456,28 @@ impl Ground<'_, '_> {
     /// The map the ground is read from.
     pub fn map(&self) -> &Map {
         &self.map
+    }
+
+    /// Builds `piece` of the bridge that joins `of`, its deck on each of
+    /// `decks`, a tile and how far its surface runs from its level, for every
+    /// client holding the chunk of any.
+    pub fn bridge(&mut self, writer: &mut MessageWriter<Do>, of: Joins, piece: Piece, decks: Vec<(Qrz, i8)>) {
+        let built = self.changes.built(of).with(piece);
+        self.changes.bridges.insert(of, built);
+        self.changes.bridged.insert(of);
+        for &(tile, fine) in &decks {
+            self.map.deck(tile, fine, BARE);
+        }
+        for (holder, cache) in &self.holders {
+            if decks.iter().any(|(tile, _)| cache.sent.contains(&loc_to_chunk(*tile))) {
+                writer.write(Do { event: Event::Decked { ent: holder, decks: decks.clone() } });
+            }
+        }
+    }
+
+    /// How much is built of the bridge that joins `of`.
+    pub fn built(&self, of: Joins) -> Built {
+        self.changes.built(of)
     }
 
     /// Lays `cover` over the open ground of column `(q, r)`, where the
@@ -666,7 +749,7 @@ pub fn try_gather(
             }
             let until = now + looters.settings.lasts(Setting::WorkTime);
             if let Ok((_, mut hands)) = looters.hands.get_mut(ent) {
-                hands.take_up(Working { task: Task::Gather { tile, slot }, shows, until }, position, facing, now);
+                hands.take_up(Working { task: Task::Gather { tile, slot }, shows: Activity::Work(shows), until }, position, facing, now);
             }
         } else {
             info!("gather: {ent} asked for slot {slot} of {tile:?}, which holds nothing gatherable");
@@ -726,12 +809,13 @@ pub fn finish_work(
     }
 }
 
-/// Breaks off the work of each player something lands on.
+/// Breaks off the work of each player something lands on, and what it had
+/// placed.
 pub fn interrupt_work(mut reader: MessageReader<Do>, mut players: Query<&mut Hands>) {
     for message in reader.read() {
         let Do { event: Event::Resolved { target: Some(struck), outcome: Outcome::Landed, .. } } = message else { continue };
         if let Ok(mut hands) = players.get_mut(*struck) {
-            hands.work = None;
+            (hands.work, hands.placed) = (None, None);
         }
     }
 }
@@ -813,6 +897,9 @@ pub fn leave_off(mut reader: MessageReader<Try>, mut looters: Looters, time: Res
         let left = hands.stance.as_mut().is_some_and(|stance| fallen || !stance.kept(*position, *heading, now));
         if left {
             (hands.work, hands.stance) = (None, None);
+        }
+        if fallen {
+            hands.placed = None;
         }
         if left || hands.turned_away() {
             closing.push(ent);
@@ -903,6 +990,7 @@ pub fn try_drop(mut reader: MessageReader<Try>, mut looters: Looters, mut player
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::gathering::Work;
     use common::{Content, Cover};
 
     /// Where changes are kept, a chunk is held only once recalled, and is
@@ -1064,7 +1152,7 @@ mod tests {
             piles.0.insert((tile, 5), Pile { kept_for: Some(player), ..lying(wood, 3) });
             world.insert_resource(piles);
             let stance = Stance { at: Position::at_tile(Qrz { q: 0, r: 0, z: 1 }), facing: Heading::default(), began: Moment::ZERO };
-            *world.get_mut::<Hands>(player).unwrap() = Hands { work: None, window: Some(tile), stance: Some(stance) };
+            *world.get_mut::<Hands>(player).unwrap() = Hands { work: None, window: Some(tile), stance: Some(stance), placed: None };
             (world, player)
         };
         let run = |world: &mut World| {
@@ -1074,7 +1162,7 @@ mod tests {
         let held = |world: &World| [2, 5].map(|slot| world.resource::<Piles>().0.get(&(tile, slot)).map(|pile| (pile.lot, pile.kept_for)));
         let one = Some((common::Stack { kind: wood, count: 7 }.into(), None));
         let later = |world: &mut World| world.resource_mut::<Time>().advance_by(common_bevy::components::activation::SETTLE * 2);
-        let working = |at: Qrz| Working { task: Task::Gather { tile: at, slot: 1 }, shows: Work::Chop, until: Moment::ZERO };
+        let working = |at: Qrz| Working { task: Task::Gather { tile: at, slot: 1 }, shows: Activity::Work(Work::Chop), until: Moment::ZERO };
 
         let (mut world_, player) = world();
         run(&mut world_);

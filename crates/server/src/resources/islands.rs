@@ -49,6 +49,20 @@ impl Islands {
         self.world.biome(cell)
     }
 
+    /// The tile of a bridge's deck that may lie over a column, laid or not.
+    pub fn deck_at(&self, q: i32, r: i32) -> Option<world::bridge::Deck> {
+        self.world.deck(q, r)
+    }
+
+    /// Where a bridge may stand on the continent about a tile, and between two islands.
+    pub fn crossings(&self, q: i32, r: i32) -> Vec<world::bridge::Crossing> {
+        self.world.crossings(q, r)
+    }
+
+    pub fn crossing(&self, of: [world::CellId; 2]) -> Option<world::bridge::Crossing> {
+        self.world.crossing(of)
+    }
+
     /// Where a tile's corners stand off its hexagon's.
     pub fn bends_at(&self, q: i32, r: i32) -> common::corner::Bends {
         self.world.bends(q, r)

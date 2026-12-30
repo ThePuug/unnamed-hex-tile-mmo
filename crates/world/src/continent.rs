@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use common::exact::Exact;
 use common::HexLattice;
 
-use crate::compose::{about, between, coastline, evenly, Outline, Plan, Way, SPANS};
+use crate::compose::{about, between, coastline, crossing, evenly, Outline, Plan, Way, SPANS};
 use crate::island::{draw, seat, shored, STRAIT};
 use crate::noise::{hash_channel_f64, simplex_2d};
 use crate::{hex_to_world, world_to_hex, CellId};
@@ -61,18 +61,35 @@ const PAST: f64 = 40.0;
 const PLOT: f64 = 32.0;
 const OFFSHORE: f64 = 44.0;
 
-/// An island of a continent: its cell, the tile its middle stands on, its outline from there,
-/// and those a bridge may go to, each by its place among the continent's and the way there.
+/// An island of a continent: its cell, the tile its middle stands on and its outline from there.
 pub struct Isle {
     pub cell: CellId,
     pub centre: (i32, i32),
     pub(crate) outline: Outline,
-    pub(crate) near: Vec<(usize, Way)>,
+}
+
+/// Where a bridge may stand between two islands of a continent: which of its islands they are,
+/// the earlier first, and the middle of the landing each has for it, from its island's own and
+/// on the world's plane.
+pub(crate) struct Lands {
+    pub of: [usize; 2],
+    pub at: [(f64, f64); 2],
+    pub ends: [(f64, f64); 2],
+}
+
+impl Lands {
+    /// Whether a place may lie within `far` tiles of the line between the two: told by the box
+    /// about them, so of most places at no cost.
+    pub fn near(&self, (x, y): (f64, f64), far: f64) -> bool {
+        let [a, b] = self.ends;
+        x >= a.0.min(b.0) - far && x <= a.0.max(b.0) + far && y >= a.1.min(b.1) - far && y <= a.1.max(b.1) + far
+    }
 }
 
 /// The islands of a region of cells.
 pub struct Continent {
     pub isles: Vec<Isle>,
+    pub(crate) crossings: Vec<Lands>,
     /// Which of them a place may be the ground or the shallows of, by the square it lies in.
     plots: HashMap<(i32, i32), Vec<u8>>,
 }
@@ -156,17 +173,27 @@ impl Continent {
             let (cx, cy) = hex_to_world(centre.0, centre.1);
             let shore: Vec<(f64, f64)> = shore.into_iter().map(|(sx, sy)| (sx - cx, sy - cy)).collect();
             let outline = Outline::of(plan.clone(), ((cx - x) / LARGE, (cy - y) / LARGE), LARGE, shore);
-            isles.push(Isle { cell: cells[k], centre, outline, near: Vec::new() });
+            isles.push(Isle { cell: cells[k], centre, outline });
         }
-        for k in 0..isles.len() {
-            isles[k].near = (0..isles.len()).filter(|&j| j != k).filter_map(|j| {
+        // Those each may have a bridge to, by their places among them, and the way there.
+        let near: Vec<Vec<(usize, Way)>> = (0..isles.len()).map(|k| {
+            (0..isles.len()).filter(|&j| j != k).filter_map(|j| {
                 let ((ax, ay), (bx, by)) = (hex_to_world(isles[k].centre.0, isles[k].centre.1), hex_to_world(isles[j].centre.0, isles[j].centre.1));
                 let way = (bx - ax, by - ay);
                 let (own, other) = (&isles[k].outline.shore, &isles[j].outline.shore);
                 let apart = |from: &[(f64, f64)], to: &[(f64, f64)], (dx, dy): (f64, f64)| from.iter().map(|&(x, y)| -shored(to, (x - dx, y - dy)).0).fold(f64::INFINITY, f64::min);
                 (way.0.span(way.1) < 2.0 * (LARGE + PAST) + SPANS && apart(own, other, way).min(apart(other, own, (-way.0, -way.1))) <= SPANS).then_some((j, way))
-            }).collect();
-        }
+            }).collect()
+        }).collect();
+        let ways: Vec<Vec<Way>> = near.iter().map(|near| near.iter().map(|&(_, way)| way).collect()).collect();
+        let crossings = near.iter().enumerate().flat_map(|(k, near)| near.iter().filter(move |&&(j, _)| j > k).map(move |&(j, way)| (k, j, way))).filter_map(|(k, j, way)| {
+            let at = crossing((&isles[k].outline, &ways[k]), way, (&isles[j].outline, &ways[j]), (-way.0, -way.1))?;
+            let ends = [(k, at[0]), (j, at[1])].map(|(isle, (x, y))| {
+                let (cx, cy) = hex_to_world(isles[isle].centre.0, isles[isle].centre.1);
+                (cx + x, cy + y)
+            });
+            Some(Lands { of: [k, j], at, ends })
+        }).collect();
         let mut plots: HashMap<(i32, i32), Vec<u8>> = HashMap::new();
         for (k, isle) in isles.iter().enumerate() {
             let (cx, cy) = hex_to_world(isle.centre.0, isle.centre.1);
@@ -180,7 +207,7 @@ impl Continent {
                 }
             }
         }
-        Continent { isles, plots }
+        Continent { isles, crossings, plots }
     }
 
     /// The island of `cell`, by its place among them; none where that is open sea.

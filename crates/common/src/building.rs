@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cover::{Content, Cover, TILE_SLOTS};
-use crate::gathering::{left, Material, Stack, Stackable, Work};
+use crate::gathering::{left, Material, Stack, Stackable};
 
 /// The slot a construct stands in: the tile's centre. It holds the other
 /// six besides.
@@ -76,12 +76,6 @@ impl Construct {
         Stack { kind: Stackable::Material(self.of), count: self.kind.cost() }
     }
 
-    /// The work building it or taking it down shows: stone is struck and
-    /// wood is chopped.
-    pub fn work(self) -> Work {
-        if self.of.is_stone() { Work::Mine } else { Work::Chop }
-    }
-
     fn content(self) -> Content {
         match self.kind {
             Kind::Hearth => Content::Hearth(self.of),
@@ -148,6 +142,46 @@ impl Stowing {
 
 /// What a blank map is drawn on, and a copy of one: so much fibre.
 pub const MAP_COST: Stack = Stack { kind: Stackable::Material(Material::Fibre), count: 6 };
+
+/// What a tower of a bridge takes, with the stones its stays are held by, and
+/// what a span of its deck does: a load each.
+pub const TOWER: Needs = Needs { hide: 0, wood: 12, stone: 4 };
+pub const SPAN: Needs = Needs { hide: 0, wood: 12, stone: 0 };
+
+/// What is built of a bridge at a time: the tower at one of its ends, or a
+/// span of its deck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Piece {
+    Tower(u8),
+    Span(u8),
+}
+
+impl Piece {
+    pub fn needs(self) -> Needs {
+        match self {
+            Piece::Tower(_) => TOWER,
+            Piece::Span(_) => SPAN,
+        }
+    }
+}
+
+/// What a player raises by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Raised {
+    Construct(Construct),
+    Fixture(Fixture),
+    Piece(Piece),
+}
+
+/// Where a thing being raised will stand: the tile it stands on, or for a
+/// piece of a bridge the one the bridge is told about, how many sixths of a
+/// turn it is turned ([`turn`]), and what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Site {
+    pub at: (i32, i32),
+    pub turn: u8,
+    pub what: Raised,
+}
 
 /// What raising a fixture takes: so many hides, so much wood of either
 /// kind and so much stone of any.

@@ -135,10 +135,12 @@ impl Clip {
     /// the stoop to its pile; none on the road, where it walks.
     pub fn of_gathering(activity: common::gathering::Activity) -> Option<Clip> {
         Some(match activity {
-            common::gathering::Activity::Haul => return None,
-            common::gathering::Activity::Work(common::gathering::Work::Chop) => Clip::Chop,
-            common::gathering::Activity::Work(common::gathering::Work::Mine) => Clip::Mine,
-            common::gathering::Activity::Work(common::gathering::Work::Build) => Clip::Work,
+            common::gathering::Activity::Haul | common::gathering::Activity::Placed(_) => return None,
+            common::gathering::Activity::Work(_) | common::gathering::Activity::Raise(_) | common::gathering::Activity::Raze(_) => match activity.work()? {
+                common::gathering::Work::Chop => Clip::Chop,
+                common::gathering::Work::Mine => Clip::Mine,
+                common::gathering::Work::Build => Clip::Work,
+            },
             common::gathering::Activity::Pickup => Clip::Pickup,
             common::gathering::Activity::Sleep => Clip::Sleep,
         })

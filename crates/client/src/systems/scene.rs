@@ -20,7 +20,7 @@ pub fn plugin(app: &mut App) {
             // A mesh is dyed by what its colour is said to be, over its cel
             // material. A flash and a ghost put back the material they
             // found, for good, so it is dyed by then
-            ((equipment::dye, look::paint, cel::swap_materials), cel::dye, struck::flash, ghost::ghost).chain(),
+            ((equipment::dye, look::paint, cel::swap_materials), cel::dye, struck::flash, ghost::lurk, ghost::ghost).chain(),
             // What a piece covers is read before it is bound, and hidden after
             (hiding::parse_extras, equipment::bind_worn, hiding::hide_under).chain(),
             look::shape,

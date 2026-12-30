@@ -22,6 +22,7 @@ impl Plugin for WorldStreamingPlugin {
         app.of_the_world(crate::resources::EdgeCenters::default);
         app.init_resource::<crate::resources::CardBand>();
         app.of_the_world(crate::systems::places::Places::default);
+        app.of_the_world(crate::systems::bridges::Bridges::default);
 
         app.add_systems(Update, (
             crate::systems::gathering::apply,

@@ -137,6 +137,8 @@ const DEEP: [f32; 3] = [0.20, 0.20, 0.32];
 const DEEPEST: f32 = 60.;
 const HOLLOWED: f32 = 0.62;
 const HOLLOW_LINE: [u8; 4] = [33, 28, 43, 255];
+/// What a bridge is drawn in.
+const DECK: [u8; 4] = [104, 72, 40, 255];
 /// The ink a way is drawn in, that of its dashes under rock, how many texels
 /// wide it is, and how many long a dash and the gap behind it are.
 const WAY: [u8; 4] = [122, 28, 20, 255];
@@ -338,7 +340,7 @@ fn levelled(steps: &mut [i32], wide: usize, least: usize) {
 
 /// The ground of `atlas` under `frame` coloured, `side` texels a side,
 /// as RGBA rows from the north: clear where nothing is charted, what is
-/// hollow washed over it, each of `ways` inked over that.
+/// hollow washed over it, bridges laid over both, each of `ways` inked over that.
 pub fn texels(atlas: &Atlas, ways: &[Vec<Passed>], frame: Frame, side: u32) -> Vec<u8> {
     let (wide, across) = (side as usize, frame.across / side as f32);
     let apart = lines_apart(across);
@@ -348,6 +350,7 @@ pub fn texels(atlas: &Atlas, ways: &[Vec<Passed>], frame: Frame, side: u32) -> V
     let mut steps: Vec<i32> = Vec::with_capacity(wide * wide);
     // The highest floor under it, and how far under the ground there
     let mut hollows: Vec<Option<(i32, i32)>> = Vec::with_capacity(wide * wide);
+    let mut decks: Vec<usize> = Vec::new();
     let mut last: Option<(ChunkId, Option<&Page>)> = None;
     for k in 0..wide * wide {
         let tile = frame.tile((UVec2::new((k % wide) as u32, (k / wide) as u32).as_vec2() + 0.5) / side as f32);
@@ -361,6 +364,9 @@ pub fn texels(atlas: &Atlas, ways: &[Vec<Passed>], frame: Frame, side: u32) -> V
         hollows.push(page.and_then(|page| page.hollow(chunk, tile)).map(|floor| (floor, here.map_or(0, |(level, ..)| level - floor))));
         steps.push(apart.zip(here).map_or(0, |(apart, (level, ..))| level.max(0) / apart));
         ground.push(here);
+        if page.is_some_and(|page| page.deck(chunk, tile)) {
+            decks.push(k);
+        }
     }
     levelled(&mut steps, wide, (RINGED / (across * across)) as usize);
     let beside = |k: usize| [(k % wide > 0).then(|| k - 1), (k % wide + 1 < wide).then(|| k + 1), k.checked_sub(wide), (k + wide < wide * wide).then(|| k + wide)].into_iter().flatten();
@@ -396,6 +402,9 @@ pub fn texels(atlas: &Atlas, ways: &[Vec<Passed>], frame: Frame, side: u32) -> V
         let under: [f32; 3] = if texel[3] == 0 { [paper.red, paper.green, paper.blue] } else { std::array::from_fn(|k| texel[k] as f32 / 255.) };
         let deep = (depth as f32 / DEEPEST).clamp(0., 1.);
         texel.copy_from_slice(&opaque(std::array::from_fn(|k| under[k] + (HOLLOW[k] + (DEEP[k] - HOLLOW[k]) * deep - under[k]) * HOLLOWED)));
+    }
+    for k in decks {
+        texels[4 * k..4 * k + 4].copy_from_slice(&DECK);
     }
     let within = -(side as f32)..2. * side as f32;
     for step in ways.iter().flat_map(|way| way.windows(2)) {
@@ -503,12 +512,13 @@ pub fn do_charted(mut reader: MessageReader<Do>, mut maps: ResMut<Maps>) {
     for message in reader.read() {
         match &message.event {
             Event::Init { .. } if !maps.0.is_empty() => maps.0.clear(),
-            Event::Charted { map, sketches, links, hollows, hubs, .. } => {
+            Event::Charted { map, sketches, links, hollows, decks, hubs, .. } => {
                 let atlas = Arc::make_mut(maps.0.entry(*map).or_default());
                 for (at, &(chunk, sketch)) in sketches.iter().enumerate() {
                     let links = links.iter().filter(|link| link.0 as usize == at).map(|link| link.1).collect();
                     let hollows = hollows.iter().filter(|hollow| hollow.0 as usize == at).map(|hollow| hollow.1).collect();
-                    atlas.lay(chunk, Page { sketch, links, hollows });
+                    let decks = decks.iter().filter(|deck| deck.0 as usize == at).map(|deck| deck.1).collect();
+                    atlas.lay(chunk, Page { sketch, links, hollows, decks });
                 }
                 atlas.mark(hubs.iter().copied());
             }
@@ -842,6 +852,24 @@ mod tests {
         assert_eq!(texels(&sketched(&[far], 0, false), &[], there, side), texels(&ground, &[], frame, side));
     }
 
+    /// A bridge is drawn where its deck lies, however narrow, and a way over it.
+    #[test]
+    fn a_bridge_is_drawn_over_the_sea() {
+        let (side, frame, chunk) = (256, Frame { centre: (0, 0), across: 40. }, ChunkId(0, 0));
+        let stand = |z: i32, deck: bool| Stand { z, full: false, road: deck, under: false, deck, drawn: false };
+        let over = |(q, r): Tile| (-1..=1).contains(&(r + q / 2)) && q.abs() < 7;
+        let stands = chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| [Some((at, stand(-12, false))), over(tile).then(|| (at, stand(5, true)))]).flatten().collect();
+        let mut chart = Chart::default();
+        chart.lay(Arc::new(Leaf::laid(chunk, stands, Vec::new(), 1).unwrap()));
+        let atlas = read(&chart, Biome::Meadow);
+        let drawn = texels(&atlas, &[], frame, side);
+        for tile in chunk_tiles(chunk) {
+            assert_eq!(texel(&drawn, frame, tile, side) == DECK, over(tile), "{tile:?}");
+        }
+        let crossed = texels(&atlas, &[vec![((-6, 3), false), ((6, -3), false)]], frame, side);
+        assert_eq!(texel(&crossed, frame, (0, 0), side), WAY);
+    }
+
     /// What is hollow is drawn darker than the ground over it and darker the
     /// deeper, with a line where it ends and where one floor passes over
     /// another; on a map of it alone it is drawn on bare paper; and a way under
@@ -851,7 +879,7 @@ mod tests {
         let (side, frame, chunk) = (256, Frame { centre: (0, 0), across: 40. }, ChunkId(0, 0));
         // Two floors side by side, the one well under the other
         let floor = |(q, _): Tile| match q { -9..=-1 => Some(60), 0..=9 => Some(20), _ => None };
-        let stand = |z: i32, under: bool| Stand { z, full: false, road: false, under, drawn: under };
+        let stand = |z: i32, under: bool| Stand { z, full: false, road: false, under, deck: false, drawn: under };
         let stands = |open: bool| chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| open.then(|| (at, stand(70, false))).into_iter().chain(floor(tile).map(|z| (at, stand(z, true))))).collect();
         let drawn = |open: bool, ways: &[Vec<Passed>]| {
             let mut chart = Chart::default();

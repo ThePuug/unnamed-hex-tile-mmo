@@ -55,10 +55,10 @@ pub struct Held {
 /// The tool in hand for what an actor is doing at a gather: the stem of
 /// its asset, for work; none stooped to a pile.
 fn tool_of(activity: common::gathering::Activity) -> Option<&'static str> {
-    match activity {
-        common::gathering::Activity::Work(common::gathering::Work::Chop) => Some("wood-axe"),
-        common::gathering::Activity::Work(common::gathering::Work::Mine) => Some("pick"),
-        common::gathering::Activity::Work(common::gathering::Work::Build) | common::gathering::Activity::Pickup | common::gathering::Activity::Sleep | common::gathering::Activity::Haul => None,
+    match activity.work()? {
+        common::gathering::Work::Chop => Some("wood-axe"),
+        common::gathering::Work::Mine => Some("pick"),
+        common::gathering::Work::Build => None,
     }
 }
 

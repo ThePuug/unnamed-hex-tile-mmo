@@ -1,12 +1,12 @@
 //! What stands about the world that it did not grow, as a client is told
-//! of it: a den or a hub, wherever it is. A client past the tiles it is
+//! of it: a den, a hub or a bridge, wherever it is. A client past the tiles it is
 //! sent draws the far ground from the world as generated, and these stand
 //! on it.
 
 use common::Cover;
 use serde::{Deserialize, Serialize};
 
-use crate::den::DenLook;
+use crate::{bridge::Bridge, den::DenLook};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Place {
@@ -17,4 +17,7 @@ pub enum Place {
     /// A tile of these holds nothing the world grew there but what its
     /// cover says.
     Hub(Vec<(i16, i16, Cover)>),
+    /// A bridge, about the tile its first end lies on: as far as it is built,
+    /// or where one may be and is not begun.
+    Bridge(Bridge),
 }

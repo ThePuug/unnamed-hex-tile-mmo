@@ -695,6 +695,13 @@ named by its column. So does what the world grows but dripstone, which is the
 cover of a hall's floor (`Island::cover_under`): whatever asks what the world
 made of a tile asks it of floors too, or lays bare ground over that.
 
+A bridge's deck is a tile of its column and no rock (`Map::deck`). What asks by a height meets it
+(`Map::stood`, `Map::column`, `Map::steps`), and what asks for the ground does not: `Map::open`,
+`get_by_qr`, `ground_at` and `under_at` are the ground under it, so it shades nothing, is meshed
+as nothing and is built on by no one. Not open is therefore not under rock: that is
+`Map::under_rock`. Ground a headroom or less under a deck is what the deck stands on, and is in no
+answer to a height.
+
 **Outlines.** Where a tile's corners stand is its `Bends`, found by the
 solver (`Island::bend`), sent with its chunk and kept with its column, one
 plan for every tile of it (`Map::outline`, `common_bevy::outline`). A
@@ -752,6 +759,26 @@ out alike from the two outlines alone. It is a landing like any other: nothing i
 for its sake, and a rule that favours it takes away what comes of it meeting the rest, a cavern
 a bridge leads into, a wide landing on a cliff. Its middle lies on the edge of the coast as the
 plan has it (`island::strayed`), and not as the shore is drawn, which the coast strays from.
+
+**Bridges.** A bridge stands at a crossing and nowhere else (`world::bridge`): a level straight
+strip `WIDE` tiles across from the one landing's middle to the other's, laid in spans. The world
+says of each column whether a deck may lie over it and which span it is of (`World::deck`), laid
+or not, and slides the corners along the strip's edges either way (`World::bends`), so a region of
+ground built before its bridge is final all the same. What players built is a bit to a tower and to a span, by the
+two islands' cells, kept whole and beside the covers they changed (`WorldChanges::built`): a
+second record of a bridge's tiles parts from the world they stand in. A deck comes to a client with
+its chunk, and one laid since behind it on the same stream (`Event::Decked`). What is next
+from where a player stands is `common_bevy::bridge::Bridge::next`'s to say, which the server builds by
+and the client offers by: a tower at each end, each from its own shore, and once both stand, when
+the cables hang, the spans from either end. The whole bridge is told besides as a place is
+(`Place::Bridge`), of every
+crossing near a player, begun or not, and of one begun as far as the ground is seen: that is what
+is drawn (`client::systems::bridges`), one model by its number of spans, `bridge-<n>.glb`,
+stretched to its length, its parts shown by their nodes' names, `tower-<end>`, `cable` and
+`span-<k>`, as
+far as they are built. Nothing is built on a deck and no one takes a piece down: a crossing may be an
+island's only way off, and a blockade is its builder's alone to pull. On a map a deck is a `Stand`
+of its own (`Stand::deck`), neither its column's open ground nor under rock, and a road.
 
 **One pass.** The solve is planned and then built, once (`Island::solve`), and every landing is
 come to by a way, which a wagon goes along: a bouncer is a shortcut, and nothing is
@@ -1095,6 +1122,18 @@ thing built faces is the cover's (`Cover::facing`, one of
 settler drives them, and the client turns the model by it and asks no
 hub.
 
+**Ghosts.** What is drawn see-through is a `client::systems::ghost::Ghost`, a component on the
+thing that every mesh under it is drawn by, and nothing else swaps a material for one: a lurker,
+what is planned and what is being raised. What is being taken down is no ghost: it stands as it is,
+a red line round it (`cover::outline::Line::Falls`). Whatever a player raises or
+takes down by hand is an `Activity::Raise`, `Raze` or `Placed` of its `common::building::Site`, which
+the server says as it does any work, so its ghost is seen by all who see its
+builder. Asking to build places a thing (`Hands::place`) and no more: `building::work_on_placed` sets
+its builder to work on it, once that stands still beside it, and again after each time it stepped
+away; `client::systems::raising` finds every one there is and keeps a work's until what is
+drawn is as the work leaves it. A new thing built by hand is a `building::Raised`, or it is solid
+before it stands.
+
 **Nests.** The world knows nothing of dens: its landings are bare, for
 whatever comes to live there. The server says where one stands, on any
 tile, and for now puts a few on each island's narrowest landings
@@ -1171,7 +1210,7 @@ thread from the world's generator with what players changed laid over it,
 since an island is wider than what a server holds about a player on its
 shore.
 
-**Places.** A den and a hub are told to a client by one rule wherever
+**Places.** A den, a hub and a bridge (**Bridges**) are told to a client by one rule wherever
 they are, `Event::Place`, whole and again as they change
 (`server::systems::places`), out to the far ground's reach. The far ground
 is drawn from the clouds, which know nothing of either, so

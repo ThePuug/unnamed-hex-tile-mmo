@@ -3,6 +3,7 @@
 //! tiles ([`World`]).
 
 pub mod biome;
+pub mod bridge;
 pub mod compose;
 pub mod continent;
 pub(crate) mod noise;

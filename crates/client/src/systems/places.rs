@@ -1,5 +1,6 @@
-//! The dens and hubs the server tells of, wherever they are. On the far
-//! ground each stands with its island (`relief`). Among the tiles a den
+//! The dens, hubs and bridges the server tells of, wherever they are. On the far
+//! ground each den and hub stands with its island (`relief`), and a bridge stands by
+//! itself near and far alike (`bridges`), the legs of its towers circles as a den's pieces are. Among the tiles a den
 //! is stood with their cover (`cover::place_dens`), and its pieces'
 //! circles stood on the map, so prediction goes round them as the server
 //! does; a hub's tiles come with their chunks.
@@ -22,7 +23,7 @@ use qrz::{Convert, Qrz};
 use crate::resources::SummaryMeshes;
 use crate::systems::{far::Solved, relief::Reliefs};
 
-/// Every den and hub the server has told of, by the tile it is about. A
+/// Every den, hub and bridge the server has told of, by the tile it is about. A
 /// snapshot goes to each region and island built, so a build reads them
 /// as they were when it was dispatched.
 #[derive(Resource, Default, Clone)]
@@ -38,7 +39,7 @@ impl Places {
 fn den(place: &Place) -> Option<DenLook> {
     match place {
         Place::Den(look) => Some(*look),
-        Place::Hub(_) => None,
+        Place::Hub(_) | Place::Bridge(_) => None,
     }
 }
 
@@ -61,8 +62,8 @@ pub fn region_of((q, r): (i32, i32)) -> MeshRegionKey {
     MeshRegionKey { r: 0, mn, mm }
 }
 
-/// Takes each den and hub the server tells of: keeps it and has its
-/// island drawn again, and for a den stands its circles on the map and
+/// Takes each den, hub and bridge the server tells of: keeps it and has the
+/// island of a den or a hub drawn again, and for a den stands its circles on the map and
 /// has every region its pieces stood in or now stand in built again, as a
 /// change to the map does.
 pub fn apply(
@@ -85,6 +86,11 @@ pub fn apply(
             Some(place) => held.insert(at, place.clone()),
             None => held.remove(&at),
         };
+        if let Some(Place::Bridge(bridge)) = place.as_ref().or(was.as_ref()) {
+            map.set_solids((at.q, at.r), &if place.is_some() { bridge.legs() } else { Vec::new() });
+            info!("bridge told of at ({}, {}): {}", at.q, at.r, match place { Some(_) => format!("{:?} of {} spans", bridge.built, bridge.spans), None => "gone".to_owned() });
+            continue;
+        }
         if let Some(cell) = solved.0.cell_of(at.q, at.r) {
             reliefs.redraw(cell);
         }

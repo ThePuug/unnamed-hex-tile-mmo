@@ -221,7 +221,7 @@ fn main() {
         crate::systems::cries::cry,
         (crate::systems::building::request, crate::systems::building::update).chain(),
         crate::systems::building::update_claim,
-        crate::systems::building::draw_ghost,
+        (crate::systems::raising::find, (crate::systems::raising::stand, crate::systems::bridges::stand)).chain().after(crate::systems::building::request).after(crate::systems::places::apply),
         // The wagon is asked after before a hail is let go, or the T that lets a settler be would look at its wagon
         (crate::systems::settlers::load, crate::systems::settlers::request, crate::systems::settlers::do_wants, crate::systems::talk::answer, crate::systems::settlers::do_loaded, crate::systems::settlers::update, crate::systems::settlers::update_wagon).chain(),
         (crate::systems::chart::request, crate::systems::chart::update).chain(),
@@ -271,6 +271,7 @@ fn main() {
     app.of_the_character(crate::systems::building::HomeHearth::default);
     app.of_the_character(crate::systems::building::Claims::default);
     app.of_the_character(crate::systems::building::Ghosts::default);
+    app.of_the_character(crate::systems::raising::Unbuilt::default);
     app.of_the_character(crate::systems::building::Sheltered::default);
     app.of_the_character(crate::systems::aim::Offered::default);
     app.of_the_character(crate::systems::settlers::Hailed::default);

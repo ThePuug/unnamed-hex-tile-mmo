@@ -107,7 +107,7 @@ pub fn aim(map: &Map, position: &Position, heading: Heading, returns: Option<Qrz
         if qrz::hex_distance((here.q, here.r), (on.q, on.r)) > building::HAIL {
             continue;
         }
-        let Some((stands, _)) = map.get_by_qr(on.q, on.r) else { continue };
+        let Some(stands) = map.stood(on) else { continue };
         let between: Vec3 = map.convert(settler.tile - position.tile);
         let at = (between + settler.offset).xz();
         found.push((at.distance_squared(from), Aim { tile: stands, slot: building::SLOT, stands, at, acts: Acts::Hail(who) }));
@@ -232,10 +232,13 @@ pub fn mark(
             let tile = map.get_by_qr(q, r)?.0;
             Some((tile, Vec2::from(flat_top_tile_center(tile.q - position.tile.q, tile.r - position.tile.r, 1.0))))
         };
+        if build.open && build.razes() {
+            return None;
+        }
         let (stands, at) = if build.open {
             // A fixture offered is shown where it would stand, not on the tile faced
             let faced = crate::systems::building::faced(map, &position, heading);
-            centred(build.ghost().map(|(tile, _)| tile).or_else(|| ghosts.shown(build.choices()).filter(|_| !build.placing())).unwrap_or((faced.q, faced.r)))?
+            centred(build.stands_on().or_else(|| ghosts.shown(build.choices()).filter(|_| !build.placing())).unwrap_or((faced.q, faced.r)))?
         } else {
             let (_, aim) = aiming.aim(claims.lives)?;
             let lies = aim.acts == Acts::Gather && map.cover_on(aim.tile).content(aim.slot).is_pile();

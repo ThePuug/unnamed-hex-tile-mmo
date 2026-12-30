@@ -1,4 +1,5 @@
 pub mod animal;
+pub mod bridge;
 pub mod chart;
 pub mod chunk;
 pub mod commitment;

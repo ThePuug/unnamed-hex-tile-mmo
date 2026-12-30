@@ -17,7 +17,8 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use common::{
-    building::{self, Construct, Fixture, Kind},
+    building::{self, Construct, Fixture, Kind, Raised},
+    gathering::Activity,
     network::Identity,
 };
 use common_bevy::{
@@ -134,9 +135,14 @@ fn faced(loc: Qrz, heading: Heading) -> (i32, i32) {
 /// How far round a hearth its camp holds the ground, in tiles.
 const CAMP_REACH: i32 = (plan::SPACE + plan::PAST) as i32;
 
-/// How far from where it stands a player raises a fixture, in tiles: as
+/// How far from where it stands a player places a fixture, in tiles: as
 /// far as it is shown where one would stand.
 pub const RAISE_REACH: i32 = 6;
+
+/// How far from what it placed a player goes before that is let go, in tiles,
+/// and how long it has stood by it when it begins to work on it.
+const PLACED_REACH: f32 = 14.0;
+const STILL: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// Whether an actor stands on tile `(q, r)`, whose ground is at `z`.
 pub(crate) fn occupied(nntree: &NNTree, (q, r): (i32, i32), z: i32) -> bool {
@@ -260,13 +266,14 @@ impl Site<'_, '_> {
 /// Answers each build a player asks for: a construct on the tile it
 /// faces, what stands there taken down, or a fixture raised for a hub on
 /// the tile named. Where the tile and the bag allow it, and the player is
-/// on its feet, not swimming and not gliding, it is set to work.
+/// on its feet, not swimming and not gliding, what is to be built is placed
+/// ([`work_on_placed`]), and it is set to work on what is to come down.
 pub fn try_build(
     mut reader: MessageReader<Try>,
     settings: Res<common_bevy::settings::Settings>,
     mut site: Site,
     time: Res<Time>,
-    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &mut Position, &mut Inventory, &Character, &mut Hands, Option<&common_bevy::components::entity_type::EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
+    mut players: Query<(&Loc, &Heading, &Position, &mut Inventory, &Character, &mut Hands, Option<&common_bevy::components::entity_type::EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
 ) {
     for message in reader.read() {
         let (ent, job, named) = match message {
@@ -274,7 +281,7 @@ pub fn try_build(
             Try { event: Event::Raise { ent, fixture, q, r } } => (*ent, Job::Raise(*fixture), Some((*q, *r))),
             _ => continue,
         };
-        let Ok((loc, mut heading, mut turn, mut position, mut held, &Character(who), mut hands, typ, status, air)) = players.get_mut(ent) else {
+        let Ok((loc, heading, position, mut held, &Character(who), mut hands, typ, status, air)) = players.get_mut(ent) else {
             warn!("build: {ent} is not a player");
             continue;
         };
@@ -295,8 +302,8 @@ pub fn try_build(
         let mut with = held.clone();
         given.iter().for_each(|stack| with.add(*stack));
         let bag = &with;
-        let cover = match site.planned(who, **loc, (q, r), job, bag) {
-            Ok(_) => {
+        let (cover, stands) = match site.planned(who, **loc, (q, r), job, bag) {
+            Ok(stands) => {
                 for stack in &given {
                     held.add(*stack);
                     site.moved.write(Moved::stack(*stack, Holder::World, Holder::Character(who), Cause::Grant));
@@ -304,36 +311,73 @@ pub fn try_build(
                 if !given.is_empty() {
                     site.writer.write(Do { event: Event::Inventory { ent, bag: held.clone() } });
                 }
-                site.ground.cover(q, r).unwrap_or_default()
+                (site.ground.cover(q, r).unwrap_or_default(), stands)
             }
             Err(why) => {
                 info!("build: {ent} at {:?} cannot {job:?} on ({q}, {r}): {why:?}", **loc);
                 continue;
             }
         };
-        let shows = match job {
-            Job::Build(construct) => construct.work(),
-            Job::Raise(_) => common::gathering::Work::Build,
-            Job::TakeDown => building::standing(cover).map_or(common::gathering::Work::Chop, Construct::work),
-        };
-        // A fixture raised from further off: the player steps to the tile
-        // beside it where its walk there ends, and turns to it, as one
-        // steps to what it gathers; with no walk there as short as its
-        // reach it raises it from where it stands
-        if let (Job::Raise(_), true) = (job, qrz::hex_distance((loc.q, loc.r), (q, r)) > 1) {
-            let map = site.ground.map();
-            let centre = |q: i32, r: i32| Vec2::from(common_bevy::geometry::flat_top_tile_center(q - position.tile.q, r - position.tile.r, 1.0));
-            let way = map.stood(**loc).zip(site.ground.open(q, r)).and_then(|(from, fixture)| common_bevy::path::find(map, from, fixture, 1));
-            if let Some(&tile) = way.as_deref().filter(|way| way.len() <= RAISE_REACH as usize).and_then(<[Qrz]>::last) {
-                let stand = centre(tile.q, tile.r);
-                let facing = Heading::facing(stand, centre(q, r)).unwrap_or(*heading);
-                *position = common_bevy::systems::movement::stepped(*position, stand, map);
-                (*heading, turn.heading) = (facing, facing);
+        let of = |what: Raised| building::Site { at: (q, r), turn: building::turn(stands), what };
+        let task = Task::Build { q, r, job };
+        match (job, building::standing(cover)) {
+            (Job::Build(construct), _) => hands.place(task, of(Raised::Construct(construct))),
+            (Job::Raise(fixture), _) => hands.place(task, of(Raised::Fixture(fixture))),
+            (Job::TakeDown, Some(construct)) => {
+                let now = Moment::ZERO + time.elapsed();
+                let until = now + settings.lasts(common_bevy::settings::Setting::WorkTime);
+                hands.take_up(Working { task, shows: Activity::Raze(of(Raised::Construct(construct))), until }, *position, *heading, now);
             }
+            (Job::TakeDown, None) => {}
         }
-        let now = Moment::ZERO + time.elapsed();
+    }
+}
+
+/// Sets each player that stands still by what it placed to work on it, turned to
+/// it, on its feet and at nothing else; and lets go of what one has gone far
+/// from. A thing on a tile of its own is worked on from beside that tile, and a
+/// piece of a bridge from beside it (`Bridge::beside`). Work broken off, as the
+/// player steps away, begins anew once it is back.
+#[allow(clippy::type_complexity)]
+pub fn work_on_placed(
+    settings: Res<common_bevy::settings::Settings>,
+    bridges: Res<crate::systems::bridges::Bridges>,
+    map: Res<common_bevy::resources::map::Map>,
+    time: Res<Time>,
+    mut players: Query<(&Loc, &mut Heading, &mut common_bevy::components::Turn, &Position, &mut Hands, Option<&common_bevy::components::entity_type::EntityType>, Option<&common_bevy::components::status::Status>, &common_bevy::components::AirTime)>,
+) {
+    let now = Moment::ZERO + time.elapsed();
+    for (loc, mut heading, mut turn, position, mut hands, typ, status, air) in &mut players {
+        let Some(placed) = hands.placed else { continue };
+        // Its middle in the frame of the player's tile, and whether the player is beside it
+        let (middle, near) = match placed.task {
+            Task::Build { q, r, .. } => {
+                let middle = common_bevy::geometry::flat_top_tile_center(q - position.tile.q, r - position.tile.r, 1.0);
+                (Some(Vec2::from(middle)), qrz::hex_distance((loc.q, loc.r), (q, r)) == 1)
+            }
+            Task::Bridge { of, piece } => bridges.beside(&map, of, piece, **loc, position).map_or((None, false), |(middle, near)| (Some(middle), near)),
+            Task::Gather { .. } => (None, false),
+        };
+        let off = middle.map_or(f32::INFINITY, |middle| middle.distance(position.offset.xz()) / 3f32.sqrt());
+        if off > PLACED_REACH {
+            hands.placed = None;
+            continue;
+        }
+        let since = placed.still.filter(|(at, _)| at == position).map_or(now, |(_, since)| since);
+        if placed.still != Some((*position, since)) {
+            hands.placed = Some(crate::systems::gathering::Placed { still: Some((*position, since)), ..placed });
+        }
+        let draft = common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, status);
+        let busy = hands.work.is_some() || hands.looting() || !air.state.grounded() || common_bevy::systems::movement::swimming(*position, draft, &map);
+        if !near || busy || now.since(since) < STILL {
+            continue;
+        }
+        let facing = middle.and_then(|middle| Heading::facing(position.offset.xz(), middle)).unwrap_or(*heading);
+        if *heading != facing {
+            (*heading, turn.heading) = (facing, facing);
+        }
         let until = now + settings.lasts(common_bevy::settings::Setting::WorkTime);
-        hands.take_up(Working { task: Task::Build { q, r, job }, shows, until }, *position, *heading, now);
+        hands.take_up(Working { task: placed.task, shows: Activity::Raise(placed.site), until }, *position, facing, now);
     }
 }
 
@@ -357,6 +401,9 @@ pub fn finish_building(
     for (ent, loc, heading, mut bag, &Character(who), mut hands) in &mut players {
         let Some(Working { task: Task::Build { q, r, job }, .. }) = hands.work.filter(|work| now >= work.until) else { continue };
         hands.work = None;
+        if job != Job::TakeDown {
+            hands.placed = None;
+        }
         let tile = (q, r);
         if let (Job::Raise(_), Some(id)) = (job, site.hubs.holding(tile)) {
             survey(&mut site, id, 0);

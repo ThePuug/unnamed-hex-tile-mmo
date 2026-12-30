@@ -150,15 +150,32 @@ pub enum Work {
     Build,
 }
 
-/// What an actor is seen doing: at its work, stooped to the pile its
+/// What an actor is seen doing: at its work, raising a thing where it will
+/// stand or taking one down, stooped to the pile its
 /// loot window is open on, asleep on the ground, or on the road with a
 /// wagon behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Activity {
     Work(Work),
+    Raise(crate::building::Site),
+    /// Taking down what stands there.
+    Raze(crate::building::Site),
+    /// Not at work on the thing it placed there, for now.
+    Placed(crate::building::Site),
     Pickup,
     Sleep,
     Haul,
+}
+
+impl Activity {
+    /// The work it shows, where it is at any.
+    pub fn work(self) -> Option<Work> {
+        match self {
+            Activity::Work(work) => Some(work),
+            Activity::Raise(_) | Activity::Raze(_) => Some(Work::Build),
+            Activity::Placed(_) | Activity::Pickup | Activity::Sleep | Activity::Haul => None,
+        }
+    }
 }
 
 // How far ahead of the actor's feet each gather's clip lands its work, as
@@ -169,12 +186,13 @@ include!(concat!(env!("OUT_DIR"), "/reaches.rs"));
 
 /// How far ahead of the actor's feet `activity` lands its work.
 pub fn reach(activity: Activity) -> f32 {
-    match activity {
-        Activity::Work(Work::Chop) => CHOP_REACH,
-        Activity::Work(Work::Mine) => MINE_REACH,
+    match activity.work() {
+        Some(Work::Chop) => CHOP_REACH,
+        Some(Work::Mine) => MINE_REACH,
         // Hands at the work, as at a pile
-        Activity::Work(Work::Build) | Activity::Pickup => PICKUP_REACH,
-        Activity::Sleep | Activity::Haul => 0.0,
+        Some(Work::Build) => PICKUP_REACH,
+        None if activity == Activity::Pickup => PICKUP_REACH,
+        None => 0.0,
     }
 }
 

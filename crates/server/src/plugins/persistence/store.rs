@@ -83,6 +83,9 @@ pub struct Batch {
     /// What the herds of each island written have lost, by its number: its
     /// JSON, or none where every one is whole again.
     pub herds: Vec<((i32, i32), Option<String>)>,
+    /// Each bridge written, by the cells of the islands it joins: the towers
+    /// that stand and the spans laid of it, a bit each.
+    pub bridges: Vec<([(i32, i32); 2], [i32; 2])>,
     /// Each camp written, by its hearth's `(q, r)`: its JSON, or none
     /// where the hearth has none any more.
     pub camps: Vec<(ChunkId, (i32, i32), Option<String>)>,
@@ -344,6 +347,12 @@ impl Store {
             .into_iter()
             .map(|row| ((row.q, row.r), row.state.0))
             .collect())
+    }
+
+    /// Every bridge begun, by the cells of the islands it joins, with the
+    /// towers that stand and the spans laid of it, a bit each.
+    pub async fn bridges(&self) -> Result<Vec<([(i32, i32); 2], [i32; 2])>, sqlx::Error> {
+        Ok(sqlx::query!("SELECT aq, ar, bq, br, towers, spans FROM bridge").fetch_all(&self.pool).await?.into_iter().map(|row| ([(row.aq, row.ar), (row.bq, row.br)], [row.towers, row.spans])).collect())
     }
 
     /// Every setting kept, by its number, with its value: those an admin
@@ -666,6 +675,21 @@ impl Store {
             &herd_qs,
             &herd_rs,
             &herd_states as &[Option<String>],
+        )
+        .execute(&mut *tx)
+        .await?;
+        let [aq, ar, bq, br] = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(end, axis)| batch.bridges.iter().map(|(of, _)| if axis == 0 { of[end].0 } else { of[end].1 }).collect::<Vec<i32>>());
+        let [towers, spans] = [0, 1].map(|part| batch.bridges.iter().map(|(_, built)| built[part]).collect::<Vec<i32>>());
+        sqlx::query!(
+            "INSERT INTO bridge (aq, ar, bq, br, towers, spans)
+             SELECT * FROM UNNEST($1::INT[], $2::INT[], $3::INT[], $4::INT[], $5::INT[], $6::INT[])
+             ON CONFLICT (aq, ar, bq, br) DO UPDATE SET towers = EXCLUDED.towers, spans = EXCLUDED.spans",
+            &aq,
+            &ar,
+            &bq,
+            &br,
+            &towers,
+            &spans,
         )
         .execute(&mut *tx)
         .await?;
@@ -1006,6 +1030,27 @@ mod tests {
             let changed = Batch { herds: vec![((3, -4), None), ((5, 5), Some(r#"{"0":[2,20]}"#.into()))], ..Default::default() };
             assert!(store.write(changed).await.unwrap().is_empty());
             assert_eq!(store.herds().await.unwrap(), vec![((5, 5), serde_json::json!({"0": [2, 20]}))]);
+        });
+    }
+
+    /// A bridge is kept as far as it was last built, and a rollback takes away
+    /// what was built since.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn a_bridge_is_kept_as_far_as_it_is_built() {
+        scratch(async |store| {
+            let (one, other) = ([(3, -4), (4, -4)], [(3, -4), (3, -3)]);
+            let built = |bridges, when| Batch { bridges, when, ..Default::default() };
+            assert!(store.write(built(vec![(one, [0b11, 0]), (other, [0b1, 0])], 1_000)).await.unwrap().is_empty());
+            assert!(store.write(built(vec![(one, [0b11, 0b110])], 9_000)).await.unwrap().is_empty());
+            let kept = async || {
+                let mut kept = store.bridges().await.unwrap();
+                kept.sort();
+                kept
+            };
+            assert_eq!(kept().await, vec![(other, [0b1, 0]), (one, [0b11, 0b110])]);
+            store.roll_back(true, 5_000, 9_000, (0, None)).await.unwrap();
+            assert_eq!(kept().await, vec![(other, [0b1, 0]), (one, [0b11, 0])]);
         });
     }
 

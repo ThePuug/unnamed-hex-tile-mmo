@@ -321,6 +321,14 @@ impl Kit {
         self.kinds.get(&kind).map_or(&[], |v| v.as_slice())
     }
 
+    /// The mesh `kind` stands as by `variation`, whichever number that is, and
+    /// the scale it is drawn at grown: what draws one by itself.
+    pub fn model(&self, kind: Kind, variation: u32) -> Option<(Handle<Mesh>, f32)> {
+        let all = self.of(kind);
+        let k = (variation as usize).checked_rem(all.len())?;
+        Some((all[k].mesh.clone(), self.drawn_scale(kind, k, 1.0)))
+    }
+
     /// The scale variation `k` of `kind` stands at, `growth` of the way
     /// grown: a stump at the scale its tree's same variation stood.
     fn drawn_scale(&self, kind: Kind, k: usize, growth: f32) -> f32 {
@@ -673,11 +681,11 @@ pub fn place_cover(
                 out.push(stood.upright(y));
             });
         }
-        // What lies under rock stands on its own floor, or hangs from the
+        // What lies under rock or on a bridge stands on its own floor, or hangs from the
         // rock over that, each as it is drawn: the surface here is the open
         // ground's.
         let from = qrz::Qrz { z: 0, ..origin };
-        for floor in map.column(q, r).into_iter().skip(1) {
+        for floor in map.column(q, r).into_iter().filter(|floor| !map.open(*floor)) {
             standing_on(map.cover_on(floor), (q, r), (origin.q, origin.r), |stood| {
                 let y = movement::surface_y_from(from, stood.at, floor, map);
                 let roof = movement::roof_y_under(from, stood.at, floor, map).unwrap_or(y);
