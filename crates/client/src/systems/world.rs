@@ -1055,7 +1055,10 @@ pub fn dispatch_summary_tasks(
     });
     // A run that exhausted its budget leaves a backlog, picked up next frame.
     let data_changed = map_changed;
-    if !data_changed && !moved && !edge_moved && !*backlog {
+    // A region changed while it was being built wants another once that is done,
+    // when nothing else has changed
+    let owed = summary_meshes.states.values().any(|state| state.wants_build(summary_meshes.epoch, true));
+    if !data_changed && !moved && !edge_moved && !*backlog && !owed {
         return;
     }
     *backlog = false;
@@ -1148,8 +1151,11 @@ pub fn dispatch_summary_tasks(
     let mut mesh_dispatched = 0;
     let mut queued = 0;
 
+    // One drawn past what is needed is kept as the map has it, too
+    let kept = summary_meshes.states.iter().filter(|(key, state)| state.stale && keep.contains(key) && !needed.contains(key)).map(|(key, _)| key);
     let mut ordered: Vec<(f32, common_bevy::summary_mesh::MeshRegionKey)> = needed
         .iter()
+        .chain(kept)
         .map(|region_key| {
             let (wx, wz) = region_center_world(region_key);
             let d2 = camera_pos.map_or(0.0, |pos| {
@@ -1995,6 +2001,48 @@ mod tests {
         // A tile under it changed: built once more, whatever the epoch.
         state.stale = true;
         assert!(state.wants_build(10, true), "a changed tile rebuilds its region");
+    }
+
+    /// A region a tile of which changes while it is being built is built again
+    /// as soon as that is done, though nothing has changed since; and no other
+    /// is.
+    #[test]
+    fn a_change_that_comes_while_its_region_is_built_is_built_too() {
+        use common_bevy::chunk::{calculate_visible_chunks, ChunkId, FIXED_STREAM_RADIUS};
+        let pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+        let map = common_bevy::resources::map::Map::new(qrz::Map::new(1.0, 0.8));
+        let mut app = App::new();
+        app.insert_resource(map.clone()).insert_resource(LoadedChunks { chunks: calculate_visible_chunks(ChunkId(0, 0), FIXED_STREAM_RADIUS).into_iter().collect() });
+        app.init_resource::<SummaryMeshes>().init_resource::<crate::systems::places::Places>().init_resource::<crate::systems::far::Solved>();
+        app.init_resource::<crate::resources::Metrics>().init_resource::<crate::resources::EdgeCenters>().init_resource::<crate::resources::RenderOrigin>();
+        app.add_systems(Update, dispatch_summary_tasks);
+        app.world_mut().spawn((Transform::default(), crate::components::Viewed));
+        let building = |app: &App| app.world().resource::<SummaryMeshes>().states.iter().filter(|(_, state)| state.task.is_some()).map(|(&key, _)| key).collect::<Vec<_>>();
+        let done = |app: &mut App| {
+            for state in app.world_mut().resource_mut::<SummaryMeshes>().states.values_mut().filter(|state| state.task.is_some()) {
+                (state.task, state.entity) = (None, Entity::from_raw_u32(1));
+            }
+        };
+        app.update();
+        while !building(&app).is_empty() {
+            done(&mut app);
+            app.update();
+        }
+
+        let key = *app.world().resource::<SummaryMeshes>().states.keys().next().expect("a region about the player");
+        let mut meshes = app.world_mut().resource_mut::<SummaryMeshes>();
+        let state = meshes.states.get_mut(&key).unwrap();
+        (state.task, state.stale) = (Some(pool.spawn(std::future::pending())), true);
+        map.force_changed();
+        app.update();
+        assert!(app.world().resource::<SummaryMeshes>().states[&key].stale, "it is being built from what was there before");
+        done(&mut app);
+        app.update();
+        assert_eq!(building(&app), vec![key]);
+        assert!(!app.world().resource::<SummaryMeshes>().states[&key].stale);
+        done(&mut app);
+        app.update();
+        assert!(building(&app).is_empty(), "and once");
     }
 
     /// Every ground point the tiles' cut lets show lies within a region
