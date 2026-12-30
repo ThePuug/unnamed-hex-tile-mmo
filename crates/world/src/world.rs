@@ -34,6 +34,9 @@ pub struct Tile {
     pub road: bool,
     /// The levels of those under it a way runs over.
     pub ways_under: Vec<i32>,
+    /// The levels of those under it that are hollowed out of the rock, a tunnel's and
+    /// a hall's, and not the ground a brow juts over.
+    pub bored: Vec<i32>,
     /// The rock at its surface, none under the sea.
     pub rock: Option<Rock>,
 }
@@ -210,7 +213,7 @@ impl World {
         if let Some(tile) = self.tiles.get(&(q, r)) {
             return Some(tile.clone());
         }
-        let sea = |ground: Ground| Tile { ground, under: Vec::new(), water: Some(SEA), cover: Cover::NONE, road: false, ways_under: Vec::new(), rock: None };
+        let sea = |ground: Ground| Tile { ground, under: Vec::new(), water: Some(SEA), cover: Cover::NONE, road: false, ways_under: Vec::new(), bored: Vec::new(), rock: None };
         let tile = match self.cell_of(q, r) {
             None => sea(Ground::level(island::SEA_FLOOR as i32)),
             Some(cell) => {
@@ -230,6 +233,7 @@ impl World {
                         cover: island.cover_at(q, r, &column.top),
                         road: column.top.road,
                         ways_under: column.under.iter().filter(|floor| floor.spot.road).map(|floor| floor.spot.level).collect(),
+                        bored: column.under.iter().filter(|floor| floor.bored).map(|floor| floor.spot.level).collect(),
                         rock: Some(island.rock()),
                     }
                 }
@@ -479,5 +483,5 @@ mod tests {
     }
 
     /// The islands the world is known by, and what each comes to.
-    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x7a30be4d4bcbea2c), ((1, 1), 0x2a1cc6b00079b9b5), ((-14, 4), 0xab42662506824072)];
+    const FINGERPRINTS: [(CellId, u64); 3] = [((0, 0), 0x6e62b3e778be2ab2), ((1, 1), 0x80c718578cfbee4c), ((-14, 4), 0x67fae9556c79aa01)];
 }

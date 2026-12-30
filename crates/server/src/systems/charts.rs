@@ -36,8 +36,9 @@ use std::{
 };
 
 use bevy::prelude::*;
+use common::Biome;
 use common_bevy::{
-    chart::{Chart, Leaf, Stand},
+    chart::{Chart, Leaf, Made, Stand},
     chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_SPACING},
     components::{
         behaviour::PlayerControlled,
@@ -195,16 +196,16 @@ impl Charts {
     /// Charts onto map `number` what its holder is shown at `at`, each tile as
     /// it lies now: in the open the open ground of every chunk in its reach,
     /// and under rock the floors a short walk off ([`hollow`]); of the chunks
-    /// `map` holds whole. `road` says of a tile whether one of the world's own
-    /// ways runs over it. Returns the chunks it charted anew or over.
-    pub fn chart(&mut self, number: u32, map: &Map, road: &impl Fn(Qrz) -> bool, at: Qrz) -> Vec<ChunkId> {
+    /// `map` holds whole. `made` says of a tile what the world made of it.
+    /// Returns the chunks it charted anew or over.
+    pub fn chart(&mut self, number: u32, map: &Map, made: &impl Fn(Qrz) -> Made, at: Qrz) -> Vec<ChunkId> {
         let Some(floor) = map.stood(at) else { return Vec::new() };
         let floors = (!map.open(floor)).then(|| hollow(map, floor));
         let chunks = floors.as_ref().map_or_else(|| calculate_visible_chunks(loc_to_chunk(at), REACH), |floors| floors.keys().copied().collect());
         let mut charted = Vec::new();
         for chunk in chunks {
             if !self.read.contains(&chunk) {
-                self.read(map, road, chunk);
+                self.read(map, made, chunk);
             }
             let Some(lies) = self.lies.leaf(chunk).filter(|_| self.read.contains(&chunk)).cloned() else { continue };
             let chart = self.maps.entry(number).or_default();
@@ -225,8 +226,8 @@ impl Charts {
 
     /// Reads `chunk` as it lies now, where `map` holds it whole. Every map
     /// keeps it as charted.
-    fn read(&mut self, map: &Map, road: &impl Fn(Qrz) -> bool, chunk: ChunkId) {
-        let Some(leaf) = Leaf::read(map, chunk, road) else { return };
+    fn read(&mut self, map: &Map, made: &impl Fn(Qrz) -> Made, chunk: ChunkId) {
+        let Some(leaf) = Leaf::read(map, chunk, made) else { return };
         self.read.insert(chunk);
         if self.lies.leaf(chunk).is_none_or(|lies| **lies != leaf) {
             self.lies.lay(Arc::new(leaf));
@@ -235,9 +236,9 @@ impl Charts {
     }
 
     /// [`Charts::read`], where any map was charted from it.
-    fn relay(&mut self, map: &Map, road: &impl Fn(Qrz) -> bool, chunk: ChunkId) {
+    fn relay(&mut self, map: &Map, made: &impl Fn(Qrz) -> Made, chunk: ChunkId) {
         if self.lies.leaf(chunk).is_some() {
-            self.read(map, road, chunk);
+            self.read(map, made, chunk);
         }
     }
 }
@@ -263,7 +264,7 @@ pub fn chart(mut charts: ResMut<Charts>, map: Res<Map>, islands: Res<Islands>, t
     }
     for (loc, worn) in holders.iter().filter(|(loc, _)| due || loc.is_changed()) {
         let Some(number) = held(worn) else { continue };
-        let charted = charts.chart(number, &map, &|tile| islands.way_over(tile), **loc);
+        let charted = charts.chart(number, &map, &|tile| islands.made(tile), **loc);
         if !charted.is_empty() {
             debug!("charts: map {number} charted {} chunks round ({}, {})", charted.len(), loc.q, loc.r);
         }
@@ -307,6 +308,7 @@ pub struct Carried(HashMap<u32, Sent>);
 pub fn tell(
     mut commands: Commands,
     charts: Res<Charts>,
+    islands: Res<Islands>,
     time: Res<Time>,
     mut players: Query<(Entity, &Equipment, &Inventory, Option<&mut Carried>), (With<PlayerControlled>, Without<crate::systems::renet::Arriving>)>,
     mut writer: MessageWriter<Do>,
@@ -316,6 +318,8 @@ pub fn tell(
         return;
     }
     *next = time.elapsed() + TOLD;
+    // A cell's biome is its cloud's, drawn anew at each asking
+    let mut biomes: HashMap<Option<(i32, i32)>, Biome> = HashMap::new();
     for (ent, worn, bag, sent) in &mut players {
         let maps = carried(worn, bag);
         let Some(mut sent) = sent else {
@@ -343,7 +347,9 @@ pub fn tell(
             for news in news.chunks(PAGES_SENT) {
                 let (mut sketches, mut links, mut hollows, mut hubs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 for (at, leaf) in news.iter().enumerate() {
-                    let page = Page::of(chart, leaf);
+                    let cell = leaf.highest().and_then(|(q, r)| islands.cell_of(q, r));
+                    let biome = *biomes.entry(cell).or_insert_with(|| cell.and_then(|cell| islands.biome(cell)).unwrap_or(Biome::Meadow));
+                    let page = Page::of(chart, leaf, biome);
                     sketches.push((leaf.chunk(), page.sketch));
                     links.extend(page.links.into_iter().map(|link| (at as u8, link)));
                     hollows.extend(page.hollows.into_iter().map(|hollow| (at as u8, hollow)));
@@ -422,7 +428,7 @@ pub fn relay(mut charts: ResMut<Charts>, map: Res<Map>, islands: Res<Islands>, m
     }));
     let chunks: HashSet<ChunkId> = tiles.map(loc_to_chunk).collect();
     for chunk in chunks {
-        charts.relay(&map, &|tile| islands.way_over(tile), chunk);
+        charts.relay(&map, &|tile| islands.made(tile), chunk);
     }
 }
 
@@ -453,8 +459,8 @@ mod tests {
         chunk.center() + Qrz::Z
     }
 
-    /// No way runs anywhere.
-    const NO_WAYS: fn(Qrz) -> bool = |_| false;
+    /// No way runs anywhere, and nothing is hollowed out of the rock.
+    const BARE: fn(Qrz) -> Made = |_| Made { road: false, bored: false };
 
     fn full() -> common::Cover {
         (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |c, k| c.with_boulder(k))
@@ -467,10 +473,10 @@ mod tests {
         let map = ground(REACH + 1);
         let mut charts = Charts::default();
         let reach = calculate_visible_chunks(ChunkId(0, 0), REACH).len();
-        assert_eq!(charts.chart(7, &map, &NO_WAYS, on(ChunkId(0, 0))).len(), reach);
-        assert_eq!(charts.chart(7, &map, &NO_WAYS, on(ChunkId(0, 0))), vec![], "what is charted and unchanged is not charted again");
+        assert_eq!(charts.chart(7, &map, &BARE, on(ChunkId(0, 0))).len(), reach);
+        assert_eq!(charts.chart(7, &map, &BARE, on(ChunkId(0, 0))), vec![], "what is charted and unchanged is not charted again");
         assert_eq!(charts.map(7).map(Chart::len), Some(reach));
-        let further = charts.chart(7, &map, &NO_WAYS, on(ChunkId(1, 0))).len();
+        let further = charts.chart(7, &map, &BARE, on(ChunkId(1, 0))).len();
         assert!(further > 0 && further < reach, "carried a chunk on it charts the new edge, as far as the ground is held");
         assert!(charts.map(8).is_none());
     }
@@ -481,7 +487,7 @@ mod tests {
         let map = ground(0);
         map.insert(Qrz { q: ChunkId(1, 0).center().q, r: ChunkId(1, 0).center().r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
         let mut charts = Charts::default();
-        assert_eq!(charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0))), vec![ChunkId(0, 0)]);
+        assert_eq!(charts.chart(1, &map, &BARE, on(ChunkId(0, 0))), vec![ChunkId(0, 0)]);
         assert!(charts.map(1).unwrap().leaf(ChunkId(1, 0)).is_none());
     }
 
@@ -492,16 +498,16 @@ mod tests {
     fn a_map_is_as_it_was_charted() {
         let map = ground(REACH);
         let mut charts = Charts::default();
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         charts.copy(1, 2);
         let was = charts.map(1).unwrap().leaf(ChunkId(0, 0)).unwrap().clone();
 
         lay(&map, ChunkId(0, 0), full());
-        charts.relay(&map, &NO_WAYS, ChunkId(0, 0));
+        charts.relay(&map, &BARE, ChunkId(0, 0));
         assert_ne!(**charts.lies().leaf(ChunkId(0, 0)).unwrap(), *was, "the ground as it lies has changed");
         assert_eq!(charts.map(1).unwrap().leaf(ChunkId(0, 0)), Some(&was), "and the map has not");
 
-        assert_eq!(charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0))), vec![ChunkId(0, 0)], "carried past again it charts the one chunk over");
+        assert_eq!(charts.chart(1, &map, &BARE, on(ChunkId(0, 0))), vec![ChunkId(0, 0)], "carried past again it charts the one chunk over");
         assert_ne!(charts.map(1).unwrap().leaf(ChunkId(0, 0)), Some(&was));
         assert_eq!(charts.map(2).unwrap().leaf(ChunkId(0, 0)), Some(&was), "its copy stays as copied");
     }
@@ -518,7 +524,7 @@ mod tests {
         let (first, second) = (charts.draw().unwrap(), charts.draw().unwrap());
         assert_eq!((first, second, charts.draw()), (1024, 1025, None));
 
-        charts.chart(first, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(first, &map, &BARE, on(ChunkId(0, 0)));
         charts.copy(first, second);
         let (mut laid, spent) = charts.take_changed();
         laid.sort_by_key(|&(number, _)| number);
@@ -533,7 +539,7 @@ mod tests {
         let mut again = Charts::default();
         again.recall(first, Leaf::recalled(ChunkId(0, 0), &kept).unwrap());
         again.recall(LIES, Leaf::recalled(ChunkId(0, 0), &kept).unwrap());
-        assert_eq!(again.chart(first, &map, &NO_WAYS, on(ChunkId(0, 0))), vec![], "a map recalled is as it was charted");
+        assert_eq!(again.chart(first, &map, &BARE, on(ChunkId(0, 0))), vec![], "a map recalled is as it was charted");
     }
 
     /// A map holds the hubs that stood as it was carried past: one
@@ -543,13 +549,13 @@ mod tests {
     fn a_map_holds_the_hubs_that_stood_as_it_was_charted() {
         let map = ground(REACH);
         let mut charts = Charts::default();
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         charts.copy(1, 2);
         let hearth = common::building::Construct { kind: common::building::Kind::Hearth, of: common::Material::Sandstone }.raised(common::Cover::NONE).unwrap();
         map.insert(Qrz { q: 2, r: 1, z: 0 }, EntityType::Decorator(Decorator { cover: hearth, is_solid: true }));
-        charts.relay(&map, &NO_WAYS, ChunkId(0, 0));
+        charts.relay(&map, &BARE, ChunkId(0, 0));
         assert_eq!(charts.map(1).unwrap().hearths().count(), 0, "the map is as it was charted");
-        assert_eq!(charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0))), vec![ChunkId(0, 0)]);
+        assert_eq!(charts.chart(1, &map, &BARE, on(ChunkId(0, 0))), vec![ChunkId(0, 0)]);
         assert_eq!(charts.map(1).unwrap().hearths().collect::<Vec<_>>(), vec![(2, 1)]);
         assert_eq!(charts.map(2).unwrap().hearths().count(), 0);
     }
@@ -560,15 +566,15 @@ mod tests {
     fn a_carrier_is_sent_only_what_it_lacks() {
         let map = ground(REACH);
         let mut charts = Charts::default();
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         let held = charts.map(1).unwrap().len();
         let mut sent = Sent::default();
         assert_eq!(sent.news(charts.map(1).unwrap(), 10).len(), 10);
         assert_eq!(sent.news(charts.map(1).unwrap(), usize::MAX).len(), held - 10);
         assert!(sent.news(charts.map(1).unwrap(), usize::MAX).is_empty());
         lay(&map, ChunkId(0, 0), full());
-        charts.relay(&map, &NO_WAYS, ChunkId(0, 0));
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.relay(&map, &BARE, ChunkId(0, 0));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         let news = sent.news(charts.map(1).unwrap(), usize::MAX);
         assert_eq!(news.iter().map(|leaf| leaf.chunk()).collect::<Vec<_>>(), vec![ChunkId(0, 0)]);
     }
@@ -581,11 +587,11 @@ mod tests {
         let map = ground(REACH + 1);
         let mut charts = Charts::default();
         assert_eq!(charts.laid(1), 0);
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         let once = charts.laid(1);
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         assert!(once > 0 && charts.laid(1) == once);
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(1, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(1, 0)));
         assert!(charts.laid(1) > once);
         charts.copy(1, 2);
         assert!(charts.laid(2) > 0);
@@ -617,21 +623,21 @@ mod tests {
         let map = hollowed(3, |q, r| if r == 0 && q.abs() <= 30 { vec![-20] } else { Vec::new() });
         let mut charts = Charts::default();
         let feet = |q: i32| Qrz { q, r: 0, z: -19 };
-        charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0)));
+        charts.chart(1, &map, &BARE, on(ChunkId(0, 0)));
         assert!(floors(&charts, 1).is_empty(), "over it, it is not seen");
 
-        assert!(!charts.chart(2, &map, &NO_WAYS, feet(-30)).is_empty());
+        assert!(!charts.chart(2, &map, &BARE, feet(-30)).is_empty());
         let mut seen: Vec<i32> = floors(&charts, 2).iter().map(|floor| floor.q).collect();
         seen.sort();
         assert_eq!(seen, (-30..=-30 + WALKED as i32).collect::<Vec<_>>());
         assert!(charts.map(2).unwrap().leaves().all(|leaf| leaf.stands().all(|(_, stand)| stand.under)), "no ground over it is charted from under it");
         for number in [1, 2] {
             for q in -30..=30 {
-                charts.chart(number, &map, &NO_WAYS, feet(q));
+                charts.chart(number, &map, &BARE, feet(q));
             }
             assert_eq!(floors(&charts, number).len(), 61, "walked through, it is all there");
         }
-        assert!(charts.chart(1, &map, &NO_WAYS, on(ChunkId(0, 0))).is_empty(), "and carried over it again it is not lost");
+        assert!(charts.chart(1, &map, &BARE, on(ChunkId(0, 0))).is_empty(), "and carried over it again it is not lost");
         assert!(Arc::ptr_eq(charts.map(1).unwrap().leaf(ChunkId(0, 0)).unwrap(), charts.lies().leaf(ChunkId(0, 0)).unwrap()));
     }
 
@@ -648,10 +654,10 @@ mod tests {
             _ => Vec::new(),
         });
         let mut charts = Charts::default();
-        charts.chart(1, &map, &NO_WAYS, Qrz { q: 4, r: 0, z: -9 });
+        charts.chart(1, &map, &BARE, Qrz { q: 4, r: 0, z: -9 });
         let levels = |charts: &Charts| floors(charts, 1).iter().map(|floor| floor.z).collect::<HashSet<_>>();
         assert_eq!(levels(&charts), HashSet::from([-10]), "the hall under it is not charted with it");
-        charts.chart(1, &map, &NO_WAYS, Qrz { q: 4, r: 0, z: -19 });
+        charts.chart(1, &map, &BARE, Qrz { q: 4, r: 0, z: -19 });
         assert_eq!(levels(&charts), HashSet::from([-10, -20]));
     }
 
@@ -661,7 +667,7 @@ mod tests {
     #[test]
     fn a_real_cavern_is_come_to_by_the_map_that_was_carried_in() {
         let islands = Islands::new(world::WORLD_SEED, default(), default());
-        let road = |tile: Qrz| islands.way_over(tile);
+        let made = |tile: Qrz| islands.made(tile);
         let mut walked = 0;
         for cell in islands.cells_about(0, 0, 1).into_iter().take(4) {
             let Some(cloud) = islands.cloud(cell) else { continue };
@@ -692,15 +698,15 @@ mod tests {
                     continue;
                 }
                 let mut charts = Charts::default();
-                charts.chart(1, &map, &road, out + Qrz::Z);
+                charts.chart(1, &map, &made, out + Qrz::Z);
                 assert_eq!(charts.map(1).unwrap().way(out, room), None, "from its mouth the way down to {room:?} is not known");
                 for at in &way {
-                    charts.chart(1, &map, &road, *at + Qrz::Z);
+                    charts.chart(1, &map, &made, *at + Qrz::Z);
                 }
                 let legs = charts.map(1).unwrap().way(out, room).expect("walked, it is");
                 assert!(legs.iter().all(|&leg| charts.lies().open(leg)));
                 let crossed: Vec<_> = legs.iter().filter(|leg| leg.by != leg.to && !map.open(leg.by)).collect();
-                assert!(crossed.iter().filter(|leg| road(leg.by)).count() * 2 >= crossed.len(), "it goes by the world's ways: {crossed:?}");
+                assert!(crossed.iter().filter(|leg| made(leg.by).road).count() * 2 >= crossed.len(), "it goes by the world's ways: {crossed:?}");
                 walked += 1;
             }
         }
@@ -714,7 +720,7 @@ mod tests {
         let chunk = ChunkId(0, 0);
         let mut charts = Charts::default();
         charts.recall(LIES, Leaf::of(chunk, vec![(7, false); common_bevy::chunk::CHUNK_TILES], Vec::new()).unwrap());
-        charts.chart(1, &ground(0), &NO_WAYS, on(chunk));
+        charts.chart(1, &ground(0), &BARE, on(chunk));
         assert_eq!((charts.lies().ground((0, 0)), charts.map(1).unwrap().ground((0, 0))), (Some(Qrz::default()), Some(Qrz::default())));
         assert!(charts.take_changed().0.contains(&(LIES, chunk)));
     }
@@ -724,7 +730,7 @@ mod tests {
     fn only_charted_ground_is_kept_up() {
         let map = ground(0);
         let mut charts = Charts::default();
-        charts.relay(&map, &NO_WAYS, ChunkId(0, 0));
+        charts.relay(&map, &BARE, ChunkId(0, 0));
         assert!(charts.lies().is_empty());
     }
 }

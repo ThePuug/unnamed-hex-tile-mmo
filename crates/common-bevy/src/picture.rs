@@ -1,8 +1,10 @@
 //! What a client is sent of a map, in place of every tile it holds. A
 //! [`Page`] is one charted chunk drawn down: a few samples of how high
-//! its open ground stands and how much of it is full, how high the floors
-//! under it lie, and which of its parts
-//! joins which part of each chunk beside it, and where. It is made of its chunk and
+//! its open ground stands and how much of it is wooded or built on, how high the
+//! floors hollowed out under it lie, the biome it is of, and which of its parts
+//! joins which part of each chunk beside it, and where. Of what stands on it a
+//! crag is left out, and of what is under it the ground a brow juts over
+//! (`chart::Stand::drawn`): a way is found round both all the same. It is made of its chunk and
 //! the seams it shares, at one resolution whatever the map, so a map
 //! charting a chunk costs that chunk's page and nothing of the rest.
 //!
@@ -19,7 +21,7 @@
 use std::{collections::{BTreeMap, HashMap}, sync::LazyLock};
 
 use bevy::prelude::*;
-use common::grid::HEADROOM;
+use common::{grid::HEADROOM, Biome};
 use qrz::{Convert, Qrz};
 use serde::{Deserialize, Serialize};
 
@@ -66,8 +68,8 @@ struct Ground {
     base: i32,
     /// How far over `base` the ground round each sample stands.
     rise: [i8; SAMPLES],
-    /// What share of the tiles round each sample is full, of [`SHARES`],
-    /// two samples to a byte.
+    /// What share of the tiles round each sample is full and drawn, of
+    /// [`SHARES`], two samples to a byte.
     full: [u8; SAMPLES.div_ceil(2)],
 }
 
@@ -115,6 +117,8 @@ pub struct Sketch {
     /// How rough its ground is (`Leaf::rough`): what a way pays to
     /// cross it.
     rough: u8,
+    /// The place of its biome in [`Biome::ALL`].
+    biome: u8,
 }
 
 /// A part of a chunk joined to a part of the chunk on one of its sides,
@@ -145,12 +149,12 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page of `leaf` as `chart` holds it: round each sample, the
-    /// mean level of the open ground nearest it and the share of it that is
-    /// full, and the mean level of each floor under it that enough of it has;
-    /// and how its parts join those of the chunks the chart holds
-    /// beside it, the joins of other than main part to main part apart.
-    pub fn of(chart: &Chart, leaf: &Leaf) -> Page {
+    /// The page of `leaf`, whose island is of `biome`, as `chart` holds it: round
+    /// each sample, the mean level of the open ground nearest it and the share of
+    /// it that is full and drawn, and the mean level of each floor drawn under it
+    /// that enough of it has; and how its parts join those of the chunks the chart
+    /// holds beside it, the joins of other than main part to main part apart.
+    pub fn of(chart: &Chart, leaf: &Leaf, biome: Biome) -> Page {
         let mut tiles = [0usize; SAMPLES];
         for &sample in NEAREST.iter() {
             tiles[sample as usize] += 1;
@@ -158,10 +162,10 @@ impl Page {
         let (mut round, mut under) = ([(0i64, 0u32, 0u32); SAMPLES], vec![Vec::new(); SAMPLES]);
         for (at, stand) in leaf.stands() {
             let k = NEAREST[at] as usize;
-            if stand.under {
+            if !stand.under {
+                round[k] = (round[k].0 + stand.z as i64, round[k].1 + stand.drawn as u32, round[k].2 + 1);
+            } else if stand.drawn {
                 under[k].push(stand.z);
-            } else {
-                round[k] = (round[k].0 + stand.z as i64, round[k].1 + stand.full as u32, round[k].2 + 1);
             }
         }
         let charted = round.iter().map(|sample| sample.2).sum::<u32>() > 0;
@@ -185,7 +189,7 @@ impl Page {
                 hollows.push(Hollow { sample: k as u8, level: level.clamp(i16::MIN as i32, i16::MAX as i32) as i16 });
             }
         }
-        let mut sketch = Sketch { ground, main: leaf.main().unwrap_or(NO_PART), doors: [Door::NONE; 6], rough: leaf.rough() };
+        let mut sketch = Sketch { ground, main: leaf.main().unwrap_or(NO_PART), doors: [Door::NONE; 6], rough: leaf.rough(), biome: biome as u8 };
         let mut links = Vec::new();
         for gate in chart.gates(leaf) {
             let beside = ChunkId(leaf.chunk().0 + SIDES[gate.side].0, leaf.chunk().1 + SIDES[gate.side].1);
@@ -200,12 +204,17 @@ impl Page {
     }
 
     /// How high the open ground stands at `tile` of `chunk`, whose page this
-    /// is, and what share of the ground round it is full, from 0 to 1;
+    /// is, and what share of the ground round it is full and drawn, from 0 to 1;
     /// none where the tile is not of the chunk, or its open ground is not charted.
     pub fn at(&self, chunk: ChunkId, tile: Tile) -> Option<(i32, f32)> {
         let (k, ground) = (NEAREST[place(chunk.center(), tile)?] as usize, self.sketch.ground?);
         let share = ground.full[k / 2] >> (4 * (k % 2)) & 0xf;
         Some((ground.base + ground.rise[k] as i32, share as f32 / SHARES as f32))
+    }
+
+    /// The biome of the island the chunk is of.
+    pub fn biome(&self) -> Biome {
+        Biome::ALL.get(self.sketch.biome as usize).copied().unwrap_or(Biome::Meadow)
     }
 
     /// The level of the highest floor under rock at `tile` of `chunk`, whose
@@ -396,7 +405,7 @@ mod tests {
         let mut atlas = Atlas::default();
         for chunk in chunks {
             let leaf = chart.leaf(chunk).unwrap();
-            atlas.lay(chunk, Page::of(chart, leaf));
+            atlas.lay(chunk, Page::of(chart, leaf, Biome::Meadow));
             atlas.mark(hubs(chart, leaf));
         }
         atlas
@@ -429,7 +438,7 @@ mod tests {
         let alone = |lies: fn(Tile) -> (i32, bool)| {
             let mut chart = Chart::default();
             chart.lay(Arc::new(leaf(ChunkId(0, 0), lies)));
-            Page::of(&chart, chart.leaf(ChunkId(0, 0)).unwrap())
+            Page::of(&chart, chart.leaf(ChunkId(0, 0)).unwrap(), Biome::Meadow)
         };
         let (flat, slope) = (alone(|_| (0, false)), alone(|(q, _)| (q, false)));
         assert_ne!(flat, slope);
@@ -445,7 +454,7 @@ mod tests {
         let of = |chunk: ChunkId, lies: &dyn Fn(Tile) -> (i32, bool)| {
             let mut chart = Chart::default();
             chart.lay(Arc::new(leaf(chunk, lies)));
-            Page::of(&chart, chart.leaf(chunk).unwrap())
+            Page::of(&chart, chart.leaf(chunk).unwrap(), Biome::Meadow)
         };
         let chunk = ChunkId(3, -2);
         let middle = centre(3, -2);
@@ -493,7 +502,7 @@ mod tests {
     fn hollowed(reach: u8, hill: impl Fn(Tile) -> i32, under: impl Fn(Tile) -> Vec<i32>, road: impl Fn(Tile, i32) -> bool, hearths: &[Tile]) -> Chart {
         let mut chart = Chart::default();
         for chunk in calculate_visible_chunks(ChunkId(0, 0), reach) {
-            let stand = |tile: Tile, z: i32, under: bool| crate::chart::Stand { z, full: false, road: road(tile, z), under };
+            let stand = |tile: Tile, z: i32, under: bool| crate::chart::Stand { z, full: false, road: road(tile, z), under, drawn: under };
             let stands = chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| std::iter::once(stand(tile, hill(tile), false)).chain(under(tile).into_iter().map(|z| stand(tile, z, true)).collect::<Vec<_>>()).map(move |stand| (at, stand))).collect();
             chart.lay(Arc::new(Leaf::laid(chunk, stands, Vec::new(), 1).unwrap().marked(hearths.iter().copied())));
         }
@@ -546,16 +555,21 @@ mod tests {
     fn a_page_draws_what_is_hollow() {
         let chunk = ChunkId(0, 0);
         let chart = hollowed(0, |_| 90, |tile| match tile { (q, _) if q >= 5 => vec![50, 10], (q, _) if q <= -5 => vec![30 - q], (0, 0) => vec![20], _ => Vec::new() }, |_, _| false, &[]);
-        let page = Page::of(&chart, chart.leaf(chunk).unwrap());
+        let page = Page::of(&chart, chart.leaf(chunk).unwrap(), Biome::Meadow);
         let levels = |k: u8| page.hollows.iter().filter(|hollow| hollow.sample == k).map(|hollow| hollow.level).collect::<Vec<_>>();
         let sample = |tile: Tile| NEAREST[place(chunk.center(), tile).unwrap()];
         assert_eq!((page.hollow(chunk, (8, -4)), levels(sample((8, -4)))), (Some(50), vec![50, 10]));
         assert!(page.hollow(chunk, (-8, 4)).is_some_and(|level| (35..=39).contains(&level)), "a slope is one floor");
         assert_eq!((page.hollow(chunk, (0, 0)), page.at(chunk, (0, 0))), (None, Some((90, 0.))));
 
+        // Nothing that is not drawn is on it, and the ways are found all the same
+        let plain = Leaf::laid(chunk, chart.leaf(chunk).unwrap().stands().map(|(at, stand)| (at, crate::chart::Stand { full: at == 0, drawn: false, ..stand })).collect(), Vec::new(), 1).unwrap();
+        let undrawn = Page::of(&chart, &plain, Biome::Cinder);
+        assert_eq!((undrawn.hollows.len(), undrawn.at(chunk, chunk_tiles(chunk).next().unwrap()), undrawn.biome()), (0, Some((90, 0.)), Biome::Cinder));
+
         let mut alone = Chart::default();
         alone.lay(Arc::new(chart.leaf(chunk).unwrap().shown(None, |_, stand| stand.under).unwrap()));
-        let page = Page::of(&alone, alone.leaf(chunk).unwrap());
+        let page = Page::of(&alone, alone.leaf(chunk).unwrap(), Biome::Meadow);
         assert_eq!((page.hollow(chunk, (8, -4)), page.at(chunk, (8, -4))), (Some(50), None));
     }
 
@@ -588,7 +602,7 @@ mod tests {
 
         let mut walled = open.clone();
         walled.lay(Arc::new(leaf(ChunkId(0, 0), |_| (0, true))));
-        atlas.lay(ChunkId(0, 0), Page::of(&walled, walled.leaf(ChunkId(0, 0)).unwrap()));
+        atlas.lay(ChunkId(0, 0), Page::of(&walled, walled.leaf(ChunkId(0, 0)).unwrap(), Biome::Meadow));
         let read = atlas.route(from, to).expect("round it");
         assert!(read.iter().all(|node| node.0 != ChunkId(0, 0)));
         assert_eq!(Some(read.iter().map(|node| node.0).collect::<Vec<_>>()), crossed(&walled, centre(-1, 0), centre(1, 0)));
@@ -609,7 +623,7 @@ mod tests {
         let mut ends = Vec::new();
         for (chunk, full) in [(ChunkId(0, 0), false), (next, false), (next, true)] {
             chart.lay(Arc::new(leaf(chunk, |tile| (0, full || tile == hearth)).marked(std::iter::once(hearth))));
-            atlas.lay(chunk, Page::of(&chart, chart.leaf(chunk).unwrap()));
+            atlas.lay(chunk, Page::of(&chart, chart.leaf(chunk).unwrap(), Biome::Meadow));
             atlas.mark(hubs(&chart, chart.leaf(chunk).unwrap()));
             assert_eq!(atlas.hubs.get(&hearth), Some(&Some(end(&chart))));
             ends.push(end(&chart).0);

@@ -36,7 +36,7 @@ use qrz::Qrz;
 use crate::{
     chunk::{chunk_tiles, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_TILES},
     resources::map::Map,
-    systems::movement::{is_full, Climb},
+    systems::movement::{is_full, Climb, COVER_FULL},
 };
 
 type Tile = (i32, i32);
@@ -76,6 +76,19 @@ pub struct Stand {
     pub road: bool,
     /// Whether rock lies over it, and not the sky.
     pub under: bool,
+    /// Whether a picture of it is marked there (`crate::picture`): under the sky
+    /// where it is full by more than boulders, and under rock where it is
+    /// hollowed out of it ([`Made::bored`]). No way asks it.
+    pub drawn: bool,
+}
+
+/// What the world made of a tile that a [`Map`] does not say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Made {
+    /// Whether one of the world's own ways runs over it.
+    pub road: bool,
+    /// Whether it is hollowed out of the rock, and not ground a brow juts over.
+    pub bored: bool,
 }
 
 /// One chunk as charted: its tiles, which of them reach each other inside
@@ -114,7 +127,7 @@ impl Leaf {
     /// [`Leaf::of`], its tiles joined by what `climb` steps: a blockade is
     /// full to it as anything built is.
     pub fn climbed(chunk: ChunkId, tiles: Vec<(i32, bool)>, hearths: Vec<u16>, climb: Climb) -> Option<Leaf> {
-        let stands = tiles.into_iter().enumerate().map(|(at, (z, full))| (at, Stand { z, full, road: false, under: false })).collect();
+        let stands = tiles.into_iter().enumerate().map(|(at, (z, full))| (at, Stand { z, full, road: false, under: false, drawn: full })).collect();
         Leaf::laid(chunk, stands, hearths, climb.levels as u32)
     }
 
@@ -189,6 +202,12 @@ impl Leaf {
         (0..self.stands.len()).filter(|&k| !self.stands[k].under)
     }
 
+    /// The column of its highest tile, the first of them where several are.
+    pub fn highest(&self) -> Option<Tile> {
+        let (at, _) = self.stands().max_by_key(|&(at, stand)| (stand.z, Reverse(at)))?;
+        chunk_tiles(self.chunk).nth(at)
+    }
+
     /// Its tiles, each with its column's place, in [`chunk_tiles`] order and
     /// from the highest of a column down.
     pub fn stands(&self) -> impl Iterator<Item = (usize, Stand)> + '_ {
@@ -219,17 +238,20 @@ impl Leaf {
         self.main
     }
 
-    /// The chunk as `map` holds it now, `road` saying of each tile whether
-    /// one of the world's own ways runs over it; or none while the map lacks
-    /// any column of it.
-    pub fn read(map: &Map, chunk: ChunkId, road: impl Fn(Qrz) -> bool) -> Option<Leaf> {
+    /// The chunk as `map` holds it now, `made` saying of each tile what the world
+    /// made of it; or none while the map lacks any column of it.
+    pub fn read(map: &Map, chunk: ChunkId, made: impl Fn(Qrz) -> Made) -> Option<Leaf> {
         let mut stands = Vec::with_capacity(CHUNK_TILES);
         for (at, (q, r)) in chunk_tiles(chunk).enumerate() {
             let column = map.column(q, r);
             if column.is_empty() {
                 return None;
             }
-            stands.extend(column.into_iter().enumerate().map(|(nth, tile)| (at, Stand { z: tile.z, full: is_full(map, tile), road: road(tile), under: nth > 0 })));
+            stands.extend(column.into_iter().enumerate().map(|(nth, tile)| {
+                let (Made { road, bored }, cover, under) = (made(tile), map.cover_on(tile), nth > 0);
+                let drawn = if under { bored } else { cover.fullness() as usize >= COVER_FULL as usize + cover.boulders().count() };
+                (at, Stand { z: tile.z, full: is_full(map, tile), road, under, drawn })
+            }));
         }
         let hearth = |&(_, (q, r)): &(usize, Tile)| common::building::standing(map.cover_at(q, r)).is_some_and(|construct| construct.kind == common::building::Kind::Hearth);
         let hearths = chunk_tiles(chunk).enumerate().filter(hearth).map(|(at, _)| at as u16).collect();
@@ -264,7 +286,8 @@ impl Leaf {
     /// full, then how many hearths and the place of each; then whether its open
     /// ground is charted at all, a bit to each tile of it a way runs over, and
     /// how many tiles under rock, each by its place, its level, and whether it
-    /// is full and has a way.
+    /// is full, has a way and is drawn; then a bit to each tile of its open
+    /// ground that is drawn.
     pub fn kept(&self) -> Vec<u8> {
         let base = self.stands.first().map_or(0, |stand| stand.z);
         let level = |stand: &Stand| ((stand.z - base).clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes();
@@ -280,8 +303,9 @@ impl Leaf {
         for (at, stand) in self.stands().filter(|(_, stand)| stand.under) {
             kept.extend((at as u16).to_le_bytes());
             kept.extend(level(&stand));
-            kept.push(stand.full as u8 | (stand.road as u8) << 1);
+            kept.push(stand.full as u8 | (stand.road as u8) << 1 | (stand.drawn as u8) << 2);
         }
+        kept.extend(bits(|at| ground.get(at).is_some_and(|stand| stand.drawn)));
         kept
     }
 
@@ -305,7 +329,8 @@ impl Leaf {
 
     /// The leaf of `chunk` that `kept` keeps ([`Leaf::kept`]); none where
     /// it is no leaf. One that ends after its open ground or its hearths has
-    /// nothing under rock and no way.
+    /// nothing under rock and no way, and one that says nothing of what is
+    /// drawn has all of it that is full or under rock drawn.
     pub fn recalled(chunk: ChunkId, kept: &[u8]) -> Option<Leaf> {
         let mut left = kept;
         let mut take = |count: usize| {
@@ -325,11 +350,15 @@ impl Leaf {
         let open = take(1).map(|open| open[0] == 1);
         let roads = if open.is_some() { take(BITS_KEPT)? } else { &[0; BITS_KEPT] };
         if open.unwrap_or(true) {
-            stands.extend((0..CHUNK_TILES).map(|at| (at, Stand { z: base + i16::from_le_bytes(two(&levels[2 * at..])) as i32, full: set(full, at), road: set(roads, at), under: false })));
+            stands.extend((0..CHUNK_TILES).map(|at| (at, Stand { z: base + i16::from_le_bytes(two(&levels[2 * at..])) as i32, full: set(full, at), road: set(roads, at), under: false, drawn: set(full, at) })));
         }
         if open.is_some() {
             let count = u16::from_le_bytes(two(take(2)?)) as usize;
-            stands.extend(take(5 * count)?.chunks(5).map(|floor| (u16::from_le_bytes(two(floor)) as usize, Stand { z: base + i16::from_le_bytes(two(&floor[2..])) as i32, full: floor[4] & 1 == 1, road: floor[4] >> 1 == 1, under: true })));
+            stands.extend(take(5 * count)?.chunks(5).map(|floor| (u16::from_le_bytes(two(floor)) as usize, Stand { z: base + i16::from_le_bytes(two(&floor[2..])) as i32, full: floor[4] & 1 == 1, road: floor[4] >> 1 & 1 == 1, under: true, drawn: floor[4] >> 2 & 1 == 1 })));
+        }
+        let drawn = take(BITS_KEPT);
+        for (at, stand) in &mut stands {
+            stand.drawn = drawn.map_or(stand.full || stand.under, |drawn| if stand.under { stand.drawn } else { set(drawn, *at) });
         }
         if left.is_empty() { Leaf::laid(chunk, stands, hearths, Climb::WALK.levels as u32) } else { None }
     }
@@ -672,7 +701,7 @@ mod tests {
     fn charted(map: &Map, reach: u8) -> Chart {
         let mut chart = Chart::default();
         for chunk in calculate_visible_chunks(ChunkId(0, 0), reach) {
-            chart.lay(Arc::new(Leaf::read(map, chunk, |_| false).expect("the map holds the chunk")));
+            chart.lay(Arc::new(Leaf::read(map, chunk, |_| Made::default()).expect("the map holds the chunk")));
         }
         chart
     }
@@ -869,12 +898,34 @@ mod tests {
         for (at, (q, r)) in chunk_tiles(chunk).enumerate().filter(|(at, _)| at % 3 == 0) {
             under(&map, (q, r), 870 + at as i32 % 2, if at % 2 == 0 { full() } else { common::Cover::NONE });
         }
-        let leaf = Leaf::read(&map, chunk, |tile| tile.q % 2 == 0).unwrap();
+        let leaf = Leaf::read(&map, chunk, |tile| Made { road: tile.q % 2 == 0, bored: tile.r % 2 == 0 }).unwrap();
         assert_eq!(leaf.stands().filter(|(_, stand)| stand.under).count(), CHUNK_TILES.div_ceil(3));
         assert_eq!(Leaf::recalled(chunk, &leaf.kept()), Some(leaf.clone()));
         assert_eq!(Leaf::recalled(chunk, &leaf.kept()[1..]), None);
         let hollow = leaf.shown(None, |_, stand| stand.under).unwrap();
         assert_eq!(Leaf::recalled(chunk, &hollow.kept()), Some(hollow), "what is under rock is kept with no open ground over it");
+    }
+
+    /// A wood is drawn and a crag is not, though either is full; of what is under
+    /// rock only what is hollowed out of it is drawn; and a leaf kept before that
+    /// was told has all of it drawn.
+    #[test]
+    fn a_crag_and_the_ground_under_a_brow_are_not_drawn() {
+        let chunk = ChunkId(0, 0);
+        let wood = (0..common::SITES.len()).fold(common::Cover::NONE, |cover, k| if cover.has_room(k, common::Content::Pine) { cover.with(k, common::Content::Pine) } else { cover });
+        let map = ground(0, |q, _| (20, match q { 1 => full(), 2 => wood, _ => common::Cover::NONE }));
+        for q in -4..0 {
+            under(&map, (q, 0), 0, common::Cover::NONE);
+        }
+        let leaf = Leaf::read(&map, chunk, |tile| Made { road: false, bored: tile.z == 0 && tile.q < -2 }).unwrap();
+        let tiles: Vec<Tile> = chunk_tiles(chunk).collect();
+        for (at, stand) in leaf.stands() {
+            let q = tiles[at].0;
+            assert_eq!((stand.full, stand.drawn), if stand.under { (false, q < -2) } else { (q == 1 || q == 2, q == 2) }, "{q}");
+        }
+        let kept = leaf.kept();
+        let before = Leaf::recalled(chunk, &kept[..kept.len() - BITS_KEPT]).expect("a leaf kept before still reads");
+        assert!(before.stands().zip(leaf.stands()).all(|((_, was), (_, now))| was.drawn == (was.full || was.under) && Stand { drawn: now.drawn, ..was } == now));
     }
 
     /// A leaf holds each hearth that stood as it was charted, keeps them,
@@ -883,7 +934,7 @@ mod tests {
     fn a_leaf_holds_the_hearths_that_stood() {
         let hearth = common::building::Construct { kind: common::building::Kind::Hearth, of: common::Material::Sandstone }.raised(common::Cover::NONE).expect("open ground takes a hearth");
         let (bare, laid) = (ground(0, |_, _| (0, common::Cover::NONE)), ground(0, |q, r| (0, if (q, r) == (3, -2) { hearth } else { common::Cover::NONE })));
-        let (was, now) = (Leaf::read(&bare, ChunkId(0, 0), |_| false).unwrap(), Leaf::read(&laid, ChunkId(0, 0), |_| false).unwrap());
+        let (was, now) = (Leaf::read(&bare, ChunkId(0, 0), |_| Made::default()).unwrap(), Leaf::read(&laid, ChunkId(0, 0), |_| Made::default()).unwrap());
         assert_eq!((was.hearths().count(), now.hearths().collect::<Vec<_>>()), (0, vec![(3, -2)]));
         assert_ne!(was, now);
         assert_eq!(Leaf::recalled(ChunkId(0, 0), &now.kept()), Some(now.clone()));
@@ -987,7 +1038,7 @@ mod tests {
         let laid = |road: &dyn Fn(Qrz) -> bool| {
             let mut chart = Chart::default();
             for chunk in calculate_visible_chunks(ChunkId(0, 0), 4) {
-                chart.lay(Arc::new(Leaf::read(&map, chunk, road).unwrap()));
+                chart.lay(Arc::new(Leaf::read(&map, chunk, |tile| Made { road: road(tile), bored: false }).unwrap()));
             }
             chart
         };
@@ -1010,7 +1061,7 @@ mod tests {
         for q in -5..=5 {
             under(&map, (q, 0), 0, common::Cover::NONE);
         }
-        let lies = Leaf::read(&map, chunk, |_| false).unwrap();
+        let lies = Leaf::read(&map, chunk, |_| Made::default()).unwrap();
         let floors = |leaf: &Leaf| leaf.stands().filter(|(_, stand)| stand.under).count();
         let open = lies.shown(None, |_, stand| !stand.under).unwrap();
         assert_eq!((open.stands().count(), floors(&open)), (CHUNK_TILES, 0));
@@ -1022,7 +1073,7 @@ mod tests {
         assert_eq!(lies.shown(None, |_, _| false), None);
 
         map.insert(Qrz { q: 0, r: 0, z: 0 }, EntityType::Decorator(Decorator { cover: full(), is_solid: true }));
-        let now = Leaf::read(&map, chunk, |_| false).unwrap();
+        let now = Leaf::read(&map, chunk, |_| Made::default()).unwrap();
         assert_eq!(now.shown(Some(&lies), |_, stand| !stand.under), Some(lies.clone()), "a floor filled since is not seen from over it");
         assert_eq!(now.shown(Some(&lies), |_, stand| stand.under), Some(now.clone()));
     }

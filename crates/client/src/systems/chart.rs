@@ -17,8 +17,10 @@
 //! to stand out, the one nearest the window's middle is picked, * moves
 //! the window to the next of them, and Enter sends the wagon there.
 //!
-//! The picture is coloured here: the ground by its height, lit from the
-//! north-west, darker the more of it is full, the sea apart. What is hollow
+//! The picture is coloured here: the land in its biome's hue, lighter the higher it
+//! lies by one scale for them all, with a line at every so many levels, lit from
+//! the north-west and darker the more of it is wooded or built on; the sea apart.
+//! What is hollow
 //! under it is washed over it, darker the deeper it lies, and lined where it
 //! ends or passes over another, so of two tunnels that cross the upper one's
 //! line runs on. The way
@@ -29,7 +31,7 @@
 //! held at the window's edge while the player is off it. That last is
 //! the one thing shown of the world as it is now.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::{Arc, LazyLock}};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -37,6 +39,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
+use common::Biome;
 use common_bevy::{
     chunk::ChunkId,
     components::{
@@ -101,14 +104,32 @@ const RIM: Color = Color::srgb(1.0, 1.0, 1.0);
 const EDGE: Color = Color::srgb(0.08, 0.06, 0.04);
 const TEXT: Color = Color::srgb(0.85, 0.85, 0.85);
 
-/// The ground's colours, as sRGB: the sea, the lowest land and the
-/// land `HIGHEST` levels up or more, and what full ground is drawn
-/// toward.
+/// The ground's colours, as sRGB: the sea, and what ground wooded or built on is
+/// drawn toward.
 const SEA: [f32; 3] = [0.52, 0.62, 0.66];
-const LOW: [f32; 3] = [0.76, 0.78, 0.58];
-const HIGH: [f32; 3] = [0.90, 0.80, 0.62];
 const FULL: [f32; 3] = [0.30, 0.27, 0.18];
-const HIGHEST: f32 = 600.;
+/// The hue of each biome's land, in degrees, and how strong it is, by its place in
+/// [`Biome::ALL`]: its ground's own, softened to be read on.
+const HUES: [[f32; 2]; Biome::ALL.len()] = [[126., 0.080], [112., 0.045], [163., 0.045], [328., 0.045], [93., 0.090], [62., 0.080], [35., 0.016]];
+/// How light land is at the sea, and `HIGHEST` levels up or more.
+const LIGHT: [f32; 2] = [0.64, 0.90];
+const HIGHEST: usize = 240;
+/// The colour of each level of each biome's land. How light it is goes by the
+/// level alone, or one shade would be two heights on two islands, and rises
+/// fastest by the sea, where most ground lies.
+static LAND: LazyLock<Vec<[[f32; 3]; HIGHEST + 1]>> = LazyLock::new(|| {
+    HUES.iter().map(|&[hue, strength]| std::array::from_fn(|level| {
+        let light = LIGHT[0] + (LIGHT[1] - LIGHT[0]) * (level as f32 / HIGHEST as f32).sqrt();
+        let Srgba { red, green, blue, .. } = Oklcha::new(light, strength, hue, 1.).into();
+        [red, green, blue]
+    })).collect()
+});
+/// What a line of height is drawn toward, how far where it goes alone, how much
+/// further for each that goes with it, down a cliff, and the most.
+const LINE: [f32; 3] = [0.24, 0.15, 0.08];
+const LINE_INK: [f32; 3] = [0.30, 0.15, 0.65];
+/// The least ground a line goes round, in tiles: more than a hummock has.
+const RINGED: f32 = 600.;
 /// What ground hollow under it is drawn toward and how far, just under it and
 /// `DEEPEST` levels down or more, and the line a hollow ends in.
 const HOLLOW: [f32; 3] = [0.36, 0.34, 0.44];
@@ -123,10 +144,10 @@ const WAY_UNDER: [u8; 4] = [255, 217, 190, 255];
 const WAY_TEXELS: i32 = 2;
 const DASH: u32 = 5;
 const GAP: u32 = 3;
-/// How much of wholly full ground's colour is `FULL`, and how much
+/// How much of the colour of ground wholly wooded or built on is `FULL`, and how much
 /// lighter or darker a level's rise or fall toward the light draws it.
 const FULLNESS: f32 = 0.55;
-const RELIEF: f32 = 0.05;
+const RELIEF: f32 = 0.035;
 /// The most levels of rise or fall the light tells apart.
 const STEEPEST: i32 = 3;
 
@@ -276,61 +297,98 @@ fn opaque(colour: [f32; 3]) -> [u8; 4] {
     [r, g, b, 255]
 }
 
+/// How many levels lie between two lines of height where a texel is `across`
+/// tiles wide; none where they would run together.
+fn lines_apart(across: f32) -> Option<i32> {
+    match across {
+        near if near <= 2. => Some(12),
+        far if far <= 4. => Some(24),
+        _ => None,
+    }
+}
+
+/// Has each stretch of one step in `steps`, a square's `wide` texels a side, that
+/// is of fewer than `least` of them be of the step beside it. One the square's edge
+/// cuts stays, whatever more there is of it.
+fn levelled(steps: &mut [i32], wide: usize, least: usize) {
+    let mut met = vec![false; steps.len()];
+    for first in 0..steps.len() {
+        if met[first] {
+            continue;
+        }
+        let (step, mut cut, mut stretch, mut next) = (steps[first], false, vec![first], 0);
+        met[first] = true;
+        while let Some(&k) = stretch.get(next) {
+            next += 1;
+            cut |= k % wide == 0 || k % wide + 1 == wide || k < wide || k + wide >= steps.len();
+            for beside in [k.checked_sub(1), Some(k + 1), k.checked_sub(wide), Some(k + wide)].into_iter().flatten() {
+                if beside < steps.len() && (beside / wide == k / wide || beside % wide == k % wide) && !met[beside] && steps[beside] == step {
+                    met[beside] = true;
+                    stretch.push(beside);
+                }
+            }
+        }
+        // Its first texel is its topmost, so the one to the left is another's, and settled
+        if !cut && stretch.len() < least {
+            let beside = steps[first - 1];
+            stretch.into_iter().for_each(|k| steps[k] = beside);
+        }
+    }
+}
+
 /// The ground of `atlas` under `frame` coloured, `side` texels a side,
 /// as RGBA rows from the north: clear where nothing is charted, what is
 /// hollow washed over it, each of `ways` inked over that.
 pub fn texels(atlas: &Atlas, ways: &[Vec<Passed>], frame: Frame, side: u32) -> Vec<u8> {
-    let mut texels = Vec::with_capacity((side * side * 4) as usize);
-    // The highest floor under each texel, and how far under the ground there
-    let mut hollows: Vec<Option<(i32, i32)>> = Vec::with_capacity((side * side) as usize);
-    // The level of each texel of the row above, where it has ground
-    let mut above: Vec<Option<i32>> = vec![None; side as usize];
+    let (wide, across) = (side as usize, frame.across / side as f32);
+    let apart = lines_apart(across);
+    // The level of each texel's ground, how full it is and its biome
+    let mut ground: Vec<Option<(i32, f32, Biome)>> = Vec::with_capacity(wide * wide);
+    // Which two lines of height it lies between
+    let mut steps: Vec<i32> = Vec::with_capacity(wide * wide);
+    // The highest floor under it, and how far under the ground there
+    let mut hollows: Vec<Option<(i32, i32)>> = Vec::with_capacity(wide * wide);
     let mut last: Option<(ChunkId, Option<&Page>)> = None;
-    for down in 0..side {
-        let mut lit = None;
-        for across in 0..side {
-            let tile = frame.tile((UVec2::new(across, down).as_vec2() + 0.5) / side as f32);
-            let chunk = chunk_of(tile);
-            let page = match last {
-                Some((held, page)) if held == chunk => page,
-                _ => {
-                    let page = atlas.page(chunk);
-                    last = Some((chunk, page));
-                    page
-                }
-            };
-            let ground = page.and_then(|page| page.at(chunk, tile));
-            hollows.push(page.and_then(|page| page.hollow(chunk, tile)).map(|floor| (floor, ground.map_or(0, |(level, _)| level - floor))));
-            // The texel toward the light is the one up and to the left
-            let toward = std::mem::replace(&mut lit, std::mem::replace(&mut above[across as usize], ground.map(|(level, _)| level)));
-            let Some((level, full)) = ground else {
-                texels.extend([0; 4]);
-                continue;
-            };
-            let mut colour = if level < 0 {
-                SEA
-            } else {
-                let height = (level as f32 / HIGHEST).min(1.);
-                std::array::from_fn(|k| LOW[k] + (HIGH[k] - LOW[k]) * height)
-            };
-            let rise = toward.map_or(0, |lit| (level.max(0) - lit.max(0)).clamp(-STEEPEST, STEEPEST));
-            for (k, part) in colour.iter_mut().enumerate() {
-                *part += rise as f32 * RELIEF;
-                *part += (FULL[k] - *part) * FULLNESS * full;
-            }
-            texels.extend(opaque(colour));
+    for k in 0..wide * wide {
+        let tile = frame.tile((UVec2::new((k % wide) as u32, (k / wide) as u32).as_vec2() + 0.5) / side as f32);
+        let chunk = chunk_of(tile);
+        let page = match last {
+            Some((held, page)) if held == chunk => page,
+            _ => atlas.page(chunk),
+        };
+        last = Some((chunk, page));
+        let here = page.and_then(|page| page.at(chunk, tile).map(|(level, full)| (level, full, page.biome())));
+        hollows.push(page.and_then(|page| page.hollow(chunk, tile)).map(|floor| (floor, here.map_or(0, |(level, ..)| level - floor))));
+        steps.push(apart.zip(here).map_or(0, |(apart, (level, ..))| level.max(0) / apart));
+        ground.push(here);
+    }
+    levelled(&mut steps, wide, (RINGED / (across * across)) as usize);
+    let beside = |k: usize| [(k % wide > 0).then(|| k - 1), (k % wide + 1 < wide).then(|| k + 1), k.checked_sub(wide), (k + wide < wide * wide).then(|| k + wide)].into_iter().flatten();
+
+    let mut texels = Vec::with_capacity(wide * wide * 4);
+    for (k, here) in ground.iter().enumerate() {
+        let &Some((level, full, biome)) = here else {
+            texels.extend([0; 4]);
+            continue;
+        };
+        let mut colour = if level < 0 { SEA } else { LAND[biome as usize][(level as usize).min(HIGHEST)] };
+        // The texel toward the light is the one up and to the left
+        let toward = if k % wide > 0 && k > wide { ground[k - wide - 1] } else { None };
+        let rise = toward.map_or(0, |(lit, ..)| (level.max(0) - lit.max(0)).clamp(-STEEPEST, STEEPEST));
+        // A line is drawn on the upper side of it, and none at the shore
+        let crossed = beside(k).filter(|&k| level >= 0 && ground[k].is_some_and(|(beside, ..)| beside >= 0)).map(|beside| steps[k] - steps[beside]).max().unwrap_or(0);
+        let ink = if crossed > 0 { (LINE_INK[0] + LINE_INK[1] * (crossed - 1) as f32).min(LINE_INK[2]) } else { 0. };
+        for (part, (full_of, line)) in colour.iter_mut().zip(FULL.into_iter().zip(LINE)) {
+            *part += rise as f32 * RELIEF;
+            *part += (full_of - *part) * FULLNESS * full;
+            *part += (line - *part) * ink;
         }
+        texels.extend(opaque(colour));
     }
     for (k, (texel, hollow)) in texels.chunks_exact_mut(4).zip(&hollows).enumerate() {
         let &Some((floor, depth)) = hollow else { continue };
-        let (across, down) = (k as i32 % side as i32, k as i32 / side as i32);
         // What lies beside it at its level, or over it: the line between two is the upper one's
-        let runs_on = |(x, y): (i32, i32)| {
-            let (across, down) = (across + x, down + y);
-            let held = (0..side as i32).contains(&across) && (0..side as i32).contains(&down);
-            !held || hollows[(down * side as i32 + across) as usize].is_some_and(|(beside, _)| beside >= floor - common::grid::HEADROOM)
-        };
-        if ![(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().all(runs_on) {
+        if !beside(k).all(|k| hollows[k].is_some_and(|(beside, _)| beside >= floor - common::grid::HEADROOM)) {
             texel.copy_from_slice(&HOLLOW_LINE);
             continue;
         }
@@ -667,26 +725,36 @@ mod tests {
     use super::*;
     use common_bevy::{
         chart::{Chart, Leaf, Stand},
-        chunk::{chunk_tiles, CHUNK_TILES},
+        chunk::chunk_tiles,
     };
 
     /// What a reader holds of `chunks`, every tile of each at `level`
     /// and full or not.
     fn sketched(chunks: &[ChunkId], level: i32, full: bool) -> Atlas {
-        let mut chart = Chart::default();
-        for &chunk in chunks {
-            chart.lay(Arc::new(Leaf::of(chunk, vec![(level, full); CHUNK_TILES], Vec::new()).unwrap()));
-        }
-        read(&chart)
+        lying(chunks, Biome::Meadow, |_| (level, full))
     }
 
-    /// What a reader holds of `chart`.
-    fn read(chart: &Chart) -> Atlas {
+    /// What a reader holds of `chunks` of an island of `biome`, each tile at the
+    /// level and as full as `lies` says.
+    fn lying(chunks: &[ChunkId], biome: Biome, lies: impl Fn(Tile) -> (i32, bool)) -> Atlas {
+        let mut chart = Chart::default();
+        for &chunk in chunks {
+            chart.lay(Arc::new(Leaf::of(chunk, chunk_tiles(chunk).map(&lies).collect(), Vec::new()).unwrap()));
+        }
+        read(&chart, biome)
+    }
+
+    /// What a reader holds of `chart`, of an island of `biome`.
+    fn read(chart: &Chart, biome: Biome) -> Atlas {
         let mut atlas = Atlas::default();
         for leaf in chart.leaves() {
-            atlas.lay(leaf.chunk(), Page::of(chart, leaf));
+            atlas.lay(leaf.chunk(), Page::of(chart, leaf, biome));
         }
         atlas
+    }
+
+    fn bright(texel: [u8; 4]) -> u32 {
+        texel[..3].iter().map(|&part| part as u32).sum()
     }
 
     fn texel(texels: &[u8], frame: Frame, tile: Tile, side: u32) -> [u8; 4] {
@@ -710,6 +778,51 @@ mod tests {
         let full = texel(&texels(&sketched(&chunks, 4, true), &[], frame, side), frame, (0, 0), side);
         assert!(full[0] < land[0] && full[1] < land[1]);
         assert_ne!(texel(&texels(&sketched(&chunks, -2, false), &[], frame, side), frame, (0, 0), side), land);
+    }
+
+    /// Land is lighter the higher it lies in every biome, and of no two biomes is
+    /// it one colour, however high.
+    #[test]
+    fn land_is_coloured_by_its_biome_and_its_height() {
+        let (side, frame) = (16, Frame { centre: (0, 0), across: 16. });
+        let land = |biome: Biome, level: i32| texel(&texels(&lying(&[ChunkId(0, 0)], biome, |_| (level, false)), &[], frame, side), frame, (0, 0), side);
+        for level in [0, 15, 60, 200] {
+            for (k, biome) in Biome::ALL.into_iter().enumerate() {
+                assert!(bright(land(biome, level + 30)) > bright(land(biome, level)), "{} at {level}", biome.name());
+                assert!(Biome::ALL[..k].iter().all(|&other| land(other, level) != land(biome, level)), "{} at {level}", biome.name());
+            }
+        }
+        assert_eq!(land(Biome::Desert, -3), land(Biome::Marsh, -3), "the sea is one colour");
+    }
+
+    /// A hillside is drawn with a line at every so many levels, level ground with
+    /// none however high it lies, further out with fewer, and at the widest with
+    /// none.
+    #[test]
+    fn a_line_goes_by_every_so_many_levels() {
+        let chunks = common_bevy::chunk::calculate_visible_chunks(ChunkId(0, 0), 5);
+        let (hill, level) = (lying(&chunks, Biome::Meadow, |(q, _)| (2 * q + 150, false)), sketched(&chunks, 150, false));
+        // How often the row across the middle goes from land into a line, by what is drawn darker than the land to its left
+        let lines = |atlas: &Atlas, across: f32| {
+            let (side, frame) = (64, Frame { centre: (0, 0), across });
+            let row = (side / 2 * side * 4) as usize;
+            texels(atlas, &[], frame, side)[row..row + (side * 4) as usize].chunks(4).map(|texel| bright(texel.try_into().unwrap())).collect::<Vec<_>>().windows(2).filter(|pair| pair[1] + 60 < pair[0]).count()
+        };
+        assert!(lines(&hill, 64.) > 1 && lines(&level, 64.) == 0, "{} up the hill", lines(&hill, 64.));
+        assert!(lines_apart(1.) < lines_apart(4.) && lines_apart(8.).is_none());
+    }
+
+    /// Ground too small for a line of its own is of the step round it, and so is
+    /// what lies in it; larger ground, and what the edge cuts, is as it was.
+    #[test]
+    fn a_hummock_has_no_line() {
+        let wide = 12;
+        let lies = |k: usize| match (k % wide, k / wide) { (4, 4) => 3, (3..=5, 3..=5) => 2, (7..=10, 6..=10) => 5, (0, 8) => 4, _ => 1 };
+        let mut steps: Vec<i32> = (0..wide * wide).map(lies).collect();
+        levelled(&mut steps, wide, 10);
+        for (k, step) in steps.into_iter().enumerate() {
+            assert_eq!(step, if lies(k) == 2 || lies(k) == 3 { 1 } else { lies(k) }, "{k}");
+        }
     }
 
     /// A way is inked from end to end where it lies in the window, a way
@@ -738,14 +851,13 @@ mod tests {
         let (side, frame, chunk) = (256, Frame { centre: (0, 0), across: 40. }, ChunkId(0, 0));
         // Two floors side by side, the one well under the other
         let floor = |(q, _): Tile| match q { -9..=-1 => Some(60), 0..=9 => Some(20), _ => None };
-        let stand = |z: i32, under: bool| Stand { z, full: false, road: false, under };
+        let stand = |z: i32, under: bool| Stand { z, full: false, road: false, under, drawn: under };
         let stands = |open: bool| chunk_tiles(chunk).enumerate().flat_map(|(at, tile)| open.then(|| (at, stand(70, false))).into_iter().chain(floor(tile).map(|z| (at, stand(z, true))))).collect();
         let drawn = |open: bool, ways: &[Vec<Passed>]| {
             let mut chart = Chart::default();
             chart.lay(Arc::new(Leaf::laid(chunk, stands(open), Vec::new(), 1).unwrap()));
-            texels(&read(&chart), ways, frame, side)
+            texels(&read(&chart, Biome::Meadow), ways, frame, side)
         };
-        let bright = |texel: [u8; 4]| texel[..3].iter().map(|&part| part as u32).sum::<u32>();
         let (whole, bare) = (drawn(true, &[]), texels(&sketched(&[chunk], 70, false), &[], frame, side));
         let (shallow, deep) = ((-6, 3), (6, -3));
         assert!(bright(texel(&bare, frame, shallow, side)) > bright(texel(&whole, frame, shallow, side)));

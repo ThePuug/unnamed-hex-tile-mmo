@@ -36,10 +36,17 @@ impl Islands {
         self.world.tile(q, r).under
     }
 
-    /// Whether one of the world's own ways runs over `tile`.
-    pub fn way_over(&self, tile: qrz::Qrz) -> bool {
+    /// What the world made of `tile` that a map of the ground is told: whether one
+    /// of its own ways runs over it, and whether it is hollowed out of the rock.
+    pub fn made(&self, tile: qrz::Qrz) -> common_bevy::chart::Made {
         let column = self.world.tile(tile.q, tile.r);
-        if tile.z == column.ground.z { column.road } else { column.ways_under.contains(&tile.z) }
+        let open = tile.z == column.ground.z;
+        common_bevy::chart::Made { road: if open { column.road } else { column.ways_under.contains(&tile.z) }, bored: !open && column.bored.contains(&tile.z) }
+    }
+
+    /// The biome of the island seated in `cell`, none in open sea.
+    pub fn biome(&self, cell: (i32, i32)) -> Option<common::Biome> {
+        self.world.biome(cell)
     }
 
     /// Where a tile's corners stand off its hexagon's.

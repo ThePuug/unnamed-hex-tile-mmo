@@ -824,7 +824,7 @@ is no biome: it falls and lies over one line (`common_bevy::weather::snow_line`)
 year's and none on a dry biome, which every lit material reads from the horizon's
 texture (`horizon::over_snow_line`). A new biome is a place at the end of `ALL`, a lot,
 a growth, a height, a snow line or none,
-an air and a row of each table in the shader. A biome is
+an air, a hue on the maps (`client::systems::chart`) and a row of each table in the shader. A biome is
 under no duty to hold what is built with.
 
 **Caverns.** Nothing draws a cavern: a point whose middle is under a higher one's ground
@@ -1287,8 +1287,13 @@ under rock the floors a few steps' walk from its holder (`charts::WALKED`),
 counted along the floor and never through the rock: a tunnel is walked to be
 charted, and a hall under another is not seen from it. What a
 client is sent of a map is a page to a chunk (`common_bevy::picture`):
-a few samples of its ground and of the floors under it, how its parts join the
-chunks beside it and by which tile, and the hubs that stood in it. Never the leaves. Each goes once to
+a few samples of its ground and of the floors under it, its biome, how its parts join the
+chunks beside it and by which tile, and the hubs that stood in it. Never the leaves.
+What a picture leaves out, a crag's boulders and the ground a brow juts over, is
+left out by one flag of a tile (`Stand::drawn`) that no way asks: left out of the
+leaf instead, a wagon is sent through the boulders. The land is drawn in its
+biome's hue and as light as it is high, by one scale for every biome, so two shades
+are compared across a strait (`client::systems::chart`). Each goes once to
 whoever carries the map, with nothing asked, and again when the map
 charts that chunk over (`charts::Carried`), so charting a chunk costs
 that chunk. One search finds a way's chunks (`chart::route`), over

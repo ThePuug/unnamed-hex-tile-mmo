@@ -341,7 +341,7 @@ mod tests {
                 let cover = if full(q, r) { filled } else { common::Cover::NONE };
                 map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover, is_solid: true }));
             }
-            chart.lay(Arc::new(Leaf::read(&map, chunk, |_| false).unwrap()));
+            chart.lay(Arc::new(Leaf::read(&map, chunk, |_| Default::default()).unwrap()));
         }
         chart
     }
