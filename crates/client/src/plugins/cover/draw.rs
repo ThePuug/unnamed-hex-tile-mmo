@@ -3,12 +3,13 @@
 //! as the model and far, past the ring, as its kind's card.
 //!
 //! The world arrives in regions and the draw does not follow it: a region
-//! only says what it stands, as its [`RegionCover`], and each stand
-//! gathers its model's instances from every region into one instance
-//! buffer, a region's instances one run of it, rebuilt when a region comes, changes
-//! or goes. Each instance carries its region's slot in the cover's table of
-//! frames, so the instances stay in their regions' frames and the render
-//! origin moves them all without an instance being rewritten.
+//! only says what it stands, as its [`RegionCover`]. All that stands is in
+//! one instance buffer, a region's instances one run of it, written as the
+//! region comes or changes and let go of as it goes, and a stand is the
+//! parts of those runs that are of its model. Each instance carries its
+//! region's slot in the cover's table of frames, so the instances stay in
+//! their regions' frames and the render origin moves them all without an
+//! instance being rewritten.
 //!
 //! A region's instances of a model lie patch by patch ([`Patch`]): those
 //! that stand near each other, with a box of their own. Every frame each
@@ -23,7 +24,7 @@
 //! the ground a canopy covers. A card is a quad the shader turns to the
 //! camera, with the model's baked picture on it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -58,7 +59,7 @@ use bevy::render::sync_component::SyncComponent;
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RenderVisibleEntities, RetainedViewEntity};
-use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems};
 use bytemuck::{Pod, Zeroable};
 use super::cull::{Culling, DrawBox, Sight};
 use super::{Kind, Marked};
@@ -83,7 +84,7 @@ const COLOUR_ENTRY: &str = "fragment";
 /// of its layers in the card texture, its mirror, one or minus one, and the
 /// model's height in world units; for a model, one where it stands past
 /// the ring and not inside it. The last component of the second is the
-/// slot of its region's frame, which the stand writes. The third is the
+/// slot of its region's frame, given as the region is stood. The third is the
 /// quaternion that tips a model, once turned, onto the ground, then how far
 /// the rock over it shuts out the sky, and last what its biome makes of its
 /// colours ([`super::Kind::tint`]).
@@ -116,6 +117,12 @@ impl Instance {
     /// This one in its biome's colours ([`super::Kind::tint`]).
     pub fn tinted(self, tint: f32) -> Self {
         Instance { tint, ..self }
+    }
+
+    /// This one in its region's frame, the one at `slot` of the table.
+    fn in_slot(mut self, slot: u32) -> Self {
+        self.turn[3] = slot as f32;
+        self
     }
 
     /// This model, drawn past the ring, where cards are, and not inside it.
@@ -187,7 +194,7 @@ pub struct CoverPart {
     pub mesh: Handle<Mesh>,
     pub cards: Option<Arc<Cards>>,
     pub instances: Vec<Instance>,
-    pub patches: Vec<Patch>,
+    pub patches: Arc<[Patch]>,
 }
 
 impl CoverPart {
@@ -224,7 +231,7 @@ impl RegionCover {
     /// The cover of `parts`, boxed about every patch.
     pub fn new(parts: Vec<CoverPart>) -> Self {
         let (mut lo, mut hi) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
-        for patch in parts.iter().flat_map(|p| &p.patches) {
+        for patch in parts.iter().flat_map(|p| p.patches.iter()) {
             lo = lo.min(patch.bounds.min());
             hi = hi.max(patch.bounds.max());
         }
@@ -232,22 +239,19 @@ impl RegionCover {
     }
 }
 
-/// One region's run of a stand's instance buffer, and the patches it lies
-/// in, one after another.
+/// What one region stands in a stand: its run of the instance buffer, and
+/// the patches it lies in, one after another.
+#[derive(Clone)]
 struct StandRange {
     slot: u32,
     start: u32,
     count: u32,
-    patches: Vec<Patch>,
+    patches: Arc<[Patch]>,
 }
 
-/// What a stand draws from: its instance buffer, none while it stands
-/// nothing, and each region's run of it.
+/// What a stand draws of the instance buffer: each region's run.
 #[derive(Clone, Default)]
-pub struct StandDraw {
-    buffer: Option<Buffer>,
-    ranges: Arc<Vec<StandRange>>,
-}
+pub struct StandDraw(Arc<Vec<StandRange>>);
 
 /// A stand of models. The entity holds the model's mesh and no material,
 /// so nothing else draws it, and is never culled whole: its regions are.
@@ -348,24 +352,31 @@ impl ExtractComponent<RenderApp> for CardStand {
     }
 }
 
-/// Every stand and every region standing cover: each region's slot in
-/// the table of frames, its box, and the stands it has instances in; each stand's
-/// entity and whether its buffer must be gathered again.
+/// Every stand and every region standing cover: each region's slot in the
+/// table of frames, its run of the instance buffer, its box, and the stands
+/// it has instances in; and each stand's entity and runs.
 #[derive(Resource, Default)]
 pub struct Stands {
     stands: HashMap<StandKey, StandEntry>,
     regions: HashMap<Entity, RegionEntry>,
     free: Vec<u32>,
     slots: u32,
+    runs: Runs,
 }
 
+/// A stand: its entity, once spawned, the runs it draws, and whether they
+/// are other than the entity has.
 struct StandEntry {
-    entity: Entity,
+    entity: Option<Entity>,
+    draw: StandDraw,
     stale: bool,
+    mesh: Handle<Mesh>,
+    cards: Option<Arc<Cards>>,
 }
 
 struct RegionEntry {
     slot: u32,
+    run: Range<u32>,
     bounds: Aabb,
     keys: Vec<StandKey>,
 }
@@ -383,109 +394,180 @@ impl Stands {
             self.slots - 1
         })
     }
+
+    /// Takes what a region stood out of its stands, and gives its slot and
+    /// its run back.
+    fn let_go(&mut self, region: Entity) {
+        let Some(RegionEntry { slot, run, keys, .. }) = self.regions.remove(&region) else { return };
+        for key in keys {
+            let Some(stand) = self.stands.get_mut(&key) else { continue };
+            Arc::make_mut(&mut stand.draw.0).retain(|range| range.slot != slot);
+            stand.stale = true;
+        }
+        self.free.push(slot);
+        self.runs.give(run);
+    }
+
+    /// Stands what `cover` says of a region in its stands: the region's
+    /// instances as they are to be written, each with its slot, from where
+    /// they start.
+    fn stand(&mut self, region: Entity, cover: &RegionCover) -> (u32, Vec<Instance>) {
+        let slot = self.take_slot();
+        let run = self.runs.take(cover.parts.iter().map(|part| part.instances.len() as u32).sum());
+        let mut start = run.start;
+        for part in &cover.parts {
+            let stand = self.stands.entry(part.key).or_insert_with(|| StandEntry { entity: None, draw: default(), stale: true, mesh: part.mesh.clone(), cards: part.cards.clone() });
+            let count = part.instances.len() as u32;
+            Arc::make_mut(&mut stand.draw.0).push(StandRange { slot, start, count, patches: part.patches.clone() });
+            stand.stale = true;
+            start += count;
+        }
+        let instances = cover.parts.iter().flat_map(|part| &part.instances).map(|&instance| instance.in_slot(slot)).collect();
+        let written = (run.start, instances);
+        self.regions.insert(region, RegionEntry { slot, run, bounds: cover.bounds, keys: cover.parts.iter().map(|part| part.key).collect() });
+        written
+    }
 }
 
-/// Follow the regions' cover into the stands: a region that comes or
-/// changes takes a slot and marks its stands, one that goes gives its slot
-/// back and marks its stands, and each marked stand gathers its model's
-/// instances from every region again. A stand is spawned the first time a
+/// Runs of one buffer, taken and given back: the free ones between those
+/// taken, by where each starts, no two beside each other, and where the
+/// last one taken ends.
+#[derive(Default)]
+struct Runs {
+    free: BTreeMap<u32, u32>,
+    end: u32,
+}
+
+impl Runs {
+    /// A run of `count` that no other taken shares: the first free one that
+    /// holds it, or past them all.
+    fn take(&mut self, count: u32) -> Range<u32> {
+        let Some((&start, &free)) = self.free.iter().find(|(_, free)| **free >= count) else {
+            self.end += count;
+            return self.end - count..self.end;
+        };
+        self.free.remove(&start);
+        if free > count {
+            self.free.insert(start + count, free - count);
+        }
+        start..start + count
+    }
+
+    fn give(&mut self, run: Range<u32>) {
+        if run.is_empty() {
+            return;
+        }
+        let (mut start, mut end) = (run.start, run.end);
+        if let Some((&before, _)) = self.free.range(..start).next_back().filter(|(&before, &count)| before + count == start) {
+            self.free.remove(&before);
+            start = before;
+        }
+        if let Some(count) = self.free.remove(&end) {
+            end += count;
+        }
+        if end == self.end {
+            self.end = start;
+        } else {
+            self.free.insert(start, end - start);
+        }
+    }
+}
+
+/// Instances on their way into the buffer, each run from where it starts,
+/// in the order they are to be written. They go with the frame that draws
+/// them, in the render world: written as a region changes, a run given back
+/// and taken again would be drawn by the frame before as what it now holds.
+#[derive(Resource, Default)]
+pub struct Written(Vec<(u32, Vec<Instance>)>);
+
+/// Follow the regions' cover into the stands: a region that comes takes a
+/// slot and a run of the instance buffer, one that changes takes them anew,
+/// and one that goes gives them back. A stand is spawned the first time a
 /// region stands its model and kept after, empty or not; an island's cards
 /// go with the island.
 #[allow(clippy::too_many_arguments)]
 pub fn update_stands(
     mut commands: Commands,
-    stands: ResMut<Stands>,
-    regions: Query<(Entity, Ref<RegionCover>)>,
+    mut stands: ResMut<Stands>,
+    mut written: ResMut<Written>,
+    regions: Query<Entity, With<RegionCover>>,
+    changed: Query<(Entity, &RegionCover), Changed<RegionCover>>,
     mut gone: RemovedComponents<RegionCover>,
     mut model_stands: Query<&mut ModelStand>,
     mut card_stands: Query<&mut CardStand>,
-    render_device: Res<RenderDevice>,
     timers: Res<crate::resources::Metrics>,
 ) {
     let _t = timers.time(&common::metrics::client::STANDS);
-    let stands = stands.into_inner();
     for entity in gone.read() {
-        if regions.contains(entity) {
-            continue;
-        }
-        let Some(region) = stands.regions.remove(&entity) else { continue };
-        stands.free.push(region.slot);
-        for key in region.keys {
-            if let Some(stand) = stands.stands.get_mut(&key) {
-                stand.stale = true;
-            }
+        if !regions.contains(entity) {
+            stands.let_go(entity);
         }
     }
-    for (entity, cover) in &regions {
-        if !cover.is_changed() {
-            continue;
+    for (entity, cover) in &changed {
+        stands.let_go(entity);
+        written.0.push(stands.stand(entity, cover));
+    }
+    stands.stands.retain(|_, stand| {
+        if !std::mem::take(&mut stand.stale) {
+            return true;
         }
-        let slot = match stands.regions.get(&entity) {
-            Some(region) => region.slot,
-            None => stands.take_slot(),
-        };
-        let keys: Vec<StandKey> = cover.parts.iter().map(|p| p.key).collect();
-        let old = stands.regions.insert(entity, RegionEntry { slot, bounds: cover.bounds, keys: keys.clone() });
-        for key in old.into_iter().flat_map(|r| r.keys).chain(keys) {
-            if let Some(stand) = stands.stands.get_mut(&key) {
-                stand.stale = true;
+        let draw = stand.draw.clone();
+        match (stand.entity, &stand.cards) {
+            (Some(entity), Some(_)) if draw.0.is_empty() => {
+                commands.entity(entity).despawn();
+                return false;
             }
-        }
-        for part in &cover.parts {
-            stands.stands.entry(part.key).or_insert_with(|| {
-                let mut stand = commands.spawn((Mesh3d(part.mesh.clone()), Transform::IDENTITY));
-                match &part.cards {
-                    Some(cards) => stand.insert(CardStand { draw: StandDraw::default(), cards: cards.clone() }),
-                    None => stand.insert(ModelStand::default()),
+            (Some(entity), _) => {
+                if let Ok(mut stand) = card_stands.get_mut(entity) {
+                    stand.draw = draw;
+                } else if let Ok(mut stand) = model_stands.get_mut(entity) {
+                    stand.0 = draw;
+                }
+            }
+            (None, cards) => {
+                let mut spawned = commands.spawn((Mesh3d(stand.mesh.clone()), Transform::IDENTITY));
+                match cards {
+                    Some(cards) => spawned.insert(CardStand { draw, cards: cards.clone() }),
+                    None => spawned.insert(ModelStand(draw)),
                 };
-                StandEntry { entity: stand.id(), stale: true }
-            });
+                stand.entity = Some(spawned.id());
+            }
         }
-    }
+        true
+    });
+}
 
-    let mut gathered: HashMap<StandKey, (Vec<Instance>, Vec<StandRange>)> =
-        stands.stands.iter().filter(|(_, s)| s.stale).map(|(k, _)| (*k, Default::default())).collect();
-    if gathered.is_empty() {
-        return;
-    }
-    for (entity, cover) in &regions {
-        let Some(region) = stands.regions.get(&entity) else { continue };
-        for part in &cover.parts {
-            let Some((instances, ranges)) = gathered.get_mut(&part.key) else { continue };
-            ranges.push(StandRange { slot: region.slot, start: instances.len() as u32, count: part.instances.len() as u32, patches: part.patches.clone() });
-            instances.extend(part.instances.iter().map(|i| {
-                let mut i = *i;
-                i.turn[3] = region.slot as f32;
-                i
-            }));
-        }
-    }
-    for (key, (instances, ranges)) in gathered {
-        let Some(stand) = stands.stands.get_mut(&key) else { continue };
-        // A stand spawned this pass is not in the world until its commands
-        // apply: it stays stale and takes its buffer on the next pass.
-        if !model_stands.contains(stand.entity) && !card_stands.contains(stand.entity) {
-            continue;
-        }
-        if instances.is_empty() && matches!(key, StandKey::Cards(..)) {
-            commands.entity(stand.entity).despawn();
-            stands.stands.remove(&key);
-            continue;
-        }
-        stand.stale = false;
-        let buffer = (!instances.is_empty()).then(|| {
-            render_device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("stand"),
-                contents: bytemuck::cast_slice(&instances),
-                usage: BufferUsages::VERTEX,
-            })
+/// The one buffer of every instance standing, as long as the furthest run
+/// yet written to it and more.
+#[derive(Resource, Default)]
+pub struct Instances(Option<Buffer>);
+
+fn extract_written(mut main: ResMut<MainWorld>, mut written: ResMut<Written>) {
+    written.0.append(&mut main.resource_mut::<Written>().0);
+}
+
+/// Writes each run where it lies. A buffer too short for one is replaced by
+/// one twice as long, which takes over what it held.
+fn write_instances(mut instances: ResMut<Instances>, mut written: ResMut<Written>, render_device: Res<RenderDevice>, render_queue: Res<RenderQueue>) {
+    const EACH: u64 = size_of::<Instance>() as u64;
+    let Some(end) = written.0.iter().map(|(start, run)| (*start as u64 + run.len() as u64) * EACH).max() else { return };
+    if instances.0.as_ref().is_none_or(|held| held.size() < end) {
+        let longer = render_device.create_buffer(&BufferDescriptor {
+            label: Some("cover_instances"),
+            size: end.next_power_of_two(),
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let draw = StandDraw { buffer, ranges: Arc::new(ranges) };
-        if let Ok(mut s) = model_stands.get_mut(stand.entity) {
-            s.0 = draw;
-        } else if let Ok(mut s) = card_stands.get_mut(stand.entity) {
-            s.draw = draw;
+        if let Some(held) = &instances.0 {
+            let mut encoder = render_device.create_command_encoder(&CommandEncoderDescriptor { label: Some("cover_instances") });
+            encoder.copy_buffer_to_buffer(held, 0, &longer, 0, held.size());
+            render_queue.submit([encoder.finish()]);
         }
+        instances.0 = Some(longer);
+    }
+    let Some(buffer) = &instances.0 else { return };
+    for (start, run) in written.0.drain(..) {
+        render_queue.write_buffer(buffer, start as u64 * EACH, bytemuck::cast_slice(&run));
     }
 }
 
@@ -493,7 +575,7 @@ pub struct CoverDrawPlugin;
 
 impl Plugin for CoverDrawPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Stands>();
+        app.init_resource::<Stands>().init_resource::<Written>();
         app.add_plugins((
             ExtractComponentPlugin::<ModelStand>::default(),
             ExtractComponentPlugin::<CardStand>::default(),
@@ -508,6 +590,8 @@ impl Plugin for CoverDrawPlugin {
             .init_resource::<RegionTable>()
             .init_resource::<CoverBuffers>()
             .init_resource::<StandDraws>()
+            .init_resource::<Written>()
+            .init_resource::<Instances>()
             .add_render_command::<Opaque3d, DrawModels>()
             .add_render_command::<Opaque3d, DrawCards>()
             .add_render_command::<Opaque3dPrepass, DrawModels>()
@@ -515,7 +599,7 @@ impl Plugin for CoverDrawPlugin {
             // `MeshPipeline` is built in `RenderStartup` as well, and this
             // clones it.
             .add_systems(RenderStartup, init_pipelines.after(MeshPipelineSystems))
-            .add_systems(ExtractSchedule, extract_region_table)
+            .add_systems(ExtractSchedule, (extract_region_table, extract_written))
             .add_systems(
                 Render,
                 (
@@ -523,7 +607,7 @@ impl Plugin for CoverDrawPlugin {
                     queue_stands::<ModelStand, ModelPipeline, DrawModels, Opaque3d>.in_set(RenderSystems::Queue),
                     queue_stands::<CardStand, CardPipeline, DrawCards, Opaque3dPrepass>.in_set(RenderSystems::Queue),
                     queue_stands::<CardStand, CardPipeline, DrawCards, Opaque3d>.in_set(RenderSystems::Queue),
-                    (prepare_cover_buffers, prepare_stand_draws).in_set(RenderSystems::PrepareResources),
+                    (prepare_cover_buffers, prepare_stand_draws, write_instances).in_set(RenderSystems::PrepareResources),
                     prepare_cover_bind_groups.in_set(RenderSystems::PrepareBindGroups),
                 ),
             );
@@ -1049,7 +1133,7 @@ pub fn prepare_stand_draws(
         .map(|(e, m, s)| (e, *m, s.draw(), true))
         .chain(card_stands.iter().map(|(e, m, s)| (e, *m, s.draw(), false)));
     for (entity, main_entity, stand, models) in stands {
-        if stand.buffer.is_none() {
+        if stand.0.is_empty() {
             continue;
         }
         let Some(instance) = render_mesh_instances.render_mesh_queue_data(main_entity) else { continue };
@@ -1059,7 +1143,7 @@ pub fn prepare_stand_draws(
         let (Some(vertices), Some(indices)) = (mesh_allocator.mesh_vertex_slice(&id), mesh_allocator.mesh_index_slice(&id)) else {
             continue;
         };
-        stand_meshes.push(StandMesh { entity, ranges: stand.ranges.clone(), index_count: count, first_index: indices.range.start, base_vertex: vertices.range.start as i32, models });
+        stand_meshes.push(StandMesh { entity, ranges: stand.0.clone(), index_count: count, first_index: indices.range.start, base_vertex: vertices.range.start as i32, models });
     }
     let (mut models, mut cards, mut triangles) = ([0u32; 2], [0u32; 2], 0u64);
     for (view, light) in &views {
@@ -1093,7 +1177,7 @@ pub fn prepare_stand_draws(
                     continue;
                 }
                 let mut first = range.start;
-                for patch in &range.patches {
+                for patch in range.patches.iter() {
                     if let Some(bounds) = sight.sees(&patch.bounds, at) {
                         draw(bounds, first, patch.count);
                     }
@@ -1131,7 +1215,7 @@ type DrawModels = (
     SetMeshViewBindGroup<0>,
     SetMeshViewBindingArrayBindGroup<1>,
     SetModelGroup<2>,
-    DrawStand<ModelStand>,
+    DrawStand,
 );
 
 type DrawCards = (
@@ -1139,7 +1223,7 @@ type DrawCards = (
     SetMeshViewBindGroup<0>,
     SetMeshViewBindingArrayBindGroup<1>,
     SetCardGroup<2>,
-    DrawStand<CardStand>,
+    DrawStand,
 );
 
 /// The cover's group for the models.
@@ -1185,26 +1269,25 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetCardGroup<I> {
     }
 }
 
-/// A stand's draws for this view in one call: the stand's mesh, its
+/// A stand's draws for this view in one call: the stand's mesh, the
 /// instance buffer, and the view's indirect draws of it.
-pub struct DrawStand<S: Stand>(std::marker::PhantomData<S>);
+pub struct DrawStand;
 
-impl<P: PhaseItem, S: Stand> RenderCommand<P> for DrawStand<S> {
-    type Param = (SRes<StandDraws>, SRes<RenderMeshInstances>, SRes<MeshAllocator>, SRes<RenderAssets<RenderMesh>>);
+impl<P: PhaseItem> RenderCommand<P> for DrawStand {
+    type Param = (SRes<StandDraws>, SRes<Instances>, SRes<RenderMeshInstances>, SRes<MeshAllocator>, SRes<RenderAssets<RenderMesh>>);
     type ViewQuery = Read<ExtractedView>;
-    type ItemQuery = Read<S>;
+    type ItemQuery = ();
 
     fn render<'w>(
         item: &P,
         view: &'w ExtractedView,
-        stand: Option<&'w S>,
-        (draws, render_mesh_instances, mesh_allocator, meshes): SystemParamItem<'w, '_, Self::Param>,
+        _stand: Option<()>,
+        (draws, instances, render_mesh_instances, mesh_allocator, meshes): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let draws = draws.into_inner();
         let mesh_allocator = mesh_allocator.into_inner();
-        let Some(stand) = stand else { return RenderCommandResult::Skip };
-        let Some(instances) = stand.draw().buffer.as_ref() else { return RenderCommandResult::Skip };
+        let Some(instances) = instances.into_inner().0.as_ref() else { return RenderCommandResult::Skip };
         let Some(&(start, count)) = draws.at.get(&(view.retained_view_entity, item.entity())) else {
             return RenderCommandResult::Skip;
         };
@@ -1230,6 +1313,79 @@ impl<P: PhaseItem, S: Stand> RenderCommand<P> for DrawStand<S> {
 mod tests {
     use super::*;
 
+    /// Runs taken share nothing of the buffer, and once all are given back
+    /// nothing of it is taken, whatever order they came and went in.
+    #[test]
+    fn runs_taken_share_nothing_and_come_back_whole() {
+        let mut runs = Runs::default();
+        let mut taken: Vec<Range<u32>> = Vec::new();
+        let mut furthest = 0;
+        for i in 0..400u32 {
+            if i % 3 == 2 {
+                runs.give(taken.swap_remove((i as usize * 31) % taken.len()));
+            }
+            let count = i * 7919 % 97 + 1;
+            let run = runs.take(count);
+            assert_eq!(run.len(), count as usize);
+            assert!(taken.iter().all(|other| run.end <= other.start || other.end <= run.start), "{run:?} lies over another");
+            taken.push(run);
+            furthest = furthest.max(runs.end);
+        }
+        let held: u32 = taken.iter().map(|run| run.len() as u32).sum();
+        assert!(furthest < 2 * held, "what is given back is taken again: {furthest} for {held}");
+        while !taken.is_empty() {
+            runs.give(taken.swap_remove(taken.len() / 2));
+        }
+        assert!(runs.free.is_empty() && runs.end == 0);
+    }
+
+    /// Each stand draws what every region standing has of its model and
+    /// nothing else, each instance in its own region's frame, as regions
+    /// come, change and go.
+    #[test]
+    fn a_stand_draws_what_its_regions_stand() {
+        let key = |k: usize| StandKey::Model(Kind::Pine, k);
+        // A region's cover: so many instances of each variation, each told
+        // apart by its place.
+        let cover = |region: usize, counts: &[usize]| {
+            let parts = counts.iter().enumerate().filter(|(_, count)| **count > 0).map(|(k, &count)| {
+                let placed = (0..count).map(|i| Placed { instance: Instance::model(Vec3::new(region as f32, k as f32, i as f32), 0.0, Quat::IDENTITY, 1.0), reach: 1.0, hangs: false, patch: (i as i32 / 4, 0) });
+                CoverPart::new(key(k), Handle::default(), None, placed.collect())
+            });
+            RegionCover::new(parts.collect())
+        };
+        let mut world = World::new();
+        let entities: Vec<Entity> = (0..4).map(|_| world.spawn_empty().id()).collect();
+        let (mut stands, mut buffer) = (Stands::default(), vec![Instance::model(Vec3::MAX, 0.0, Quat::IDENTITY, 0.0); 256]);
+        let mut held: HashMap<usize, Vec<usize>> = HashMap::new();
+        let steps: [(usize, Option<&[usize]>); 8] = [(0, Some(&[5, 9])), (1, Some(&[3, 0, 7])), (2, Some(&[0, 6])), (1, None), (3, Some(&[2, 2])), (0, Some(&[11, 1])), (2, None), (1, Some(&[4, 4, 4]))];
+        for (region, counts) in steps {
+            stands.let_go(entities[region]);
+            held.remove(&region);
+            if let Some(counts) = counts {
+                let (start, written) = stands.stand(entities[region], &cover(region, counts));
+                buffer[start as usize..][..written.len()].copy_from_slice(&written);
+                held.insert(region, counts.to_vec());
+            }
+            for k in 0..3 {
+                let mut drawn = stands.stands.get(&key(k)).map_or(Vec::new(), |stand| {
+                    stand.draw.0.iter().flat_map(|range| {
+                        assert_eq!(range.patches.iter().map(|patch| patch.count).sum::<u32>(), range.count);
+                        buffer[range.start as usize..][..range.count as usize].iter().map(|i| (i.pos_scale[0] as usize, i.pos_scale[1] as usize, i.pos_scale[2] as usize, i.turn[3] as u32 == range.slot))
+                    }).collect()
+                });
+                drawn.sort();
+                let mut stood: Vec<_> = held.iter().flat_map(|(&region, counts)| (0..counts.get(k).copied().unwrap_or(0)).map(move |i| (region, k, i, true))).collect();
+                stood.sort();
+                assert_eq!(drawn, stood, "variation {k} after region {region}");
+            }
+            for (&region, _) in &held {
+                let slot = stands.regions[&entities[region]].slot;
+                assert_eq!(stands.regions.values().filter(|other| other.slot == slot).count(), 1);
+            }
+        }
+    }
+
     /// A part's instances come out patch by patch, none lost, each patch's
     /// box holding everything in it from the foot up, and the region's box
     /// holding every patch's.
@@ -1247,7 +1403,7 @@ mod tests {
         let cover = RegionCover::new(vec![part]);
         let part = &cover.parts[0];
         let mut first = 0;
-        for patch in &part.patches {
+        for patch in part.patches.iter() {
             let run = &part.instances[first..first + patch.count as usize];
             first += patch.count as usize;
             let (lo, hi) = (patch.bounds.min(), patch.bounds.max());

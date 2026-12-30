@@ -19,7 +19,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::draw::{instance_layout, material_group, DrawStand, ModelPipeline, ModelStand, SetModelGroup};
 
-type DrawShadows = (SetItemPipeline, SetPrepassViewBindGroup<0>, SetPrepassViewEmptyBindGroup<1>, SetModelGroup<2>, DrawStand<ModelStand>);
+type DrawShadows = (SetItemPipeline, SetPrepassViewBindGroup<0>, SetPrepassViewEmptyBindGroup<1>, SetModelGroup<2>, DrawStand);
 
 pub struct CoverShadowPlugin;
 
