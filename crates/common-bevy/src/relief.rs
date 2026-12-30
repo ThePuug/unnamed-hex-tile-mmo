@@ -188,9 +188,9 @@ struct Panes {
     row_of: Vec<u32>,
     /// Each pane's own ground, a roof's where the rock begins; none where
     /// it is not the island's.
-    ground: Vec<Option<Ground>>,
+    ground: Vec<Packed>,
     /// The river or lake over each, none where it is dry or under the sea.
-    water: Vec<Option<Ground>>,
+    water: Vec<Packed>,
     /// Which of the hollow columns each column is, from one: none is hollow
     /// at nought.
     hollow: Vec<u32>,
@@ -204,6 +204,27 @@ struct Panes {
 struct Row {
     r: i32,
     at: usize,
+}
+
+/// A ground, or none, in four bytes, where the two as they are take twelve:
+/// its height in steps of its [`Ground::FINE`].
+#[derive(Clone, Copy)]
+struct Packed(i32);
+
+impl Packed {
+    const NONE: Packed = Packed(i32::MIN);
+    const LEVEL: i32 = Ground::FINE as i32;
+
+    fn of(ground: Option<Ground>) -> Packed {
+        ground.map_or(Self::NONE, |ground| Packed(ground.z * Self::LEVEL + ground.fine as i32))
+    }
+
+    fn ground(self) -> Option<Ground> {
+        (self.0 != Self::NONE.0).then(|| {
+            let z = (self.0 + Self::LEVEL / 2).div_euclid(Self::LEVEL);
+            Ground { z, fine: (self.0 - z * Self::LEVEL) as i8 }
+        })
+    }
 }
 
 impl std::ops::Deref for Skin {
@@ -250,15 +271,15 @@ impl Skin {
         // spare: a list that grows by itself doubles.
         let all = open + 2 * floors.len();
         let mut panes = Panes { q: first, rows, row_of, ground: Vec::with_capacity(all), water: Vec::with_capacity(all), hollow: vec![0; open], floors, lies };
-        panes.ground.resize(open, None);
-        panes.water.resize(open, None);
+        panes.ground.resize(open, Packed::NONE);
+        panes.water.resize(open, Packed::NONE);
         for (tile, ground, water, hollow) in read {
             let pane = panes.top(tile).expect("every tile read is held");
-            (panes.ground[pane], panes.water[pane], panes.hollow[pane]) = (Some(ground), water, hollow);
+            (panes.ground[pane], panes.water[pane], panes.hollow[pane]) = (Packed::of(Some(ground)), Packed::of(water), hollow);
         }
         for floor in &panes.floors {
-            panes.ground.extend([Some(floor.ground), Some(floor.roof)]);
-            panes.water.extend([fresh(floor.water.map(|water| water.surface)), None]);
+            panes.ground.extend([floor.ground, floor.roof].map(|ground| Packed::of(Some(ground))));
+            panes.water.extend([Packed::of(fresh(floor.water.map(|water| water.surface))), Packed::NONE]);
         }
         Skin::of(Arc::new(panes), |_| true)
     }
@@ -320,6 +341,14 @@ impl Panes {
         (pane < next.at).then_some(pane)
     }
 
+    fn ground(&self, pane: usize) -> Option<Ground> {
+        self.ground[pane].ground()
+    }
+
+    fn water(&self, pane: usize) -> Option<Ground> {
+        self.water[pane].ground()
+    }
+
     /// Whether a column has tiles under its ground, open or not.
     fn is_hollow(&self, tile: (i32, i32)) -> bool {
         self.top(tile).is_some_and(|top| self.hollow[top] != 0)
@@ -362,12 +391,12 @@ impl Panes {
 
     /// The level a pane's rock stands at, the sea's bed all at one.
     fn level(&self, pane: usize) -> i32 {
-        self.ground[pane].map_or(SEABED, |ground| ground.z.max(SEABED))
+        self.ground(pane).map_or(SEABED, |ground| ground.z.max(SEABED))
     }
 
     /// What a pane is drawn as, and at which level.
     fn shows(&self, pane: usize) -> (Kind, i32) {
-        match self.water[pane] {
+        match self.water(pane) {
             Some(water) => (Kind::Water, water.z),
             None if self.open(pane) => (Kind::Ground, self.level(pane)),
             None if self.is_roof(pane) => (Kind::Roof, self.level(pane)),
@@ -385,7 +414,7 @@ impl Skin {
         if under.is_empty() {
             return Some(top);
         }
-        let ground = self.ground[top].unwrap_or(Ground::level(SEABED));
+        let ground = self.ground(top).unwrap_or(Ground::level(SEABED));
         let nth = crate::summary_mesh::stood_under(ground, under, feet).and_then(|met| under.iter().position(|floor| std::ptr::eq(floor, met)));
         Some(nth.map_or(top, |nth| self.floor_pane(self.held[self.range(tile)][nth])))
     }
@@ -462,7 +491,7 @@ impl Skin {
             let over = |tile| self.met(tile, feet).filter(|&met| !self.open(met)).and_then(|met| lies(met + 1));
             [lies(pane), over(a), over(b)]
         } else {
-            let feet = self.ground[pane].map_or(SEABED, |ground| ground.z);
+            let feet = self.ground(pane).map_or(SEABED, |ground| ground.z);
             let met = |tile| self.met(tile, feet).and_then(lies);
             [lies(pane), met(a), met(b)]
         };
@@ -855,7 +884,7 @@ impl Ranked {
     /// The island's own ground at a tile, by its place from the centre:
     /// none where the tile is not the island's.
     pub fn ground_at(&self, q: i32, r: i32) -> Option<Ground> {
-        self.skin.ground[self.skin.top((q, r))?]
+        self.skin.ground(self.skin.top((q, r))?)
     }
 
     /// Where the rock over the highest of the tiles under a column's ground
@@ -863,7 +892,7 @@ impl Ranked {
     /// is hollow there.
     pub fn highest_roof(&self, q: i32, r: i32) -> Option<Ground> {
         let floor = *self.skin.held[self.skin.range((q, r))].first()?;
-        self.skin.ground[self.skin.floor_pane(floor) + 1]
+        self.skin.ground(self.skin.floor_pane(floor) + 1)
     }
 
     /// The pane a thing standing on or hung from its column is on.
@@ -880,7 +909,7 @@ impl Ranked {
     /// centre tile's middle, its corners at the hexagon's.
     pub fn stands_at(&self, (q, r): (i32, i32), on: Foothold, at: Vec2) -> f32 {
         let pane = self.pane((q, r), on);
-        let lies = |pane: usize| self.skin.ground[pane];
+        let lies = |pane: usize| self.skin.ground(pane);
         let corners = std::array::from_fn(|k| self.skin.rock_y(pane, corner_of((q, r), k), &lies));
         let middle = height_y(lies(pane).expect("a tile of the island").above(0));
         fan_height(at, &Outline::new(spot(q, r), Bends::default()), middle, corners)
@@ -1012,19 +1041,19 @@ impl Ranked {
             let [a, b, c] = surface[self.region[pane] as usize].expect("every region's surface is found");
             Ground::through((a * 1.5 * q as f32 + b * 3f32.sqrt() * (r as f32 + q as f32 / 2.0) + c) as f64)
         };
-        let wet = |pane: usize| skin.water[pane].is_some();
+        let wet = |pane: usize| skin.water(pane).is_some();
         // A pane's rock as it is drawn, the bed's under water, and the
         // water over it.
         let ground_of = |pane: usize| -> Option<Ground> {
             Some(if wet(pane) || shown[pane] >= FANNED {
-                skin.ground[pane].unwrap_or(Ground::level(SEABED))
+                skin.ground(pane).unwrap_or(Ground::level(SEABED))
             } else if itself(pane) {
-                skin.ground[pane].filter(|ground| ground.z > SEABED).unwrap_or(Ground::level(SEABED))
+                skin.ground(pane).filter(|ground| ground.z > SEABED).unwrap_or(Ground::level(SEABED))
             } else {
                 lies(pane)
             })
         };
-        let water_of = |pane: usize| -> Option<Ground> { skin.water[pane].map(|water| if itself(pane) { water } else { lies(pane) }) };
+        let water_of = |pane: usize| -> Option<Ground> { skin.water(pane).map(|water| if itself(pane) { water } else { lies(pane) }) };
         // Where a corner stands: bent, where a tile drawn as itself meets
         // there, as the tiles' own mesh has it.
         let bent: RefCell<HashMap<Corner, Vec2>> = RefCell::default();
@@ -1041,7 +1070,7 @@ impl Ranked {
             })
         };
         // The pane one afloat on a pane's water meets in another column.
-        let afloat = |pane: usize, tile: (i32, i32)| skin.met(tile, skin.water[pane].expect("it is water").z - 1);
+        let afloat = |pane: usize, tile: (i32, i32)| skin.met(tile, skin.water(pane).expect("it is water").z - 1);
         // How high a pane's rock stands at one of its tile's corners, and
         // its water: where the corner rule puts it among the three that meet
         // there, the water among what water they hold.
@@ -1063,7 +1092,7 @@ impl Ranked {
         let raised = standing.iter().map(|&(tile, on)| {
             let pane = self.pane(tile, on);
             let height = |ground: Option<Ground>| height_y(ground.expect("a tile of the island").above(0));
-            height(ground_of(pane)) - height(skin.ground[pane])
+            height(ground_of(pane)) - height(skin.ground(pane))
         });
         let mut out = Relief { regions: bounds.len(), raised: raised.collect(), ..Default::default() };
         let tolerance = |p: Vec2| tolerance(eye, slope, tiles.1, p);
@@ -1230,7 +1259,7 @@ impl Ranked {
         for (own, corner, vertex) in corners {
             let water = self.kind[own as usize] == Kind::Water;
             let pane = of(corner, own);
-            let feet = if water { skin.water[pane].map_or(0, |water| water.z - 1) } else { skin.ground[pane].map_or(SEABED, |ground| ground.z) };
+            let feet = if water { skin.water(pane).map_or(0, |water| water.z - 1) } else { skin.ground(pane).map_or(SEABED, |ground| ground.z) };
             let tiles = others(corner, skin.tile(pane));
             let [a, b] = tiles.map(|tile| skin.met(tile, feet));
             let panes = [Some(pane), a, b];
@@ -1277,7 +1306,7 @@ impl Ranked {
         }
         for (&tile, &(tops, toward)) in &toward {
             for (nth, (pane, _)) in skin.tiles_of(tile).enumerate() {
-                let stands = skin.ground[pane].is_some_and(|ground| ground.z > SEABED);
+                let stands = skin.ground(pane).is_some_and(|ground| ground.z > SEABED);
                 let parts = Parts { ground: stands && (tops || wet(pane)), roof: tops, faces: stands && !wet(pane), toward };
                 match nth {
                     0 => fans.open(tile, parts),
@@ -1290,7 +1319,7 @@ impl Ranked {
                 let corner = |k: usize| corner_of(tile, k % 6);
                 let rim: [Vec3; 6] = std::array::from_fn(|k| place(corner(k)).extend(water_y(pane, corner(k))).xzy());
                 if tops {
-                    let water = skin.water[pane].expect("it is wet");
+                    let water = skin.water(pane).expect("it is wet");
                     out.water.fan(spot(tile.0, tile.1).extend(height_y(water_under(water.above(0), 0.0))).xzy(), rim);
                 }
                 for k in (0..6).filter(|&k| toward[k]) {
@@ -1481,6 +1510,15 @@ mod tests {
                 _ => Vec::new(),
             };
             (hex_distance(q, r) <= 9).then_some(Column { ground: Ground::level(top), water: None, under })
+        }
+    }
+
+    /// A ground is held as it stands, over the sea and under it.
+    #[test]
+    fn a_ground_packed_is_the_ground_it_was() {
+        assert_eq!(Packed::of(None).ground(), None);
+        for ground in [-40, -1, 0, 1, 700].into_iter().flat_map(|z| (i8::MIN..=i8::MAX).map(move |fine| Ground { z, fine })) {
+            assert_eq!(Packed::of(Some(ground)).ground(), Some(ground));
         }
     }
 
