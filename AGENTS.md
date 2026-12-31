@@ -404,7 +404,10 @@ is read only as a beat ends. In the air it holds. One
 that comes fast over ground that falls away, a crest, a ramp's end, the edge
 of a slope, leaves it at the speed it went up or down at (`Carry::lifts`,
 `movement::launched`): a fall from before its top, as a bouncer's throw is, so
-nothing new flies it. What of them a character has unlocked is its
+nothing new flies it. It comes down by what of its fall lies along the
+ground (`Carry::lands`), a jump off ground it climbs rises longer
+(`Walker::springs`), and for a moment after the ground is gone unasked a press
+is still the jump. What of them a character has unlocked is its
 `Mounts`, kept with it, and nothing else names one it has not. Unbuilt: how
 a player unlocks one, an admin's has them all; and a skier's poles and clip.
 

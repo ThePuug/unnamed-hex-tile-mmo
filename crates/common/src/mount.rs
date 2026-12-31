@@ -146,6 +146,14 @@ const BRAKES: i32 = 5 * ONE / 2;
 /// to leave it: a grade by a speed. Under that it is held down, or it would
 /// hop at every fold of the ground.
 const LIFTS: i32 = ONE / 2;
+/// How long after the ground is gone from under a rider a jump is still in
+/// time, in milliseconds.
+const LATE_MS: u8 = 200;
+/// The part of its blow on the ground that a landing takes of a rider's speed.
+const JARS: i64 = 5;
+/// How steep [`ONE`]'s grade is, a height to a distance, in [`ONE`]ths: the
+/// tangent of 34 degrees, as `grid::RISE` has it.
+const STEEPEST: i64 = 44_205;
 /// The part of what bars its way that a rider loses of its speed in a beat.
 const SCRAPES: i64 = 4;
 
@@ -185,6 +193,9 @@ pub struct Carry {
     /// How the ground climbed the way it went as its last beat ended: none in
     /// the air, and since it turned, for a slope turned down is no edge
     grade: Option<i32>,
+    /// How long ago the ground was gone from under it unasked, while a jump is
+    /// still in time
+    slipped_ms: Option<u8>,
 }
 
 /// `share` of `of`, both in [`ONE`]ths.
@@ -221,7 +232,8 @@ impl Carry {
 
     /// The same `ms` on, no further than its beat.
     pub fn after(self, ms: u8) -> Carry {
-        Carry { beat_ms: (self.beat_ms + ms).min(BEAT_MS), ..self }
+        let slipped_ms = self.slipped_ms.map(|since| since.saturating_add(ms)).filter(|&since| since < LATE_MS);
+        Carry { beat_ms: (self.beat_ms + ms).min(BEAT_MS), slipped_ms, ..self }
     }
 
     /// Its beat begun again at the speed it has: in the air nothing changes it.
@@ -233,6 +245,38 @@ impl Carry {
     /// it: over a crest, off a ramp's end, from the flat onto a slope.
     pub fn lifts(self, grade: i32) -> bool {
         self.grade.is_some_and(|was| part(was - grade, self.speed) > LIFTS)
+    }
+
+    /// The same with the ground gone from under it, unasked.
+    pub fn slips(self) -> Carry {
+        Carry { slipped_ms: Some(0), ..self }
+    }
+
+    /// Whether the ground is gone from under it so lately that a jump is still
+    /// from there.
+    pub fn may_jump(self) -> bool {
+        self.slipped_ms.is_some()
+    }
+
+    /// The same in a jump of its own.
+    pub fn jumps(self) -> Carry {
+        Carry { slipped_ms: None, ..self }
+    }
+
+    /// Come down on ground that climbs at `grade` the way it goes, falling at
+    /// `falls` in its run's [`ONE`]ths: it goes on by what of both speeds lies
+    /// along the ground, so a fall down a slope quickens it and one against a
+    /// slope stops it, less a part of what struck the ground. One that comes
+    /// down as the ground does goes on as it was. No faster than `by` has it go
+    /// unless it was.
+    pub fn lands(self, by: Momentum, grade: i32, falls: i32) -> Carry {
+        let one = ONE as i64;
+        let (ahead, down) = (self.speed as i64, falls as i64);
+        let slope = grade as i64 * STEEPEST / one;
+        let along = (ahead - down * slope / one) * one / (one + slope * slope / one);
+        let struck = (down + ahead * slope / one).abs();
+        let speed = (along - struck / JARS).clamp(0, ahead.max(by.top as i64)) as i32;
+        Carry { speed, grade: None, slipped_ms: None, ..self }
     }
 
     /// How fast it goes up, a share of its run where [`ONE`]'s grade climbs as
@@ -257,7 +301,7 @@ impl Carry {
         }
         let barred = ONE - clear.clamp(0, ONE);
         speed -= (speed as i64 * barred as i64 / (SCRAPES * ONE as i64)) as i32;
-        Carry { speed: speed.max(if way == Way::Pushes { CLIMB.min(by.push) } else { 0 }), beat_ms: 0, grade: Some(grade) }
+        Carry { speed: speed.max(if way == Way::Pushes { CLIMB.min(by.push) } else { 0 }), beat_ms: 0, grade: Some(grade), slipped_ms: None }
     }
 
     /// A turn's step, which takes some of its speed.
@@ -320,6 +364,25 @@ mod tests {
         assert!(!on(2.0, -0.8).lifts(0), "nor at a slope's foot");
         assert!(!on(2.0, 0.0).carves(skis()).lifts(-ONE), "nor turning down a slope");
         assert!(!on(2.0, 0.6).flies().lifts(-ONE), "nor as it lands");
+    }
+
+    #[test]
+    fn a_landing_turns_a_fall_along_the_ground() {
+        let after = |grade: f32, falls: f32| going(2.0).lands(skis(), counted(grade), counted(falls)).pace();
+        assert_eq!(after(0.0, 0.0), 2.0);
+        assert!((1.5..2.0).contains(&after(0.0, 1.5)), "flat, it is jarred: {}", after(0.0, 1.5));
+        let with = 2.0 * STEEPEST as f32 / ONE as f32;
+        assert!((after(-1.0, with) - 2.0).abs() < 0.01, "down as the slope goes it loses nothing: {}", after(-1.0, with));
+        assert!(after(-1.0, 3.0) > 2.1, "a long fall down a slope quickens it: {}", after(-1.0, 3.0));
+        assert!(after(1.0, 1.5) < 1.0, "against one it stops: {}", after(1.0, 1.5));
+        assert!(after(-1.0, 40.0) <= Setting::SkiTop.default() as f32 / 100.0);
+    }
+
+    #[test]
+    fn a_jump_is_in_time_for_a_moment_after_the_ground_is_gone() {
+        let slipped = going(2.0).slips();
+        assert!(!going(2.0).may_jump() && slipped.after(100).may_jump());
+        assert!(!slipped.after(100).after(100).may_jump() && !slipped.jumps().may_jump());
     }
 
     /// The very numbers a mixed run comes to: a machine that gives others

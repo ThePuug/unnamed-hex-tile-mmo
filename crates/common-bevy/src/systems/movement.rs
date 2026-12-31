@@ -272,7 +272,8 @@ pub fn glide_fall(settings: &Settings) -> f32 {
 /// the age gravity has gathered the glide's sink by, so the drop carries on
 /// from the speed it had. Skis leave the jump or the fall as it was, and
 /// `carry` is then the speed it went at, on foot or riding, the way `course`
-/// has it. One that has begun its jump and not left the ground
+/// has it. On its skis, with the ground only now gone from under it, the press
+/// is the jump it was late for. One that has begun its jump and not left the ground
 /// has nothing to get on yet, and a dash is gone through with. Whatever it rode
 /// it is off by the same press: `status` is left as the
 /// press leaves the actor, for this input and every one after it.
@@ -280,6 +281,10 @@ pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status:
     match air {
         Air::Grounded => jump(ActorIdentity::crouch_of(typ, Some(&*status), settings), JUMP_DURATION_MS),
         Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { .. } => air,
+        Air::Falling(_) if status.mounted == Some(status.second) && carry.may_jump() => {
+            *carry = carry.jumps();
+            Air::Rising(JUMP_DURATION_MS)
+        }
         Air::Rising(_) | Air::Falling(_) if status.mounted == Some(status.second) => {
             status.mounted = None;
             air
@@ -1185,11 +1190,19 @@ impl Walker<'_> {
         }
     }
 
+    /// How long a jump of `rises` milliseconds rises off ground it was going up,
+    /// a ramp's: longer, by as much as that adds to it, and never so high that
+    /// it would come against a roof ([`common::grid::HEADROOM`]).
+    fn springs(&self, rises: i16) -> i16 {
+        const MOST_MS: f32 = 60.0;
+        rises + (self.climbs / JUMP_PULL).clamp(0.0, MOST_MS).round() as i16
+    }
+
     /// The air it goes into where the ground ends under it: a fall, which
     /// ends a dash, or the jump it was wound up for, or the stride.
     fn leaving(&self) -> Air {
         match self.air {
-            Air::Crouching { rises, .. } => Air::Rising(rises),
+            Air::Crouching { rises, .. } => Air::Rising(self.springs(rises)),
             Air::Striding { rises, .. } => Air::Striding { rises, over: true },
             _ => launched(self.climbs),
         }
@@ -1198,7 +1211,7 @@ impl Walker<'_> {
     /// The air it is in `ms` later, if it comes down on nothing.
     fn aged(&self, ms: i16) -> Air {
         match self.air {
-            Air::Crouching { left, rises, .. } if left <= ms => Air::Rising(rises),
+            Air::Crouching { left, rises, .. } if left <= ms => Air::Rising(self.springs(rises)),
             Air::Crouching { left, pace, rises } => Air::Crouching { left: left - ms, pace, rises },
             Air::Rising(left) if left <= ms => Air::Falling(0),
             Air::Rising(left) => Air::Rising(left - ms),
@@ -2083,6 +2096,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
     let rises = |carry: Carry| carry.climbs() * STEEPEST * run;
 
     while dt0 > 0 {
+        let stood = walker.air == Air::Grounded;
         // It goes up from a bouncer without its horse.
         if walker.air.thrown() && input.afoot.is_some() {
             input.dismount();
@@ -2352,6 +2366,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         // It comes down across a gap where its feet meet the ground there: what
         // lies under it in between is further down than a walk
         let across = strides.is_some() && ground.is_some_and(|ground| y < ground + map.rise() / 2.0);
+        let flew = walker.air;
         (walker.y, walker.air) = match (walked.leaves, ground) {
             (_, Some(ground)) if across => (ground, Air::Grounded),
             _ if strides.is_some() => (y, walker.air),
@@ -2364,6 +2379,23 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
             _ => landed.map_or((y, walker.aged(dt)), |under| (under, Air::Grounded)),
         };
         (offset.y, walker.trunk) = (walker.y, trunk);
+        if let Some(momentum) = input.momentum {
+            match walker.air {
+                Air::Falling(_) if stood => carry = carry.slips(),
+                Air::Grounded if !flew.held_up() => {
+                    let falls = match flew {
+                        Air::Falling(age) => GRAVITY * (age as f32 + dt as f32),
+                        Air::Rising(left) => -JUMP_PULL * (left - dt) as f32,
+                        _ => 0.0,
+                    };
+                    let grade = over.map_or(0.0, |floor| walker.grade(offset.xz(), heading.to_world_dir(), floor));
+                    if run > 0.0 {
+                        carry = carry.lands(momentum, mount::counted(grade), mount::counted((falls / run).clamp(-20.0, 20.0)));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     MovementOutput {
@@ -4291,6 +4323,60 @@ mod tests {
         let (map, up) = runs_onto(ramp, Carry::at(330));
         let (for_ms, top) = off_the_ground(&map, up, 2500);
         assert!(for_ms > 300 && top > 6.0, "off a ramp of five levels it flies {for_ms} ms and comes to {top}");
+    }
+
+    /// Skis come down at the speed the slope makes of the fall: from the same
+    /// drop, faster on a slope than on the flat.
+    #[test]
+    fn a_skier_lands_faster_down_a_slope_than_on_the_flat() {
+        let after = |lies: fn(i32) -> i32| {
+            let (map, input) = runs_onto(lies, Carry::at(150));
+            let mut input = MovementInput { airtime: Air::Falling(0), position: Position { tile: Qrz { q: 14, r: 0, z: 1 }, offset: Vec3::Y * 8.0 * RISE }, ..input };
+            loop {
+                let out = advance(input, 25, &map);
+                if out.airtime.grounded() {
+                    return out.carry.pace();
+                }
+                input = MovementInput { position: out.position, airtime: out.airtime, carry: out.carry, ..input };
+            }
+        };
+        let (slope, flat) = (after(|x| -x), after(|_| 0));
+        assert!(slope > 1.6 && flat < 1.5 && flat > 0.8, "down a slope {slope}, on the flat {flat}");
+    }
+
+    /// A jump off a ramp goes higher than one off the flat, and one pressed as
+    /// the ground has just gone is a jump and not its skis taken off.
+    #[test]
+    fn a_jump_takes_up_the_ramp_and_waits_for_no_edge() {
+        let settings = Settings::default();
+        let top = |lies: fn(i32) -> i32| {
+            let (map, input) = runs_onto(lies, Carry::at(250));
+            let mut input = input;
+            let mut from = None;
+            for ms in 0..200 {
+                let at: Vec3 = map.convert(input.position.tile);
+                let y = at.y + input.position.offset.y;
+                if input.airtime == Air::Grounded && from.is_none() && input.position.tile.q >= 13 {
+                    input.airtime = jump(Crouch { ms: 40, pace: 30 }, JUMP_DURATION_MS);
+                    from = Some((y, y));
+                }
+                from = from.map(|(start, top): (f32, f32)| (start, top.max(y)));
+                let out = advance(input, 16, &map);
+                input = MovementInput { position: out.position, airtime: out.airtime, carry: out.carry, ..input };
+                if ms > 5 && from.is_some_and(|(_, top)| y < top - 0.2) { break }
+            }
+            from.map(|(start, top)| top - start).unwrap()
+        };
+        let (ramp, flat) = (top(|x| x.min(9)), top(|_| 0));
+        assert!(ramp > flat + RISE, "off a ramp {ramp}, off the flat {flat}");
+        assert!(ramp < 6.0 * RISE, "and under any roof: {ramp}");
+
+        let skis = || Status { mounted: Some(Kind::Skis), second: Kind::Skis, ..default() };
+        let (mut status, mut carry) = (skis(), Carry::at(200).slips());
+        assert_eq!(press(Air::Falling(30), None, None, &mut status, &mut carry, &settings), Air::Rising(JUMP_DURATION_MS));
+        assert_eq!(status, skis());
+        press(Air::Rising(200), None, None, &mut status, &mut carry, &settings);
+        assert_eq!(status.mounted, None, "a press after that has them off");
     }
 
     /// A wall takes a skier's speed, met head on.
