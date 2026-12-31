@@ -128,7 +128,7 @@ fn main() {
 
     app.add_systems(Startup, (
         setup,
-        camera::setup,
+        (camera::setup, mount::warm).chain(),
         world::setup,
     ));
 

@@ -33,6 +33,7 @@ use crate::{
     systems::{
         actor::{actor_name, animate},
         animator::{Clip, Clips, Jumping, Rig},
+        closeup::CloseupCamera,
         equipment::{rig, Worn},
     },
 };
@@ -270,6 +271,14 @@ fn leaning(speed: f32, turns: f32) -> f32 {
     (speed * turns / LEANS_BY).atan().clamp(-MOST, MOST)
 }
 
+/// Has a ski drawn before anyone wears one: a speck ahead of the camera, too
+/// small to cover a pixel. A mesh on no skeleton has a pipeline of its own,
+/// compiled as the first is drawn, and until it is the skis are not seen.
+pub fn warm(mut commands: Commands, asset_server: Res<AssetServer>, camera: Single<Entity, (With<Camera3d>, Without<CloseupCamera>)>) {
+    let speck = Transform::from_xyz(0.0, 0.0, -1.0).with_scale(Vec3::splat(1e-5));
+    commands.spawn((Name::new("mount:warm"), WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(SKI))), speck, ChildOf(*camera)));
+}
+
 /// Puts skis under an actor that has them on, and takes them away as they come
 /// off, their rider upright again. Unbuilt: poles.
 #[allow(clippy::type_complexity)]
@@ -438,6 +447,20 @@ mod tests {
         settings::Settings,
     };
     use qrz::Qrz;
+
+    /// A ski is before the camera from the start, whoever has any on.
+    #[test]
+    fn a_ski_is_drawn_before_it_is_worn() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<WorldAsset>();
+        let world = app.world_mut();
+        let camera = world.spawn(Camera3d::default()).id();
+        world.run_system_once(warm).unwrap();
+        let &[speck] = &world.get::<Children>(camera).unwrap()[..] else { panic!("one speck") };
+        assert!(world.get::<Transform>(speck).unwrap().translation.z < 0.0, "ahead of it");
+        let file = world.get::<WorldAssetRoot>(speck).unwrap().0.path().unwrap().to_string();
+        assert!(file.starts_with(SKI), "{file}");
+    }
 
     /// Skis are laid under an actor that has them on, and taken as they come off.
     #[test]
