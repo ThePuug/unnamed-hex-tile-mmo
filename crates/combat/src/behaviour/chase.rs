@@ -263,7 +263,7 @@ pub fn chase(
                 returns(commands, npc, false);
             } else if let Some(floor) = floor {
                 let place = map.stood(*home).unwrap_or(*home);
-                let next = match trail.lead(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
+                let next = match trail.lead_home(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
                     Lead::Along(next, _) => Some(next),
                     // With no way home it goes as near as it can
                     Lead::Open | Lead::Shut => step(&map, &nntree, floor, *home),

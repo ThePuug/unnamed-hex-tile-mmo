@@ -18,6 +18,12 @@ use qrz::Qrz;
 /// walled off costs no more.
 const SEARCH: usize = 1500;
 
+/// The most a search opens for a body longer than a tile, which opens a tile
+/// once for each way into it, and for one on its way home: a chase leads as far
+/// as its leash, round whatever stands between, and one that finds no way back
+/// from it never comes.
+const FAR: usize = 4 * SEARCH;
+
 /// How long a goal no way led to is taken to have none still: a search that
 /// fails opens every tile it may.
 pub const SHUT: Duration = Duration::from_secs(3);
@@ -115,7 +121,19 @@ impl Trail {
     /// along it may lead back into what it goes round.
     #[allow(clippy::too_many_arguments)]
     pub fn lead(&mut self, map: &Map, from: Qrz, came: &[Qrz], goal: impl Into<Goal>, reached: impl Fn(Qrz, &[Qrz]) -> bool, climb: Climb, now: Moment) -> Lead {
-        let goal = goal.into();
+        self.within(if came.is_empty() { SEARCH } else { FAR }, map, from, came, goal.into(), reached, climb, now)
+    }
+
+    /// What leads it home from the floor tile `from`, to the first tile
+    /// `reached` holds of about `place`, as [`Self::lead`] does, looked for as
+    /// far as a chase may have led.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lead_home(&mut self, map: &Map, from: Qrz, came: &[Qrz], place: Qrz, reached: impl Fn(Qrz, &[Qrz]) -> bool, climb: Climb, now: Moment) -> Lead {
+        self.within(FAR, map, from, came, place.into(), reached, climb, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn within(&mut self, most: usize, map: &Map, from: Qrz, came: &[Qrz], goal: Goal, reached: impl Fn(Qrz, &[Qrz]) -> bool, climb: Climb, now: Moment) -> Lead {
         if self.is_shut(map, goal, climb, now) {
             return Lead::Shut;
         }
@@ -153,7 +171,7 @@ impl Trail {
             self.open_from = Some(from);
             return Lead::Open;
         }
-        let Some(mut way) = path::search(map, from, came, goal.at, &reached, climb, if came.is_empty() { SEARCH } else { 4 * SEARCH }) else {
+        let Some(mut way) = path::search(map, from, came, goal.at, &reached, climb, most) else {
             self.goal = None;
             self.shut = [Some((goal, now)), self.shut[0].filter(|&(shut, _)| shut != goal)];
             return Lead::Shut;
@@ -177,9 +195,14 @@ mod tests {
     /// Flat ground 14 tiles round the origin, each tile's level as `lies`
     /// says.
     fn ground(lies: impl Fn(i32, i32) -> i32) -> Map {
+        wide(14, lies)
+    }
+
+    /// The same, `far` tiles round it.
+    fn wide(far: i32, lies: impl Fn(i32, i32) -> i32) -> Map {
         let map = Map::new(qrz::Map::new(1.0, 0.8));
-        for q in -14i32..=14 {
-            for r in (-14).max(-q - 14)..=14.min(-q + 14) {
+        for q in -far..=far {
+            for r in (-far).max(-q - far)..=far.min(-q + far) {
                 map.insert(Qrz { q, r, z: lies(q, r) }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
             }
         }
@@ -234,6 +257,17 @@ mod tests {
         map.remove(Qrz { q: 3, r: 0, z: 0 });
         assert_eq!(trail.lead(&map, from, &[], goal, |at, _| at == goal, Climb::BOUND, Moment::ZERO + SHUT / 2), Lead::Shut, "not yet looked for again");
         assert!(matches!(trail.lead(&map, from, &[], goal, |at, _| at == goal, Climb::BOUND, Moment::ZERO + SHUT), Lead::Along(..)));
+    }
+
+    /// Behind a wall as long as its chase was, a way home is found that a foe
+    /// there would not be followed by.
+    #[test]
+    fn a_way_home_is_looked_for_further_than_one_to_a_foe() {
+        let map = wide(44, |q, r| if q == 4 && (-40..=40).contains(&r) { 9 } else { 0 });
+        let (from, home) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 8, r: 0, z: 0 });
+        let there = |at: Qrz, _: &[Qrz]| at == home;
+        assert_eq!(Trail::default().lead(&map, from, &[], home, there, Climb::BOUND, Moment::ZERO), Lead::Shut);
+        assert!(matches!(Trail::default().lead_home(&map, from, &[], home, there, Climb::BOUND, Moment::ZERO), Lead::Along(_, left) if left > 40));
     }
 
     /// One walking about on ground nothing comes to is not looked for at each
