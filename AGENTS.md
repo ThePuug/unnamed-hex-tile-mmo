@@ -409,7 +409,7 @@ ground (`Carry::lands`), a jump off ground it climbs rises longer
 (`Walker::springs`), and for a moment after the ground is gone unasked a press
 is still the jump. What of them a character has unlocked is its
 `Mounts`, kept with it, and nothing else names one it has not. Unbuilt: how
-a player unlocks one, an admin's has them all; and a skier's poles and clip.
+a player unlocks one, an admin's has them all; and a skier's poles.
 
 **Clear of rock.** Where an actor is drawn is its place but beside rock: a
 body has a radius (`ActorIdentity::radius`), half its trunk's width as its
@@ -1004,7 +1004,8 @@ one, which every body that fights has, `counter`, `chop`, `mine`, `pickup`,
 `work`, hands busy at what is being raised, `sleep`,
 `graze`, an animal standing at its ease, `mounted`, the rider sitting
 its horse, `glide`, hung from its glider's
-bar, `death`, from its stance to where it lies, and
+bar, `ski`, `ski_push`, `ski_plough` and `ski_air`, on its skis, each of which
+follows its foot (`mount::lean`), so a clip turns a ski by turning a foot, `death`, from its stance to where it lies, and
 the ones a skill plays of its own, `frenzy`, `slam`, `parry` and `disengage`
 for a Leap, whichever way it goes, and for a blow that springs its user clear — and
 `client::systems::animator::Clips` finds each by name from

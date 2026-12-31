@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::{components::*, systems::swing::{Combos, Swings}};
 use common_bevy::{
-    components::{ entity_type::{ actor::ActorIdentity, EntityType }, equipment::{ Equipment, Slot }, heading::Heading, position::{ Position, VisualPosition }, status::Status, * },
+    components::{ entity_type::{ actor::ActorIdentity, EntityType }, equipment::{ Equipment, Slot }, heading::{ Course, Heading }, keybits::KeyBits, position::{ Position, VisualPosition }, status::Status, * },
     message::{ AbilityType, Do, Event, Outcome },
     moment::{ lasting, Moment },
     resources::map::Map,
@@ -70,16 +70,22 @@ pub enum Clip {
     Mounted,
     /// Hanging under a glider.
     Glide,
+    /// On skis: running, pushing along, braking, and in the air.
+    Ski,
+    SkiPush,
+    SkiPlough,
+    SkiAir,
     /// Struck down: a one-shot from its stance to where it lies, held there.
     Death,
 }
 
 impl Clip {
-    pub const ALL: [Clip; 29] = [
+    pub const ALL: [Clip; 33] = [
         Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
         Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Heavy, Clip::Slam,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
+        Clip::Ski, Clip::SkiPush, Clip::SkiPlough, Clip::SkiAir,
         Clip::Death,
     ];
 
@@ -126,6 +132,10 @@ impl Clip {
             Clip::Sleep => "sleep",
             Clip::Grazing => "graze",
             Clip::Mounted => "mounted",
+            Clip::Ski => "ski",
+            Clip::SkiPush => "ski_push",
+            Clip::SkiPlough => "ski_plough",
+            Clip::SkiAir => "ski_air",
             Clip::Glide => "glide",
             Clip::Death => "death",
         }
@@ -763,20 +773,33 @@ fn grazes(ent: Entity, now: Duration) -> bool {
     (now.as_millis() + offset) / SPELL.as_millis() % 2 == 0
 }
 
-/// How far into a jump's push, of the way to where it leaves the ground, the
-/// knees are bent the most.
-const CROUCHED: f32 = 0.5;
+/// Under how fast, in world units a second, a skier's push is seen to begin, and
+/// how fast it goes before that ends: over what it comes to by pushing
+/// (`Setting::SkiPush`), or the two would change places at that speed. Faster, a
+/// push does nothing.
+const PUSHED: [f32; 2] = [6.6, 7.8];
+
+/// What a skier is at, going at `speed` with its keys as `course` has them, and
+/// whether it `pushes` already.
+fn skiing(aloft: bool, course: Option<Course>, speed: f32, pushes: bool) -> Clip {
+    match course {
+        _ if aloft => Clip::SkiAir,
+        Some(course) if course.aback() => Clip::SkiPlough,
+        Some(_) if speed < PUSHED[pushes as usize] => Clip::SkiPush,
+        _ => Clip::Ski,
+    }
+}
 
 pub fn update(
     mut commands: Commands,
-    mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>, (Has<behind::Behind>, Option<&RemoteMotion>, Has<DeathMarker>))>,
+    mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>, (Has<behind::Behind>, Option<&RemoteMotion>, Has<DeathMarker>, Option<&KeyBits>))>,
     mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips)>,
     trunks: Query<&crate::systems::trunk::Trunk>,
     map: Res<Map>,
     origin: Res<crate::resources::RenderOrigin>,
     time: Res<Time>,
 ) {
-    for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status, (long, motion, fallen)) in &mut query {
+    for (entity, &airtime, &animates, vis_pos, &heading, transform, jumping, gathering, mount, typ, status, (long, motion, fallen, keys)) in &mut query {
         // Entity is moving if VisualPosition is actively interpolating
         let travel = vis_pos.to - vis_pos.from;
         let is_moving = !vis_pos.is_complete() && travel.length_squared() > 0.001;
@@ -837,6 +860,18 @@ pub fn update(
             }
             continue;
         }
+        // On skis its feet stay where they are on them, and its body does the rest.
+        let course = keys.and_then(KeyBits::course).or(motion.and_then(|motion| motion.course));
+        let skis = status.and_then(|status| status.mounted) == Some(common::mount::Kind::Skis);
+        if let Some(node) = clips.node(skiing(!airtime.step.held_up(), course, ground_speed, main.is_some_and(|node| clips.is(node, Clip::SkiPush)))).filter(|_| skis) {
+            if jumping.is_some() {
+                commands.entity(entity).remove::<Jumping>();
+            }
+            if main != Some(node) {
+                transitions.play(&mut player, node, SETTLE).set_speed(1.).repeat();
+            }
+            continue;
+        }
         let stood = clips.jump(None);
         let playing = main.and_then(|node| Some((node, clips.jumping(node)?)));
         match (playing, jumping) {
@@ -894,18 +929,6 @@ pub fn update(
                 if anim.seek_time() >= freeze {
                     anim.set_seek_time(freeze).set_speed(0.0);
                 }
-            }
-            continue;
-        }
-        // On a mount with no body of its own it stands as that carries it, its
-        // knees bent as for a jump.
-        let stands = !afloat && !airborne && status.and_then(|status| status.mounted).is_some_and(|kind| kind.body().is_none());
-        if let Some((node, moments)) = stood.filter(|_| stands) {
-            if main != Some(node) {
-                transitions.play(&mut player, node, SETTLE);
-            }
-            if let Some(anim) = player.animation_mut(node) {
-                anim.set_seek_time(moments.leave * CROUCHED).set_speed(0.0);
             }
             continue;
         }
@@ -1167,6 +1190,21 @@ mod tests {
                 assert!(names.iter().any(|name| name == clip.name()), "{creature:?} plays no {} for its {blow:?}: {names:?}", clip.name());
             }
         }
+    }
+
+    /// A skier pushing as fast as a push takes it goes on pushing, however its
+    /// speed wavers there.
+    #[test]
+    fn a_push_is_seen_through_at_the_speed_it_comes_to() {
+        let comes_to = common_bevy::settings::Settings::default().share(common::settings::Setting::SkiPush) * common_bevy::systems::movement::MOVEMENT_SPEED * 1000.0;
+        for speed in [0.0, comes_to * 0.95, comes_to * 1.05] {
+            for pushes in [false, true] {
+                assert_eq!(skiing(false, Some(Course::AHEAD), speed, pushes), Clip::SkiPush);
+            }
+        }
+        assert_eq!(skiing(false, Some(Course::AHEAD), 14.0, true), Clip::Ski);
+        assert_eq!(skiing(false, Some(Course::BACK), 14.0, false), Clip::SkiPlough);
+        assert_eq!(skiing(true, None, 14.0, false), Clip::SkiAir);
     }
 
     /// A block has no stand-in, so a people whose file lacks the clip stands

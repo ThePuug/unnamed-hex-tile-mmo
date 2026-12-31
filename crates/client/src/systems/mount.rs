@@ -226,10 +226,12 @@ pub fn seat(
     }
 }
 
-/// An actor on skis: the pair under its feet, its child, and how it leans.
+/// An actor on skis: one under each foot, its children, and how it leans.
 #[derive(Component)]
 pub struct Skis {
-    pair: Entity,
+    pair: [Entity; 2],
+    /// The joint of each foot, and that at rest in the actor's frame
+    feet: Option<[(Entity, Quat, Vec3); 2]>,
     /// Its rig's root, and how that stands with no lean; none until its scene
     /// is there, and it is off its horse
     stands: Option<(Entity, Transform)>,
@@ -241,7 +243,9 @@ pub struct Skis {
     lean: f32,
 }
 
-const SKIS: &str = "models/skis.glb";
+const SKI: &str = "models/ski.glb";
+/// How thick a ski is under the boot, in world units.
+const SOLE: f32 = 0.05;
 /// What a skier leans against as it turns, in world units a second a second:
 /// the turn that has it lean halfway over. The most it leans; how fast it
 /// comes to; and how much of it the chest keeps out of.
@@ -249,9 +253,9 @@ const LEANS_BY: f32 = 32.0;
 const MOST: f32 = 0.6;
 const LEAN_EASE: f32 = 7.0;
 const UPRIGHT: f32 = 0.5;
-/// How far to a side a ski lies, and how far past its rider's lean the pair
+/// How far to a side a foot stands, and how far past its rider's lean a ski
 /// rolls to lie on ground that slopes across it.
-const APART: f32 = 0.15;
+const APART: f32 = 0.11;
 const ROLLS: f32 = 0.25;
 
 /// How far over a skier leans to its left, at `speed` in world units a second
@@ -261,12 +265,12 @@ fn leaning(speed: f32, turns: f32) -> f32 {
 }
 
 /// Puts skis under an actor that has them on, and takes them away as they come
-/// off, their rider upright again. Unbuilt: poles, and clips of a skier's own
-/// (`animator::update`).
+/// off, their rider upright again. Unbuilt: poles.
 #[allow(clippy::type_complexity)]
 pub fn ski(
     mut commands: Commands,
-    mut actors: Query<(Entity, &EntityType, &Status, Option<&mut Skis>, Has<Mount>), With<Animates>>,
+    mut actors: Query<(Entity, &EntityType, &Status, &Rig, Option<&mut Skis>, Has<Mount>), With<Animates>>,
+    (gltfs, nodes): (Res<Assets<Gltf>>, Res<Assets<GltfNode>>),
     asset_server: Res<AssetServer>,
     transforms: Query<&Transform>,
     children: Query<&Children>,
@@ -276,7 +280,7 @@ pub fn ski(
     predicted: crate::systems::movement::Predicted,
 ) {
     let player = predicted.rider();
-    for (actor, &typ, status, skis, rides) in &mut actors {
+    for (actor, &typ, status, file, skis, rides) in &mut actors {
         // The player's own go on by its replay, as its horse goes
         let skiing = match player {
             Some((player, rides)) if player == actor => rides,
@@ -284,11 +288,11 @@ pub fn ski(
         } == Some(Kind::Skis);
         match skis {
             None if skiing => {
-                let pair = commands.spawn((Name::new("mount:skis"), WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(SKIS))), Transform::IDENTITY, ChildOf(actor))).id();
-                commands.entity(actor).insert(Skis { pair, stands: None, chest: None, clip: None, facing: None, lean: 0.0 });
+                let pair = [(); 2].map(|_| commands.spawn((Name::new("mount:ski"), WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(SKI))), Transform::IDENTITY, ChildOf(actor))).id());
+                commands.entity(actor).insert(Skis { pair, feet: None, stands: None, chest: None, clip: None, facing: None, lean: 0.0 });
             }
             Some(skis) if !skiing => {
-                commands.entity(skis.pair).despawn();
+                skis.pair.iter().for_each(|&ski| commands.entity(ski).despawn());
                 if let Some((root, standing)) = skis.stands {
                     commands.entity(root).try_insert(standing);
                 }
@@ -301,7 +305,14 @@ pub fn ski(
                 let pieces: HashSet<Entity> = worn.iter().collect();
                 let Some(root) = rig(actor, actor_name(typ), &children, &parents, &names, &pieces) else { continue };
                 skis.stands = transforms.get(root).ok().map(|&standing| (root, standing));
-                skis.chest = children.iter_descendants(root).find(|&joint| names.get(joint).is_ok_and(|name| name.as_str() == "spine1"));
+                let joint = |of: &str| children.iter_descendants(root).find(|&joint| names.get(joint).is_ok_and(|name| name.as_str() == of));
+                skis.chest = joint("spine1");
+                let Some(gltf) = gltfs.get(&file.0) else { continue };
+                let foot = |of: &str| {
+                    let (_, turned, at) = rest(gltf, &nodes, actor_name(typ), of)?.to_scale_rotation_translation();
+                    Some((joint(of)?, turned, at))
+                };
+                skis.feet = foot("foot.L").zip(foot("foot.R")).map(|(left, right)| [left, right]);
             }
             _ => {}
         }
@@ -320,7 +331,8 @@ pub fn straighten(mut skiers: Query<&mut Skis>, mut transforms: Query<&mut Trans
 }
 
 /// Leans each skier into its turn, by how hard it turns as it is drawn, its
-/// chest less than its legs, and lays its skis along the ground and across it.
+/// chest less than its legs, and has a ski follow each foot, laid along the
+/// ground and across it.
 pub fn lean(
     mut skiers: Query<(Entity, &mut Skis, &VisualPosition, &AirTime)>,
     mut transforms: Query<&mut Transform>,
@@ -349,26 +361,40 @@ pub fn lean(
         // How the ground rises from one side of its feet to the other
         let rises = |along: Vec3| height(along).zip(height(-along)).filter(|_| !air.step.airborne()).map_or(0.0, |(far, near)| ((far - near) / (2.0 * along.length())).clamp(-1.0, 1.0));
         let (climbs, across) = (rises(Vec3::NEG_Z * 0.3).atan(), rises(Vec3::X * 0.3).atan());
-        let rolls = skis.lean + (across - skis.lean).clamp(-ROLLS, ROLLS);
-        // Over the ground by as much as its lower ski would lie in it
-        let up = Vec3::Y * APART * (across.tan() - rolls.tan()).abs().min(0.6);
-        if let Ok(mut pair) = transforms.get_mut(skis.pair) {
-            pair.set_if_neq(Transform { translation: up, rotation: Quat::from_rotation_x(climbs) * Quat::from_rotation_z(rolls), ..*pair });
-        }
+        let rolls = (across - skis.lean).clamp(-ROLLS, ROLLS);
+        // Over the ground by a ski, and as much as its lower one would lie in it
+        let up = Vec3::Y * (SOLE + APART * (across.tan() - (skis.lean + rolls).tan()).abs().min(0.6));
         let Some((root, standing)) = skis.stands else { continue };
         let over = Quat::from_rotation_z(skis.lean);
         if let Ok(mut root) = transforms.get_mut(root) {
             root.set_if_neq(Transform { translation: up + over * standing.translation, rotation: over * standing.rotation, ..standing });
         }
-        let Some(chest) = skis.chest else { continue };
-        // About the way it goes, whatever way the joint lies
-        let above = parents.iter_ancestors(chest).take_while(|&e| e != actor)
-            .filter_map(|e| transforms.get(e).ok())
-            .fold(Quat::IDENTITY, |below, above| above.rotation * below);
-        let back = Quat::from_rotation_z(-skis.lean * UPRIGHT);
-        if let Ok(mut joint) = transforms.get_mut(chest) {
-            skis.clip = Some(joint.rotation);
-            joint.rotation = (above.inverse() * back * above * joint.rotation).normalize();
+        // Of a joint, in the actor's frame
+        let stands = |joint: Entity, transforms: &Query<&mut Transform>| {
+            std::iter::once(joint).chain(parents.iter_ancestors(joint)).take_while(|&e| e != actor)
+                .filter_map(|e| transforms.get(e).ok())
+                .fold(Mat4::IDENTITY, |below, above| above.to_matrix() * below)
+        };
+        if let Some(chest) = skis.chest {
+            let (_, whole, _) = stands(chest, &transforms).to_scale_rotation_translation();
+            // About the way it goes, whatever way the joint lies
+            let back = Quat::from_rotation_z(-skis.lean * UPRIGHT);
+            if let Ok(mut joint) = transforms.get_mut(chest) {
+                skis.clip = Some(joint.rotation);
+                joint.rotation = (joint.rotation * whole.inverse() * back * whole).normalize();
+            }
+        }
+        let laid = Quat::from_rotation_x(climbs) * Quat::from_rotation_z(rolls);
+        for ((foot, turned, at), ski) in skis.feet.into_iter().flatten().zip(skis.pair) {
+            let (_, now, ankle) = stands(foot, &transforms).to_scale_rotation_translation();
+            let turns = now * turned.inverse();
+            // Down from the ankle to under the sole, and up the slope as far
+            // ahead as it is
+            let under = ankle - turns * Vec3::Y * (at.y + SOLE);
+            let place = Transform { translation: under - Vec3::Y * under.z * climbs.tan(), rotation: laid * turns, ..default() };
+            if let Ok(mut ski) = transforms.get_mut(ski) {
+                ski.set_if_neq(Transform { scale: ski.scale, ..place });
+            }
         }
     }
 }
@@ -408,18 +434,18 @@ mod tests {
     #[test]
     fn skis_are_drawn_while_they_are_on() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<WorldAsset>().init_asset::<Gltf>();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<WorldAsset>().init_asset::<Gltf>().init_asset::<GltfNode>();
         let world = app.world_mut();
         world.insert_resource(Map::new(qrz::Map::new(HEX_RADIUS, RISE)));
         world.init_resource::<RenderOrigin>();
         world.init_resource::<InputQueues>();
         world.init_resource::<Settings>();
         let rig = world.spawn_empty().id();
-        let actor = world.spawn((Status { mounted: Some(Kind::Skis), ..default() }, player(), Animates(rig))).id();
+        let actor = world.spawn((Status { mounted: Some(Kind::Skis), ..default() }, player(), Animates(rig), Rig(Handle::default()))).id();
         for _ in 0..2 {
             world.run_system_once(ski).unwrap();
         }
-        assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 1);
+        assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 2);
         world.get_mut::<Status>(actor).unwrap().mounted = None;
         world.run_system_once(ski).unwrap();
         assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 0);
@@ -448,8 +474,10 @@ mod tests {
         let actor = world.spawn((Transform::IDENTITY, goes, AirTime::default())).id();
         let root = world.spawn((Transform::IDENTITY, ChildOf(actor))).id();
         let chest = world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), ChildOf(root))).id();
-        let pair = world.spawn((Transform::IDENTITY, ChildOf(actor))).id();
-        world.entity_mut(actor).insert(Skis { pair, stands: Some((root, Transform::IDENTITY)), chest: Some(chest), clip: None, facing: None, lean: 0.0 });
+        let foot = world.spawn((Transform::from_xyz(0.1, 0.1, 0.0), ChildOf(root))).id();
+        let pair = [(); 2].map(|_| world.spawn((Transform::IDENTITY, ChildOf(actor))).id());
+        let feet = Some([(foot, Quat::IDENTITY, Vec3::new(0.1, 0.1, 0.0)); 2]);
+        world.entity_mut(actor).insert(Skis { pair, feet, stands: Some((root, Transform::IDENTITY)), chest: Some(chest), clip: None, facing: None, lean: 0.0 });
         for step in 0..40 {
             world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(16));
             // To its left, which is counter-clockwise from above
@@ -462,6 +490,9 @@ mod tests {
         assert!(head.x < -0.3 && head.y > 0.8, "its left is -x: {head}");
         let up = world.get::<Transform>(root).unwrap().rotation * world.get::<Transform>(chest).unwrap().rotation * Vec3::Y;
         assert!(up.x < -0.05 && up.x > head.x, "its chest is nearer upright: {up}");
+        let ski = world.get::<Transform>(pair[0]).unwrap();
+        assert!((ski.rotation * Vec3::Y).x < -0.1, "its ski goes with its foot");
+        assert!((ski.translation.x - 0.1).abs() < 0.05 && ski.translation.y > 0.0, "and lies under it: {}", ski.translation);
     }
 
     /// A rider is on no horse from the press that opens its glider, though
