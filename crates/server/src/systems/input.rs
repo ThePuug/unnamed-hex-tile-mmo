@@ -240,7 +240,7 @@ pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Has<RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>)>,
+    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Has<RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>, Option<&common_bevy::components::resources::CombatState>)>,
     map: Res<Map>,
     held: Res<Held>,
     settings: Res<common_bevy::settings::Settings>,
@@ -250,7 +250,7 @@ pub fn apply(
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
         let Some(buffer) = buffers.get_mut(&ent) else { continue };
-        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ, endurance, side, intent, activating)) = query.get_mut(ent) else { continue };
+        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ, endurance, side, intent, activating, combat)) = query.get_mut(ent) else { continue };
         let Some(common_bevy::resources::Queued { input: front, .. }) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
@@ -275,7 +275,7 @@ pub fn apply(
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
-            airtime.state = press(airtime.state, course, typ, &mut status, &mut turn.carry, &settings);
+            airtime.state = press(airtime.state, course, typ, &mut status, &mut turn.carry, &settings, combat.is_some_and(|combat| combat.in_combat));
         }
         let faced = key_bits.faced(turn.heading, status.turn_pace(&settings));
         if opens && key_bits.is_pressed(KB_DASH) {
@@ -649,6 +649,31 @@ mod tests {
         assert_eq!(dashes(cost, Activating::default()), (0.0, true));
         assert_eq!(dashes(cost - 1.0, Activating::default()), (cost - 1.0, false));
         assert_eq!(dashes(100.0, Activating(Some(parry))), (100.0, false));
+    }
+
+    /// A player gets on its skis out of a fight and never in one.
+    #[test]
+    fn no_skis_are_got_on_in_a_fight() {
+        let mounted = |in_combat: bool| {
+            let mut app = App::new();
+            app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
+            app.add_message::<Do>();
+            app.init_resource::<InputQueues>();
+            app.init_resource::<common_bevy::settings::Settings>();
+            app.init_resource::<Held>();
+            app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
+            app.add_systems(Update, apply);
+            let falling = AirTime { state: common_bevy::components::Air::Falling(0), ..default() };
+            let combat = common_bevy::components::resources::CombatState { in_combat, ..default() };
+            let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { second: common::mount::Kind::Skis, ..default() }, combat)).id();
+            app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
+                queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
+            app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: KeyBits::from(KB_JUMP), dt: 0, seq: 2 } });
+            app.update();
+            app.world().get::<Status>(ent).unwrap().mounted
+        };
+        assert_eq!(mounted(false), Some(common::mount::Kind::Skis));
+        assert_eq!(mounted(true), None);
     }
 
     /// A blow that lands ends the sprint of whoever it lands on and of who

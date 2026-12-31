@@ -391,7 +391,10 @@ new one is a row there, its settings and how it is drawn. What has a rider
 off it is the mount's too (`Kind::ends`). A player has a first mount, got on
 from the ground, and a second, `Status::second`, got on and off by the jump
 key in the air (`movement::press`): a glider, which is a state of the air
-(`Air::Gliding`), or skis, which take up the speed it went at. Where a piece
+(`Air::Gliding`), or skis, which take up the speed it went at. In a fight it
+gets on neither its first nor any second but the glider: the client hears of a
+fight late, so each input keeps whether it opened in one (`Queued::fights`) and
+news of one has the player on what the server says (`input::Carried`). Where a piece
 of input leaves a rider is asked after each (`movement::settle`), on both
 sides, so skis come off on ground with no snow; snow is told in whole levels
 (`weather::snow_level`), since the two sides' clocks are a little apart. One with momentum

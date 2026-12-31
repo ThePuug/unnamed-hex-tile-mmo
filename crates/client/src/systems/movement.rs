@@ -186,7 +186,7 @@ pub fn replay(
     let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
     let course = key_bits.course();
     let mut carry = turn.carry;
-    if key_bits.is_pressed(KB_JUMP) { air = press(air, course, typ, status, &mut carry, settings); }
+    if key_bits.is_pressed(KB_JUMP) { air = press(air, course, typ, status, &mut carry, settings, queued.fights); }
     // Whether its player can pay for a dash is asked as the key is pressed
     if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, status.turn_pace(settings)), status, settings); }
     let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry };

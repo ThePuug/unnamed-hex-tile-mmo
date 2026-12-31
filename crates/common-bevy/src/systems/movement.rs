@@ -275,9 +275,10 @@ pub fn glide_fall(settings: &Settings) -> f32 {
 /// has it. On its skis, with the ground only now gone from under it, the press
 /// is the jump it was late for. One that has begun its jump and not left the ground
 /// has nothing to get on yet, and a dash is gone through with. Whatever it rode
-/// it is off by the same press: `status` is left as the
+/// it is off by the same press. One that `fights` gets on no second mount but
+/// its glider, which a fight does not end: `status` is left as the
 /// press leaves the actor, for this input and every one after it.
-pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status: &mut Status, carry: &mut Carry, settings: &Settings) -> Air {
+pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status: &mut Status, carry: &mut Carry, settings: &Settings, fights: bool) -> Air {
     match air {
         Air::Grounded => jump(ActorIdentity::crouch_of(typ, Some(&*status), settings), JUMP_DURATION_MS),
         Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { .. } => air,
@@ -293,6 +294,7 @@ pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status:
             status.mounted = None;
             Air::Gliding
         }
+        Air::Rising(_) | Air::Falling(_) if fights => air,
         Air::Rising(_) | Air::Falling(_) => {
             let went = status.mounted.map_or(100, |kind| settings.get(kind.ride().pace));
             *carry = Carry::at(if course.is_some_and(|course| !course.aback()) { went } else { 0 });
@@ -3712,15 +3714,15 @@ mod tests {
             let riding = Status { mounted: Some(mount::Kind::Horse), ..afoot };
             for before in [afoot, riding] {
                 let mut status = before;
-                let jumped = press(Air::Grounded, None, None, &mut status, &mut Carry::default(), &settings);
+                let jumped = press(Air::Grounded, None, None, &mut status, &mut Carry::default(), &settings, false);
                 assert!(matches!(jumped, Air::Crouching { .. }));
-                assert_eq!(press(jumped, None, None, &mut status, &mut Carry::default(), &settings), jumped, "a press in the crouch");
+                assert_eq!(press(jumped, None, None, &mut status, &mut Carry::default(), &settings, false), jumped, "a press in the crouch");
                 assert_eq!(status, before, "a rider jumps on its horse");
                 for air in [Air::Rising(100), Air::Falling(300)] {
                     let mut status = before;
-                    assert_eq!(press(air, None, None, &mut status, &mut Carry::default(), &settings), Air::Gliding, "from {air:?}");
+                    assert_eq!(press(air, None, None, &mut status, &mut Carry::default(), &settings, false), Air::Gliding, "from {air:?}");
                     assert_eq!(status, afoot, "it glides afoot");
-                    assert!(matches!(press(Air::Gliding, None, None, &mut status, &mut Carry::default(), &settings), Air::Falling(_)));
+                    assert!(matches!(press(Air::Gliding, None, None, &mut status, &mut Carry::default(), &settings, false), Air::Falling(_)));
                     assert_eq!(status, afoot, "and falls so");
                 }
             }
@@ -3791,7 +3793,7 @@ mod tests {
         let still = run(landed, 500, 16, &map);
         assert_eq!(still.position.offset.xz(), landed.position.offset.xz(), "it glided on along the ground");
 
-        let let_go = MovementInput { airtime: press(Air::Gliding, None, None, &mut Status::default(), &mut Carry::default(), &Settings::default()), ..aloft(Air::Gliding) };
+        let let_go = MovementInput { airtime: press(Air::Gliding, None, None, &mut Status::default(), &mut Carry::default(), &Settings::default(), false), ..aloft(Air::Gliding) };
         let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map), calculate_movement(let_go, 16, &map));
         let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
         assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
@@ -3812,11 +3814,11 @@ mod tests {
                 crate::components::entity_type::actor::Resilience::Vital,
                 ActorIdentity::Player(Default::default()),
             ));
-            let pressed = press(Air::Grounded, None, Some(&player), &mut Status { mounted, ..default() }, &mut Carry::default(), &settings);
+            let pressed = press(Air::Grounded, None, Some(&player), &mut Status { mounted, ..default() }, &mut Carry::default(), &settings, false);
             assert_eq!(pressed, Air::Crouching { left, pace, rises: JUMP_DURATION_MS }, "mounted {mounted:?}");
         }
         settings.set(Setting::JumpCrouch, 0);
-        assert_eq!(press(Air::Grounded, None, None, &mut Status::default(), &mut Carry::default(), &settings), Air::Rising(JUMP_DURATION_MS));
+        assert_eq!(press(Air::Grounded, None, None, &mut Status::default(), &mut Carry::default(), &settings, false), Air::Rising(JUMP_DURATION_MS));
     }
 
     /// Winding up to jump it runs on over the ground at the share of its
@@ -3974,7 +3976,7 @@ mod tests {
             for tick in 0..500 {
                 // Now and again it jumps, as one held against a taller rock does
                 if tick % 60 == 59 && input.airtime == Air::Grounded {
-                    input.airtime = press(input.airtime, None, None, &mut Status::default(), &mut Carry::default(), &input.settings);
+                    input.airtime = press(input.airtime, None, None, &mut Status::default(), &mut Carry::default(), &input.settings, false);
                 }
                 let next = run(input, 16, 16, &map);
                 let moved = next.position.offset.xz().distance(input.position.offset.xz());
@@ -4296,11 +4298,26 @@ mod tests {
         for (mounted, course, pace) in [(None, Some(Course::AHEAD), 1.0), (Some(Kind::Horse), Some(Course::AHEAD), horse), (None, None, 0.0), (Some(Kind::Horse), Some(Course::BACK), 0.0)] {
             for air in [Air::Rising(100), Air::Falling(200), Air::Falling(-300)] {
                 let (mut status, mut carry) = (Status { mounted, second: Kind::Skis, ..default() }, Carry::default());
-                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings), air);
+                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings, false), air);
                 assert_eq!((status.mounted, carry.pace()), (Some(Kind::Skis), pace));
-                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings), air);
+                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings, false), air);
                 assert_eq!(status.mounted, None);
             }
+        }
+    }
+
+    /// One in a fight gets on no skis, and off them and under its glider as ever.
+    #[test]
+    fn a_press_in_a_fight_gets_on_nothing_but_a_glider() {
+        let settings = Settings::default();
+        let pressed = |mounted: Option<Kind>, second: Kind, air: Air| {
+            let (mut status, mut carry) = (Status { mounted, second, ..default() }, Carry::default());
+            (press(air, Some(Course::AHEAD), None, &mut status, &mut carry, &settings, true), status.mounted, carry.pace())
+        };
+        for air in [Air::Rising(100), Air::Falling(200)] {
+            assert_eq!(pressed(None, Kind::Skis, air), (air, None, 0.0));
+            assert_eq!(pressed(Some(Kind::Skis), Kind::Skis, air), (air, None, 0.0));
+            assert_eq!(pressed(None, Kind::Glider, air), (Air::Gliding, None, 0.0));
         }
     }
 
@@ -4420,14 +4437,14 @@ mod tests {
 
         let skis = || Status { mounted: Some(Kind::Skis), second: Kind::Skis, ..default() };
         let (mut status, mut carry) = (skis(), Carry::at(200).slips(skis().momentum(&settings).unwrap()));
-        assert_eq!(press(Air::Falling(30), None, None, &mut status, &mut carry, &settings), Air::Rising(JUMP_DURATION_MS));
+        assert_eq!(press(Air::Falling(30), None, None, &mut status, &mut carry, &settings, false), Air::Rising(JUMP_DURATION_MS));
         assert_eq!(status, skis());
         let mut never = Settings::default();
         never.set(Setting::SkiLate, 0);
         let (mut off, mut late) = (skis(), Carry::at(200).slips(skis().momentum(&never).unwrap()));
-        press(Air::Falling(30), None, None, &mut off, &mut late, &never);
+        press(Air::Falling(30), None, None, &mut off, &mut late, &never, false);
         assert_eq!(off.mounted, None, "nor is any press late where no time is set for it");
-        press(Air::Rising(200), None, None, &mut status, &mut carry, &settings);
+        press(Air::Rising(200), None, None, &mut status, &mut carry, &settings, false);
         assert_eq!(status.mounted, None, "a press after that has them off");
     }
 
@@ -4621,7 +4638,7 @@ mod tests {
         let stood = run(still, 1000, 16, &map);
         assert_eq!((stood.airtime, stood.position), (Air::Grounded, at.position));
 
-        let pressed = press(Air::Grounded, None, None, &mut rider.clone(), &mut Carry::default(), &at.settings);
+        let pressed = press(Air::Grounded, None, None, &mut rider.clone(), &mut Carry::default(), &at.settings, false);
         assert!(matches!(pressed, Air::Crouching { .. }), "a press there jumps, and opens no glider");
         let top = |input: MovementInput| (0..40).fold((input, 0f32), |(at, top), _| { let at = run(at, 16, 16, &map); (at, top.max(at.position.offset.y)) });
         let (gone, ran) = top(MovementInput { airtime: pressed, ..at });

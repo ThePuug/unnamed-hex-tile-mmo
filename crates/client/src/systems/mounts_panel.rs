@@ -172,13 +172,13 @@ enum Shade {
 
 /// How the mount of `place` is drawn: ridden, or as its key would have the
 /// player on it, the first's on the ground and out of a fight and the second's
-/// off the ground alone (`movement::press`, `server::systems::mount`).
+/// off the ground alone, and but for a glider out of a fight too (`movement::press`, `server::systems::mount`).
 fn shade(place: Place, status: &Status, air: Air, fights: bool) -> Shade {
     let kind = place.holds(status);
     let ridden = status.mounted == Some(kind) || kind == Kind::Glider && air == Air::Gliding;
     let acts = match place {
         Place::First => !air.airborne() && !fights,
-        Place::Second => matches!(air, Air::Rising(_) | Air::Falling(_)),
+        Place::Second => matches!(air, Air::Rising(_) | Air::Falling(_)) && (!fights || kind == Kind::Glider),
     };
     match (ridden, acts) {
         (true, _) => Shade::Ridden,
@@ -328,6 +328,8 @@ mod tests {
         assert_eq!(shades(skis, Air::Grounded, false), [Shade::Plain, Shade::Dim]);
         assert_eq!(shades(skis, Air::Falling(80), false), [Shade::Dim, Shade::Plain]);
         assert_eq!(shades(skis, Air::Grounded, true), [Shade::Dim, Shade::Dim]);
+        assert_eq!(shades(skis, Air::Falling(80), true), [Shade::Dim, Shade::Dim], "in a fight none is got on");
+        assert_eq!(shades(Status::default(), Air::Falling(80), true), [Shade::Dim, Shade::Plain], "but a glider");
         assert_eq!(shades(Status { mounted: Some(Kind::Skis), ..skis }, Air::Grounded, false), [Shade::Plain, Shade::Ridden]);
         assert_eq!(shades(Status::default(), Air::Gliding, false), [Shade::Dim, Shade::Ridden]);
     }
