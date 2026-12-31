@@ -30,6 +30,8 @@ pub enum Dismount {
     Busy,
     /// A bouncer
     Thrown,
+    /// Its feet on the ground, on snow or off it
+    Grounded { snow: bool },
 }
 
 /// What a mount declares of how it goes, each a setting in hundredths.
@@ -56,18 +58,52 @@ pub struct Gathers {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Horse, Kind::Glider, Kind::Skis];
+
+    /// The number a store keeps it by, given once and never again.
+    pub fn id(self) -> u32 {
+        match self {
+            Kind::Horse => 1,
+            Kind::Glider => 2,
+            Kind::Skis => 3,
+        }
+    }
+
+    pub fn of(id: u32) -> Option<Kind> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Horse => "Horse",
+            Kind::Glider => "Glider",
+            Kind::Skis => "Skis",
+        }
+    }
+
+    /// What it does for its rider, and what has them off it.
+    pub fn says(self) -> &'static str {
+        match self {
+            Kind::Horse => "Runs and swims. A fight, work or a bouncer has you off it.",
+            Kind::Glider => "Carries you ahead as it sinks. The ground ends it.",
+            Kind::Skis => "Keep your speed and gather more downhill. Off snow, they come off.",
+        }
+    }
+
     /// Whether it is a second mount.
     pub fn is_second(self) -> bool {
         matches!(self, Kind::Glider | Kind::Skis)
     }
 
-    /// Whether `by` has its rider off it. Under a glider nothing of `Busy` is
-    /// begun, and no bouncer is come onto.
+    /// Whether `by` has its rider off it.
     pub fn ends(self, by: Dismount) -> bool {
         match (self, by) {
-            (Kind::Horse, Dismount::Busy | Dismount::Thrown) => true,
-            (Kind::Skis, Dismount::Busy) => true,
-            (Kind::Skis, Dismount::Thrown) | (Kind::Glider, _) => false,
+            (_, Dismount::Busy) => true,
+            (Kind::Horse, Dismount::Thrown) => true,
+            (Kind::Glider | Kind::Skis, Dismount::Thrown) => false,
+            (Kind::Horse, Dismount::Grounded { .. }) => false,
+            (Kind::Glider, Dismount::Grounded { .. }) => true,
+            (Kind::Skis, Dismount::Grounded { snow }) => !snow,
         }
     }
 

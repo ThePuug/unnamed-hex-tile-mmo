@@ -74,6 +74,8 @@ impl Plugin for UiPlugin {
         );
         app.add_systems(Update, (skills_panel::handle_numpad, skills_panel::place, skills_panel::handle_loadout_taken, skills_panel::sync_bar, skills_panel::update, skills_panel::update_card).chain());
 
+        app.add_systems(Update, (crate::systems::mounts_panel::handle_numpad, crate::systems::mounts_panel::update));
+
         // Dropping from the bag
         app.add_systems(Update, (bag_panel::handle_numpad, (drop_panel::handle_keys, drop_panel::update).chain()));
 

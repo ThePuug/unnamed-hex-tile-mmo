@@ -36,6 +36,7 @@ pub mod look;
 pub mod lock;
 pub mod loot_window;
 pub mod mount;
+pub mod mounts_panel;
 pub mod movement;
 pub mod renet;
 pub mod rune;

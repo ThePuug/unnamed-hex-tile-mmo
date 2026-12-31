@@ -371,6 +371,7 @@ pub fn do_confirm(
     map: Res<Map>,
     settings: Res<common_bevy::settings::Settings>,
     mut corrections: ResMut<crate::systems::movement::Corrections>,
+    snow: crate::systems::movement::Snow,
 ) {
     for message in reader.read() {
         let Do { event: Event::Confirm { ent, seq, position, airtime, turn } } = message else { continue };
@@ -389,7 +390,7 @@ pub fn do_confirm(
         let mut status = removed.under.unwrap_or_default();
         if let Ok((mut pos, mut air, mut turn0, attrs, typ)) = query.get_mut(ent) {
             let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, &map, &settings).position;
+            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, snow.level(&pos), &map, &settings).position;
             let off = map.convert(position.tile - predicted.tile) + position.offset - predicted.offset;
             corrections.furthest = corrections.furthest.max(off.length());
             *pos = *position;
@@ -456,6 +457,8 @@ mod tests {
         sets_up(crate::systems::drop_panel::handle_keys);
         sets_up(crate::systems::bag_panel::handle_numpad);
         sets_up(crate::systems::equipment_panel::handle_numpad);
+        sets_up(crate::systems::mounts_panel::handle_numpad);
+        sets_up(crate::systems::mounts_panel::update);
         sets_up(crate::systems::character_panel::toggle_panel);
         sets_up(crate::systems::character_panel_respec::handle_numpad);
         sets_up(crate::systems::skills_panel::handle_numpad);
@@ -521,6 +524,8 @@ mod tests {
     /// at every tick.
     #[test]
     fn a_player_is_replayed_to_where_the_server_has_it() {
+        /// Over some of the rough ground
+        const SNOW: i32 = 0;
         let (map, settings) = (rough(), Settings::default());
         let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(default())));
         let run = |at: MovementOutput, status: &mut Status, keys: KeyBits, dt: u16| {
@@ -546,9 +551,7 @@ mod tests {
                 afoot: Afoot::of(Some(&typ), Some(status), &settings),
                 settings,
             }, dt, &map);
-            if out.airtime.thrown() {
-                status.dismount(common::mount::Dismount::Thrown);
-            }
+            common_bevy::systems::movement::settle(status, &out, SNOW, &map);
             out
         };
         let (mut glided, mut dashed, mut sprinted, mut rode, mut skied, mut thrown) = (0, 0, 0, 0, 0, 0);
@@ -596,7 +599,7 @@ mod tests {
                     thrown += (mounted && status.mounted.is_none()) as u32;
                 }
                 let queue = &world.resource::<InputQueues>().get(&ent).unwrap().queue;
-                let (client, left) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, Some(&typ), &map, &settings);
+                let (client, left) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, Some(&typ), SNOW, &map, &settings);
                 let Event::Input { key_bits, dt: unsent, .. } = queue.front().unwrap().input else { unreachable!() };
                 let mut status = status;
                 assert_eq!(client, run(server, &mut status, key_bits, unsent), "walk {walk}, tick {tick}");

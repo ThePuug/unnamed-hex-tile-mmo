@@ -2,7 +2,7 @@
 //! to physics with confirmation, and the movement intents other clients
 //! simulate from.
 
-use common::mount::Dismount;
+use common_bevy::weather::snow_level;
 use std::collections::HashMap;
 use std::time::Duration;
 use common_bevy::Moment;
@@ -244,6 +244,7 @@ pub fn apply(
     map: Res<Map>,
     held: Res<Held>,
     settings: Res<common_bevy::settings::Settings>,
+    calendar: Option<(Res<combat::RunTime>, Res<Time>, Res<crate::resources::islands::Islands>)>,
 ) {
     for message in reader.read() {
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
@@ -313,9 +314,11 @@ pub fn apply(
             afoot: Afoot::of(typ, Some(&status), &settings),
             settings: *settings,
         }, dt, &map);
-        if out.airtime.thrown() {
-            status.dismount(Dismount::Thrown);
-        }
+        let snow = calendar.as_ref().map_or(i32::MAX, |(runtime, time, islands)| {
+            let biome = islands.cell_of(out.position.tile.q, out.position.tile.r).and_then(|cell| islands.biome(cell));
+            snow_level(runtime.calendar.at(runtime.now(time)), biome)
+        });
+        common_bevy::systems::movement::settle(&mut status, &out, snow, &map);
         if let Some(mut kept) = kept.filter(|kept| **kept != status) {
             *kept = status;
             commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });

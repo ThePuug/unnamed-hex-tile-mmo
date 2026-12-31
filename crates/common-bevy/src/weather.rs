@@ -10,6 +10,7 @@
 //! lightning storms. A moment is only ever floated as its difference from
 //! a period's start (AGENTS.md anti-pattern 11).
 
+use common::exact::Exact;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use bevy::math::Vec3;
@@ -228,8 +229,14 @@ pub fn snow_line(ms: u128, biome: Option<Biome>) -> f32 {
         Some(Biome::Meadow | Biome::Marsh | Biome::Pinewood | Biome::Highland) | None => {}
     }
     let seasons = 4.0 * Date::turned(ms);
-    let warmth = (FRAC_PI_2 * (seasons - 1.5)).cos();
+    let warmth = (FRAC_PI_2 * (seasons - 1.5)).cosine();
     (SNOW_LINE_MID + SNOW_LINE_SWING * warmth) as f32
+}
+/// The level that ground stands over to have snow on it, as [`snow_line`] has it.
+/// In whole levels it holds for hours, so a client and its server, whose clocks
+/// are a little apart, have the same.
+pub fn snow_level(ms: u128, biome: Option<Biome>) -> i32 {
+    snow_line(ms, biome).round() as i32
 }
 const SNOW_LINE_MID: f64 = 70.0;
 const SNOW_LINE_SWING: f64 = 90.0;

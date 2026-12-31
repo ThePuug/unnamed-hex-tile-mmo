@@ -18,17 +18,19 @@ pub enum PanelTab {
     Attributes,
     Skills,
     Equipment,
+    Mounts,
     Bag,
 }
 
 impl PanelTab {
-    pub const ALL: [PanelTab; 4] = [PanelTab::Attributes, PanelTab::Skills, PanelTab::Equipment, PanelTab::Bag];
+    pub const ALL: [PanelTab; 5] = [PanelTab::Attributes, PanelTab::Skills, PanelTab::Equipment, PanelTab::Mounts, PanelTab::Bag];
 
     pub fn name(self) -> &'static str {
         match self {
             PanelTab::Attributes => "Attributes",
             PanelTab::Skills => "Skills",
             PanelTab::Equipment => "Equipment",
+            PanelTab::Mounts => "Mounts",
             PanelTab::Bag => "Bag",
         }
     }
@@ -501,6 +503,7 @@ pub fn setup(
         .id();
     crate::systems::skills_panel::spawn_tab(&mut commands, content, &asset_server);
     equipment_panel::spawn_tab(&mut commands, content);
+    crate::systems::mounts_panel::spawn_tab(&mut commands, content, &asset_server);
     bag_panel::spawn_tab(&mut commands, content);
 
     commands

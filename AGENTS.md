@@ -391,14 +391,17 @@ new one is a row there, its settings and how it is drawn. What has a rider
 off it is the mount's too (`Kind::ends`). A player has a first mount, got on
 from the ground, and a second, `Status::second`, got on and off by the jump
 key in the air (`movement::press`): a glider, which is a state of the air
-(`Air::Gliding`), or skis, which take up the speed it went at. One with momentum
+(`Air::Gliding`), or skis, which take up the speed it went at. Where a piece
+of input leaves a rider is asked after each (`movement::settle`), on both
+sides, so skis come off on ground with no snow; snow is told in whole levels
+(`weather::snow_level`), since the two sides' clocks are a little apart. One with momentum
 carries its rider by the speed it has gathered, `Turn::carry`, confirmed with
 the turn and replayed as a sprint is. That speed is whole numbers alone, so it
 is the same on every machine; a float in it, or a rate read off a clock, has
 the two sides part. It holds for a beat (`mount::BEAT_MS`), and a sub-step
 ends with the beat, since a walk is solved at one speed; what the ground gives
-is read only as a beat ends. In the air it holds. Unbuilt: snow, which skis
-ask nothing of yet, and a skier's model, poles and stance.
+is read only as a beat ends. In the air it holds. Unbuilt: a skier's
+model, poles and stance.
 
 **Clear of rock.** Where an actor is drawn is its place but beside rock: a
 body has a radius (`ActorIdentity::radius`), half its trunk's width as its

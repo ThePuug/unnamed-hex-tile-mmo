@@ -40,9 +40,6 @@ use crate::{
 /// The key that gets on the horse, or off it.
 pub const KEYCODE_MOUNT: KeyCode = KeyCode::Slash;
 
-/// The key that changes the second mount for the other.
-pub const KEYCODE_SECOND: KeyCode = KeyCode::KeyK;
-
 /// The horse's GLB, the same body under every rider.
 fn horse() -> String {
     "actors/horse-basic.glb".to_string()
@@ -89,7 +86,7 @@ impl Mount {
 }
 
 /// Asks the server to get the player on its horse or off it when / is
-/// pressed, and to change its second mount when K is.
+/// pressed.
 pub fn request(
     mut keys: crate::systems::help::Keys,
     player: Query<(Entity, Option<&Status>), (With<Actor>, With<PlayerControlled>)>,
@@ -102,11 +99,6 @@ pub fn request(
         let on = Some(Kind::Horse).filter(|&horse| status.and_then(|s| s.mounted) != Some(horse));
         info!("mount: asking to ride {on:?}");
         writer.write(Try { event: Event::Mount { ent, on } });
-    }
-    if keys.pressed(KEYCODE_SECOND, "Change your second mount, got on by a jump in the air: a glider or skis") {
-        let kind = if status.is_some_and(|s| s.second == Kind::Skis) { Kind::Glider } else { Kind::Skis };
-        info!("mount: asking for {kind:?}");
-        writer.write(Try { event: Event::Second { ent, kind } });
     }
 }
 

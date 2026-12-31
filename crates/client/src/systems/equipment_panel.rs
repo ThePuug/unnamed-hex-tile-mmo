@@ -375,9 +375,9 @@ mod tests {
         assert_eq!(PanelTab::Attributes.above(), PanelTab::Attributes);
         assert_eq!(PanelTab::Attributes.below(), PanelTab::Skills);
         assert_eq!(PanelTab::Skills.below(), PanelTab::Equipment);
-        assert_eq!(PanelTab::Equipment.below(), PanelTab::Bag);
+        assert_eq!(PanelTab::Equipment.below(), PanelTab::Mounts);
         assert_eq!(PanelTab::Bag.below(), PanelTab::Bag);
-        assert_eq!(PanelTab::Bag.above(), PanelTab::Equipment);
+        assert_eq!(PanelTab::Bag.above(), PanelTab::Mounts);
         assert_eq!(PanelTab::Equipment.above(), PanelTab::Skills);
         assert_eq!(PanelTab::Skills.above(), PanelTab::Attributes);
         assert_eq!(PanelTab::ALL.first().copied(), Some(PanelTab::default()));

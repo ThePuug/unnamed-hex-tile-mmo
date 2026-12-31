@@ -227,9 +227,9 @@ impl Status {
     }
 
     /// The status with every effect ended, as a body stands again with it:
-    /// what its bag weighs is all that stays
+    /// what its bag weighs stays, and the second mount it has with it
     pub fn ended(&self) -> Status {
-        Status { burden: self.burden, ..default() }
+        Status { burden: self.burden, second: self.second, ..default() }
     }
 
     /// Whether an actor with `status` is held in place now: it neither

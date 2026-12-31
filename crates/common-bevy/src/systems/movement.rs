@@ -1994,6 +1994,26 @@ fn into_arc(pos: Vec2, to: Vec2, centre: Vec2, toward: Vec2, half: f32) -> Optio
     (swept < sweep.abs()).then(|| (swept, if swept > 0.0 { centre + turned(swept * sweep.signum()).rotate(m) } else { pos }))
 }
 
+/// Whether snow lies on the tile under `position`, where it lies over the level
+/// `snow` ([`crate::weather::snow_level`]): none on water, nor under rock.
+pub fn snowy(position: Position, snow: i32, map: &Map) -> bool {
+    map.stood(position.reached(map)).is_some_and(|floor| floor.z > snow && map.water_over(floor).is_none() && !map.under_rock(floor))
+}
+
+/// Has a rider off its mount where a piece of its input has left it as ends the
+/// ride, `out`, with snow over the level `snow`. The server asks it of each
+/// piece it runs, and the client of the same as it replays.
+pub fn settle(status: &mut Status, out: &MovementOutput, snow: i32, map: &Map) {
+    if status.mounted.is_none() {
+        return;
+    }
+    if out.airtime.thrown() {
+        status.dismount(Dismount::Thrown);
+    } else if out.airtime.held_up() {
+        status.dismount(Dismount::Grounded { snow: snowy(out.position, snow, map) });
+    }
+}
+
 /// Runs one piece of a player's input, `dt` milliseconds of it, and moves
 /// its position onto the tile it comes to. The server runs a piece to each
 /// message, and the client the same pieces again as it replays: the same
@@ -4184,6 +4204,26 @@ mod tests {
                 assert_eq!(status.mounted, None);
             }
         }
+    }
+
+    /// Skis come off on ground that is not snow, on water and under rock, and
+    /// in the air stay on over any; a horse is ridden on over all of it.
+    #[test]
+    fn skis_come_off_where_there_is_no_snow() {
+        let (map, _) = skier(None);
+        let floor = Qrz { q: 1, r: 0, z: -1 };
+        let after = |kind: Kind, airtime: Air, snow: i32| {
+            let mut status = Status { mounted: Some(kind), ..default() };
+            let out = MovementOutput { position: Position::at_tile(floor + Qrz::Z), heading: Heading::NORTH, since_step_ms: 0, airtime, trunk: 0.0, sprint_ms: 0, carry: default() };
+            settle(&mut status, &out, snow, &map);
+            status.mounted
+        };
+        assert_eq!(after(Kind::Skis, Air::Grounded, floor.z - 1), Some(Kind::Skis));
+        assert_eq!(after(Kind::Skis, Air::Grounded, floor.z), None);
+        assert_eq!(after(Kind::Skis, Air::Falling(100), i32::MAX), Some(Kind::Skis));
+        assert_eq!(after(Kind::Horse, Air::Grounded, i32::MAX), Some(Kind::Horse));
+        map.set_water(floor, Some(common::grid::Water::still(common::grid::Ground::level(floor.z + 1))));
+        assert_eq!(after(Kind::Skis, Air::Grounded, floor.z - 1), None);
     }
 
     /// A wall takes a skier's speed, met head on.
