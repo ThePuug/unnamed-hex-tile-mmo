@@ -241,8 +241,8 @@ fn main() {
         renet::send_try,
         world::follow_camera.in_set(camera::Follows),
         // Laid over what the clips made of the joints this frame
-        (crate::systems::trunk::unbend, crate::systems::spine::unlay).before(bevy::app::AnimationSystems),
-        (crate::systems::trunk::bend, crate::systems::spine::lay).after(bevy::app::AnimationSystems).before(bevy::transform::TransformSystems::Propagate),
+        (crate::systems::trunk::unbend, crate::systems::spine::unlay, mount::straighten).before(bevy::app::AnimationSystems),
+        (crate::systems::trunk::bend, crate::systems::spine::lay, mount::lean).after(bevy::app::AnimationSystems).before(bevy::transform::TransformSystems::Propagate),
         // A rope's ends are joints the animation moved this frame
         crate::systems::rope::draw.after(bevy::transform::TransformSystems::Propagate),
         // Bounds are lowered from where the camera now stands, once each

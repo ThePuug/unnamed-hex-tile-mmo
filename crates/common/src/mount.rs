@@ -142,6 +142,10 @@ const CLIMB: i32 = ONE / 4;
 /// The shares of its run a second a rider gains pushing and loses braking.
 const PUSHES: i32 = ONE;
 const BRAKES: i32 = 5 * ONE / 2;
+/// How much faster the ground must fall away under a rider than it went, for it
+/// to leave it: a grade by a speed. Under that it is held down, or it would
+/// hop at every fold of the ground.
+const LIFTS: i32 = ONE / 2;
 /// The part of what bars its way that a rider loses of its speed in a beat.
 const SCRAPES: i64 = 4;
 
@@ -178,6 +182,9 @@ pub struct Carry {
     /// In [`ONE`]ths of its own run
     speed: i32,
     beat_ms: u8,
+    /// How the ground climbed the way it went as its last beat ended: none in
+    /// the air, and since it turned, for a slope turned down is no edge
+    grade: Option<i32>,
 }
 
 /// `share` of `of`, both in [`ONE`]ths.
@@ -198,7 +205,7 @@ pub fn counted(share: f32) -> i32 {
 impl Carry {
     /// Carried at `percent` hundredths of its run.
     pub fn at(percent: i32) -> Carry {
-        Carry { speed: (percent as i64 * ONE as i64 / 100) as i32, beat_ms: 0 }
+        Carry { speed: (percent as i64 * ONE as i64 / 100) as i32, ..Carry::default() }
     }
 
     /// Its speed, as a share of its run.
@@ -219,7 +226,19 @@ impl Carry {
 
     /// Its beat begun again at the speed it has: in the air nothing changes it.
     pub fn flies(self) -> Carry {
-        Carry { beat_ms: 0, ..self }
+        Carry { beat_ms: 0, grade: None, ..self }
+    }
+
+    /// Whether the ground, climbing at `grade` from here, falls away from under
+    /// it: over a crest, off a ramp's end, from the flat onto a slope.
+    pub fn lifts(self, grade: i32) -> bool {
+        self.grade.is_some_and(|was| part(was - grade, self.speed) > LIFTS)
+    }
+
+    /// How fast it goes up, a share of its run where [`ONE`]'s grade climbs as
+    /// far as it goes, and under nought down.
+    pub fn climbs(self) -> f32 {
+        self.grade.map_or(0.0, |grade| part(grade, self.speed) as f32 / ONE as f32)
     }
 
     /// Its beat begun again under `by` on ground that climbs at `grade` the way
@@ -238,12 +257,12 @@ impl Carry {
         }
         let barred = ONE - clear.clamp(0, ONE);
         speed -= (speed as i64 * barred as i64 / (SCRAPES * ONE as i64)) as i32;
-        Carry { speed: speed.max(if way == Way::Pushes { CLIMB.min(by.push) } else { 0 }), beat_ms: 0 }
+        Carry { speed: speed.max(if way == Way::Pushes { CLIMB.min(by.push) } else { 0 }), beat_ms: 0, grade: Some(grade) }
     }
 
     /// A turn's step, which takes some of its speed.
     pub fn carves(self, by: Momentum) -> Carry {
-        Carry { speed: self.speed - part(self.speed, by.carve), ..self }
+        Carry { speed: self.speed - part(self.speed, by.carve), grade: None, ..self }
     }
 }
 
@@ -264,7 +283,7 @@ mod tests {
     }
 
     fn going(pace: f32) -> Carry {
-        Carry { speed: counted(pace), beat_ms: 0 }
+        Carry { speed: counted(pace), ..Carry::default() }
     }
 
     #[test]
@@ -290,6 +309,17 @@ mod tests {
         assert!(head_on.pace() < 0.05, "{}", head_on.pace());
         let hairpin = (0..12).fold(going(3.0), |carry, _| carry.carves(skis()));
         assert!((1.5..2.6).contains(&hairpin.pace()), "{}", hairpin.pace());
+    }
+
+    #[test]
+    fn it_leaves_ground_that_falls_away_faster_than_it_goes() {
+        let on = |pace: f32, was: f32| going(pace).beats(skis(), counted(was), ONE, Way::Coasts);
+        assert!(on(2.0, 0.0).lifts(counted(-0.8)), "from the flat onto a slope");
+        assert!(on(2.0, 0.6).lifts(0), "off a ramp's end");
+        assert!(!on(2.0, 0.0).lifts(counted(-0.1)) && !on(0.4, 0.0).lifts(-ONE), "not over a fold, nor slowly");
+        assert!(!on(2.0, -0.8).lifts(0), "nor at a slope's foot");
+        assert!(!on(2.0, 0.0).carves(skis()).lifts(-ONE), "nor turning down a slope");
+        assert!(!on(2.0, 0.6).flies().lifts(-ONE), "nor as it lands");
     }
 
     /// The very numbers a mixed run comes to: a machine that gives others

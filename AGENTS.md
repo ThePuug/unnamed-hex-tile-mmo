@@ -400,7 +400,11 @@ the turn and replayed as a sprint is. That speed is whole numbers alone, so it
 is the same on every machine; a float in it, or a rate read off a clock, has
 the two sides part. It holds for a beat (`mount::BEAT_MS`), and a sub-step
 ends with the beat, since a walk is solved at one speed; what the ground gives
-is read only as a beat ends. In the air it holds. What of them a character has unlocked is its
+is read only as a beat ends. In the air it holds. One
+that comes fast over ground that falls away, a crest, a ramp's end, the edge
+of a slope, leaves it at the speed it went up or down at (`Carry::lifts`,
+`movement::launched`): a fall from before its top, as a bouncer's throw is, so
+nothing new flies it. What of them a character has unlocked is its
 `Mounts`, kept with it, and nothing else names one it has not. Unbuilt: how
 a player unlocks one, an admin's has them all; and a skier's poles and clip.
 

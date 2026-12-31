@@ -450,6 +450,16 @@ pub fn rise_time(height: f32) -> f32 {
     (2.0 * height.max(0.0) / JUMP_PULL).sqrt()
 }
 
+/// How steep the steepest ground that is walked is, a height to a distance: a
+/// level a tile.
+const STEEPEST: f32 = RISE / (HEX_RADIUS * 1.732_050_8);
+
+/// The air of one that leaves the ground going up at `climbs`, in world units a
+/// millisecond, or down: a fall so long begun, or so long before its top.
+fn launched(climbs: f32) -> Air {
+    Air::Falling((-climbs / GRAVITY).round().clamp(-2000.0, 2000.0) as i16)
+}
+
 /// How far past a height a jump climbs that is over it for `ms`
 /// milliseconds, going up and coming down.
 pub fn over_for(ms: f32) -> f32 {
@@ -969,6 +979,9 @@ struct Walker<'a> {
     map: &'a Map,
     /// What stood about the last tile it was asked of
     about: std::cell::RefCell<Option<(Qrz, std::rc::Rc<[Footprint]>)>>,
+    /// How fast what it rides has it going up over the ground, in world units a
+    /// millisecond, which it leaves the ground at
+    climbs: f32,
 }
 
 /// What a walk came to.
@@ -1178,7 +1191,7 @@ impl Walker<'_> {
         match self.air {
             Air::Crouching { rises, .. } => Air::Rising(rises),
             Air::Striding { rises, .. } => Air::Striding { rises, over: true },
-            _ => Air::Falling(0),
+            _ => launched(self.climbs),
         }
     }
 
@@ -1214,7 +1227,6 @@ impl Walker<'_> {
     /// the steepest that is walked, a level a tile, and under nought downhill.
     fn grade(&self, at: Vec2, ahead: Vec2, floor: Qrz) -> f32 {
         const REACH: f32 = 0.05;
-        const STEEPEST: f32 = RISE / (HEX_RADIUS * 1.732_050_8);
         let over = |by: f32| self.support(at + ahead * by, floor);
         (over(REACH) - over(-REACH)) / (2.0 * REACH * STEEPEST)
     }
@@ -2063,7 +2075,12 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         settings: &settings,
         map,
         about: default(),
+        climbs: 0.0,
     };
+
+    // How fast one that carries so much goes up over the ground
+    let run = input.movement_speed * input.pace;
+    let rises = |carry: Carry| carry.climbs() * STEEPEST * run;
 
     while dt0 > 0 {
         // It goes up from a bouncer without its horse.
@@ -2176,11 +2193,18 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
                         };
                         let ahead = heading.to_world_dir();
                         let clear = walker.walk(from, ahead, input.movement_speed, 1, walker.topping(here), Some(floor)).moved.dot(ahead) / input.movement_speed;
-                        carry.beats(momentum, mount::counted(walker.grade(from, ahead, floor)), mount::counted(clear), way)
+                        let grade = mount::counted(walker.grade(from, ahead, floor));
+                        if walker.air == Air::Grounded && carry.lifts(grade) {
+                            walker.air = launched(rises(carry));
+                            carry.flies()
+                        } else {
+                            carry.beats(momentum, grade, mount::counted(clear), way)
+                        }
                     }
                     None => carry.flies(),
                 };
             }
+            walker.climbs = rises(carry);
             dt = dt.min(carry.holds_ms() as i16);
         }
 
@@ -4224,6 +4248,49 @@ mod tests {
         assert_eq!(after(Kind::Horse, Air::Grounded, i32::MAX), Some(Kind::Horse));
         map.set_water(floor, Some(common::grid::Water::still(common::grid::Ground::level(floor.z + 1))));
         assert_eq!(after(Kind::Skis, Air::Grounded, floor.z - 1), None);
+    }
+
+    /// A skier facing east at a horse's pace on the flat, which `lies` goes on
+    /// from at the tenth tile.
+    fn runs_onto(lies: impl Fn(i32) -> i32, carry: Carry) -> (Map, MovementInput) {
+        let (_, input) = skier(None);
+        let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+        for q in -4..=80 {
+            for r in -50..=12 {
+                map.insert(Qrz { q, r, z: lies((q - 10).max(0)) }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
+            }
+        }
+        (map, MovementInput { position: Position::at_tile(Qrz { q: 1, r: 0, z: 1 }), carry, ..input })
+    }
+
+    /// Milliseconds it is off the ground over `ms`, and the highest it comes
+    /// over where it set out, in levels.
+    fn off_the_ground(map: &Map, mut input: MovementInput, ms: u32) -> (u32, f32) {
+        let start: Vec3 = map.convert(input.position.tile);
+        let (mut aloft, mut top) = (0, 0.0f32);
+        for _ in 0..ms / 25 {
+            let out = advance(input, 25, map);
+            aloft += out.airtime.airborne() as u32 * 25;
+            let at: Vec3 = map.convert(out.position.tile);
+            top = top.max((at.y + out.position.offset.y - start.y) / RISE);
+            input = MovementInput { position: out.position, airtime: out.airtime, heading: out.heading, since_step_ms: out.since_step_ms, carry: out.carry, ..input };
+        }
+        (aloft, top)
+    }
+
+    #[test]
+    fn a_skier_flies_off_an_edge_it_comes_over_fast() {
+        let (slope, ramp) = (|x: i32| -x, |x: i32| if x <= 5 { x } else { 0 });
+        let (map, fast) = runs_onto(slope, Carry::at(250));
+        let (for_ms, _) = off_the_ground(&map, fast, 2500);
+        assert!(for_ms > 300, "from the flat onto a slope it flies {for_ms} ms");
+        let (_, slow) = runs_onto(slope, Carry::at(60));
+        assert_eq!(off_the_ground(&map, slow, 4000).0, 0, "slowly it goes over the edge on its skis");
+        let (_, on_foot) = runs_onto(slope, Carry::default());
+        assert_eq!(off_the_ground(&map, MovementInput { momentum: None, course: Some(Course::AHEAD), pace: 2.5, ..on_foot }, 2500).0, 0, "and one with no momentum always");
+        let (map, up) = runs_onto(ramp, Carry::at(330));
+        let (for_ms, top) = off_the_ground(&map, up, 2500);
+        assert!(for_ms > 300 && top > 6.0, "off a ramp of five levels it flies {for_ms} ms and comes to {top}");
     }
 
     /// A wall takes a skier's speed, met head on.

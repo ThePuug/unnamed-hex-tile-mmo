@@ -152,8 +152,10 @@ pub fn hear(mut reader: MessageReader<Do>, mut heard: Local<Heard>, mut plays: M
 
 /// Asks for the sound of each bouncer that throws an actor, once, as it goes
 /// up.
-pub fn spring(airs: Query<(Entity, &AirTime)>, mut up: Local<HashSet<Entity>>, mut plays: MessageWriter<Play>) {
-    let thrown: HashSet<Entity> = airs.iter().filter(|(_, air)| air.step.thrown()).map(|(ent, _)| ent).collect();
+pub fn spring(airs: Query<(Entity, &AirTime, Option<&common_bevy::components::status::Status>)>, mut up: Local<HashSet<Entity>>, mut plays: MessageWriter<Play>) {
+    // One with momentum goes up off a ramp as well, and is heard at neither
+    let gathers = |status: Option<&common_bevy::components::status::Status>| status.and_then(|status| status.mounted).is_some_and(|kind| kind.ride().momentum.is_some());
+    let thrown: HashSet<Entity> = airs.iter().filter(|(_, air, status)| air.step.thrown() && !gathers(*status)).map(|(ent, ..)| ent).collect();
     for &ent in thrown.difference(&up) {
         plays.write(Play { pool: BOUNCE, at: Some(ent) });
     }
