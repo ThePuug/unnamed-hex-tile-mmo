@@ -103,6 +103,13 @@ impl Trail {
         self.onto.is_some() && matches!(air, Air::Crouching { .. } | Air::Rising(_) | Air::Striding { .. })
     }
 
+    /// The step its way takes from `at`, a tile of it or one beside where it
+    /// begins.
+    pub fn onward(&self, at: Qrz) -> Option<Qrz> {
+        let come = self.way.iter().rposition(|&tile| tile == at).unwrap_or(self.way.len());
+        self.way[..come].last().copied()
+    }
+
     /// The step its way takes after `next`, where that is the one it takes
     /// now.
     pub fn after(&self, next: Qrz) -> Option<Qrz> {

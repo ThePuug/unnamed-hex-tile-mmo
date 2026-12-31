@@ -415,8 +415,10 @@ edge and its hind legs short of it (`movement::hangs`) it is grounded,
 level with the edge, though its tile is the one below: it may press a jump
 there, a step is judged from the floor its hind legs are on
 (`Walker::hind`), and a creature goes on until it is down, or it would be
-fought on the wrong tile. The client lays the trunk (`systems::trunk`) and
-its tilt over the clip and takes them off again before the clip goes on.
+fought on the wrong tile. It goes on by its way: straight on, whatever stands
+before the ledge would hold it there. The client lays the trunk
+(`systems::trunk`) and its tilt over the clip and takes them off again before
+the clip goes on.
 How far the back, the neck and the head turn is the rig's to say, `turns`
 on the root of the body's file, about the upright: a neck that stands up
 twists more than it bends, so its stated bends are no measure of it. A
@@ -1196,25 +1198,28 @@ is asked by flying it (`Body::comes_down_on`), never by a reach of its
 own: a slow, a thicket or a bent ledge shortens the one and not the
 other, and it hops at the foot. It crouches as its tick ends
 (`chase::take_off`), at a run where that does not carry it past, so its
-clients hear of the whole jump and draw it. A step is
-walked at the middle of its tile, by the middle of the one it leaves
-where the straight way cuts across a third, and never off an edge onto
-any but its own (`Body::step_toward`): a walk along the grid's line
-keeps a body as far off it as it was, and a tile a cliff bends is
-narrower than its hexagon. A settler steps to the next corner of its way
+clients hear of the whole jump and draw it. A step so found is the physics' to
+walk and nothing else's to judge (`Body::step_toward`, which settlers and
+drivers walk by as creatures do). It goes at the middle of the tile it is for,
+from wherever in its own the body is, and what its way goes past, a tile it
+would fall into or, to one longer than a tile, any other, is shut to its feet
+at any height (`Shut::keeping`): an edge carries it along as a wall does, on
+foot, in a jump and as it hangs over one. A walker with a say of its own in
+whether to take a step refuses one the search gave it, which gives it again,
+the same, for good. Which tile beside it is nearer over open ground is one read
+too (`chase::nearer`). A settler steps to the next corner of its way
 (`path::corners`), many tiles off, and whether it walks straight there is
 `path::straight`'s to say, by the bearings it has and from where it stands: by
 the line between two middles it is held at a cliff it cannot follow. Where it
 does not, it goes by the next tile of the way (`path::rejoin`), and never back
 to its own middle to try again, which it comes near and never onto. A creature
-steps to whichever tile is nearer where it strikes from wherever going
-straight serves (`path::open`), and by a way
-where it does not (`behaviour::trail::Trail`), found once and kept to
-while its goal stays. One that finds none lets its target go, and takes
-no target it has none to. A foe in the air is come at by the ground
-under it, or every hop would shake a creature off. A step that leaves
-the ground is gone through with (`Trail::onto`), whatever its creature
-decides meanwhile.
+steps to whichever tile is nearer where it strikes from wherever going straight
+serves (`path::open`), and by a way where it does not
+(`behaviour::trail::Trail`), found once and kept to while its goal stays. One
+that finds none lets its target go, and takes no target it has none to. A foe
+in the air is come at by the ground under it, or every hop would shake a
+creature off. A step that leaves the ground is gone through with
+(`Trail::onto`), whatever its creature decides meanwhile.
 
 **Herds.** What dens nowhere wanders an island's landings
 (`server::systems::herds`): the animals, and the wild dog, an archetype. An

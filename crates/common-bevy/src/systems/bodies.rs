@@ -77,17 +77,21 @@ pub const CLEAR_OF: f32 = 4.0;
 const HEAD: f32 = 1.5;
 
 /// The tiles about one that are shut to a body there: none of them may it
-/// enter, and any it is in it may leave. Small enough to be kept with every
+/// enter, and any it is in it may leave. A foe's body shuts those it lies on,
+/// and a creature on its way to a tile keeps out of those that are no part of
+/// it ([`Shut::keeping`]). Small enough to be kept with every
 /// piece of a player's input, so a replay runs each on what was shut then.
 #[derive(Clone, Component, Copy, Debug, Default, PartialEq)]
 pub struct Shut {
     /// The column they are about
     about: (i32, i32),
-    /// A bit to each tile within [`ABOUT`] of it ([`bit`])
+    /// A bit to each tile within [`ABOUT`] of it a foe lies on ([`bit`])
     tiles: u64,
+    /// The same, to each its way goes past
+    past: u64,
 }
 
-/// The bit of `Shut::tiles` for the tile `(q, r)` off its middle, row by
+/// The bit of a [`Shut`] for the tile `(q, r)` off its middle, row by
 /// row; None past [`ABOUT`].
 fn bit(q: i32, r: i32) -> Option<u32> {
     let n = ABOUT as i32;
@@ -101,11 +105,11 @@ fn bit(q: i32, r: i32) -> Option<u32> {
 
 impl Shut {
     /// Nothing shut
-    pub const NONE: Shut = Shut { about: (0, 0), tiles: 0 };
+    pub const NONE: Shut = Shut { about: (0, 0), tiles: 0, past: 0 };
 
     /// Those of `held` within [`ABOUT`] of `about`
     pub fn of(about: Qrz, held: impl IntoIterator<Item = Qrz>) -> Self {
-        let mut shut = Shut { about: (about.q, about.r), tiles: 0 };
+        let mut shut = Shut { about: (about.q, about.r), ..Shut::NONE };
         for tile in held {
             shut.close(tile);
         }
@@ -118,12 +122,30 @@ impl Shut {
         }
     }
 
-    /// Whether the column of `tile` is shut
-    pub fn holds(&self, tile: Qrz) -> bool {
-        self.tiles != 0 && bit(tile.q - self.about.0, tile.r - self.about.1).is_some_and(|bit| self.tiles & (1 << bit) != 0)
+    /// This, read again about `about`, and those of `past` with it: what its way
+    /// goes past. Its feet are held at the edge of those at any height, and are
+    /// carried along it as along a wall. Its nose is not: it may be out over a
+    /// drop.
+    pub fn keeping(&self, about: Qrz, past: impl IntoIterator<Item = Qrz>) -> Self {
+        let held = (0..=ABOUT).filter(|_| self.tiles != 0).flat_map(|far| about.ring(far)).filter(|&tile| self.holds(tile));
+        Shut { past: Shut::of(about, past).tiles, ..Shut::of(about, held) }
     }
 
-    /// Which of the six tiles beside `tile` are shut, a bit each
+    fn has(&self, tiles: u64, tile: Qrz) -> bool {
+        tiles != 0 && bit(tile.q - self.about.0, tile.r - self.about.1).is_some_and(|bit| tiles & (1 << bit) != 0)
+    }
+
+    /// Whether a foe lies on the column of `tile`
+    pub fn holds(&self, tile: Qrz) -> bool {
+        self.has(self.tiles, tile)
+    }
+
+    /// Whether its way goes past the column of `tile`
+    pub fn passes(&self, tile: Qrz) -> bool {
+        self.has(self.past, tile)
+    }
+
+    /// Which of the six tiles beside `tile` a foe lies on, a bit each
     pub fn beside(&self, tile: Qrz) -> u8 {
         qrz::DIRECTIONS.iter().enumerate().fold(0, |beside, (i, &d)| beside | (self.holds(tile + d) as u8) << i)
     }
