@@ -191,6 +191,25 @@ settings! {
         id: 68, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Carve", unit: Unit::Percent, default: 3, range: (0, 50),
         says: "How much of its speed a skier loses for each step of a turn",
     },
+    /// The share of its blow on the ground that a landing takes of a skier's
+    /// speed, over what the slope makes of the fall.
+    SkiJar = Row {
+        id: 70, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Landing", unit: Unit::Percent, default: 20, range: (0, 100),
+        says: "How much of the blow a skier lands with is taken off its speed",
+    },
+    /// The most a ramp adds to how high a skier jumps off it. Never so much that
+    /// the jump would come against a roof (`grid::HEADROOM`), which it knows
+    /// nothing of.
+    SkiRamp = Row {
+        id: 71, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Ramp", unit: Unit::Percent, default: 55, range: (0, 75),
+        says: "How much higher a skier jumps off a ramp at the most",
+    },
+    /// How long after the ground is gone from under a skier unasked a jump is
+    /// still in time.
+    SkiLate = Row {
+        id: 72, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Late Jump", unit: MILLIS, default: 200, range: (0, 250),
+        says: "How long after flying off an edge a skier may still jump",
+    },
     /// A swimmer's pace, as a share of its pace on land: water deep enough
     /// to float it is a crossing, never a road.
     SwimPace = Row {

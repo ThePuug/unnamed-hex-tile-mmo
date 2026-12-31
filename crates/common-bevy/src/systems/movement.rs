@@ -987,6 +987,8 @@ struct Walker<'a> {
     /// How fast what it rides has it going up over the ground, in world units a
     /// millisecond, which it leaves the ground at
     climbs: f32,
+    /// The most a ramp adds to how high it jumps, as a share of that
+    ramp: f32,
 }
 
 /// What a walk came to.
@@ -1191,11 +1193,12 @@ impl Walker<'_> {
     }
 
     /// How long a jump of `rises` milliseconds rises off ground it was going up,
-    /// a ramp's: longer, by as much as that adds to it, and never so high that
-    /// it would come against a roof ([`common::grid::HEADROOM`]).
+    /// a ramp's: longer, by as much as that adds to it, up to what its mount
+    /// takes of a ramp ([`Momentum::ramp`]).
     fn springs(&self, rises: i16) -> i16 {
-        const MOST_MS: f32 = 60.0;
-        rises + (self.climbs / JUMP_PULL).clamp(0.0, MOST_MS).round() as i16
+        // How high a jump goes is as the square of how long it rises
+        let most = rises as f32 * ((1.0 + self.ramp).sqrt() - 1.0);
+        rises + (self.climbs / JUMP_PULL).clamp(0.0, most).round() as i16
     }
 
     /// The air it goes into where the ground ends under it: a fall, which
@@ -2089,6 +2092,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         map,
         about: default(),
         climbs: 0.0,
+        ramp: input.momentum.map_or(0.0, Momentum::ramp),
     };
 
     // How fast one that carries so much goes up over the ground
@@ -2342,8 +2346,8 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         }
         let (_, over, trunk) = come(&walked, dt);
         dt0 -= dt;
-        if input.momentum.is_some() {
-            carry = carry.after(dt as u8);
+        if let Some(momentum) = input.momentum {
+            carry = carry.after(momentum, dt as u8);
         }
         since_step_ms = since_step_ms.saturating_add(dt as u16).min(TURN_RESTED_MS);
         if input.course.is_none() && !dashing {
@@ -2381,7 +2385,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         (offset.y, walker.trunk) = (walker.y, trunk);
         if let Some(momentum) = input.momentum {
             match walker.air {
-                Air::Falling(_) if stood => carry = carry.slips(),
+                Air::Falling(_) if stood => carry = carry.slips(momentum),
                 Air::Grounded if !flew.held_up() => {
                     let falls = match flew {
                         Air::Falling(age) => GRAVITY * (age as f32 + dt as f32),
@@ -4349,11 +4353,13 @@ mod tests {
     #[test]
     fn a_jump_takes_up_the_ramp_and_waits_for_no_edge() {
         let settings = Settings::default();
-        let top = |lies: fn(i32) -> i32| {
+        let top = |lies: fn(i32) -> i32, most: i32| {
+            let mut settings = Settings::default();
+            settings.set(Setting::SkiRamp, most);
             let (map, input) = runs_onto(lies, Carry::at(250));
-            let mut input = input;
+            let mut input = MovementInput { momentum: Status { mounted: Some(Kind::Skis), ..default() }.momentum(&settings), settings, ..input };
             let mut from = None;
-            for ms in 0..200 {
+            for _ in 0..200 {
                 let at: Vec3 = map.convert(input.position.tile);
                 let y = at.y + input.position.offset.y;
                 if input.airtime == Air::Grounded && from.is_none() && input.position.tile.q >= 13 {
@@ -4363,18 +4369,26 @@ mod tests {
                 from = from.map(|(start, top): (f32, f32)| (start, top.max(y)));
                 let out = advance(input, 16, &map);
                 input = MovementInput { position: out.position, airtime: out.airtime, carry: out.carry, ..input };
-                if ms > 5 && from.is_some_and(|(_, top)| y < top - 0.2) { break }
+                // On up the ramp once it is down is no part of the jump
+                if from.is_some() && input.airtime == Air::Grounded { break }
             }
             from.map(|(start, top)| top - start).unwrap()
         };
-        let (ramp, flat) = (top(|x| x.min(9)), top(|_| 0));
+        let (ramp, flat) = (top(|x| x.min(9), Setting::SkiRamp.default()), top(|_| 0, Setting::SkiRamp.default()));
         assert!(ramp > flat + RISE, "off a ramp {ramp}, off the flat {flat}");
-        assert!(ramp < 6.0 * RISE, "and under any roof: {ramp}");
+        let (least, most) = (top(|x| x.min(9), 0), top(|x| x.min(9), Setting::SkiRamp.range().1));
+        assert!(least < ramp && ramp <= most, "by as much as is set: {least}, {ramp}, {most}, off the flat {flat}");
+        assert!(most < common::grid::HEADROOM as f32 * RISE, "and under any roof whatever is set: {most}");
 
         let skis = || Status { mounted: Some(Kind::Skis), second: Kind::Skis, ..default() };
-        let (mut status, mut carry) = (skis(), Carry::at(200).slips());
+        let (mut status, mut carry) = (skis(), Carry::at(200).slips(skis().momentum(&settings).unwrap()));
         assert_eq!(press(Air::Falling(30), None, None, &mut status, &mut carry, &settings), Air::Rising(JUMP_DURATION_MS));
         assert_eq!(status, skis());
+        let mut never = Settings::default();
+        never.set(Setting::SkiLate, 0);
+        let (mut off, mut late) = (skis(), Carry::at(200).slips(skis().momentum(&never).unwrap()));
+        press(Air::Falling(30), None, None, &mut off, &mut late, &never);
+        assert_eq!(off.mounted, None, "nor is any press late where no time is set for it");
         press(Air::Rising(200), None, None, &mut status, &mut carry, &settings);
         assert_eq!(status.mounted, None, "a press after that has them off");
     }
