@@ -270,9 +270,10 @@ pub fn try_discover_chunk(
     let budget = settings.get(Setting::ChunkTasks) as usize;
     if !task_queue.pending.is_empty() && task_queue.in_flight.len() < budget {
         // Farthest-first sort, by each chunk's nearest waiter, so the nearest
-        // pops from the back.
+        // pops from the back. How far that is is worked out once for each:
+        // where a crowd comes to new land tens of thousands wait.
         let mut pending = std::mem::take(&mut task_queue.pending);
-        pending.sort_by_key(|&chunk_id| {
+        pending.sort_by_cached_key(|&chunk_id| {
             let dist = task_queue.waiters.get(&chunk_id).into_iter().flatten()
                 .filter_map(|&ent| locs.get(ent).ok())
                 .map(|loc| loc_to_chunk(**loc).center().flat_distance(&chunk_id.center()))

@@ -72,9 +72,14 @@ pub struct Trail {
 }
 
 impl Trail {
-    /// Whether no way was found to `goal` a while ago at most.
-    fn is_shut(&self, goal: Goal, now: Moment) -> bool {
-        self.shut.iter().flatten().any(|&(shut, since)| shut == goal && now.since(since) < SHUT)
+    /// Whether no way was found a while ago at most to `goal`, or to a tile
+    /// `climb` steps onto from there: what could come to the one could go on to
+    /// the other. So a foe that walks about where nothing comes to it is not
+    /// searched for at each tile.
+    fn is_shut(&mut self, map: &Map, goal: Goal, climb: Climb, now: Moment) -> bool {
+        let leads = |shut: Goal| shut == goal || shut.blow == goal.blow && goal.at.flat_distance(&shut.at) == 1 && climb.takes(map, goal.at, shut.at);
+        let shut = self.shut.iter_mut().flatten().find(|&&mut (shut, since)| now.since(since) < SHUT && leads(shut));
+        shut.map(|(shut, _)| *shut = goal).is_some()
     }
 
     /// Notes the step from the floor tile `from` onto `next` as one it goes
@@ -111,7 +116,7 @@ impl Trail {
     #[allow(clippy::too_many_arguments)]
     pub fn lead(&mut self, map: &Map, from: Qrz, came: &[Qrz], goal: impl Into<Goal>, reached: impl Fn(Qrz, &[Qrz]) -> bool, climb: Climb, now: Moment) -> Lead {
         let goal = goal.into();
-        if self.is_shut(goal, now) {
+        if self.is_shut(map, goal, climb, now) {
             return Lead::Shut;
         }
         // A step begun to bring a blow to bear it goes through with, wherever its
@@ -229,5 +234,26 @@ mod tests {
         map.remove(Qrz { q: 3, r: 0, z: 0 });
         assert_eq!(trail.lead(&map, from, &[], goal, |at, _| at == goal, Climb::BOUND, Moment::ZERO + SHUT / 2), Lead::Shut, "not yet looked for again");
         assert!(matches!(trail.lead(&map, from, &[], goal, |at, _| at == goal, Climb::BOUND, Moment::ZERO + SHUT), Lead::Along(..)));
+    }
+
+    /// One walking about on ground nothing comes to is not looked for at each
+    /// tile of it, but once it has come down it is.
+    #[test]
+    fn a_perch_is_shut_wherever_on_it_a_foe_walks() {
+        let map = ground(|q, r| if (4..=6).contains(&q) && r.abs() <= 1 { 4 } else { 0 });
+        let (from, now) = (Qrz { q: 0, r: 0, z: 0 }, Moment::ZERO);
+        let mut trail = Trail::default();
+        let mut lead = |goal: Qrz, now: Moment| {
+            let searched = std::cell::Cell::new(false);
+            let lead = trail.lead(&map, from, &[], goal, |at, _| { searched.set(true); at == goal }, Climb::BOUND, now);
+            (lead, searched.get())
+        };
+        let on = |q: i32| Qrz { q, r: 0, z: 4 };
+        assert_eq!(lead(on(4), now), (Lead::Shut, true));
+        assert_eq!(lead(on(5), now), (Lead::Shut, false));
+        assert_eq!(lead(on(6), now), (Lead::Shut, false), "a step at a time");
+        assert_eq!(lead(on(4), now), (Lead::Shut, true), "and no further");
+        assert_eq!(lead(on(5), now + SHUT), (Lead::Shut, true), "nor for longer than one that stands");
+        assert_ne!(lead(Qrz { q: 7, r: 0, z: 0 }, now + SHUT).0, Lead::Shut);
     }
 }

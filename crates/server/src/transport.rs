@@ -38,6 +38,9 @@ const PUNCH_EVERY: Duration = Duration::from_millis(500);
 /// so what a flood of them can have sent is bounded.
 const PUNCHED_AT_ONCE: usize = 32;
 
+/// How much may wait on the socket to be read, in bytes.
+const RECEIVED: usize = 8 << 20;
+
 pub struct Transport {
     socket: UdpSocket,
     netcode: NetcodeServer,
@@ -56,6 +59,10 @@ impl Transport {
     pub fn open(port: u16, slots: usize, key: [u8; KEY_BYTES]) -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
         socket.set_nonblocking(true)?;
+        // It is read once a frame. What the system holds till then, 64 KB on
+        // Windows, a few hundred clients fill within one long frame, and what
+        // is lost comes again later, all at once.
+        socket2::SockRef::from(&socket).set_recv_buffer_size(RECEIVED)?;
         let netcode = NetcodeServer::new(ServerConfig {
             current_time: now(),
             max_clients: slots,

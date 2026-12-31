@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
 use ::renet::{ClientId, ConnectionConfig, RenetServer, ServerEvent};
@@ -23,7 +23,7 @@ pub enum NetServerEvent {
 
 #[derive(Default)]
 pub(crate) struct ChannelState {
-    pub(crate) queue: Vec<Vec<u8>>,
+    pub(crate) queue: VecDeque<Vec<u8>>,
     budget: usize,
 }
 
@@ -60,6 +60,9 @@ impl ServerNet {
         config.server_channels_config[Channel::Ordered as usize].max_memory_usage_bytes = ORDERED_MAX_MEMORY;
         config.server_channels_config[Channel::Stream as usize].max_memory_usage_bytes = STREAM_MAX_MEMORY;
         config.server_channels_config[Channel::Stream as usize].send_type = config.server_channels_config[Channel::Ordered as usize].send_type.clone();
+        // They are sent in this order, for as many bytes as a flush may hold: in
+        // a long frame the ground waits, and not what befalls the player on it
+        config.server_channels_config.swap(Channel::Stream as usize, Channel::Ordered as usize);
         let server = RenetServer::new(config);
 
         Self {
@@ -138,8 +141,8 @@ impl ServerNet {
     fn send_bytes(&mut self, client_id: ClientId, channel: Channel, bytes: Vec<u8>) {
         let Some(state) = self.clients.get_mut(&client_id) else { return };
         match channel {
-            Channel::Ordered => state.ordered.queue.push(bytes),
-            Channel::Stream => state.stream.queue.push(bytes),
+            Channel::Ordered => state.ordered.queue.push_back(bytes),
+            Channel::Stream => state.stream.queue.push_back(bytes),
         }
     }
 
@@ -192,7 +195,7 @@ impl ServerNet {
     }
 
     /// P95 outbound queue depth in bytes for a specific channel across all clients.
-    pub(crate) fn p95_queue_depth(&self, get_queue: impl Fn(&ClientState) -> &Vec<Vec<u8>>) -> usize {
+    pub(crate) fn p95_queue_depth(&self, get_queue: impl Fn(&ClientState) -> &VecDeque<Vec<u8>>) -> usize {
         if self.clients.is_empty() { return 0; }
         let mut depths: Vec<usize> = self.clients.values()
             .map(|s| get_queue(s).iter().map(|m| m.len()).sum())
@@ -204,25 +207,26 @@ impl ServerNet {
 
     // ── Internal ──
 
-    /// Drain each channel independently with its own budget.
-    fn drain_queues(&mut self) {
+    /// Drain each channel independently with its own budget, that of `ticks`
+    /// of sending.
+    fn drain_queues(&mut self, ticks: usize) {
         for (&client_id, state) in &mut self.clients {
-            Self::drain_channel(&mut self.server, client_id, Channel::Ordered, &mut state.ordered, BUDGET_ORDERED);
-            Self::drain_channel(&mut self.server, client_id, Channel::Stream, &mut state.stream, BUDGET_STREAM);
+            Self::drain_channel(&mut self.server, client_id, Channel::Ordered, &mut state.ordered, BUDGET_ORDERED * ticks);
+            Self::drain_channel(&mut self.server, client_id, Channel::Stream, &mut state.stream, BUDGET_STREAM * ticks);
         }
     }
 
     fn drain_channel(server: &mut RenetServer, client_id: ClientId, channel: Channel, ch: &mut ChannelState, budget: usize) {
         ch.budget = budget;
         let mut first = true;
-        while !ch.queue.is_empty() {
-            let msg_size = ch.queue[0].len();
+        while let Some(message) = ch.queue.front() {
+            let msg_size = message.len();
             if msg_size > ch.budget && !first {
                 break;
             }
             first = false;
             ch.budget = ch.budget.saturating_sub(msg_size);
-            let message = ch.queue.remove(0);
+            let message = ch.queue.pop_front().expect("one is at the front");
             server.send_message(client_id, channel, message);
         }
     }
@@ -294,19 +298,27 @@ fn net_receive(mut net: ResMut<ServerNet>, mut commands: Commands, time: Res<Tim
     net.let_in();
 }
 
+/// How many ticks of sending `timer`, the seconds since the last, holds, which
+/// are taken off it: as many as a long frame ran over, and a second's at most.
+/// A frame that sent one tick's whatever it took would starve every client as
+/// frames grow long, and what is queued for them would grow without end.
+fn ticks_due(timer: &mut f32) -> usize {
+    let ticks = (*timer * SEND_RATE) as usize;
+    *timer -= ticks as f32 / SEND_RATE;
+    ticks.min(SEND_RATE as usize)
+}
+
 /// Rate-limited send: drain outbound queues up to budget, health check, flush packets.
 fn net_send(mut net: ResMut<ServerNet>, time: Res<Time>) {
     if net.transport.is_none() {
         return;
     }
-    let send_interval = 1.0 / SEND_RATE;
     net.send_timer += time.delta_secs();
-
-    if net.send_timer < send_interval {
+    let ticks = ticks_due(&mut net.send_timer);
+    if ticks == 0 {
         return;
     }
-    net.send_timer -= send_interval;
-    net.drain_queues();
+    net.drain_queues(ticks);
 
     // Periodic health check: disconnect clients whose buffer isn't draining
     net.health_timer += time.delta_secs();
@@ -375,6 +387,23 @@ mod tests {
             }
         }
         Ok((format!("let in after {let_in:.1?}, connected after {:.1?}", connected.unwrap()), stray))
+    }
+
+    /// A client is sent as much in a second whether that is many frames or few.
+    #[test]
+    fn long_frames_send_as_much_as_short_ones() {
+        for frame in [0.004, 1.0 / 60.0, 0.1, 0.35] {
+            let (mut timer, mut sent, mut gone) = (0.0, 0, 0.0f32);
+            while gone < 20.0 {
+                timer += frame;
+                gone += frame;
+                sent += ticks_due(&mut timer);
+            }
+            assert!((sent as f32 - gone * SEND_RATE).abs() <= 2.0, "{sent} in {gone} s of {frame} s frames");
+        }
+        let mut timer = 30.0;
+        assert_eq!(ticks_due(&mut timer), SEND_RATE as usize, "one stalled does not send all it missed at once");
+        assert!(timer < 1.0 / SEND_RATE);
     }
 
     /// The whole way in: out to the login service, and to the server by the

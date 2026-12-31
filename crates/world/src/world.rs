@@ -42,10 +42,11 @@ pub struct Tile {
     pub rock: Option<Rock>,
 }
 
-/// How many solved islands and how many tiles a world holds before it
-/// lets them all go.
+/// How many solved islands, how many tiles and how many of what else it works
+/// out a world holds before it lets them all go.
 const ISLANDS: usize = 64;
 const CONTINENTS: usize = 256;
+const CLOUDS: usize = 1024;
 const TILES: usize = 1 << 17;
 
 /// The world under a seed. Every read is the same whatever was read
@@ -68,6 +69,9 @@ pub struct World {
     /// Where the islands lie, by the region of cells each continent is of.
     continents: DashMap<CellId, Arc<Continent>>,
     clouds: DashMap<CellId, Cloud>,
+    /// The clouds this world drew itself, kept a while: every player who comes
+    /// near an island is sent its own.
+    drew: DashMap<CellId, Cloud>,
     islands: DashMap<CellId, Arc<Island>>,
     tiles: DashMap<(i32, i32), Tile>,
     /// The corners read that a cliff goes by, each by the tile whose east
@@ -85,7 +89,7 @@ impl World {
 
     /// The world under `seed` as one holds it who is sent its clouds.
     pub fn given(seed: u64) -> Self {
-        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), continents: DashMap::new(), clouds: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new(), crossings: DashMap::new() }
+        World { seed, lattice: HexLattice::new(ISLAND_CELL), drawn: false, bounds: Bounds::default(), shaping: Shaping::default(), continents: DashMap::new(), clouds: DashMap::new(), drew: DashMap::new(), islands: DashMap::new(), tiles: DashMap::new(), bends: DashMap::new(), crossings: DashMap::new() }
     }
 
     /// The same world, its bouncers laid by `bounds`.
@@ -108,9 +112,21 @@ impl World {
     pub fn cloud(&self, cell: CellId) -> Option<Cloud> {
         match self.clouds.get(&cell) {
             Some(held) => Some(held.clone()),
-            None if self.drawn => Cloud::drawn(&self.continent(cell), cell, self.seed, &self.shaping).map(|cloud| Cloud { bounds: self.bounds, ..cloud }),
+            None if self.drawn => self.draw(cell),
             None => None,
         }
+    }
+
+    fn draw(&self, cell: CellId) -> Option<Cloud> {
+        if let Some(drew) = self.drew.get(&cell) {
+            return Some(drew.clone());
+        }
+        let cloud = Cloud::drawn(&self.continent(cell), cell, self.seed, &self.shaping).map(|cloud| Cloud { bounds: self.bounds, ..cloud })?;
+        if self.drew.len() >= CLOUDS {
+            self.drew.clear();
+        }
+        self.drew.insert(cell, cloud.clone());
+        Some(cloud)
     }
 
     /// The biome of the island seated in `cell`: none where [`World::cloud`] gives

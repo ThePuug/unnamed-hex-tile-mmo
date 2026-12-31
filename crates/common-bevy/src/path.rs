@@ -9,12 +9,9 @@
 //! the furthest tile of its way it can walk straight to, a corner of the
 //! way ([`corners`]) found once with it, and turns only at those.
 
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
-use bevy::math::{Vec2, Vec3, Vec3Swizzles};
+use bevy::{math::{Vec2, Vec3, Vec3Swizzles}, platform::collections::HashMap};
 use qrz::{Convert, Qrz};
 
 use crate::{
@@ -291,7 +288,7 @@ pub fn search(map: &Map, from: Qrz, came: &[Qrz], goal: Qrz, reached: impl Fn(Qr
     // the three span: whole numbers, so ties fall the same way everywhere
     let line = ((goal.q - from.q) as i64, (goal.r - from.r) as i64);
     let off = |at: Qrz| ((at.q - from.q) as i64 * line.1 - (at.r - from.r) as i64 * line.0).abs();
-    let mut found: Found = HashMap::new();
+    let mut found = Found::default();
     let mut open = BinaryHeap::new();
     let line_of: Vec<Qrz> = std::iter::once(from).chain(came.iter().copied()).collect();
     for backed in (0..came.len().max(1)).filter(|&backed| backed == 0 || stands_on(map, came[backed - 1])) {

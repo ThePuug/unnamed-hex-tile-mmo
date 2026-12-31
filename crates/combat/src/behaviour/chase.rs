@@ -1,6 +1,6 @@
 use std::{collections::HashSet, time::Duration};
 
-use bevy::prelude::*;
+use bevy::{ecs::query::QueryItem, prelude::*};
 
 use common_bevy::{
     components::{
@@ -171,30 +171,37 @@ fn lands(blow: AbilityType, lies: &[Loc], at: Loc, tuning: &Tuning) -> bool {
     Ground::of(blow, lies.iter().copied(), super::looks(lies, *at).as_ref(), tuning).is_some_and(|ground| ground.covers(at))
 }
 
+/// How many NPCs it takes for [`chase`] to share them out among threads: each
+/// steps by what the others were at before any did, so who is asked first is
+/// nothing to it, and a few are soonest done by one.
+const CROWD: usize = 64;
+
+/// What [`chase`] reads of an NPC, and moves of it.
+type Chasing = (
+    Entity,
+    &'static Chase,
+    &'static Loc,
+    Body,
+    Option<&'static ActorAttributes>,
+    &'static mut Target,
+    &'static EngagementMember,
+    Option<&'static AssignedHex>,
+    &'static Side,
+    Option<&'static Status>,
+    (Option<&'static Bar>, Option<&'static Sight>, &'static AttackRange, &'static mut Trail, Option<&'static mut crate::dice::Rolls>),
+    (Option<&'static common_bevy::components::activation::Activating>, Option<&'static mut common_bevy::components::activation::Cycle>),
+);
+
 pub fn chase(
     tuning: Res<Tuning>,
-    mut commands: Commands,
-    mut actors: ParamSet<(Query<(
-        Entity,
-        &Chase,
-        &Loc,
-        Body,
-        Option<&ActorAttributes>,
-        &mut Target,
-        &EngagementMember,
-        Option<&AssignedHex>,
-        &Side,
-        Option<&Status>,
-        (Option<&Bar>, Option<&Sight>, &AttackRange, &mut Trail),
-        (Option<&common_bevy::components::activation::Activating>, Option<&mut common_bevy::components::activation::Cycle>),
-    )>, Query<(Entity, &AirTime)>)>,
+    (mut commands, apart): (Commands, ParallelCommands),
+    mut actors: ParamSet<(Query<Chasing>, Query<(Entity, &AirTime)>)>,
     q_target: Query<(&Loc, &Health, &Side, Option<&ActorAttributes>, Option<&Status>, Option<&AttackRange>)>,
     q_home: Query<&Loc, Without<Chase>>,
     nntree: Res<NNTree>,
     map: Res<Map>,
     dt: Res<Time>,
     dice: Res<crate::dice::Dice>,
-    mut rolls: Query<&mut crate::dice::Rolls>,
     (runtime, settings, holding): (Option<Res<crate::RunTime>>, Res<common_bevy::settings::Settings>, Option<Res<Held>>),
 ) {
     let now = runtime.map_or(Moment::ZERO + dt.elapsed(), |runtime| runtime.now(&dt));
@@ -206,7 +213,7 @@ pub fn chase(
         true => map.stood(*at).map_or(at, |floor| Loc::new(floor + Qrz::Z)),
         false => at,
     };
-    for (npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (bar, sight, range, mut trail), (activating, mut turns)) in actors.p0().iter_mut() {
+    let step = |(npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (bar, sight, range, mut trail, mut rolls), (activating, mut turns)): QueryItem<'_, '_, Chasing>, commands: &mut Commands| {
         // Held, or winding up a blow: it neither walks nor turns
         let committed = activating.is_some_and(|activating| activating.0.is_some());
         let stands = Status::holds(status) || committed;
@@ -238,24 +245,24 @@ pub fn chase(
             body.steer(facing, on.unwrap_or(Walk::Still), own, pace, dt_ms, &map, &settings);
             // Down with nothing to fight, it strolls on
             if !hangs && body.airtime.state.grounded() && target.entity.is_none() && !status.is_some_and(|status| status.returning) {
-                amble(&mut commands, npc, true);
+                amble(commands, npc, true);
             }
-            continue;
+            return;
         }
         trail.onto = None;
 
         if stands || body.unlaid() {
-            continue;
+            return;
         }
         let Ok(&home) = q_home.get(member.0) else {
-            continue;
+            return;
         };
         let from_home = loc.flat_distance(&home);
 
         if status.is_some_and(|status| status.returning) {
-            amble(&mut commands, npc, false);
+            amble(commands, npc, false);
             if from_home <= HOME {
-                returns(&mut commands, npc, false);
+                returns(commands, npc, false);
             } else if let Some(floor) = floor {
                 let place = map.stood(*home).unwrap_or(*home);
                 let next = match trail.lead(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
@@ -266,17 +273,17 @@ pub fn chase(
                 if let Some(next) = next {
                     trail.steps(&map, floor, next);
                     body.step_toward(floor, next, trail.after(next), own, pace, dt_ms, &map, &settings);
-                    take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
+                    take_off(commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
             }
-            continue;
+            return;
         }
 
         // Past its leash it lets go and goes home
         if from_home > chase.leash_distance {
             *target = Target::default();
-            returns(&mut commands, npc, true);
-            continue;
+            returns(commands, npc, true);
+            return;
         }
 
         // The target it has, while that one lives and it sees it, else any
@@ -290,8 +297,8 @@ pub fn chase(
                 let foes: Vec<Entity> = super::hostiles_near(&nntree, npc, *loc, chase.acquisition_range, *own_side, |other| {
                     q_target.get(other).ok().filter(|_| seen(other)).map(|(_, health, side, ..)| (*side, health.current()))
                 }).collect();
-                let mut rolls = rolls.get_mut(npc).ok()?;
-                (!foes.is_empty()).then(|| foes[dice.draw(&mut rolls, ("foe", npc)).pick(foes.len())])
+                let rolls = rolls.as_deref_mut()?;
+                (!foes.is_empty()).then(|| foes[dice.draw(rolls, ("foe", npc)).pick(foes.len())])
             });
         // One it has no way to it lets go, or never takes
         let reach = range.0;
@@ -306,8 +313,8 @@ pub fn chase(
         });
         if shut && had.is_some() && from_home > HOME {
             *target = Target::default();
-            returns(&mut commands, npc, true);
-            continue;
+            returns(commands, npc, true);
+            return;
         }
         // A foe's body on the way to the one it chases is the one it chases
         // from there on: whoever stands before a friend takes its foes
@@ -321,7 +328,7 @@ pub fn chase(
         }
         // One whose place has gone on ahead runs after it
         let behind = chase.roams && from_home > 3 * STROLL as i32;
-        amble(&mut commands, npc, held.is_none() && !behind);
+        amble(commands, npc, held.is_none() && !behind);
         let Some(held) = held else {
             trail.seeks = None;
             let to = spot(&dice, npc, *home, now);
@@ -340,7 +347,7 @@ pub fn chase(
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
                     body.step_toward(floor, next, trail.after(next), own, pace, dt_ms, &map, &settings);
-                    take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
+                    take_off(commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
                 }
                 // Standing, it still comes down from a step it was on
                 None if body.airtime.state.airborne() => {
@@ -349,13 +356,13 @@ pub fn chase(
                 }
                 None => {}
             }
-            continue;
+            return;
         };
         let seen_at = match sight {
             Some(sight) => sight.seen(held),
             None => q_target.get(held).ok().map(|(&loc, ..)| loc),
         };
-        let Some(target_loc) = seen_at else { continue };
+        let Some(target_loc) = seen_at else { return };
 
         // It stands winded behind the last of its cycle, and for a blow that
         // reaches further than it comes to strike it stands off where it is
@@ -364,13 +371,13 @@ pub fn chase(
         let blows = bar.map_or(&[][..], |bar| &bar.0);
         let cycle = turns.as_deref().copied().unwrap_or_default();
         if cycle.winded(blows, now, &tuning) {
-            continue;
+            return;
         }
         let stands_off = cycle.next(blows, now, None).filter(|(_, blow)| !blow.bursts()).and_then(|(_, blow)| blow.sweep(&tuning))
             .is_some_and(|sweep| sweep.reach > reach as f32 && loc.distance(&target_loc) as f32 <= sweep.reach);
         if stands_off {
             body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
-            continue;
+            return;
         }
 
         // On a face with its foe at the foot of it, its `Loc` is on the foe's
@@ -380,7 +387,7 @@ pub fn chase(
             let facing = *body.heading;
             let ms = (left / (own * pace).max(1e-6)).ceil().min(dt_ms as f32) as i16;
             body.steer(facing, Walk::Forward, own, pace, ms, &map, &settings);
-            continue;
+            return;
         }
 
         // One longer than a tile strikes from where its next blow lands, a
@@ -394,7 +401,7 @@ pub fn chase(
             });
             if lands(blow, &lies, target_loc, &tuning) || blow.bursts() && anyone() {
                 body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
-                continue;
+                return;
             }
             let by = nearest(lies.iter().copied(), target_loc).distance(&target_loc) <= reach;
             let seeks = trail.seeks.or((by && now >= cycle.rested(blows, &tuning)).then_some(now));
@@ -402,7 +409,7 @@ pub fn chase(
             if let Some(turns) = turns.as_mut().filter(|_| seeks.is_some_and(|since| now.since(since) >= lasting(tuning.seek_secs))) {
                 turns.pass(place, blows, now, &tuning);
                 trail.seeks = None;
-                continue;
+                return;
             }
             if let Some(floor) = floor {
                 let foe = come_at(held, target_loc);
@@ -415,11 +422,11 @@ pub fn chase(
             }
             if lead == Lead::Shut && by {
                 body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
-                continue;
+                return;
             }
         }
 
-        let Some(floor) = floor else { continue };
+        let Some(floor) = floor else { return };
         // What leads it to its place round its target, or where nothing does,
         // to anywhere it strikes from
         let place = assigned.filter(|_| came.is_empty()).and_then(|hex| map.stood(hex.0));
@@ -432,9 +439,9 @@ pub fn chase(
             if lead == Lead::Shut {
                 *target = Target::default();
                 if from_home > HOME {
-                    returns(&mut commands, npc, true);
+                    returns(commands, npc, true);
                 }
-                continue;
+                return;
             }
         }
         // How many steps from a tile it strikes its target
@@ -461,7 +468,7 @@ pub fn chase(
             .filter(|&next| next != floor);
         let Some(next) = next else {
             body.face(loc, *target_loc, pace, dt_ms, &map, &settings);
-            continue;
+            return;
         };
         trail.steps(&map, floor, next);
         // A step that gives ground it takes backing away, facing its
@@ -470,8 +477,14 @@ pub fn chase(
             body.back_toward(loc, floor, next, *target_loc, own, pace, dt_ms, &map, &settings);
         } else {
             body.step_toward(floor, next, trail.after(next), own, pace, dt_ms, &map, &settings);
-            take_off(&mut commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
+            take_off(commands, npc, status, &mut body, &mut trail, next, own, dt_ms, &map, &settings);
         }
+    };
+    let mut chasing = actors.p0();
+    if chasing.iter().count() < CROWD {
+        chasing.iter_mut().for_each(|npc| step(npc, &mut commands));
+    } else {
+        chasing.par_iter_mut().for_each(|npc| apart.command_scope(|mut commands| step(npc, &mut commands)));
     }
 }
 

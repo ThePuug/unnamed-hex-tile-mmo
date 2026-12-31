@@ -770,6 +770,11 @@ that may lie a cell or more away, or none. No island leaves its region, its shal
 what `ISLAND_CELL` is as wide as it is for: larger islands, pulled in less or strayed further, need
 wider cells, or two continents meet, and land past its region's edge is read as sea
 (`continent::tests::no_island_can_leave_its_region`).
+Which islands lie about a place, and whose a tile is, take a continent laid out
+the first time either is asked of it, a second or more: the server's main thread
+asks neither of land about a player until that player's clouds are drawn, which is done
+off it (`clouds::Sent::drawn`), or everyone stands still as one of them comes to
+new land.
 
 **Crossings.** Where the coasts of two islands of a continent come near each other each has a
 landing for a bridge (`island::Kind::Crossing`, `compose::crossing`), at one height, which both work
