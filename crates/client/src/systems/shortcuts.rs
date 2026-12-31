@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 
 use common_bevy::{
-    components::{behaviour::PlayerControlled, equipment::Equipment, resources::Endurance, status::Status, target::Target, Actor},
+    components::{behaviour::PlayerControlled, equipment::Equipment, resources::Endurance, target::Target, Actor},
     resources::InputQueues,
     settings::{Setting, Settings},
     tuning::Tuning,
