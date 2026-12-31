@@ -1216,10 +1216,12 @@ to its own middle to try again, which it comes near and never onto. A creature
 steps to whichever tile is nearer where it strikes from wherever going straight
 serves (`path::open`), and by a way where it does not
 (`behaviour::trail::Trail`), found once and kept to while its goal stays. One
-that finds none lets its target go, and takes no target it has none to. A foe
-in the air is come at by the ground under it, or every hop would shake a
-creature off. A step that leaves the ground is gone through with
-(`Trail::onto`), whatever its creature decides meanwhile.
+that finds none lets its target go, and takes no target it has none to, and one
+that finds none to where it strolls goes home (`Status::returning`), the one
+way back there is, whatever led it off. A foe in the air is come at by the
+ground under it, or every hop would shake a creature off. A step that leaves
+the ground is gone through with (`Trail::onto`), whatever its creature decides
+meanwhile.
 
 **Herds.** What dens nowhere wanders an island's landings
 (`server::systems::herds`): the animals, and the wild dog, an archetype. An

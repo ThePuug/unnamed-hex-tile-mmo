@@ -53,7 +53,10 @@ const HOME: i32 = 2;
 ///
 /// Further than `leash_distance` from its engagement's place, or with no
 /// way to its target, it lets it go and walks home (`Status::returning`),
-/// taking no target until it is back, and none it has no way to.
+/// taking no target until it is back, and none it has no way to. So it does
+/// with nothing to fight, off the ground it strolls over and with no way on
+/// from there: a way home is looked for further than any other
+/// ([`Trail::lead_home`]).
 ///
 /// With nothing to fight it strolls: every [`LINGER`] it has a new spot
 /// within [`STROLL`] tiles of its engagement's place ([`spot`]), walks
@@ -346,6 +349,11 @@ pub fn chase(
                     }
                 }
             });
+            // Led off by a foe it has no more, to where it has no way to stroll
+            // on by, it goes home
+            if next.is_none() && floor.is_some() && from_home > STROLL as i32 {
+                returns(commands, npc, true);
+            }
             match floor.zip(next) {
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
@@ -712,6 +720,29 @@ mod tests {
                 app.world_mut().entity_mut(hunter).insert((Loc::new(far), Position::at_tile(far), Status { returning: true, ..default() }));
                 assert!(live(&mut app, 160, |app| !app.world().get::<Status>(hunter).unwrap().returning), "from {far:?}, {step:?} of it full, it stands at {:?}", app.world().get::<Loc>(hunter));
             }
+        }
+    }
+
+    /// Led off round a long wall by a foe it has no more, a creature comes back
+    /// to its place, a pack's to its post as a herd's to where that has gone: the
+    /// way is as long as the wall, and past its end it is near its place and on
+    /// the far side yet.
+    #[test]
+    fn with_its_foe_gone_it_comes_back_however_long_the_way() {
+        for roams in [false, true] {
+            let (mut app, home) = ground();
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for tile in (0..=44).flat_map(|far| Qrz::default().ring(far)) {
+                let z = if tile.q == 4 && (-40..=36).contains(&tile.r) { 9 } else { 0 };
+                map.insert(Qrz { z, ..tile }, EntityType::Decorator(default()));
+            }
+            app.insert_resource(map);
+            app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: 14, r: 0, z: 1 }));
+            let hunter = npc(&mut app, home, 0);
+            on_four(&mut app, hunter, true);
+            app.world_mut().get_mut::<Chase>(hunter).unwrap().roams = roams;
+            let by = |app: &App| app.world().get::<Loc>(hunter).unwrap().flat_distance(&Qrz { q: 14, r: 0, z: 1 }) <= STROLL as i32;
+            assert!(live(&mut app, 1600, by), "roams {roams}: it is at {:?}", app.world().get::<Loc>(hunter));
         }
     }
 
