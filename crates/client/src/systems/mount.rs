@@ -20,12 +20,15 @@ use std::collections::HashSet;
 use bevy::{gltf::GltfNode, prelude::*, world_serialization::WorldAssetRoot};
 
 use common_bevy::{
-    components::{behaviour::PlayerControlled, entity_type::EntityType, status::Status, Actor},
+    components::{behaviour::PlayerControlled, entity_type::EntityType, heading::Heading, position::{Position, VisualPosition}, status::Status, Actor, AirTime},
     message::{Event, Try},
+    resources::map::Map,
+    systems::movement::surface_y_from,
 };
 
 use crate::{
     components::Animates,
+    resources::RenderOrigin,
     systems::{
         actor::{actor_name, animate},
         animator::{Clip, Clips, Jumping, Rig},
@@ -35,6 +38,9 @@ use crate::{
 
 /// The key that gets on the horse, or off it.
 pub const KEYCODE_MOUNT: KeyCode = KeyCode::Slash;
+
+/// The key that puts the skis on, or takes them off.
+pub const KEYCODE_SKIS: KeyCode = KeyCode::KeyK;
 
 /// The horse's GLB, the same body under every rider.
 fn horse() -> String {
@@ -82,7 +88,7 @@ impl Mount {
 }
 
 /// Asks the server to get the player on its horse or off it when / is
-/// pressed.
+/// pressed, and on its skis or off them when K is.
 pub fn request(
     mut keys: crate::systems::help::Keys,
     player: Query<(Entity, Option<&Status>), (With<Actor>, With<PlayerControlled>)>,
@@ -90,12 +96,15 @@ pub fn request(
 ) {
     // A view has no character, and no horse
     let Ok((ent, status)) = player.single() else { return };
-    if !keys.world().pressed(KEYCODE_MOUNT, "Get on your horse, or off it") {
+    let mut keys = keys.world();
+    let horse = keys.pressed(KEYCODE_MOUNT, "Get on your horse, or off it");
+    let skis = keys.pressed(KEYCODE_SKIS, "Put your skis on, or take them off");
+    if !horse && !skis {
         return;
     }
-    let on = !status.is_some_and(|s| s.mounted);
-    info!("mount: asking to get {}", if on { "on" } else { "off" });
-    writer.write(Try { event: Event::Mount { ent, on } });
+    let on = !status.is_some_and(|s| if skis { s.skis } else { s.mounted });
+    info!("mount: asking to get {} {}", if on { "on" } else { "off" }, if skis { "skis" } else { "a horse" });
+    writer.write(Try { event: Event::Mount { ent, skis, on } });
 }
 
 impl Mount {
@@ -222,6 +231,58 @@ pub fn seat(
     }
 }
 
+/// The skis under an actor's feet, its children.
+#[derive(Component)]
+pub struct Skis([Entity; 2]);
+
+/// Each ski: across, up and along, and how far to a side of the actor's
+/// middle it lies, in world units.
+const SKI: Vec3 = Vec3::new(0.1, 0.03, 1.7);
+const APART: f32 = 0.14;
+
+/// Lays a ski under each foot of an actor that has them on, along the ground
+/// it stands on, and takes them away as they come off. Unbuilt: a model of
+/// their own, poles, and a skier's stance.
+pub fn ski(
+    mut commands: Commands,
+    actors: Query<(Entity, &Status, &Heading, &VisualPosition, &AirTime, Option<&Skis>), With<Animates>>,
+    mut boards: Query<&mut Transform>,
+    (map, origin): (Res<Map>, Res<RenderOrigin>),
+    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
+) {
+    for (actor, status, heading, visual, air, skis) in &actors {
+        match skis {
+            None if status.skis => {
+                let (mesh, material) = (meshes.add(Cuboid::from_size(SKI)), materials.add(Color::srgb(0.75, 0.16, 0.12)));
+                let boards = [-APART, APART].map(|x| {
+                    commands.spawn((Name::new("mount:ski"), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::from_xyz(x, SKI.y / 2.0, 0.0), ChildOf(actor))).id()
+                });
+                commands.entity(actor).insert(Skis(boards));
+            }
+            Some(Skis(boards)) if !status.skis => {
+                boards.iter().for_each(|&board| commands.entity(board).despawn());
+                commands.entity(actor).remove::<Skis>();
+            }
+            Some(Skis(laid)) => {
+                let at = Position::new(origin.tile(), visual.current());
+                let ahead = heading.to_world_dir();
+                let over = |by: f32| {
+                    let xz = at.offset.xz() + ahead * by;
+                    let floor = map.stood(map.tile_at(at.tile, Vec3::new(xz.x, at.offset.y, xz.y)))?;
+                    Some(surface_y_from(at.tile, xz, floor, &map))
+                };
+                let climbs = over(0.3).zip(over(-0.3)).filter(|_| !air.step.airborne()).map_or(0.0, |(fore, aft)| ((fore - aft) / 0.6).clamp(-1.0, 1.0));
+                for &board in laid {
+                    if let Ok(mut board) = boards.get_mut(board) {
+                        board.rotation = Quat::from_rotation_x(climbs.atan());
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 /// The rest transform of the node named `target` in the frame of the scene
 /// the node named `root` stands in, the root's own transform included.
 fn rest(gltf: &Gltf, nodes: &Assets<GltfNode>, root: &str, target: &str) -> Option<Mat4> {
@@ -252,6 +313,25 @@ mod tests {
         settings::Settings,
     };
     use qrz::Qrz;
+
+    /// Skis are laid under an actor that has them on, and taken as they come off.
+    #[test]
+    fn skis_are_drawn_while_they_are_on() {
+        let mut world = World::new();
+        world.insert_resource(Map::new(qrz::Map::new(HEX_RADIUS, RISE)));
+        world.init_resource::<RenderOrigin>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let rig = world.spawn_empty().id();
+        let actor = world.spawn((Status { skis: true, ..default() }, Heading::default(), VisualPosition::default(), AirTime::default(), Animates(rig))).id();
+        for _ in 0..2 {
+            world.run_system_once(ski).unwrap();
+        }
+        assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 2);
+        world.get_mut::<Status>(actor).unwrap().skis = false;
+        world.run_system_once(ski).unwrap();
+        assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 0);
+    }
 
     /// A rider is on no horse from the press that opens its glider, though
     /// it lets the glider go again before the server has said so.

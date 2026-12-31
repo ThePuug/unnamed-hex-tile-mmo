@@ -97,10 +97,10 @@ pub(crate) fn replayed(
     settings: &Settings,
 ) -> (MovementOutput, Status) {
     let mut status = Status::default();
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, ski: turn.ski };
     let end = queue.iter().rev().fold(start, |at, queued| {
         status = queued.under.unwrap_or(status);
-        let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk, sprint_ms: at.sprint_ms };
+        let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk, sprint_ms: at.sprint_ms, ski: at.ski };
         replay(queued, at.position, turn, at.airtime, movement_speed, &mut status, typ, map, settings)
     });
     (end, status)
@@ -166,7 +166,7 @@ pub fn replay(
     // Whether its player can pay for a dash is asked as the key is pressed
     let course = key_bits.course();
     if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, status.turn_pace(settings)), status, settings); }
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, ski: turn.ski };
     let unsent = Piece { dt: *unsent, shut: queued.shut };
     queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| {
         let turns = status.turn_pace(settings);
@@ -186,7 +186,8 @@ pub fn replay(
             draft: ActorIdentity::draft_of(typ, Some(&*status)),
             shut,
             sprint_ms: at.sprint_ms,
-            eases: key_bits.is_pressed(KB_EASE) || status.mounted,
+            eases: key_bits.is_pressed(KB_EASE) || status.mounted || status.skis,
+            ski: status.skis.then_some(at.ski),
             afoot: Afoot::of(typ, Some(&*status), settings),
             settings: *settings,
         }, dt, map);
@@ -248,6 +249,7 @@ pub fn simulate_remote(
                 shut: shut.copied().unwrap_or_default(),
                 sprint_ms: if motion.sprints { SPRINT_LAPSE_MS } else { 0 },
                 eases: false,
+                ski: status.is_some_and(|status| status.skis).then_some(motion.ski),
                 afoot: Afoot::of(typ, status, &settings),
                 settings: *settings,
             };
@@ -261,12 +263,13 @@ pub fn simulate_remote(
             lies.0 = Some(out.trunk);
             airtime.state = out.airtime;
             motion.sprints = out.sprint_ms > 0;
+            motion.ski = out.ski;
             left -= ms;
             if let Some(told) = motion.told.as_mut() {
                 told.left_ms -= ms;
             }
             if let Some(told) = motion.told.take_if(|told| told.left_ms == 0) {
-                (*position, motion.course, motion.sprints, airtime.state) = (told.position, told.course, told.sprints, told.airtime);
+                (*position, motion.course, motion.sprints, motion.ski, airtime.state) = (told.position, told.course, told.sprints, told.ski, told.airtime);
             }
             airtime.step = airtime.state;
         }
@@ -299,7 +302,7 @@ pub fn apply_intent(
     map: Res<Map>,
 ) {
     for message in reader.read() {
-        let Do { event: Event::MovementIntent { ent, position, heading, course, airtime, burdened, sprints } } = message else { continue };
+        let Do { event: Event::MovementIntent { ent, position, heading, course, airtime, burdened, sprints, ski } } = message else { continue };
         let ent = *ent;
         if buffers.get(&ent).is_some() { continue; }
         let Ok((mut position0, mut heading0, mut airtime0, mut motion, mut status)) = query.get_mut(ent) else { continue; };
@@ -308,12 +311,12 @@ pub fn apply_intent(
         let mut from = Vec3::ZERO;
         if let Some(told) = motion.told.take() {
             from = apart(&told.position, &position0, &map) + told.off();
-            (*position0, motion.course, motion.sprints, airtime0.state) = (told.position, told.course, told.sprints, told.airtime);
+            (*position0, motion.course, motion.sprints, motion.ski, airtime0.state) = (told.position, told.course, told.sprints, told.ski, told.airtime);
         }
         // On the tile it has reached, as the server has it by then
         let mut position = *position;
         position.rebase(position.reached(&map), &map);
-        motion.told = Some(Told { position, course: *course, sprints: *sprints, airtime: *airtime, left_ms: SERVER_TICK_MS, from, to: None });
+        motion.told = Some(Told { position, course: *course, sprints: *sprints, ski: *ski, airtime: *airtime, left_ms: SERVER_TICK_MS, from, to: None });
     }
 }
 
@@ -523,7 +526,7 @@ mod tests {
             at = advance(MovementInput { position: at, heading, course, trunk: heading.radians(), ..standing() }, SERVER_TICK_MS, &map).position;
             if sent != (heading, course) {
                 let uneven = FRAME * (tick * 7 % 3);
-                told.push_back((Duration::from_millis(SERVER_TICK_MS as u64) * tick + uneven, Event::MovementIntent { ent: Entity::PLACEHOLDER, position: at, heading, course, airtime: Air::Grounded, burdened: false, sprints: false }));
+                told.push_back((Duration::from_millis(SERVER_TICK_MS as u64) * tick + uneven, Event::MovementIntent { ent: Entity::PLACEHOLDER, position: at, heading, course, airtime: Air::Grounded, burdened: false, sprints: false, ski: default() }));
                 sent = (heading, course);
             }
         }
@@ -568,6 +571,7 @@ mod tests {
             draft: f32::INFINITY,
             shut: Shut::NONE,
             sprint_ms: 0,
+            ski: None,
             eases: false,
             afoot: None,
             settings: Settings::default(),

@@ -893,6 +893,8 @@ pub fn update(
             }
             continue;
         }
+        // On skis it stands as they carry it.
+        let is_moving = is_moving && (afloat || !status.is_some_and(|status| status.skis));
         // An actor with no jump keeps its gait in the air.
         if is_moving || (airborne && stood.is_none()) {
             let current = main.filter(|&node| clips.is_gait(node));

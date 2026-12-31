@@ -306,7 +306,8 @@ pub fn apply(
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
             sprint_ms: turn.sprint_ms,
-            eases: key_bits.is_pressed(KB_EASE) || status.mounted,
+            eases: key_bits.is_pressed(KB_EASE) || status.mounted || status.skis,
+            ski: status.skis.then_some(turn.ski),
             afoot: Afoot::of(typ, Some(&status), &settings),
             settings: *settings,
         }, dt, &map);
@@ -326,6 +327,7 @@ pub fn apply(
         turn.since_step_ms = out.since_step_ms;
         turn.trunk = out.trunk;
         turn.sprint_ms = out.sprint_ms;
+        turn.ski = out.ski;
         if turn.heading != out.heading {
             turn.heading = out.heading;
             *heading = out.heading;
@@ -407,6 +409,7 @@ pub fn broadcast_movement_intent(
             airtime: airtime.state,
             burdened,
             sprints,
+            ski: turn.map(|turn| turn.ski).unwrap_or_default(),
         }});
     }
 }

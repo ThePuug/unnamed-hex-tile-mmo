@@ -160,6 +160,32 @@ settings! {
         id: 14, subject: Subject::Travel, advanced: true, hot: true, name: "Horse Turn", unit: Unit::Percent, default: 60, range: (10, 300),
         says: "How fast a horse turns, against its rider on foot",
     },
+    /// The speed a skier gains in a second down the steepest ground that is
+    /// walked, a share of its run; a gentler slope gives its part of it.
+    SkiPull = Row {
+        id: 64, subject: Subject::Travel, advanced: false, hot: true, name: "Ski Pull", unit: Unit::Percent, default: 220, range: (10, 500),
+        says: "How much of a run a skier gains each second down the steepest slope",
+    },
+    /// The speed snow takes of a skier in a second, a share of its run.
+    SkiDrag = Row {
+        id: 65, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Drag", unit: Unit::Percent, default: 12, range: (0, 200),
+        says: "How much of a run a skier loses each second to the snow",
+    },
+    /// The speed the air holds a skier to on the steepest slope.
+    SkiTop = Row {
+        id: 66, subject: Subject::Travel, advanced: false, hot: true, name: "Ski Top Speed", unit: Unit::Percent, default: 450, range: (50, 500),
+        says: "How fast a skier goes at the most, against its run on foot",
+    },
+    /// The speed a skier skates up to on the flat.
+    SkiSkate = Row {
+        id: 67, subject: Subject::Travel, advanced: true, hot: true, name: "Skating Speed", unit: Unit::Percent, default: 80, range: (10, 300),
+        says: "How fast a skier pushes itself along the flat, against its run on foot",
+    },
+    /// The share of its speed a skier loses for each bearing it turns.
+    SkiCarve = Row {
+        id: 68, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Carve", unit: Unit::Percent, default: 3, range: (0, 50),
+        says: "How much of its speed a skier loses for each step of a turn",
+    },
     /// A swimmer's pace, as a share of its pace on land: water deep enough
     /// to float it is a crossing, never a road.
     SwimPace = Row {

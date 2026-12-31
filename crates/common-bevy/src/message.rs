@@ -95,7 +95,7 @@ pub enum Event {
     Pong { dt: Moment, early: i32 },
     /// Server → Client: the state a remote entity is simulated from. Sent
     /// when any of it changes and at every tile crossing while moving.
-    MovementIntent { ent: Entity, position: Position, heading: Heading, course: Option<Course>, airtime: Air, burdened: bool, sprints: bool },
+    MovementIntent { ent: Entity, position: Position, heading: Heading, course: Option<Course>, airtime: Air, burdened: bool, sprints: bool, ski: common::ski::Ski },
     /// Server → Client: the entity slides to a standing-height tile under an
     /// ability (lunge, knockback), arriving after `duration_ms`; round the
     /// tile `around` on its ring when given (a flank), else the straight way.
@@ -128,9 +128,9 @@ pub enum Event {
     Cloud { ent: Entity, cloud: world::island::Cloud },
     /// Client → Server (Try): wear an item from the bag, or take it off
     Wear { ent: Entity, item: Item, on: bool },
-    /// Client → Server (Try): get on the player's horse, or off it; the
-    /// server answers with the actor's `Status`
-    Mount { ent: Entity, on: bool },
+    /// Client → Server (Try): get on the player's horse, or its `skis`, or
+    /// off them; the server answers with the actor's `Status`
+    Mount { ent: Entity, skis: bool, on: bool },
     /// Server → Client: the bag, sent to its owner only
     Inventory { ent: Entity, bag: Inventory },
     /// Client → Server (Try): gather what stands in `slot` of the tile the

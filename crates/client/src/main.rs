@@ -230,6 +230,7 @@ fn main() {
         crate::systems::rope::throw,
         mount::request,
         (mount::saddle, mount::seat, crate::systems::trunk::find).chain(),
+        mount::ski,
         crate::systems::spine::find,
         crate::systems::loot_window::update,
         common_bevy::systems::movement::update_burden,

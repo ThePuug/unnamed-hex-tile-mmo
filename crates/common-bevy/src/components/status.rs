@@ -49,6 +49,10 @@ pub struct Status {
     /// fights, uses a skill
     /// or gathers
     pub mounted: bool,
+    /// On skis, which carry it at the speed it has gathered
+    /// (`common::ski`) until it fights, uses a skill, gathers or glides;
+    /// never while `mounted`
+    pub skis: bool,
     /// Pinned: no skill of its own that is only a move, for `remaining`
     /// seconds ([`Status::pin`]); its `pace` is unused
     pub pinned: Option<Timed>,
