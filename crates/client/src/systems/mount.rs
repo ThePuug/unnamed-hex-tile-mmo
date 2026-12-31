@@ -40,8 +40,8 @@ use crate::{
 /// The key that gets on the horse, or off it.
 pub const KEYCODE_MOUNT: KeyCode = KeyCode::Slash;
 
-/// The key that puts the skis on, or takes them off.
-pub const KEYCODE_SKIS: KeyCode = KeyCode::KeyK;
+/// The key that changes the second mount for the other.
+pub const KEYCODE_SECOND: KeyCode = KeyCode::KeyK;
 
 /// The horse's GLB, the same body under every rider.
 fn horse() -> String {
@@ -89,7 +89,7 @@ impl Mount {
 }
 
 /// Asks the server to get the player on its horse or off it when / is
-/// pressed, and on its skis or off them when K is.
+/// pressed, and to change its second mount when K is.
 pub fn request(
     mut keys: crate::systems::help::Keys,
     player: Query<(Entity, Option<&Status>), (With<Actor>, With<PlayerControlled>)>,
@@ -98,12 +98,16 @@ pub fn request(
     // A view has no character, and no horse
     let Ok((ent, status)) = player.single() else { return };
     let mut keys = keys.world();
-    let horse = keys.pressed(KEYCODE_MOUNT, "Get on your horse, or off it").then_some(Kind::Horse);
-    let skis = keys.pressed(KEYCODE_SKIS, "Put your skis on, or take them off").then_some(Kind::Skis);
-    let Some(kind) = horse.or(skis) else { return };
-    let on = Some(kind).filter(|_| status.and_then(|s| s.mounted) != Some(kind));
-    info!("mount: asking to ride {on:?}");
-    writer.write(Try { event: Event::Mount { ent, on } });
+    if keys.pressed(KEYCODE_MOUNT, "Get on your horse, or off it") {
+        let on = Some(Kind::Horse).filter(|&horse| status.and_then(|s| s.mounted) != Some(horse));
+        info!("mount: asking to ride {on:?}");
+        writer.write(Try { event: Event::Mount { ent, on } });
+    }
+    if keys.pressed(KEYCODE_SECOND, "Change your second mount, got on by a jump in the air: a glider or skis") {
+        let kind = if status.is_some_and(|s| s.second == Kind::Skis) { Kind::Glider } else { Kind::Skis };
+        info!("mount: asking for {kind:?}");
+        writer.write(Try { event: Event::Second { ent, kind } });
+    }
 }
 
 impl Mount {
@@ -247,10 +251,16 @@ pub fn ski(
     actors: Query<(Entity, &Status, &Heading, &VisualPosition, &AirTime, Option<&Skis>), With<Animates>>,
     mut boards: Query<&mut Transform>,
     (map, origin): (Res<Map>, Res<RenderOrigin>),
+    predicted: crate::systems::movement::Predicted,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
 ) {
+    let player = predicted.rider();
     for (actor, status, heading, visual, air, skis) in &actors {
-        let skiing = status.mounted == Some(Kind::Skis);
+        // The player's own go on by its replay, as its horse goes
+        let skiing = match player {
+            Some((player, rides)) if player == actor => rides,
+            _ => status.mounted,
+        } == Some(Kind::Skis);
         match skis {
             None if skiing => {
                 let (mesh, material) = (meshes.add(Cuboid::from_size(SKI)), materials.add(Color::srgb(0.75, 0.16, 0.12)));
@@ -320,6 +330,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(Map::new(qrz::Map::new(HEX_RADIUS, RISE)));
         world.init_resource::<RenderOrigin>();
+        world.init_resource::<InputQueues>();
+        world.init_resource::<Settings>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<Assets<StandardMaterial>>();
         let rig = world.spawn_empty().id();

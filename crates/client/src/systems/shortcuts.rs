@@ -24,7 +24,7 @@ use crate::{
         input::{KEYCODE_DASH, KEYCODE_PARRY, KEYCODE_SWING},
         lock::{Lock, KEYCODE_LOCK},
         keycap::{keycap, Cap},
-        mount::{KEYCODE_MOUNT, KEYCODE_SKIS},
+        mount::{KEYCODE_MOUNT, KEYCODE_SECOND},
         planning::{Planning, KEYCODE_PLAN},
         text_box::{FILL, MARGIN, PADDING},
     },
@@ -66,7 +66,7 @@ const ROW: [(Shortcut, Cap, &str); 12] = [
     (Shortcut::Map, Cap::of(KEYCODE_MAP), "\u{f279}"),
     (Shortcut::Plan, Cap::of(KEYCODE_PLAN), "\u{f0821}"),
     (Shortcut::Horse, Cap::of(KEYCODE_MOUNT), "\u{f15bf}"),
-    (Shortcut::Skis, Cap::of(KEYCODE_SKIS), "\u{f1304}"),
+    (Shortcut::Skis, Cap::of(KEYCODE_SECOND), "\u{f1304}"),
     (Shortcut::Help, Cap::of(KEYCODE_HELP), "\u{f128}"),
     (Shortcut::Menu, Cap::of(KeyCode::Escape), "\u{f0c9}"),
 ];
@@ -177,7 +177,7 @@ pub fn update(
             Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),
             Shortcut::Plan => Shade::of(planning.open(), sheltered.0),
             Shortcut::Horse => Shade::of(status.is_some_and(|status| status.mounted == Some(common::mount::Kind::Horse)), true),
-            Shortcut::Skis => Shade::of(status.is_some_and(|status| status.mounted == Some(common::mount::Kind::Skis)), true),
+            Shortcut::Skis => Shade::of(status.is_some_and(|status| status.second == common::mount::Kind::Skis), true),
             Shortcut::Help => Shade::of(keys.are_asked_about(), true),
             Shortcut::Menu => Shade::Plain,
         };

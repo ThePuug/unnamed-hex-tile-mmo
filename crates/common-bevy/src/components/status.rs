@@ -1,4 +1,4 @@
-use common::mount::{Kind, Momentum};
+use common::mount::{Dismount, Kind, Momentum};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,9 @@ pub struct Status {
     /// its own (`common::mount`), until it fights, uses a skill, gathers or
     /// glides
     pub mounted: Option<Kind>,
+    /// The second mount it has with it, which a press of the jump key in the
+    /// air has it on. Unbuilt: a slot of its equipment to hold it
+    pub second: Kind,
     /// Pinned: no skill of its own that is only a move, for `remaining`
     /// seconds ([`Status::pin`]); its `pace` is unused
     pub pinned: Option<Timed>,
@@ -136,6 +139,11 @@ impl Stance {
 }
 
 impl Status {
+    /// Has it off what it rides where `by` ends that.
+    pub fn dismount(&mut self, by: Dismount) {
+        self.mounted = self.mounted.filter(|kind| !kind.ends(by));
+    }
+
     /// The share of its speed the actor moves at under every effect on it: of
     /// the speed it carries, where what it rides has momentum
     /// ([`Status::momentum`])

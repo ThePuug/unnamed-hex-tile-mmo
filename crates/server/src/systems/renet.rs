@@ -473,6 +473,7 @@ fn by_hand(event: &Event) -> bool {
             | Event::Send { .. }
             | Event::Wear { .. }
             | Event::Mount { .. }
+            | Event::Second { .. }
     )
 }
 
@@ -571,6 +572,7 @@ pub fn write_try(
                 | Event::Release { .. }
                 | Event::Wear { .. }
                 | Event::Mount { .. }
+                | Event::Second { .. }
                 | Event::Say { .. }
                 | Event::Teleport { .. } => {
                     let Some(character) = character.filter(|&ent| !(by_hand(&event) && fallen.contains(ent))) else { continue };

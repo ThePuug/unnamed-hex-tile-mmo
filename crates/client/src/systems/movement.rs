@@ -162,11 +162,12 @@ pub fn replay(
     let Event::Input { key_bits, dt: unsent, .. } = &queued.input else { unreachable!() };
     // A held player's keys do nothing, as on the server
     let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
-    if key_bits.is_pressed(KB_JUMP) { air = press(air, typ, status, settings); }
-    // Whether its player can pay for a dash is asked as the key is pressed
     let course = key_bits.course();
+    let mut carry = turn.carry;
+    if key_bits.is_pressed(KB_JUMP) { air = press(air, course, typ, status, &mut carry, settings); }
+    // Whether its player can pay for a dash is asked as the key is pressed
     if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, status.turn_pace(settings)), status, settings); }
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry: turn.carry };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry };
     let unsent = Piece { dt: *unsent, shut: queued.shut };
     queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| {
         let turns = status.turn_pace(settings);
@@ -192,7 +193,9 @@ pub fn replay(
             afoot: Afoot::of(typ, Some(&*status), settings),
             settings: *settings,
         }, dt, map);
-        status.mounted = status.mounted.filter(|_| !out.airtime.thrown());
+        if out.airtime.thrown() {
+            status.dismount(common::mount::Dismount::Thrown);
+        }
         out
     })
 }

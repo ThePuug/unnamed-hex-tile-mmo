@@ -546,7 +546,9 @@ mod tests {
                 afoot: Afoot::of(Some(&typ), Some(status), &settings),
                 settings,
             }, dt, &map);
-            status.mounted = status.mounted.filter(|_| !out.airtime.thrown());
+            if out.airtime.thrown() {
+                status.dismount(common::mount::Dismount::Thrown);
+            }
             out
         };
         let (mut glided, mut dashed, mut sprinted, mut rode, mut skied, mut thrown) = (0, 0, 0, 0, 0, 0);
@@ -558,7 +560,7 @@ mod tests {
             world.init_resource::<Held>();
             world.insert_resource(rough());
             let ent = world.spawn_empty().id();
-            let rides = Status { mounted: if walk >= 24 { Some(Kind::Skis) } else { (walk % 2 == 1).then_some(Kind::Horse) }, ..default() };
+            let rides = Status { mounted: (walk % 2 == 1).then_some(Kind::Horse), second: if walk >= 24 { Kind::Skis } else { Kind::Glider }, ..default() };
             let mut status = rides;
             world.resource_mut::<InputQueues>().extend_one((ent, InputQueue {
                 queue: [Queued { under: Some(rides), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
@@ -583,7 +585,7 @@ mod tests {
                 for Try { event } in world.resource_mut::<Messages<Try>>().drain() {
                     let Event::Input { key_bits, dt, seq, .. } = event else { continue };
                     if seq != open && key_bits.is_pressed(KB_JUMP) {
-                        server.airtime = press(server.airtime, Some(&typ), &mut status, &settings);
+                        server.airtime = press(server.airtime, key_bits.course(), Some(&typ), &mut status, &mut server.carry, &settings);
                     }
                     if seq != open && key_bits.is_pressed(KB_DASH) {
                         server.airtime = dash(server.airtime, key_bits.course(), key_bits.faced(server.heading, status.turn_pace(&settings)), &status, &settings);

@@ -131,6 +131,9 @@ pub enum Event {
     /// Client → Server (Try): get `on` a mount, or off any where that is
     /// none; the server answers with the actor's `Status`
     Mount { ent: Entity, on: Option<common::mount::Kind> },
+    /// Client → Server (Try): have `kind` with it as its second mount; the
+    /// server answers with the actor's `Status`
+    Second { ent: Entity, kind: common::mount::Kind },
     /// Server → Client: the bag, sent to its owner only
     Inventory { ent: Entity, bag: Inventory },
     /// Client → Server (Try): gather what stands in `slot` of the tile the
@@ -349,6 +352,7 @@ impl Event {
             | Event::Cloud { ent, .. }
             | Event::Wear { ent, .. }
             | Event::Mount { ent, .. }
+            | Event::Second { ent, .. }
             | Event::Inventory { ent, .. }
             | Event::Gather { ent, .. }
             | Event::CoverChanged { ent, .. }

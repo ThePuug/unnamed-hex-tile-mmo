@@ -2,6 +2,7 @@
 //! to physics with confirmation, and the movement intents other clients
 //! simulate from.
 
+use common::mount::Dismount;
 use std::collections::HashMap;
 use std::time::Duration;
 use common_bevy::Moment;
@@ -269,12 +270,12 @@ pub fn apply(
         let mut status = kept.as_deref().copied().unwrap_or_default();
         // A held or a dead player's keys do nothing; the client predicts it the same way
         let key_bits = if dead || Status::holds(Some(&status)) { KeyBits::default() } else { key_bits };
+        let course = key_bits.course();
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
-            airtime.state = press(airtime.state, typ, &mut status, &settings);
+            airtime.state = press(airtime.state, course, typ, &mut status, &mut turn.carry, &settings);
         }
-        let course = key_bits.course();
         let faced = key_bits.faced(turn.heading, status.turn_pace(&settings));
         if opens && key_bits.is_pressed(KB_DASH) {
             let cost = settings.get(Setting::DashCost) as f32;
@@ -312,7 +313,9 @@ pub fn apply(
             afoot: Afoot::of(typ, Some(&status), &settings),
             settings: *settings,
         }, dt, &map);
-        status.mounted = status.mounted.filter(|_| !out.airtime.thrown());
+        if out.airtime.thrown() {
+            status.dismount(Dismount::Thrown);
+        }
         if let Some(mut kept) = kept.filter(|kept| **kept != status) {
             *kept = status;
             commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });

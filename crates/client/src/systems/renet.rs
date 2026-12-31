@@ -55,6 +55,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Inventory { .. } => "Inventory",
         Event::Gather { .. } => "Gather",
         Event::Mount { .. } => "Mount",
+        Event::Second { .. } => "Second",
         Event::CoverChanged { .. } => "CoverChanged",
         Event::Decked { .. } => "Decked",
         Event::Bridge { .. } => "Bridge",
@@ -389,6 +390,7 @@ pub fn send_try(
             | Event::Send { .. }
             | Event::Wear { .. }
             | Event::Mount { .. }
+            | Event::Second { .. }
             | Event::Teleport { .. }
             | Event::SpawnParty { .. }
             | Event::SpawnOutfit { .. }

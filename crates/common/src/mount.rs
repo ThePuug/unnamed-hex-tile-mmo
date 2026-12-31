@@ -11,10 +11,25 @@
 use crate::settings::Setting;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A mount. A player has a first, got on from the ground, and a second, got on
+/// by a press of the jump key in the air, off the first if it rides that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Horse,
+    /// Ridden as a state of the air (`Air::Gliding`), which has its sink, and
+    /// its end on the ground
+    #[default]
+    Glider,
     Skis,
+}
+
+/// What has a rider off its mount, but for its own asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dismount {
+    /// A fight, a skill or a gather
+    Busy,
+    /// A bouncer
+    Thrown,
 }
 
 /// What a mount declares of how it goes, each a setting in hundredths.
@@ -41,9 +56,25 @@ pub struct Gathers {
 }
 
 impl Kind {
+    /// Whether it is a second mount.
+    pub fn is_second(self) -> bool {
+        matches!(self, Kind::Glider | Kind::Skis)
+    }
+
+    /// Whether `by` has its rider off it. Under a glider nothing of `Busy` is
+    /// begun, and no bouncer is come onto.
+    pub fn ends(self, by: Dismount) -> bool {
+        match (self, by) {
+            (Kind::Horse, Dismount::Busy | Dismount::Thrown) => true,
+            (Kind::Skis, Dismount::Busy) => true,
+            (Kind::Skis, Dismount::Thrown) | (Kind::Glider, _) => false,
+        }
+    }
+
     pub fn ride(self) -> Ride {
         match self {
             Kind::Horse => Ride { pace: Setting::MountedPace, turn: Setting::MountedTurn, momentum: None },
+            Kind::Glider => Ride { pace: Setting::GlidePace, turn: Setting::GlideTurn, momentum: None },
             Kind::Skis => Ride {
                 pace: Setting::SkiTop,
                 turn: Setting::SkiTurn,
@@ -57,7 +88,7 @@ impl Kind {
     pub fn body(self) -> Option<&'static str> {
         match self {
             Kind::Horse => Some("horse"),
-            Kind::Skis => None,
+            Kind::Glider | Kind::Skis => None,
         }
     }
 }
@@ -129,6 +160,11 @@ pub fn counted(share: f32) -> i32 {
 }
 
 impl Carry {
+    /// Carried at `percent` hundredths of its run.
+    pub fn at(percent: i32) -> Carry {
+        Carry { speed: (percent as i64 * ONE as i64 / 100) as i32, beat_ms: 0 }
+    }
+
     /// Its speed, as a share of its run.
     pub fn pace(self) -> f32 {
         self.speed as f32 / ONE as f32

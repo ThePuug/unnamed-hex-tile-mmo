@@ -7,6 +7,7 @@
 
 use bevy::prelude::*;
 
+use common::mount::{Dismount, Kind};
 use common_bevy::{
     components::{resources::CombatState, status::Status, AirTime},
     message::{Component, Event, *},
@@ -26,6 +27,9 @@ pub fn try_mount(
         let Try { event: Event::Mount { ent, on } } = message else { continue };
         let (ent, on) = (*ent, *on);
         let Ok((combat, hands, air)) = riders.get(ent) else { continue };
+        if on.is_some_and(Kind::is_second) {
+            continue;
+        }
         if on.is_some() && (combat.is_some_and(|c| c.in_combat) || hands.is_some_and(|hands| hands.work.is_some()) || air.is_some_and(|air| air.state.airborne())) {
             info!("mount: {ent} refused, in combat, at work or in the air");
             continue;
@@ -35,6 +39,20 @@ pub fn try_mount(
         }
         info!("mount: {ent} rides {on:?}");
         combat::landing::update(ent, &mut statuses, &mut writer, |status| status.mounted = on);
+    }
+}
+
+/// Has a player take another second mount with it as its client asks, on its
+/// feet or its first.
+pub fn try_second(mut reader: MessageReader<Try>, mut writer: MessageWriter<Do>, mut statuses: Query<&mut Status>) {
+    for message in reader.read() {
+        let Try { event: Event::Second { ent, kind } } = message else { continue };
+        let (ent, kind) = (*ent, *kind);
+        if !kind.is_second() || !statuses.get(ent).is_ok_and(|status| status.second != kind && status.mounted != Some(status.second)) {
+            continue;
+        }
+        info!("mount: {ent} has {kind:?} for its second");
+        combat::landing::update(ent, &mut statuses, &mut writer, |status| status.second = kind);
     }
 }
 
@@ -57,8 +75,8 @@ pub fn dismount(
             _ => continue,
         };
         let Ok(mut status) = statuses.get_mut(ent) else { continue };
-        if status.mounted.is_some() {
-            status.mounted = None;
+        if status.mounted.is_some_and(|kind| kind.ends(Dismount::Busy)) {
+            status.dismount(Dismount::Busy);
             commands.write_message(Do { event: Event::Incremental { ent, component: Component::Status(*status) } });
         }
     }
@@ -68,7 +86,6 @@ pub fn dismount(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use common::mount::Kind;
     use common_bevy::components::Air;
 
     /// What a player that rides `from` is on after it asks for `on`, `air` as
@@ -83,18 +100,35 @@ mod tests {
         world.get::<Status>(ent).unwrap().mounted
     }
 
-    /// A player gets on any mount on the ground and nowhere in the air, and
-    /// off it in either; and from one onto another.
+    /// A player gets on its horse on the ground and nowhere in the air, and
+    /// off it in either; off its skis onto it; and on its skis by no asking.
     #[test]
-    fn a_mount_is_got_on_from_the_ground() {
-        for (kind, other) in [(Kind::Horse, Kind::Skis), (Kind::Skis, Kind::Horse)] {
-            assert_eq!(asked(Air::Grounded, None, Some(kind)), Some(kind));
-            assert_eq!(asked(Air::Grounded, Some(other), Some(kind)), Some(kind));
-            for air in [Air::Crouching { left: 50, pace: 40, rises: 250 }, Air::Rising(100), Air::Falling(-400), Air::Falling(300), Air::Gliding] {
-                assert_eq!(asked(air, None, Some(kind)), None, "it got on in the air, {air:?}");
-                assert_eq!(asked(air, Some(kind), None), None, "it did not get off in the air, {air:?}");
-            }
+    fn a_horse_is_got_on_from_the_ground() {
+        let horse = Some(Kind::Horse);
+        assert_eq!(asked(Air::Grounded, None, horse), horse);
+        assert_eq!(asked(Air::Grounded, Some(Kind::Skis), horse), horse);
+        assert_eq!(asked(Air::Grounded, None, Some(Kind::Skis)), None);
+        for air in [Air::Crouching { left: 50, pace: 40, rises: 250 }, Air::Rising(100), Air::Falling(-400), Air::Falling(300), Air::Gliding] {
+            assert_eq!(asked(air, None, horse), None, "it got on in the air, {air:?}");
+            assert_eq!(asked(air, horse, None), None, "it did not get off in the air, {air:?}");
         }
+    }
+
+    #[test]
+    fn a_second_mount_is_changed_but_not_while_it_is_ridden() {
+        let has = |mounted: Option<Kind>, second: Kind, kind: Kind| {
+            let mut world = World::new();
+            world.init_resource::<Messages<Try>>();
+            world.init_resource::<Messages<Do>>();
+            let ent = world.spawn(Status { mounted, second, ..default() }).id();
+            world.write_message(Try { event: Event::Second { ent, kind } });
+            world.run_system_once(try_second).unwrap();
+            world.get::<Status>(ent).unwrap().second
+        };
+        assert_eq!(has(None, Kind::Glider, Kind::Skis), Kind::Skis);
+        assert_eq!(has(Some(Kind::Horse), Kind::Skis, Kind::Glider), Kind::Glider);
+        assert_eq!(has(Some(Kind::Skis), Kind::Skis, Kind::Glider), Kind::Skis);
+        assert_eq!(has(None, Kind::Glider, Kind::Horse), Kind::Glider);
     }
 
     #[test]

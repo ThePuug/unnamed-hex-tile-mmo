@@ -387,7 +387,11 @@ on the server (`input::break_sprint`).
 and all of how it goes is that mount's to declare (`Kind::ride`): its speed,
 its turn, its momentum where it has any, and the body that carries the rider,
 where it has one. The physics reads those and never which mount it is, so a
-new one is a row there, its settings and how it is drawn. One with momentum
+new one is a row there, its settings and how it is drawn. What has a rider
+off it is the mount's too (`Kind::ends`). A player has a first mount, got on
+from the ground, and a second, `Status::second`, got on and off by the jump
+key in the air (`movement::press`): a glider, which is a state of the air
+(`Air::Gliding`), or skis, which take up the speed it went at. One with momentum
 carries its rider by the speed it has gathered, `Turn::carry`, confirmed with
 the turn and replayed as a sprint is. That speed is whole numbers alone, so it
 is the same on every machine; a float in it, or a rate read off a clock, has
