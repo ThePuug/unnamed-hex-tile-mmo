@@ -1,3 +1,4 @@
+use common::mount::Kind;
 use serde::{Deserialize, Serialize};
 
 use crate::{animal::Animal, archetype::EnemyArchetype, components::look::People};
@@ -19,9 +20,6 @@ pub enum ActorIdentity {
 
 /// The share of a run a settler walks at, on foot or riding in.
 pub const SETTLER_PACE: f32 = 0.5;
-
-/// The body every rider sits on.
-pub const HORSE: &str = "horse";
 
 /// How a body winds up on the ground before a jump leaves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +104,8 @@ impl ActorIdentity {
     /// world units: its body's waterline, or its horse's while `mounted`.
     /// Infinite where the body declares none, which walks the bed at any
     /// depth, as a nest's absent body does.
-    pub fn draft(&self, mounted: bool) -> f32 {
-        let body = if mounted { Some(HORSE) } else { self.body() };
+    pub fn draft(&self, mounted: Option<Kind>) -> f32 {
+        let body = mounted.and_then(Kind::body).or(self.body());
         body.and_then(common::body::waterline).unwrap_or(f32::INFINITY)
     }
 
@@ -115,7 +113,7 @@ impl ActorIdentity {
     /// ([`ActorIdentity::draft`]); infinite for what is no actor.
     pub fn draft_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>) -> f32 {
         match typ {
-            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.draft(status.is_some_and(|s| s.mounted)),
+            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.draft(status.and_then(|s| s.mounted)),
             _ => f32::INFINITY,
         }
     }
@@ -123,15 +121,15 @@ impl ActorIdentity {
     /// How this actor is laid out along its trunk: as its body on four legs
     /// is, or its horse while `mounted`; None on two, which stand over their
     /// position.
-    pub fn frame(&self, mounted: bool) -> Option<common::body::Frame> {
-        let body = if mounted { Some(HORSE) } else { self.body() };
+    pub fn frame(&self, mounted: Option<Kind>) -> Option<common::body::Frame> {
+        let body = mounted.and_then(Kind::body).or(self.body());
         body.and_then(common::body::frame)
     }
 
     /// How far off rock this actor is drawn: its body's half width, or its
     /// horse's while `mounted`.
-    pub fn radius(&self, mounted: bool) -> f32 {
-        let body = if mounted { Some(HORSE) } else { self.body() };
+    pub fn radius(&self, mounted: Option<Kind>) -> f32 {
+        let body = mounted.and_then(Kind::body).or(self.body());
         body.map_or(common::body::PERSON, common::body::radius)
     }
 
@@ -145,15 +143,15 @@ impl ActorIdentity {
     /// ([`ActorIdentity::frame`]); none for what is no actor.
     pub fn frame_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>) -> Option<common::body::Frame> {
         match typ {
-            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.frame(status.is_some_and(|s| s.mounted)),
+            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.frame(status.and_then(|s| s.mounted)),
             _ => None,
         }
     }
 
     /// How this actor winds up to jump: as its body on two legs or on four
     /// does, or its horse's while `mounted`.
-    pub fn crouch(&self, mounted: bool, settings: &crate::settings::Settings) -> Crouch {
-        let body = if mounted { Some(HORSE) } else { self.body() };
+    pub fn crouch(&self, mounted: Option<Kind>, settings: &crate::settings::Settings) -> Crouch {
+        let body = mounted.and_then(Kind::body).or(self.body());
         Crouch::of(body.is_some_and(common::body::four_legged), settings)
     }
 
@@ -161,7 +159,7 @@ impl ActorIdentity {
     /// ([`ActorIdentity::crouch`]); for what is no actor, one on two legs.
     pub fn crouch_of(typ: Option<&crate::components::entity_type::EntityType>, status: Option<&crate::components::status::Status>, settings: &crate::settings::Settings) -> Crouch {
         match typ {
-            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.crouch(status.is_some_and(|s| s.mounted), settings),
+            Some(crate::components::entity_type::EntityType::Actor(actor)) => actor.identity.crouch(status.and_then(|s| s.mounted), settings),
             _ => Crouch::of(false, settings),
         }
     }
@@ -169,9 +167,12 @@ impl ActorIdentity {
     /// How high this actor stands, in its body's units, at least as high
     /// as any of it: `mounted`, half its body over its horse, since it
     /// sits below the horse's head. None where it has no body.
-    pub fn height(&self, mounted: bool) -> Option<f32> {
+    pub fn height(&self, mounted: Option<Kind>) -> Option<f32> {
         let body = common::body::height(self.body()?)?;
-        Some(if mounted { common::body::height(HORSE)? + body / 2.0 } else { body })
+        Some(match mounted.and_then(Kind::body) {
+            Some(mount) => common::body::height(mount)? + body / 2.0,
+            None => body,
+        })
     }
 
     /// Get human-readable display name for this actor
@@ -203,10 +204,10 @@ mod tests {
         for people in People::all() {
             assert_eq!(ActorIdentity::Player(people).body(), Some(people.body()));
             assert_eq!(People::of_body(people.body()), Some(people));
-            assert!(ActorIdentity::Player(people).draft(false).is_finite(), "{people:?} swims");
+            assert!(ActorIdentity::Player(people).draft(None).is_finite(), "{people:?} swims");
             let height = |mounted| ActorIdentity::Player(people).height(mounted).expect("it has a body");
-            assert!(height(false) > ActorIdentity::Player(people).draft(false), "{people:?} treads with its head out");
-            assert!(height(true) > height(false));
+            assert!(height(None) > ActorIdentity::Player(people).draft(None), "{people:?} treads with its head out");
+            assert!(height(Some(Kind::Horse)) > height(None));
         }
     }
 }

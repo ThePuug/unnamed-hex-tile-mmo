@@ -3,6 +3,7 @@
 //! input and sends it, and every change of keys opens a new one. Only keys
 //! cross the wire; the heading is what the server makes of them.
 
+use common::mount::Kind;
 use bevy::prelude::*;
 use qrz::Convert;
 
@@ -289,13 +290,12 @@ pub struct Carried {
     held: bool,
     pace: f32,
     turn_pace: f32,
-    mounted: bool,
-    skis: bool,
+    mounted: Option<Kind>,
 }
 
 impl Carried {
     fn by(ent: Entity, status: &Status, settings: &common_bevy::settings::Settings) -> Self {
-        Carried { ent, held: status.is_held(), pace: status.pace(settings), turn_pace: status.turn_pace(settings), mounted: status.mounted, skis: status.skis }
+        Carried { ent, held: status.is_held(), pace: status.pace(settings), turn_pace: status.turn_pace(settings), mounted: status.mounted }
     }
 }
 
@@ -540,12 +540,13 @@ mod tests {
                 draft: ActorIdentity::draft_of(Some(&typ), Some(status)),
                 shut: Shut::NONE,
                 sprint_ms: at.sprint_ms,
-                eases: keys.is_pressed(KB_EASE) || status.mounted || status.skis,
-                ski: status.skis.then_some(at.ski),
+                eases: keys.is_pressed(KB_EASE) || status.mounted.is_some(),
+                momentum: status.momentum(&settings),
+                carry: at.carry,
                 afoot: Afoot::of(Some(&typ), Some(status), &settings),
                 settings,
             }, dt, &map);
-            status.mounted &= !out.airtime.thrown();
+            status.mounted = status.mounted.filter(|_| !out.airtime.thrown());
             out
         };
         let (mut glided, mut dashed, mut sprinted, mut rode, mut skied, mut thrown) = (0, 0, 0, 0, 0, 0);
@@ -557,13 +558,13 @@ mod tests {
             world.init_resource::<Held>();
             world.insert_resource(rough());
             let ent = world.spawn_empty().id();
-            let rides = Status { mounted: walk < 24 && walk % 2 == 1, skis: walk >= 24, ..default() };
+            let rides = Status { mounted: if walk >= 24 { Some(Kind::Skis) } else { (walk % 2 == 1).then_some(Kind::Horse) }, ..default() };
             let mut status = rides;
             world.resource_mut::<InputQueues>().extend_one((ent, InputQueue {
                 queue: [Queued { under: Some(rides), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
             let turn = Turn { heading: common_bevy::components::heading::Heading::from_slot(walk as u8), ..default() };
             let start = Position::at_tile(map.get_by_qr(walk as i32 % 5 - 2, walk as i32 % 7 - 3).unwrap().0 + Qrz::Z);
-            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk, sprint_ms: turn.sprint_ms, ski: turn.ski };
+            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry: turn.carry };
             let mut open = 1;
             for tick in 0..250u32 {
                 // New keys every so often, a jump, a press in the air and a
@@ -588,9 +589,9 @@ mod tests {
                         server.airtime = dash(server.airtime, key_bits.course(), key_bits.faced(server.heading, status.turn_pace(&settings)), &status, &settings);
                     }
                     open = seq;
-                    let mounted = status.mounted;
+                    let mounted = status.mounted == Some(Kind::Horse);
                     server = run(server, &mut status, key_bits, dt);
-                    thrown += (mounted && !status.mounted) as u32;
+                    thrown += (mounted && status.mounted.is_none()) as u32;
                 }
                 let queue = &world.resource::<InputQueues>().get(&ent).unwrap().queue;
                 let (client, left) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, Some(&typ), &map, &settings);
@@ -598,8 +599,8 @@ mod tests {
                 let mut status = status;
                 assert_eq!(client, run(server, &mut status, key_bits, unsent), "walk {walk}, tick {tick}");
                 assert_eq!(left, status, "walk {walk}, tick {tick}: on its horse on one side and off it on the other");
-                rode += left.mounted as u32;
-                skied += (left.skis && client.ski.pace() > 0.0) as u32;
+                rode += (left.mounted == Some(Kind::Horse)) as u32;
+                skied += (left.mounted == Some(Kind::Skis) && client.carry.pace() > 0.0) as u32;
                 glided += (client.airtime == Air::Gliding) as u32;
                 dashed += matches!(client.airtime, Air::Dashing { .. }) as u32;
                 sprinted += (client.sprint_ms > 0 && !matches!(client.airtime, Air::Dashing { .. })) as u32;

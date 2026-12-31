@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn an_idle_status_has_no_mark() {
         assert!(marks(&Status::default()).is_empty());
-        assert!(marks(&Status { burden: true, mounted: true, ..default() }).is_empty(), "what has no time to run is no mark");
+        assert!(marks(&Status { burden: true, mounted: Some(common::mount::Kind::Horse), ..default() }).is_empty(), "what has no time to run is no mark");
         let spent = Status { block: Some(Block { ability: AbilityType::Clash, attacks: 0, remaining: 2.0, power: 0.0 }), ..default() };
         assert!(marks(&spent).is_empty(), "nor a block that stops nothing more");
     }

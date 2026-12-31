@@ -1,3 +1,4 @@
+use common::mount::{Kind, Momentum};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -44,15 +45,10 @@ pub struct Status {
     /// The stacks of bleed on it, whoever laid them: the server's count,
     /// sent as it changes
     pub bleeds: u8,
-    /// On its horse, which carries it at `Setting::MountedPace` of its
-    /// speed and turns at `Setting::MountedTurn` of its turn, until it
-    /// fights, uses a skill
-    /// or gathers
-    pub mounted: bool,
-    /// On skis, which carry it at the speed it has gathered
-    /// (`common::ski`) until it fights, uses a skill, gathers or glides;
-    /// never while `mounted`
-    pub skis: bool,
+    /// What it rides, which has a speed, a turn and may have a momentum of
+    /// its own (`common::mount`), until it fights, uses a skill, gathers or
+    /// glides
+    pub mounted: Option<Kind>,
     /// Pinned: no skill of its own that is only a move, for `remaining`
     /// seconds ([`Status::pin`]); its `pace` is unused
     pub pinned: Option<Timed>,
@@ -140,9 +136,11 @@ impl Stance {
 }
 
 impl Status {
-    /// The share of its speed the actor moves at under every effect on it
+    /// The share of its speed the actor moves at under every effect on it: of
+    /// the speed it carries, where what it rides has momentum
+    /// ([`Status::momentum`])
     pub fn pace(&self, settings: &Settings) -> f32 {
-        self.effects(settings) * if self.mounted { settings.share(Setting::MountedPace) } else { 1.0 }
+        self.effects(settings) * self.mounted.map(Kind::ride).filter(|ride| ride.momentum.is_none()).map_or(1.0, |ride| settings.share(ride.pace))
     }
 
     /// The pace of an actor with `status`, whole with none
@@ -150,9 +148,14 @@ impl Status {
         status.map_or(1.0, |status| status.pace(settings))
     }
 
+    /// The momentum of what it rides, where that has any
+    pub fn momentum(&self, settings: &Settings) -> Option<Momentum> {
+        Momentum::of(self.mounted?, |setting| settings.get(setting))
+    }
+
     /// The share of its turn the actor keeps under every effect on it
     pub fn turn_pace(&self, settings: &Settings) -> f32 {
-        self.effects(settings) * if self.mounted { settings.share(Setting::MountedTurn) } else { 1.0 }
+        self.effects(settings) * self.mounted.map_or(1.0, |kind| settings.share(kind.ride().turn))
     }
 
     /// The turn pace of an actor with `status`, whole with none
@@ -416,7 +419,7 @@ mod tests {
         let burdened = Status { burden: true, ..both };
         assert!(burdened.pace(&settings) < both.pace(&settings));
         assert_eq!(burdened.turn_pace(&settings), burdened.pace(&settings), "an effect slows the turn as it does the walk");
-        let mounted = Status { mounted: true, ..both };
+        let mounted = Status { mounted: Some(Kind::Horse), ..both };
         assert!(mounted.pace(&settings) > both.pace(&settings), "the horse runs faster");
         assert!(mounted.turn_pace(&settings) < both.turn_pace(&settings), "and turns slower");
         assert_eq!(Status::pace_of(None, &settings), 1.0);

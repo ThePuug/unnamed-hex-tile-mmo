@@ -112,7 +112,7 @@ pub fn update(
         kept.set_if_neq(Lock::default());
         return;
     };
-    let afoot = !status.is_some_and(|status| status.mounted || status.skis) && air.step != Air::Gliding;
+    let afoot = !status.is_some_and(|status| status.mounted.is_some()) && air.step != Air::Gliding;
     let mut lock = kept.foe.filter(|_| afoot);
     let stands = |foe: Entity| foes.get(foe).ok().filter(|(_, theirs, health, _)| side.is_hostile_to(**theirs) && health.state > 0.0).map(|(body, ..)| body.nearest(here));
     // Degrees off the heading, for one the player has in its sight

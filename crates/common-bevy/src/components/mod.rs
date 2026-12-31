@@ -162,7 +162,7 @@ pub struct AirTime {
 /// radians clockwise from north, the heading's own for a body on two legs,
 /// and the milliseconds the sprint it is at outlasts having no way to go
 /// (`movement::SPRINT_LAPSE_MS`), none for one that does not sprint; and the
-/// speed its skis carry it at, none off them.
+/// speed it carries (`common::mount`), none where what it rides has no momentum.
 /// Server authority, mirrored into `Heading` for everything that reads the
 /// facing; the local player replays its open inputs from it into `Heading`.
 #[derive(Clone, Component, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -171,13 +171,13 @@ pub struct Turn {
     pub since_step_ms: u16,
     pub trunk: f32,
     pub sprint_ms: u16,
-    pub ski: common::ski::Ski,
+    pub carry: common::mount::Carry,
 }
 
 impl Default for Turn {
     /// Rested: the first press steps at once, at any pace.
     fn default() -> Self {
-        Turn { heading: heading::Heading::default(), since_step_ms: crate::systems::movement::TURN_RESTED_MS, trunk: 0.0, sprint_ms: 0, ski: default() }
+        Turn { heading: heading::Heading::default(), since_step_ms: crate::systems::movement::TURN_RESTED_MS, trunk: 0.0, sprint_ms: 0, carry: default() }
     }
 }
 

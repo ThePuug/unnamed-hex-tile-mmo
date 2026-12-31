@@ -19,6 +19,7 @@ use std::collections::HashSet;
 
 use bevy::{gltf::GltfNode, prelude::*, world_serialization::WorldAssetRoot};
 
+use common::mount::Kind;
 use common_bevy::{
     components::{behaviour::PlayerControlled, entity_type::EntityType, heading::Heading, position::{Position, VisualPosition}, status::Status, Actor, AirTime},
     message::{Event, Try},
@@ -44,7 +45,7 @@ pub const KEYCODE_SKIS: KeyCode = KeyCode::KeyK;
 
 /// The horse's GLB, the same body under every rider.
 fn horse() -> String {
-    format!("actors/{}-basic.glb", common_bevy::components::entity_type::actor::HORSE)
+    "actors/horse-basic.glb".to_string()
 }
 
 /// The rider's joint that sits on the saddle.
@@ -97,14 +98,12 @@ pub fn request(
     // A view has no character, and no horse
     let Ok((ent, status)) = player.single() else { return };
     let mut keys = keys.world();
-    let horse = keys.pressed(KEYCODE_MOUNT, "Get on your horse, or off it");
-    let skis = keys.pressed(KEYCODE_SKIS, "Put your skis on, or take them off");
-    if !horse && !skis {
-        return;
-    }
-    let on = !status.is_some_and(|s| if skis { s.skis } else { s.mounted });
-    info!("mount: asking to get {} {}", if on { "on" } else { "off" }, if skis { "skis" } else { "a horse" });
-    writer.write(Try { event: Event::Mount { ent, skis, on } });
+    let horse = keys.pressed(KEYCODE_MOUNT, "Get on your horse, or off it").then_some(Kind::Horse);
+    let skis = keys.pressed(KEYCODE_SKIS, "Put your skis on, or take them off").then_some(Kind::Skis);
+    let Some(kind) = horse.or(skis) else { return };
+    let on = Some(kind).filter(|_| status.and_then(|s| s.mounted) != Some(kind));
+    info!("mount: asking to ride {on:?}");
+    writer.write(Try { event: Event::Mount { ent, on } });
 }
 
 impl Mount {
@@ -133,9 +132,9 @@ pub fn saddle(
         let hauling = doing.is_some_and(|doing| doing.0 == common::gathering::Activity::Haul);
         let rides = match player {
             Some((player, rides)) if player == actor => rides,
-            _ => status.is_some_and(|s| s.mounted),
+            _ => status.and_then(|s| s.mounted),
         };
-        let mounted = rides || hauling;
+        let mounted = rides == Some(Kind::Horse) || hauling;
         match mount {
             None if mounted => {
                 let horse = commands.spawn((
@@ -251,15 +250,16 @@ pub fn ski(
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
 ) {
     for (actor, status, heading, visual, air, skis) in &actors {
+        let skiing = status.mounted == Some(Kind::Skis);
         match skis {
-            None if status.skis => {
+            None if skiing => {
                 let (mesh, material) = (meshes.add(Cuboid::from_size(SKI)), materials.add(Color::srgb(0.75, 0.16, 0.12)));
                 let boards = [-APART, APART].map(|x| {
                     commands.spawn((Name::new("mount:ski"), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::from_xyz(x, SKI.y / 2.0, 0.0), ChildOf(actor))).id()
                 });
                 commands.entity(actor).insert(Skis(boards));
             }
-            Some(Skis(boards)) if !status.skis => {
+            Some(Skis(boards)) if !skiing => {
                 boards.iter().for_each(|&board| commands.entity(board).despawn());
                 commands.entity(actor).remove::<Skis>();
             }
@@ -323,12 +323,12 @@ mod tests {
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<Assets<StandardMaterial>>();
         let rig = world.spawn_empty().id();
-        let actor = world.spawn((Status { skis: true, ..default() }, Heading::default(), VisualPosition::default(), AirTime::default(), Animates(rig))).id();
+        let actor = world.spawn((Status { mounted: Some(Kind::Skis), ..default() }, Heading::default(), VisualPosition::default(), AirTime::default(), Animates(rig))).id();
         for _ in 0..2 {
             world.run_system_once(ski).unwrap();
         }
         assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 2);
-        world.get_mut::<Status>(actor).unwrap().skis = false;
+        world.get_mut::<Status>(actor).unwrap().mounted = None;
         world.run_system_once(ski).unwrap();
         assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 0);
     }
@@ -347,7 +347,7 @@ mod tests {
             app.insert_resource(map).init_resource::<InputQueues>().init_resource::<Settings>();
             let world = app.world_mut();
 
-            let riding = Status { mounted: true, ..default() };
+            let riding = Status { mounted: Some(Kind::Horse), ..default() };
             let mut aloft = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
             aloft.offset.y = 40.0 * RISE;
             let falling = AirTime { state: Air::Falling(100), step: Air::Falling(100) };

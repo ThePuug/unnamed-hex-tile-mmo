@@ -104,7 +104,7 @@ pub fn find(
     nodes: Res<Assets<GltfNode>>,
 ) {
     for (body, file, typ, parent) in &bodies {
-        let stem = typ.map_or(common_bevy::components::entity_type::actor::HORSE, |&typ| actor_name(typ));
+        let stem = typ.map_or("horse", |&typ| actor_name(typ));
         // One longer than a tile lies as `systems::spine` has it
         let Some(frame) = common::body::frame(stem).filter(|frame| !is_long(frame.rear)) else { continue };
         // A horse in a wagon's pole stands where that has it.
@@ -305,10 +305,10 @@ mod tests {
         }
         let settings = Settings::default();
         let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(default())));
-        let riding = Status { mounted: true, ..default() };
+        let riding = Status { mounted: Some(common::mount::Kind::Horse), ..default() };
         let run = |queue: &VecDeque<Queued>, (position, turn, air): (Position, Turn, Air)| {
             let (out, _) = crate::systems::movement::replayed(queue, position, turn, air, MOVEMENT_SPEED, Some(&typ), &map, &settings);
-            (out.position, Turn { heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, ski: out.ski }, out.airtime)
+            (out.position, Turn { heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, carry: out.carry }, out.airtime)
         };
         let (mut hung, mut bent) = (0, 0);
         for walk in 0..24usize {

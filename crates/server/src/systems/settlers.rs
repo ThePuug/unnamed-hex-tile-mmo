@@ -719,7 +719,7 @@ fn body(hearth: (i32, i32), place: u8, stands: Qrz, rides: bool, now: Moment) ->
         // Who sees it: every actor a client is shown holds this
         outfit(),
         Settler { hearth, place, errand: Errand::Idle { think: now }, unreached: HashSet::new(), hitched: false, rides },
-        Status { mounted: rides, ..default() },
+        Status { mounted: rides.then_some(common::mount::Kind::Horse), ..default() },
         (Heading::default(), Turn::default(), Position::at_tile(stands), AirTime::default(), MovementIntentState::default()),
     )
 }

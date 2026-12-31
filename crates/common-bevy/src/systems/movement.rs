@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use common::body::{Frame, NOSE};
 use common::exact::Exact;
 use common::grid::{walked, HEX_RADIUS, RISE};
-use common::ski::{self, Ski};
+use common::mount::{self, Carry, Momentum};
 use qrz::{Convert, Qrz};
 
 use crate::{
@@ -278,7 +278,7 @@ pub fn press(air: Air, typ: Option<&EntityType>, status: &mut Status, settings: 
         Air::Grounded => jump(ActorIdentity::crouch_of(typ, Some(&*status), settings), JUMP_DURATION_MS),
         Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { .. } => air,
         Air::Rising(_) | Air::Falling(_) => {
-            (status.mounted, status.skis) = (false, false);
+            status.mounted = None;
             Air::Gliding
         }
         Air::Gliding => Air::Falling((glide_sink(settings) / GRAVITY) as i16),
@@ -294,10 +294,10 @@ pub fn jump(crouch: Crouch, rises: i16) -> Air {
 /// What a press of the dash key makes of `air`, once, as the input that
 /// carries it opens: a dash the way its `course` goes from `heading`, back
 /// for one that travels no way, since what it dashes from it faces. Only
-/// from the ground, and not on a horse or on skis.
+/// from the ground, and not mounted.
 pub fn dash(air: Air, course: Option<Course>, heading: Heading, status: &Status, settings: &Settings) -> Air {
     match air {
-        Air::Grounded if !status.mounted && !status.skis => {
+        Air::Grounded if status.mounted.is_none() => {
             let way = course.unwrap_or(Course::BACK).along(heading);
             Air::Dashing { left: settings.lasts(Setting::DashTime).as_millis() as i16, way }
         }
@@ -655,9 +655,12 @@ pub struct MovementInput {
     /// (`KB_EASE`) or its horse's running: a sprint ends, and a dash runs on
     /// into none
     pub eases: bool,
-    /// The speed its skis carry it at, whatever way it holds: ahead skates,
-    /// back brakes ([`common::ski`]). None off them
-    pub ski: Option<Ski>,
+    /// The momentum of what it rides ([`common::mount`]), which carries it on
+    /// whatever way it holds: ahead pushes, back brakes. None where it goes at
+    /// its pace by its keys alone
+    pub momentum: Option<Momentum>,
+    /// The speed it carries, read only with a momentum
+    pub carry: Carry,
     /// What it goes by off the horse it rides, which no one rides up from a
     /// bouncer; none where it rides none
     pub afoot: Option<Afoot>,
@@ -670,7 +673,7 @@ impl MovementInput {
     /// Has it off its horse, if it rides one.
     fn dismount(&mut self) {
         if let Some(Afoot { pace, turn_pace, draft }) = self.afoot.take() {
-            *self = MovementInput { pace, turn_pace, draft, frame: None, ..*self };
+            *self = MovementInput { pace, turn_pace, draft, frame: None, momentum: None, ..*self };
         }
     }
 }
@@ -688,7 +691,7 @@ impl Afoot {
     /// Those of the actor `typ` names, riding under `status`; none where it
     /// rides nothing.
     pub fn of(typ: Option<&EntityType>, status: Option<&Status>, settings: &Settings) -> Option<Afoot> {
-        let afoot = Status { mounted: false, ..*status.filter(|status| status.mounted)? };
+        let afoot = Status { mounted: None, ..*status.filter(|status| status.mounted.is_some())? };
         Some(Afoot { pace: afoot.pace(settings), turn_pace: afoot.turn_pace(settings), draft: ActorIdentity::draft_of(typ, Some(&afoot)) })
     }
 }
@@ -701,8 +704,8 @@ pub struct MovementOutput {
     pub airtime: Air,
     pub trunk: f32,
     pub sprint_ms: u16,
-    /// None's own, at rest, off its skis
-    pub ski: Ski,
+    /// At rest without a momentum
+    pub carry: Carry,
 }
 
 /// The levels a step from over `here_floor` onto `next_floor` passes
@@ -2009,8 +2012,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
     let mut heading = input.heading;
     let mut since_step_ms = input.since_step_ms;
     let mut sprint_ms = input.sprint_ms;
-    let mut ski = input.ski;
-    let set = |setting| settings.get(setting) as i32;
+    let mut carry = input.carry;
     let clings = input.frame.filter(|frame| clings(Some(frame))).map(|frame| Climb::BOUND.by(Some(&frame), 0.0));
     let mut frame = input.frame.filter(|_| clings.is_none());
     let mut walker = Walker {
@@ -2055,7 +2057,9 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
             if since_step_ms >= interval {
                 heading = heading.turned(input.turn as i32);
                 since_step_ms = 0;
-                ski = ski.map(|ski| if walker.air.held_up() { ski.carves(set) } else { ski });
+                if let Some(momentum) = input.momentum.filter(|_| walker.air.held_up()) {
+                    carry = carry.carves(momentum);
+                }
             }
             dt = dt.min((interval - since_step_ms) as i16);
         }
@@ -2126,40 +2130,40 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
             }
         }
 
-        // A skier's speed holds for a beat, then the ground under it is asked
+        // A carried speed holds for a beat, then the ground under it is asked
         // again, and how much of a millisecond's way is open to it.
-        if let Some(going) = &mut ski {
-            if going.holds_ms() == 0 {
-                *going = match floor.filter(|_| walker.air.held_up()) {
+        if let Some(momentum) = input.momentum {
+            if carry.holds_ms() == 0 {
+                carry = match floor.filter(|_| walker.air.held_up()) {
                     Some(floor) => {
                         let way = match input.course {
-                            None => ski::Way::Coasts,
-                            Some(course) if course.aback() => ski::Way::Brakes,
-                            Some(_) => ski::Way::Skates,
+                            None => mount::Way::Coasts,
+                            Some(course) if course.aback() => mount::Way::Brakes,
+                            Some(_) => mount::Way::Pushes,
                         };
                         let ahead = heading.to_world_dir();
                         let clear = walker.walk(from, ahead, input.movement_speed, 1, walker.topping(here), Some(floor)).moved.dot(ahead) / input.movement_speed;
-                        going.beats(ski::counted(walker.grade(from, ahead, floor)), ski::counted(clear), way, set)
+                        carry.beats(momentum, mount::counted(walker.grade(from, ahead, floor)), mount::counted(clear), way)
                     }
-                    None => going.flies(),
+                    None => carry.flies(),
                 };
             }
-            dt = dt.min(going.holds_ms() as i16);
+            dt = dt.min(carry.holds_ms() as i16);
         }
 
         // A glide carries its bearer ahead, whatever it holds, and a dash
-        // the way it set out, and skis the way they point.
+        // the way it set out, and momentum the way it faces.
         let carried = match walker.air {
             Air::Gliding => Some((heading, input.settings.share(Setting::GlidePace))),
             Air::Dashing { way, .. } => Some((way, input.pace * input.settings.share(Setting::DashPace))),
-            _ => ski.map(|ski| (heading, input.pace * ski.pace())),
+            _ => input.momentum.map(|_| (heading, input.pace * carry.pace())),
         };
         let course = input.course.unwrap_or(Course::AHEAD);
         let sprint = if sprint_ms > 0 { input.settings.share(Setting::SprintPace) } else { 1.0 };
         let (dir, pace) = carried.unwrap_or_else(|| (course.along(heading), input.pace * course_pace(course, &input.settings) * sprint));
         let onward = dir == heading;
         let kept = match walker.air {
-            Air::Crouching { pace, .. } if ski.is_none() => pace as f32 / 100.0,
+            Air::Crouching { pace, .. } if input.momentum.is_none() => pace as f32 / 100.0,
             _ => 1.0,
         };
         let (mut dir, mut speed) = (dir.to_world_dir(), input.movement_speed * pace * kept);
@@ -2267,7 +2271,9 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         }
         let (_, over, trunk) = come(&walked, dt);
         dt0 -= dt;
-        ski = ski.map(|ski| ski.after(dt as u8));
+        if input.momentum.is_some() {
+            carry = carry.after(dt as u8);
+        }
         since_step_ms = since_step_ms.saturating_add(dt as u16).min(TURN_RESTED_MS);
         if input.course.is_none() && !dashing {
             sprint_ms = sprint_ms.saturating_sub(dt as u16);
@@ -2310,7 +2316,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         airtime: walker.air,
         trunk: walker.trunk,
         sprint_ms,
-        ski: ski.unwrap_or_default(),
+        carry: if input.momentum.is_some() { carry } else { Carry::default() },
     }
 }
 
@@ -2352,7 +2358,8 @@ mod tests {
             shut: Shut::NONE,
             sprint_ms: 0,
             eases: false,
-            ski: None,
+            momentum: None,
+            carry: Carry::default(),
             afoot: None,
             settings: Settings::default(),
         }
@@ -2553,7 +2560,7 @@ mod tests {
         if out.airtime.thrown() {
             input.dismount();
         }
-        MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, ski: input.ski.map(|_| out.ski), ..input }
+        MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, carry: out.carry, ..input }
     }
 
     #[test]
@@ -2735,7 +2742,7 @@ mod tests {
         let against = calculate_movement(MovementInput { course: Course::of(0, -1), ..dashing(Course::of(0, 1)) }, time, &map);
         assert_eq!(against.position, right.position, "the keys turn it nowhere");
         assert!(calculate_movement(dashing(None), time, &map).position.offset.z > 0.0, "with no way to go it gives ground");
-        let mounted = Status { mounted: true, ..default() };
+        let mounted = Status { mounted: Some(mount::Kind::Horse), ..default() };
         assert_eq!(dash(Air::Grounded, None, Heading::NORTH, &mounted, &settings), Air::Grounded);
         assert_eq!(dash(Air::Falling(3), None, Heading::NORTH, &Status::default(), &settings), Air::Falling(3), "nor off the ground");
     }
@@ -3571,7 +3578,7 @@ mod tests {
     fn a_press_jumps_then_opens_a_glider_then_lets_it_go() {
         let settings = Settings::default();
         for afoot in [Status::default(), Status { burden: true, ..default() }] {
-            let riding = Status { mounted: true, ..afoot };
+            let riding = Status { mounted: Some(mount::Kind::Horse), ..afoot };
             for before in [afoot, riding] {
                 let mut status = before;
                 let jumped = press(Air::Grounded, None, &mut status, &settings);
@@ -3667,7 +3674,7 @@ mod tests {
         settings.set(Setting::JumpGather, 70);
         settings.set(Setting::JumpCrouchPace, 30);
         settings.set(Setting::JumpGatherPace, 60);
-        for (mounted, left, pace) in [(false, 40, 30), (true, 70, 60)] {
+        for (mounted, left, pace) in [(None, 40, 30), (Some(mount::Kind::Skis), 40, 30), (Some(mount::Kind::Horse), 70, 60)] {
             let player = EntityType::Actor(crate::components::entity_type::actor::ActorImpl::new(
                 crate::components::entity_type::actor::Origin::Evolved,
                 crate::components::entity_type::actor::Approach::Direct,
@@ -3675,7 +3682,7 @@ mod tests {
                 ActorIdentity::Player(Default::default()),
             ));
             let pressed = press(Air::Grounded, Some(&player), &mut Status { mounted, ..default() }, &settings);
-            assert_eq!(pressed, Air::Crouching { left, pace, rises: JUMP_DURATION_MS }, "mounted {mounted}");
+            assert_eq!(pressed, Air::Crouching { left, pace, rises: JUMP_DURATION_MS }, "mounted {mounted:?}");
         }
         settings.set(Setting::JumpCrouch, 0);
         assert_eq!(press(Air::Grounded, None, &mut Status::default(), &settings), Air::Rising(JUMP_DURATION_MS));
@@ -4094,7 +4101,7 @@ mod tests {
             }
         }
         let east = Heading::from_degrees(90.0);
-        (map, MovementInput { course, collides: true, eases: true, ski: Some(Ski::default()), movement_speed: MOVEMENT_SPEED, position: Position::at_tile(Qrz { q: 1, r: 0, z: 0 }), ..walking(east, false) })
+        (map, MovementInput { course, collides: true, eases: true, momentum: Status { mounted: Some(mount::Kind::Skis), ..default() }.momentum(&Settings::default()), movement_speed: MOVEMENT_SPEED, position: Position::at_tile(Qrz { q: 1, r: 0, z: 0 }), ..walking(east, false) })
     }
 
     /// `input` run for `ms`, `slice` at a time.
@@ -4107,7 +4114,7 @@ mod tests {
             if left == 0 {
                 return out;
             }
-            input = MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, airtime: out.airtime, trunk: out.trunk, ski: input.ski.map(|_| out.ski), ..input };
+            input = MovementInput { position: out.position, heading: out.heading, since_step_ms: out.since_step_ms, airtime: out.airtime, trunk: out.trunk, carry: out.carry, ..input };
         }
     }
 
@@ -4115,11 +4122,11 @@ mod tests {
     fn a_skier_gathers_speed_downhill_and_carries_it_over_the_flat() {
         let (map, input) = skier(None);
         let hill = skis(&map, input, 3500, 125);
-        assert!(hill.airtime.grounded() && hill.ski.pace() > 1.5, "no key held, it runs down: {hill:?}");
+        assert!(hill.airtime.grounded() && hill.carry.pace() > 1.5, "no key held, it runs down: {hill:?}");
         let flat = skis(&map, input, 7000, 125);
-        assert!(flat.position.tile.q > 24 && flat.ski.pace() > 0.5, "and on over the flat: {flat:?}");
+        assert!(flat.position.tile.q > 24 && flat.carry.pace() > 0.5, "and on over the flat: {flat:?}");
         let rest = skis(&map, input, 30_000, 125);
-        assert_eq!(rest.ski.pace(), 0.0, "and comes to rest");
+        assert_eq!(rest.carry.pace(), 0.0, "and comes to rest");
         let braked = skis(&map, MovementInput { course: Some(Course::BACK), ..input }, 3500, 125);
         assert_eq!(braked.position.tile, input.position.tile, "a brake holds it where it is");
     }
@@ -4134,7 +4141,7 @@ mod tests {
             for slice in [1, 7, 16, 33, 125] {
                 let sliced = skis(&map, input, 5000, slice);
                 assert!(place(&whole).distance(place(&sliced)) < 0.02, "turn {turn} in {slice}: {} and {}", place(&whole), place(&sliced));
-                assert!((whole.ski.pace() - sliced.ski.pace()).abs() < 1e-3);
+                assert!((whole.carry.pace() - sliced.carry.pace()).abs() < 1e-3);
             }
         }
     }
@@ -4143,10 +4150,10 @@ mod tests {
     fn a_skier_flies_as_fast_as_it_left_the_ground() {
         let (map, input) = skier(None);
         let hill = skis(&map, input, 2500, 125);
-        let up = MovementInput { position: hill.position, ski: Some(hill.ski), airtime: Air::Rising(JUMP_DURATION_MS), ..input };
+        let up = MovementInput { position: hill.position, carry: hill.carry, airtime: Air::Rising(JUMP_DURATION_MS), ..input };
         let aloft = skis(&map, up, 200, 125);
         assert!(aloft.airtime.airborne());
-        assert_eq!(aloft.ski.pace(), hill.ski.pace());
+        assert_eq!(aloft.carry.pace(), hill.carry.pace());
     }
 
     /// A wall takes a skier's speed, met head on.
@@ -4158,7 +4165,7 @@ mod tests {
             map.insert(Qrz { q: 12, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
         }
         let out = skis(&map, input, 8000, 125);
-        assert!(out.position.tile.q < 12 && out.ski.pace() < 0.15, "{out:?}");
+        assert!(out.position.tile.q < 12 && out.carry.pace() < 0.15, "{out:?}");
     }
 
     /// A body on four legs, on the ground at `at`, facing `heading`.
@@ -4334,7 +4341,7 @@ mod tests {
     #[test]
     fn a_body_hanging_over_an_edge_stands_jumps_and_backs_off_it() {
         let (map, at) = hanging();
-        let rider = Status { mounted: true, ..Default::default() };
+        let rider = Status { mounted: Some(mount::Kind::Horse), ..Default::default() };
         let still = MovementInput { course: None, ..at };
         let stood = run(still, 1000, 16, &map);
         assert_eq!((stood.airtime, stood.position), (Air::Grounded, at.position));

@@ -173,7 +173,7 @@ mod tests {
         app.init_resource::<crate::resources::RenderOrigin>();
         app.add_systems(Update, (fall, go, respawn, show));
         let fell = DeathMarker { death_time: Moment::ZERO };
-        let mounted = Status { mounted: true, ..default() };
+        let mounted = Status { mounted: Some(common::mount::Kind::Horse), ..default() };
         let player = app.world_mut().spawn((
             Actor, fell, Transform::default(), Visibility::Visible, Viewed,
             Health { max: 100.0, state: 100.0 }, mounted, Loc::new(Qrz { q: 9, r: 9, z: 0 }),

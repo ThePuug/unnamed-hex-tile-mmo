@@ -130,7 +130,7 @@ pub fn update(
         let sunk = fallen.map_or(0.0, |marker| crate::systems::fallen::depth(marker, viewed, Moment::ZERO + time.elapsed()));
         let final_pos = place + Vec3::Y * (sea.floats(place, typ, status) - sunk);
         let final_pos = final_pos + clear.map_or(Vec3::ZERO, |mut clear| {
-            let mounted = status.is_some_and(|status| status.mounted);
+            let mounted = status.and_then(|status| status.mounted);
             let identity = match typ {
                 Some(EntityType::Actor(actor)) if !works && !long => Some(actor.identity),
                 _ => None,

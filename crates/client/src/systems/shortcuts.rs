@@ -176,8 +176,8 @@ pub fn update(
             Shortcut::Build => Shade::of(build.open, true),
             Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),
             Shortcut::Plan => Shade::of(planning.open(), sheltered.0),
-            Shortcut::Horse => Shade::of(status.is_some_and(|status| status.mounted), true),
-            Shortcut::Skis => Shade::of(status.is_some_and(|status| status.skis), true),
+            Shortcut::Horse => Shade::of(status.is_some_and(|status| status.mounted == Some(common::mount::Kind::Horse)), true),
+            Shortcut::Skis => Shade::of(status.is_some_and(|status| status.mounted == Some(common::mount::Kind::Skis)), true),
             Shortcut::Help => Shade::of(keys.are_asked_about(), true),
             Shortcut::Menu => Shade::Plain,
         };

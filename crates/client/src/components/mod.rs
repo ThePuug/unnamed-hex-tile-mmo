@@ -106,7 +106,7 @@ pub struct DeathMarker {
 pub struct RemoteMotion {
     pub course: Option<common_bevy::components::heading::Course>,
     pub sprints: bool,
-    pub ski: common::ski::Ski,
+    pub carry: common::mount::Carry,
     pub told: Option<Told>,
     pub residual_us: u32,
 }
@@ -121,7 +121,7 @@ pub struct Told {
     pub position: common_bevy::components::position::Position,
     pub course: Option<common_bevy::components::heading::Course>,
     pub sprints: bool,
-    pub ski: common::ski::Ski,
+    pub carry: common::mount::Carry,
     pub airtime: common_bevy::components::Air,
     /// Milliseconds until it is there
     pub left_ms: u16,

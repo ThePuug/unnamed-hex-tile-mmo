@@ -306,12 +306,13 @@ pub fn apply(
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
             sprint_ms: turn.sprint_ms,
-            eases: key_bits.is_pressed(KB_EASE) || status.mounted || status.skis,
-            ski: status.skis.then_some(turn.ski),
+            eases: key_bits.is_pressed(KB_EASE) || status.mounted.is_some(),
+            momentum: status.momentum(&settings),
+            carry: turn.carry,
             afoot: Afoot::of(typ, Some(&status), &settings),
             settings: *settings,
         }, dt, &map);
-        status.mounted &= !out.airtime.thrown();
+        status.mounted = status.mounted.filter(|_| !out.airtime.thrown());
         if let Some(mut kept) = kept.filter(|kept| **kept != status) {
             *kept = status;
             commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
@@ -327,7 +328,7 @@ pub fn apply(
         turn.since_step_ms = out.since_step_ms;
         turn.trunk = out.trunk;
         turn.sprint_ms = out.sprint_ms;
-        turn.ski = out.ski;
+        turn.carry = out.carry;
         if turn.heading != out.heading {
             turn.heading = out.heading;
             *heading = out.heading;
@@ -409,7 +410,7 @@ pub fn broadcast_movement_intent(
             airtime: airtime.state,
             burdened,
             sprints,
-            ski: turn.map(|turn| turn.ski).unwrap_or_default(),
+            carry: turn.map(|turn| turn.carry).unwrap_or_default(),
         }});
     }
 }
@@ -677,7 +678,7 @@ mod tests {
 
         // Falling, over nothing
         let falling = AirTime { state: common_bevy::components::Air::Falling(0), ..default() };
-        let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { mounted: true, burden: true, ..default() })).id();
+        let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { mounted: Some(common::mount::Kind::Horse), burden: true, ..default() })).id();
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
             queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
         let pressed = KeyBits::from(KB_JUMP);
@@ -687,7 +688,7 @@ mod tests {
             assert_eq!(app.world().get::<AirTime>(ent).unwrap().state, common_bevy::components::Air::Gliding, "after {dt} ms more");
             assert_eq!(app.world().get::<Status>(ent), Some(&Status { burden: true, ..default() }), "it is off its horse and nothing else");
             let told = app.world_mut().resource_mut::<Messages<Do>>().drain()
-                .filter(|message| matches!(message.event, Event::Incremental { component: common_bevy::message::Component::Status(status), .. } if !status.mounted)).count();
+                .filter(|message| matches!(message.event, Event::Incremental { component: common_bevy::message::Component::Status(status), .. } if status.mounted.is_none())).count();
             assert_eq!(told, (dt == 0) as usize, "told as it opens, and no more");
         }
         app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: pressed, dt: 0, seq: 3 } });
@@ -716,7 +717,7 @@ mod tests {
         app.insert_resource(map);
         app.add_systems(Update, apply);
 
-        let ent = app.world_mut().spawn((Heading::NORTH, Turn { heading: Heading::NORTH, ..default() }, Position::at_tile(qrz::Qrz::Z), AirTime::default(), Status { mounted: true, burden: true, ..default() })).id();
+        let ent = app.world_mut().spawn((Heading::NORTH, Turn { heading: Heading::NORTH, ..default() }, Position::at_tile(qrz::Qrz::Z), AirTime::default(), Status { mounted: Some(common::mount::Kind::Horse), burden: true, ..default() })).id();
         app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
             queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
         let mut told = 0;
@@ -724,9 +725,9 @@ mod tests {
             app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: moving(), dt, seq: 2 } });
             app.update();
             let thrown = app.world().get::<AirTime>(ent).unwrap().state.thrown();
-            assert_eq!(app.world().get::<Status>(ent), Some(&Status { mounted: !thrown, burden: true, ..default() }), "it rides until it is thrown, and is off its horse and nothing else");
+            assert_eq!(app.world().get::<Status>(ent), Some(&Status { mounted: (!thrown).then_some(common::mount::Kind::Horse), burden: true, ..default() }), "it rides until it is thrown, and is off its horse and nothing else");
             told += app.world_mut().resource_mut::<Messages<Do>>().drain()
-                .filter(|message| matches!(message.event, Event::Incremental { component: common_bevy::message::Component::Status(status), .. } if !status.mounted)).count();
+                .filter(|message| matches!(message.event, Event::Incremental { component: common_bevy::message::Component::Status(status), .. } if status.mounted.is_none())).count();
             assert_eq!(told, thrown as usize, "told as it is thrown, and no more");
         }
         assert_eq!(told, 1, "it came onto the bouncer");

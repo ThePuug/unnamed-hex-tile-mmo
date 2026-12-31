@@ -57,7 +57,7 @@ pub fn take_up(
     for (npc, target) in &npcs {
         let Some(foe) = target.entity.filter(|&foe| states.get(foe).is_ok_and(|(_, health, _)| health.state > 0.0)) else { continue };
         for ent in [npc, foe] {
-            if let Some((mut state, ..)) = states.get_mut(ent).ok().filter(|(.., status)| !status.is_some_and(|status| status.mounted)) {
+            if let Some((mut state, ..)) = states.get_mut(ent).ok().filter(|(.., status)| !status.is_some_and(|status| status.mounted.is_some())) {
                 enter_combat(ent, &mut state, &time, &mut writer);
             }
         }

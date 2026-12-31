@@ -77,7 +77,7 @@ const BODILESS: f32 = 1.5;
 /// for what has no body.
 pub fn height(typ: Option<&EntityType>, status: Option<&Status>) -> Option<f32> {
     match typ {
-        Some(EntityType::Actor(actor)) => actor.identity.height(status.is_some_and(|status| status.mounted)),
+        Some(EntityType::Actor(actor)) => actor.identity.height(status.and_then(|status| status.mounted)),
         _ => None,
     }
 }

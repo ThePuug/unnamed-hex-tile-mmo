@@ -383,14 +383,18 @@ and is no status: the server's word of a status comes late, and one of a
 sprint that has ended would end the one begun since. A blow that lands ends it
 on the server (`input::break_sprint`).
 
-**Skis.** A skier (`Status::skis`) is carried by the speed it has gathered,
-`Turn::ski`, which is confirmed with the turn and replayed as a sprint is. The
-speed is `common::ski`'s to work out and is whole numbers alone, so it is the
-same on every machine; a float in it, or a rate read off a clock, has the two
-sides part. It holds for a beat (`ski::BEAT_MS`), and a sub-step ends with the
-beat, since a walk is solved at one speed; what the ground gives is read only
-as a beat ends. In the air it holds. Unbuilt: snow, which skis ask nothing of
-yet, and a skier's model, poles and stance.
+**Mounts.** What a player rides is `Status::mounted`, a `common::mount::Kind`,
+and all of how it goes is that mount's to declare (`Kind::ride`): its speed,
+its turn, its momentum where it has any, and the body that carries the rider,
+where it has one. The physics reads those and never which mount it is, so a
+new one is a row there, its settings and how it is drawn. One with momentum
+carries its rider by the speed it has gathered, `Turn::carry`, confirmed with
+the turn and replayed as a sprint is. That speed is whole numbers alone, so it
+is the same on every machine; a float in it, or a rate read off a clock, has
+the two sides part. It holds for a beat (`mount::BEAT_MS`), and a sub-step
+ends with the beat, since a walk is solved at one speed; what the ground gives
+is read only as a beat ends. In the air it holds. Unbuilt: snow, which skis
+ask nothing of yet, and a skier's model, poles and stance.
 
 **Clear of rock.** Where an actor is drawn is its place but beside rock: a
 body has a radius (`ActorIdentity::radius`), half its trunk's width as its
