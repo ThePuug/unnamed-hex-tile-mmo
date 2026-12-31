@@ -531,9 +531,6 @@ pub fn tend_dens(
                     at: None,
                     out: Out::default(),
                 });
-                // A member on a tile the map does not hold yet stands level
-                // with its post.
-                let elevation = |post: Qrz| move |q: i32, r: i32| map.get_by_qr(q, r).map_or(post.z - 1, |(floor, _)| floor.z);
                 // An engagement with no member left is on its way out
                 let held = |group: Option<Entity>| group.filter(|&group| engagements.get(group).is_ok_and(|(_, members)| members.is_some()));
                 let mut out = den.out;
@@ -550,10 +547,11 @@ pub fn tend_dens(
                             let post = post(map, site.tile, at, group, den.groups, quiet);
                             match held(out.groups[group]) {
                                 Some(held) => {
-                                    combat::engagement::spawn_member(&tuning, held, post, living(Some(held)), ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, elevation(post), &mut commands, &time);
+                                    let place = combat::engagement::places(map, post, living(Some(held)) + 1).pop().expect("a place to each");
+                                    combat::engagement::spawn_member(&tuning, held, place, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, &mut commands, &time);
                                 }
                                 None => {
-                                    out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, 1, elevation(post), &mut commands, &time));
+                                    out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, 1, map, &mut commands, &time));
                                 }
                             }
                             None
@@ -578,7 +576,7 @@ pub fn tend_dens(
                 for group in 0..den.groups as usize {
                     if held(out.groups[group]).is_none() && (group == 0 || !some) {
                         let post = post(map, site.tile, at, group, den.groups, quiet);
-                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, GROUP, elevation(post), &mut commands, &time));
+                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, GROUP, map, &mut commands, &time));
                     }
                 }
                 out.nest = Some(spawn_nest(&tuning, out.groups[0].expect("a den has a first group"), at, den.archetype, level, &mut commands, &time));

@@ -390,10 +390,11 @@ fn fight(west: Team, east: Team, settings: &Settings, seed: u64) -> Outcome {
     let west_at = Qrz { q: -STAGE_GAP / 2, r: 0, z: 1 };
     let east_at = engaging_at(west_at, Qrz { q: 1, r: 0, z: 0 }, |_, _| 0);
     let dice = *world.resource::<Dice>();
+    let map = flat_map();
     {
         let mut commands = world.commands();
         for (team, side, at, foes) in [(west, WEST, west_at, east_at), (east, EAST, east_at, west_at)] {
-            spawn_engagement(&settings.tuning, jitter(at, foes, &dice), common_bevy::components::entity_type::actor::ActorIdentity::Npc(team.archetype), side, team.level, combat::behaviour::ACQUISITION_RANGE, team.size, |_, _| 0, &mut commands, &time);
+            spawn_engagement(&settings.tuning, jitter(at, foes, &dice), common_bevy::components::entity_type::actor::ActorIdentity::Npc(team.archetype), side, team.level, combat::behaviour::ACQUISITION_RANGE, team.size, &map, &mut commands, &time);
         }
     }
     world.flush();

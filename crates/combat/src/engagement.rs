@@ -22,9 +22,10 @@ use common_bevy::{
         AirTime, Loc,
     },
     plugins::nntree::NearestNeighbor,
+    resources::map::Map,
     archetype::{calculate_enemy_attributes, EnemyArchetype},
     moment::Moment,
-    systems::combat::resources::Fighter,
+    systems::{combat::resources::Fighter, movement::Climb},
 };
 use common_bevy::tuning::Tuning;
 
@@ -131,9 +132,8 @@ pub fn engaging_at(from: Qrz, dir: Qrz, elevation: impl Fn(i32, i32) -> i32) -> 
 }
 
 /// Spawn an engagement of `npc_count` NPCs of `kind` at `level`, on
-/// `side`, round `location`, each taking a target from `notice` tiles; each
-/// stands a tile above the ground `elevation` gives at its column. Returns
-/// the engagement.
+/// `side`, round `location` ([`places`]), each taking a target from `notice`
+/// tiles. Returns the engagement.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_engagement(
     tuning: &Tuning,
@@ -143,7 +143,7 @@ pub fn spawn_engagement(
     level: u8,
     notice: u32,
     npc_count: u8,
-    elevation: impl Fn(i32, i32) -> i32,
+    map: &Map,
     commands: &mut Commands,
     time: &Time,
 ) -> Entity {
@@ -156,8 +156,8 @@ pub fn spawn_engagement(
         ))
         .id();
 
-    for i in 0..npc_count {
-        spawn_member(tuning, engagement_entity, location, i as usize, kind, side, level, notice, &elevation, commands, time);
+    for place in places(map, location, npc_count as usize) {
+        spawn_member(tuning, engagement_entity, place, kind, side, level, notice, commands, time);
     }
 
     engagement_entity
@@ -165,26 +165,22 @@ pub fn spawn_engagement(
 
 /// Spawns one NPC of `kind`, a wild creature, which fights as its archetype
 /// does (`ActorIdentity::fights_as`), at `level` into `engagement`, on `side`,
-/// in the `index`th place round `location`, a tile above the ground
-/// `elevation` gives there, taking a target from `notice` tiles. The
-/// engagement must exist, or be spawned by the same commands before this.
+/// at `place`, one of the engagement's ([`places`]), taking a target from
+/// `notice` tiles. The engagement must exist, or be spawned by the same commands
+/// before this.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_member(
     tuning: &Tuning,
     engagement: Entity,
-    location: Qrz,
-    index: usize,
+    place: Qrz,
     kind: ActorIdentity,
     side: Side,
     level: u8,
     notice: u32,
-    elevation: impl Fn(i32, i32) -> i32,
     commands: &mut Commands,
     time: &Time,
 ) -> Entity {
     let archetype = kind.fights_as().expect("a wild creature fights as some archetype");
-    let base = location + member_offset(index);
-    let npc_location = Qrz { z: elevation(base.q, base.r) + 1, ..base };
 
     let actor_impl = ActorImpl {
         origin: Origin::Evolved,
@@ -193,7 +189,7 @@ pub fn spawn_member(
         identity: kind,
     };
 
-    let npc_loc = Loc::new(npc_location);
+    let npc_loc = Loc::new(place);
     let npc_entity = commands
         .spawn((
             EntityType::Actor(actor_impl),
@@ -227,7 +223,7 @@ pub fn spawn_member(
         common_bevy::components::AttackRange::CREATURE,
         Heading::default(),
         common_bevy::components::Turn::default(),
-        Position::at_tile(npc_location),
+        Position::at_tile(place),
         AirTime::default(),
         common_bevy::components::movement_intent_state::MovementIntentState::default(),
     ));
@@ -242,18 +238,27 @@ pub fn roam(members: &[Entity], roams: bool, commands: &mut Commands) {
     }
 }
 
-/// Where the `index`th member of a pack stands round its place: one of
-/// the six neighbours, in a fixed order round again past the sixth.
-pub fn member_offset(index: usize) -> Qrz {
-    let directions = [
-        Qrz { q: 1, r: 0, z: 0 },
-        Qrz { q: -1, r: 0, z: 0 },
-        Qrz { q: 0, r: 1, z: 0 },
-        Qrz { q: 0, r: -1, z: 0 },
-        Qrz { q: 1, r: -1, z: 0 },
-        Qrz { q: -1, r: 1, z: 0 },
-    ];
-    directions[index % directions.len()]
+/// Where `count` members of a pack stand round `location`: a tile each of the
+/// ground walked to from it, the nearest first and in one order, so whichever it
+/// stands on it comes to its place and to the others on foot. Where there is
+/// less of that than there are members they share it, and stand at `location`
+/// where there is none, or the map does not hold it.
+pub fn places(map: &Map, location: Qrz, count: usize) -> Vec<Qrz> {
+    // Each opposite the one before, so a few stand on all sides
+    const ROUND: [(i32, i32); 6] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)];
+    let mut ground: Vec<Qrz> = map.stood(location).into_iter().collect();
+    let mut looked = 0;
+    while looked < ground.len() && ground.len() <= count {
+        let from = ground[looked];
+        for onto in ROUND.iter().flat_map(|&(q, r)| map.column(from.q + q, from.r + r)) {
+            if Climb::WALK.takes(map, from, onto) && !ground.contains(&onto) {
+                ground.push(onto);
+            }
+        }
+        looked += 1;
+    }
+    let round = ground.get(1..).unwrap_or_default();
+    (0..count).map(|nth| if round.is_empty() { location } else { round[nth % round.len()] + Qrz::Z }).collect()
 }
 
 /// What an NPC of `kind` wears: the Defender its plate cuirass and
@@ -275,6 +280,43 @@ mod tests {
     fn on_the_flat_a_party_engages_at_the_stage_gap() {
         let from = Qrz { q: 0, r: 0, z: 1 };
         assert_eq!(engaging_at(from, Qrz { q: 1, r: 0, z: 0 }, |_, _| 0), Qrz { q: STAGE_GAP, r: 0, z: 1 });
+    }
+
+    /// Ground nine tiles about the origin, each tile's level as `lies` says.
+    fn ground(lies: impl Fn(i32, i32) -> i32) -> Map {
+        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        for tile in (0..=9).flat_map(|far| Qrz::default().ring(far)) {
+            map.insert(Qrz { z: lies(tile.q, tile.r), ..tile }, EntityType::Decorator(default()));
+        }
+        map
+    }
+
+    /// On the flat a pack stands close round its place, a tile to each.
+    #[test]
+    fn a_pack_stands_round_its_place() {
+        let at = Qrz { q: 0, r: 0, z: 1 };
+        for count in [0, 1, 3, 6, 7, 12] {
+            let stood = places(&ground(|_, _| 0), at, count);
+            assert_eq!(stood.iter().collect::<std::collections::HashSet<_>>().len(), count);
+            assert!(stood.iter().all(|place| (1..=1 + (count > 6) as i32).contains(&place.flat_distance(&at)) && place.z == 1), "{count}: {stood:?}");
+        }
+    }
+
+    /// A pack comes out on ground it walks to from its place and nowhere else:
+    /// along a ledge and round the end of a wall, down no cliff, and up none that
+    /// is a jump. Where there is too little of it they share what there is.
+    #[test]
+    fn a_pack_stands_where_it_walks_to_from_its_place() {
+        let at = Qrz { q: 0, r: 0, z: 41 };
+        // A ledge a tile wide, falling away on the one side and up a jump on the other
+        let ledge = ground(|q, _| match q { ..0 => 0, 0 => 40, _ => 42 });
+        let stood = places(&ledge, at, 6);
+        assert!(stood.iter().all(|place| place.q == 0 && place.z == 41), "{stood:?}");
+        assert_eq!(stood.iter().collect::<std::collections::HashSet<_>>().len(), 6);
+        let pillar = |held: i32| ground(move |q, r| if r == 0 && (0..held).contains(&q) { 40 } else { 0 });
+        assert_eq!(places(&pillar(2), at, 3), [Qrz { q: 1, r: 0, z: 41 }; 3], "the one other tile");
+        assert_eq!(places(&pillar(1), at, 3), [at; 3], "no other tile");
+        assert_eq!(places(&ledge, Qrz { q: 40, r: 0, z: 1 }, 2), [Qrz { q: 40, r: 0, z: 1 }; 2], "ground the map does not hold");
     }
 
     #[test]
