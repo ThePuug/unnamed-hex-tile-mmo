@@ -41,7 +41,7 @@ use bevy::{
     prelude::*,
     tasks::{block_on, futures_lite::future::poll_once, AsyncComputeTaskPool, Task},
 };
-use combat::{behaviour::chase::STROLL, dice::{Dice, Roll}, engagement::{roam, spawn_engagement, spawn_member, Engagement}};
+use combat::{behaviour::chase::STROLL, dice::{Dice, Roll}, engagement::{places, roam, spawn_engagement, spawn_member, Engagement}};
 use common::den::Habitat;
 use common_bevy::{
     animal::Animal,
@@ -658,9 +658,8 @@ pub fn tend_herds(
                 if let Some((floor, _)) = map.get_by_qr(herd.at.0, herd.at.1) {
                     let below = if herd.raises { PACK_BELOW } else { together(herd.kind).1 };
                     let level = hubs.level(herd.at).saturating_sub(below).max(1);
-                    let elevation = |q: i32, r: i32| map.get_by_qr(q, r).map_or(floor.z, |(floor, _)| floor.z);
-                    let engagement = spawn_engagement(&tuning, floor + Qrz::Z, herd.kind, Side::WILD, level, NOTICE, 0, elevation, &mut commands, &time);
-                    let creatures: Vec<Entity> = (0..herd.living as usize).map(|i| spawn_member(&tuning, engagement, floor + Qrz::Z, i, herd.kind, Side::WILD, level, NOTICE, elevation, &mut commands, &time)).collect();
+                    let engagement = spawn_engagement(&tuning, floor + Qrz::Z, herd.kind, Side::WILD, level, NOTICE, 0, &map, &mut commands, &time);
+                    let creatures: Vec<Entity> = places(&map, floor + Qrz::Z, herd.living as usize).into_iter().map(|place| spawn_member(&tuning, engagement, place, herd.kind, Side::WILD, level, NOTICE, &mut commands, &time)).collect();
                     roam(&creatures, true, &mut commands);
                     debug!("herd: {} {} at level {level} at {:?}, bound for {:?}", herd.living, herd.kind.display_name(), herd.at, herd.landing);
                     herd.out = Some((engagement, creatures));

@@ -672,7 +672,8 @@ pub struct MovementInput {
     /// shallower it wades, deeper it swims on the surface. Infinite for a
     /// body that never floats.
     pub draft: f32,
-    /// The tiles a foe's body shuts to it
+    /// The tiles shut to it: where a foe lies, and what a creature's way goes
+    /// past
     pub shut: Shut,
     /// How long the sprint it is at outlasts having no way to go
     /// ([`Turn::sprint_ms`](crate::components::Turn)). A dash leaves it whole
@@ -978,7 +979,7 @@ struct Walker<'a> {
     /// while it goes the way it faces, and its rear while it backs
     lead: Option<Vec2>,
     draft: f32,
-    /// The tiles a foe's body shuts to it
+    /// The tiles shut to it ([`MovementInput::shut`])
     shut: Shut,
     settings: &'a Settings,
     map: &'a Map,
@@ -1118,7 +1119,7 @@ impl Walker<'_> {
                 let within = side.length / 2.0;
                 let over = side.from + side.along * along.clamp(FACE_NEAR.min(within), (side.length - FACE_NEAR).max(within)) + side.out * FACE_MARGIN;
                 let top = self.support(over, onto);
-                let rises = leads == Some(k) && up && !self.shut.holds(onto);
+                let rises = leads == Some(k) && up && !self.shut.holds(onto) && !self.shut.passes(onto);
                 // The edge it has just come over may stand a hair from where
                 // it left it
                 let over_it = if aloft { feet < top + OVERHANG } else { rises && feet + FOOTING < top };
@@ -1734,9 +1735,11 @@ impl<'a> Faces<'a> {
         self.here + Qrz { q, r, z: 0 }
     }
 
-    /// How high feet must stand to step over face `k` ([`entered_from`]).
+    /// How high feet must stand to step over face `k` ([`entered_from`]): over
+    /// one its way goes past ([`Shut::keeping`]) at no height.
     fn asked(&self, k: usize) -> f32 {
-        let read = || entered_from(self.walker.tile, self.floor, self.next(k), self.walker.draft, !self.walker.collides, (&self.walker.shut, self.walker.clears_foes()), self.walker.map);
+        let past = self.lead == Vec2::ZERO && self.walker.shut.passes(self.next(k));
+        let read = || if past { f32::INFINITY } else { entered_from(self.walker.tile, self.floor, self.next(k), self.walker.draft, !self.walker.collides, (&self.walker.shut, self.walker.clears_foes()), self.walker.map) };
         let asked = self.asked[k].get().unwrap_or_else(read);
         self.asked[k].set(Some(asked));
         asked
@@ -2946,6 +2949,41 @@ mod tests {
 
         let gliding = MovementInput { shut, airtime: Air::Gliding, position: Position { offset: Vec3::Y * 6.0, ..Position::at_tile(Qrz { q: 0, r: 0, z: 1 }) }, ..walking(north, true) };
         assert!(within(&runs(gliding)), "a glide goes over it");
+    }
+
+    /// An edge its way goes past holds a body's feet however deep it falls away,
+    /// and carries them along it as a wall does, while a nose may be out over it;
+    /// and the same however the time is sliced.
+    #[test]
+    fn a_way_is_kept_to_along_its_edge() {
+        for deep in [2, 6, 40] {
+            let map = create_test_map();
+            for tile in (0..=8).flat_map(|far| Qrz::default().ring(far)) {
+                map.insert(Qrz { z: if tile.r < 0 { -deep } else { 0 }, ..tile }, EntityType::Decorator(Decorator::default()));
+            }
+            let start = Qrz { q: 0, r: 0, z: 1 };
+            let edge = (-3..=3).map(|q| Qrz { q, r: -1, z: 0 });
+            // The row runs on to the south of east, and it goes aslant into that
+            let heading = Heading::NORTH.turned(5);
+            let keeping = |input: MovementInput| MovementInput { shut: Shut::NONE.keeping(start, edge.clone()), ..input };
+            for (input, legs) in [(walking(heading, true), 2), (four_legged(Vec2::ZERO, heading, true), 4)] {
+                let input = MovementInput { position: Position::at_tile(start), ..input };
+                let fell = carried_on(input, 600, 25, &map, |_| {});
+                assert!(fell.position.reached(&map).r < 0, "{legs} legs, {deep} deep: with nothing kept to it goes over");
+                let mut nosed = false;
+                let ends = [5, 25, 120].map(|slice| {
+                    let end = carried_on(keeping(input), 600, slice, &map, |at| {
+                        assert!(at.airtime.grounded() && at.position.reached(&map).r >= 0, "{legs} legs, {deep} deep: off at {:?}", at.position);
+                        let nose = at.position.offset.xz() + at.heading.to_world_dir() * common::body::NOSE;
+                        nosed |= map.tile_at(at.position.tile, Vec3::new(nose.x, 0.0, nose.y)).r < 0;
+                    });
+                    end.position
+                });
+                assert!(ends[0].tile.q > 0, "{legs} legs, {deep} deep: along it, to {:?}", ends[0]);
+                assert!(ends.iter().all(|end| end.tile == ends[0].tile && end.offset.distance(ends[0].offset) < 1e-2), "{legs} legs, {deep} deep: {ends:?}");
+                assert!(legs == 2 || nosed, "{deep} deep: its nose was never out over it");
+            }
+        }
     }
 
     #[test]

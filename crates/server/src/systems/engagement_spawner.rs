@@ -10,6 +10,7 @@ use combat::{behaviour::ACQUISITION_RANGE, engagement::{engaging_at, spawn_engag
 use common_bevy::{
     components::{behaviour::Side, heading::Heading, Loc},
     message::{Event, Try},
+    resources::map::Map,
 };
 use common_bevy::tuning::Tuning;
 
@@ -38,8 +39,8 @@ impl Parties {
 }
 
 /// Places the party an admin asks for ahead of the actor it names: a den
-/// on the wild side, far enough that none of the pack, standing a tile out
-/// from it, has the actor in acquisition range; or engaging it, on a side
+/// on the wild side, far enough that none of the pack, standing round it,
+/// has the actor in acquisition range; or engaging it, on a side
 /// of its own. Acquisition measures `|Δz|` on top of the flat distance, so
 /// a flat distance past the range is past it on any slope.
 pub fn try_spawn_party(
@@ -49,6 +50,7 @@ pub fn try_spawn_party(
     query: Query<(&Loc, &Heading)>,
     time: Res<Time>,
     registry: Res<crate::resources::islands::Islands>,
+    map: Res<Map>,
     mut parties: ResMut<Parties>,
 ) {
     for message in reader.read() {
@@ -66,7 +68,7 @@ pub fn try_spawn_party(
         };
         let side = if *engage { parties.next() } else { Side::WILD };
         info!("party: {size}x{kind:?}@{level} on {side:?} at {at:?}, {} {ent} at {:?}", if *engage { "engaging" } else { "ahead of" }, **loc);
-        spawn_engagement(&tuning, at, *kind, side, *level, ACQUISITION_RANGE, *size, |q, r| registry.elevation_at(q, r), &mut commands, &time);
+        spawn_engagement(&tuning, at, *kind, side, *level, ACQUISITION_RANGE, *size, &map, &mut commands, &time);
     }
 }
 
@@ -79,7 +81,6 @@ fn den_ahead(tile: Qrz, heading: Heading) -> Qrz {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use combat::engagement::member_offset;
 
     #[test]
     fn every_party_is_on_a_side_of_its_own() {
@@ -96,12 +97,8 @@ mod tests {
         let player = Qrz { q: 104289, r: -4677, z: 0 };
         for slot in 0..HEADING_SLOTS {
             let den = den_ahead(player, Heading::from_slot(slot));
-            for i in 0..3 {
-                let member = den + member_offset(i);
-                assert!(
-                    player.flat_distance(&member) > ACQUISITION_RANGE as i32,
-                    "member {i} at slot {slot} starts in range",
-                );
+            for place in qrz::DIRECTIONS.map(|step| den + step) {
+                assert!(player.flat_distance(&place) > ACQUISITION_RANGE as i32, "one at {place:?} starts in range at slot {slot}");
             }
         }
     }

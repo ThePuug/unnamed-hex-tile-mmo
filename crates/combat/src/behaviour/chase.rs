@@ -5,7 +5,7 @@ use bevy::{ecs::query::QueryItem, prelude::*};
 use common_bevy::{
     components::{
         AirTime, Loc, resources::Health,
-        behaviour::Side, status::Status, ActorAttributes, AttackRange, target::Target,
+        behaviour::Side, heading::Heading, status::Status, ActorAttributes, AttackRange, target::Target,
     },
     message::{Event, Do, Component as MessageComponent},
     moment::{lasting, Moment},
@@ -53,7 +53,10 @@ const HOME: i32 = 2;
 ///
 /// Further than `leash_distance` from its engagement's place, or with no
 /// way to its target, it lets it go and walks home (`Status::returning`),
-/// taking no target until it is back, and none it has no way to.
+/// taking no target until it is back, and none it has no way to. So it does
+/// with nothing to fight, off the ground it strolls over and with no way on
+/// from there: a way home is looked for further than any other
+/// ([`Trail::lead_home`]).
 ///
 /// With nothing to fight it strolls: every [`LINGER`] it has a new spot
 /// within [`STROLL`] tiles of its engagement's place ([`spot`]), walks
@@ -102,11 +105,7 @@ fn spot(dice: &crate::dice::Dice, npc: Entity, home: Qrz, now: Moment) -> Qrz {
 /// way to the column `spot`: one nearer it, dry and not crowded. None
 /// where it has arrived or no such tile leads on, and it stands.
 fn stroll(map: &Map, nntree: &NNTree, from: Qrz, spot: Qrz) -> Option<Qrz> {
-    let left = from.flat_distance(&spot);
-    map.neighbors(from)
-        .into_iter()
-        .map(|(neighbor, _)| neighbor)
-        .find(|neighbor| neighbor.flat_distance(&spot) < left && map.water_over(*neighbor).is_none() && uncrowded(nntree, *neighbor))
+    nearer(map, nntree, from, None, spot).find(|next| map.water_over(*next).is_none())
 }
 
 /// Holds `npc` to a walk, or lets it run, from its next tick on: the last
@@ -154,14 +153,12 @@ pub(super) fn uncrowded(nntree: &NNTree, tile: Qrz) -> bool {
     nntree.locate_all_at_point(&Loc::new(tile + Qrz::Z)).count() < 7
 }
 
-/// The neighbour of the floor tile `from` a returning NPC steps to on its
-/// way to `goal`: the nearest to it that is not crowded.
-fn step(map: &Map, nntree: &NNTree, from: Qrz, goal: Qrz) -> Option<Qrz> {
-    map.neighbors(from)
-        .into_iter()
-        .map(|(neighbor, _)| neighbor)
-        .filter(|&neighbor| uncrowded(nntree, neighbor))
-        .min_by_key(|neighbor| neighbor.distance(&goal))
+/// The tiles beside the floor tile `from` it walks onto on its way to `goal`
+/// over open ground: those that lie nearer that and are not crowded, and that a
+/// body longer than a tile goes on to from the one it `came` from ([`goes_on`]).
+fn nearer<'a>(map: &'a Map, nntree: &'a NNTree, from: Qrz, came: Option<Qrz>, goal: Qrz) -> impl Iterator<Item = Qrz> + 'a {
+    let left = from.flat_distance(&goal);
+    map.steps(from, Climb::WALK).filter(move |next| next.flat_distance(&goal) < left && goes_on(came, *next) && uncrowded(nntree, *next))
 }
 
 /// Whether `blow`, struck by a body longer than a tile that lies on `lies`, its
@@ -232,17 +229,27 @@ pub fn chase(
         // with, as brings it down where the step takes it
         // ([`BodyItem::comes_down_on`]), and else, or held, straight down.
         // With its forelegs out over an edge it goes on: it is told of, and
-        // fought, as on the ground under them
+        // fought, as on the ground under them. It goes by its way from there,
+        // where that is not up, or to whichever tile it walks onto lies most
+        // nearly ahead, and with neither ahead over the tile it comes down on
         let airborne = body.airtime.state.airborne();
         let hangs = body.hangs(&map);
+        let on = floor.filter(|_| hangs && !stands).and_then(|floor| {
+            let turn = |next: &Qrz| Heading::between(floor, *next).map_or(u8::MAX, |way| body.heading.turn_toward(way).1);
+            let onward = trail.onward(floor).filter(|&next| next.z - floor.z <= 1 && bound.goes(&map, floor, next));
+            onward.or_else(|| map.steps(floor, Climb::WALK).min_by_key(turn)).map(|next| (floor, next))
+        });
+        if let Some((floor, next)) = on {
+            body.step_toward(floor, next, None, own, pace, dt_ms, &map, &settings);
+            return;
+        }
         if hangs || airborne && (stands || trail.onto.is_some()) {
             let on = if hangs {
                 (!stands).then_some(Walk::Forward)
             } else {
                 trail.onto.filter(|_| !stands).and_then(|onto| body.comes_down_on(onto, body.airtime.state, own, pace, dt_ms, &map, &settings))
             };
-            let facing = *body.heading;
-            body.steer(facing, on.unwrap_or(Walk::Still), own, pace, dt_ms, &map, &settings);
+            body.fly(if hangs { floor } else { trail.onto }, on.unwrap_or(Walk::Still), own, pace, dt_ms, &map, &settings);
             // Down with nothing to fight, it strolls on
             if !hangs && body.airtime.state.grounded() && target.entity.is_none() && !status.is_some_and(|status| status.returning) {
                 amble(commands, npc, true);
@@ -258,17 +265,16 @@ pub fn chase(
             return;
         };
         let from_home = loc.flat_distance(&home);
-
         if status.is_some_and(|status| status.returning) {
             amble(commands, npc, false);
             if from_home <= HOME {
                 returns(commands, npc, false);
             } else if let Some(floor) = floor {
                 let place = map.stood(*home).unwrap_or(*home);
-                let next = match trail.lead(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
+                let next = match trail.lead_home(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
                     Lead::Along(next, _) => Some(next),
                     // With no way home it goes as near as it can
-                    Lead::Open | Lead::Shut => step(&map, &nntree, floor, *home),
+                    Lead::Open | Lead::Shut => nearer(&map, &nntree, floor, came.first().copied(), *home).next(),
                 };
                 if let Some(next) = next {
                     trail.steps(&map, floor, next);
@@ -338,11 +344,16 @@ pub fn chase(
                     let to = map.stood(Qrz { z: home.z, ..to })?;
                     match trail.lead(&map, floor, &came, to, |at, _| at == to, jump, now) {
                         Lead::Along(next, _) => Some(next),
-                        Lead::Open => map.steps(floor, Climb::WALK).find(|next| next.flat_distance(&to) < floor.flat_distance(&to) && goes_on(came.first().copied(), *next) && uncrowded(&nntree, *next)),
+                        Lead::Open => nearer(&map, &nntree, floor, came.first().copied(), to).next(),
                         Lead::Shut => None,
                     }
                 }
             });
+            // Led off by a foe it has no more, to where it has no way to stroll
+            // on by, it goes home
+            if next.is_none() && floor.is_some() && from_home > STROLL as i32 {
+                returns(commands, npc, true);
+            }
             match floor.zip(next) {
                 Some((floor, next)) => {
                     trail.steps(&map, floor, next);
@@ -492,7 +503,7 @@ pub fn chase(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use common_bevy::components::{behind::Behind, entity_type::EntityType, heading::Heading, position::Position, Air, Turn};
+    use common_bevy::components::{behind::Behind, entity_type::EntityType, position::Position, Air, Turn};
     use common_bevy::systems::bodies::Shut;
 
     const REACH: i32 = 2;
@@ -545,11 +556,16 @@ mod tests {
     /// Gives `npc` a pig's body and the speed one has, where it goes on
     /// `four` legs: its nose is ahead of it, and held as it is.
     fn on_four(app: &mut App, npc: Entity, four: bool) {
-        use common_bevy::{animal::Animal, components::entity_type::actor::{ActorIdentity, ActorImpl, Approach, Origin, Resilience}};
         if four {
-            let body = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Animal(Animal::Pig)));
-            app.world_mut().entity_mut(npc).insert((body, ActorAttributes::default()));
+            bodied(app, npc, common_bevy::animal::Animal::Pig);
         }
+    }
+
+    /// Gives `npc` the body of a `kind`, and the speed one has.
+    fn bodied(app: &mut App, npc: Entity, kind: common_bevy::animal::Animal) {
+        use common_bevy::components::entity_type::actor::{ActorIdentity, ActorImpl, Approach, Origin, Resilience};
+        let body = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Animal(kind)));
+        app.world_mut().entity_mut(npc).insert((body, ActorAttributes::default()));
     }
 
     fn run(app: &mut App) {
@@ -579,6 +595,155 @@ mod tests {
         run(&mut app);
         assert_eq!(target_of(&app, hunter), Some(nearer), "its target fell: the next in sight");
         let _ = friend;
+    }
+
+    /// A tile of an island's own ground: which, its level, whether trees fill it,
+    /// and how each corner is slid, from which tile's middle and by how much.
+    type Lies = ((i32, i32), i32, bool, [(usize, i32); 6]);
+
+    /// Ground that lies as `lies` has it, and elsewhere at the level `level` gives.
+    fn lain_as(lies: &[Lies], level: impl Fn(i32, i32) -> i32) -> Map {
+        use common::corner::{Bend, Bends};
+        use common_bevy::components::entity_type::decorator::Decorator;
+        let wood = (0..common::cover::SITES.len()).fold(common::Cover::NONE, |cover, k| cover.with(k, common::Content::Pine));
+        let tiles = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        for tile in (0..=14).flat_map(|far| Qrz::default().ring(far)) {
+            let (z, wooded) = lies.iter().find(|lies| lies.0 == (tile.q, tile.r)).map_or_else(|| (level(tile.q, tile.r), false), |lies| (lies.1, lies.2));
+            tiles.insert(Qrz { z, ..tile }, EntityType::Decorator(Decorator { cover: if wooded { wood } else { common::Cover::NONE }, is_solid: true }));
+        }
+        for &((q, r), _, _, corners) in lies {
+            tiles.set_bends(q, r, Bends(corners.map(|(of, by)| Bend::slid(of, by))));
+        }
+        tiles
+    }
+
+    /// How many of the places a `kind` sets out from all over the tile `from` it
+    /// does not come home to `place` from over `tiles`, held to a walk where
+    /// `burden` has it.
+    fn stay(kind: common_bevy::animal::Animal, tiles: &Map, from: (i32, i32), place: (i32, i32), burden: bool) -> usize {
+        let [from, place] = [from, place].map(|(q, r)| tiles.get_by_qr(q, r).unwrap().0 + Qrz::Z);
+        let places = (0..192).map(|k| (k, Vec2::from_angle(k as f32 * std::f32::consts::TAU / 24.0) * 0.15 * (k / 24 + 1) as f32));
+        // Out to the tip of a bent corner, and a tile ends short of most so far out
+        places.filter(|(_, off)| tiles.tile_at(from, Vec3::new(off.x, 0.0, off.y)) == from).filter(|(k, off)| {
+            let (mut app, home) = ground();
+            app.insert_resource(tiles.clone());
+            app.world_mut().entity_mut(home).insert(Loc::new(place));
+            let hunter = npc(&mut app, home, 0);
+            bodied(&mut app, hunter, kind);
+            let position = Position::new(from, Vec3::new(off.x, 0.0, off.y));
+            app.world_mut().entity_mut(hunter).insert((Loc::new(from), position, Heading::from_slot((k * 7 % 24) as u8), Status { burden, returning: true, ..default() }));
+            !live(&mut app, 800, |app| !app.world().get::<Status>(hunter).unwrap().returning)
+        }).count()
+    }
+
+    /// On ground as islands were found to have it, a creature comes out of a tile
+    /// by whichever side its way goes, from wherever in it it is. A search asks
+    /// of a step its levels and what fills the tile and no more, so what else is
+    /// in the way may turn it aside and never stop it.
+    #[test]
+    fn it_goes_every_step_its_way_has() {
+        // Along a ridge pinched by a drop on either side to a tenth of a tile
+        let ridge: [Lies; 6] = [
+            ((0, 0), 0, false, [(1, 31), (2, 2), (0, 0), (0, 0), (1, -31), (2, 31)]),
+            ((-1, 0), -2, false, [(0, -31), (0, 31), (0, -31), (2, 31), (1, 31), (0, -31)]),
+            ((-1, 1), 0, false, [(2, -31), (0, 0), (0, 0), (0, 0), (1, -12), (0, 31)]),
+            ((1, 0), 0, false, [(0, -27), (2, -19), (0, 0), (0, 0), (0, 0), (1, 2)]),
+            ((1, -1), -2, false, [(0, -30), (2, -31), (1, -27), (0, 2), (0, 31), (0, -31)]),
+            ((0, -1), 0, false, [(0, 0), (1, -31), (2, 31), (1, 31), (2, -31), (0, 0)]),
+        ];
+        // Up a ledge from between two drops, the deeper beside the way up
+        let jump: [Lies; 7] = [
+            ((0, 0), 0, false, [(1, -21), (1, -31), (1, 19), (0, -31), (2, -5), (0, 0)]),
+            ((-1, 0), 0, false, [(0, 0), (0, 0), (1, -5), (0, -22), (2, -21), (0, 0)]),
+            ((-1, 1), -8, false, [(0, -5), (2, -31), (0, 24), (2, -31), (0, 0), (1, -22)]),
+            ((0, 1), -4, false, [(0, 19), (0, -3), (0, -8), (2, -31), (1, 24), (1, -31)]),
+            ((1, 0), 2, false, [(0, -31), (2, -31), (0, 0), (1, -3), (2, 19), (0, -31)]),
+            ((1, -1), -2, false, [(0, 31), (0, -9), (1, -31), (2, -31), (0, -21), (0, 20)]),
+            ((0, -1), 0, false, [(0, 0), (1, 20), (2, -21), (0, 0), (0, 0), (0, 0)]),
+        ];
+        use common_bevy::animal::Animal::{Pig, Puma};
+        let (ridge, jump) = (lain_as(&ridge, |_, _| 0), lain_as(&jump, |q, r| if r > 0 && q < 1 { -8 } else if r >= 0 && q > 0 { 2 } else { 0 }));
+        for (kind, burden) in [(Pig, false), (Pig, true), (Puma, false), (Puma, true)] {
+            let stayed = [stay(kind, &ridge, (0, 0), (1, -9), burden), stay(kind, &jump, (0, 0), (6, 0), burden)];
+            assert_eq!(stayed, [0; 2], "a {kind:?} along the ridge and up the ledge, walking {burden}");
+        }
+    }
+
+    /// Its forelegs down off a ledge, its hind legs on it yet and its nose at a
+    /// wood, one on four legs turns and goes on by its way: it is ahead alone
+    /// that is shut.
+    #[test]
+    fn it_comes_down_off_a_ledge_with_a_wood_before_it() {
+        let ledge: [Lies; 7] = [
+            ((0, 0), 0, false, [(1, 11), (0, -31), (2, 19), (0, 0), (0, 0), (0, 0)]),
+            ((-1, 0), 0, true, [(0, 0); 6]),
+            ((-1, 1), 0, true, [(0, 0); 6]),
+            ((0, 1), 0, false, [(1, 19), (1, 7), (0, -31), (2, -23), (0, 0), (0, 0)]),
+            ((1, 0), 2, false, [(1, -31), (0, -31), (0, -31), (2, 7), (0, 19), (2, -31)]),
+            ((1, -1), 2, true, [(0, 0), (1, -31), (2, -31), (1, -31), (0, 11), (2, -31)]),
+            ((0, -1), 0, false, [(0, -31), (0, -31), (2, 11), (0, 0), (0, 0), (1, -31)]),
+        ];
+        for returning in [false, true] {
+            let (mut app, home) = ground();
+            app.insert_resource(lain_as(&ledge, |_, _| 0));
+            app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: -2, r: -7, z: 1 }));
+            let hunter = npc(&mut app, home, 0);
+            bodied(&mut app, hunter, common_bevy::animal::Animal::Puma);
+            app.world_mut().get_mut::<Chase>(hunter).unwrap().roams = true;
+            // Level with the ledge, over the tile at its foot, as it faces
+            let (at, facing) = (Qrz { q: 0, r: 0, z: 3 }, Heading::from_slot(20));
+            let body = (Loc::new(at), Position::new(at, Vec3::new(0.022, 0.0, -0.15)), facing, Turn { heading: facing, trunk: facing.radians(), ..Turn::default() });
+            app.world_mut().entity_mut(hunter).insert((body, Status { returning, ..default() }));
+            let hangs = |app: &App| {
+                let one = app.world().entity(hunter);
+                let frame = common_bevy::components::entity_type::actor::ActorIdentity::frame_of(one.get(), one.get());
+                common_bevy::systems::movement::hangs(*one.get::<Position>().unwrap(), one.get::<Turn>().unwrap().trunk, frame, f32::INFINITY, app.world().resource::<Map>())
+            };
+            assert!(hangs(&app), "its hind legs hold it up");
+            assert!(live(&mut app, 400, |app| app.world().get::<Loc>(hunter).unwrap().r < -3), "returning {returning}: it is at {:?}", app.world().get::<Position>(hunter));
+        }
+    }
+
+    /// Over open ground it goes home by a tile it can walk onto, whichever of
+    /// those nearer home a tree or a boulder fills.
+    #[test]
+    fn on_its_way_home_it_walks_into_no_full_tile() {
+        use common_bevy::components::entity_type::decorator::Decorator;
+        let full = (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |cover, k| cover.with_boulder(k));
+        for (q, r) in [(8, -1), (8, -2), (8, -3), (8, -4), (9, 0), (9, -4)] {
+            let far = Qrz { q, r, z: 1 };
+            for step in qrz::DIRECTIONS.into_iter().filter(|&step| (far + step).flat_distance(&Qrz::default()) < far.flat_distance(&Qrz::default())) {
+                let (mut app, home) = ground();
+                let hunter = npc(&mut app, home, 1);
+                on_four(&mut app, hunter, true);
+                app.world().resource::<Map>().insert(far + step - Qrz::Z, EntityType::Decorator(Decorator { cover: full, is_solid: true }));
+                app.world_mut().entity_mut(hunter).insert((Loc::new(far), Position::at_tile(far), Status { returning: true, ..default() }));
+                assert!(live(&mut app, 160, |app| !app.world().get::<Status>(hunter).unwrap().returning), "from {far:?}, {step:?} of it full, it stands at {:?}", app.world().get::<Loc>(hunter));
+            }
+        }
+    }
+
+    /// Led off round a long wall by a foe it has no more, a creature comes back
+    /// to its place, a pack's to its post as a herd's to where that has gone: the
+    /// way is as long as the wall, and past its end it is near its place and on
+    /// the far side yet.
+    #[test]
+    fn with_its_foe_gone_it_comes_back_however_long_the_way() {
+        for roams in [false, true] {
+            let (mut app, home) = ground();
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for tile in (0..=44).flat_map(|far| Qrz::default().ring(far)) {
+                let z = if tile.q == 4 && (-40..=36).contains(&tile.r) { 9 } else { 0 };
+                map.insert(Qrz { z, ..tile }, EntityType::Decorator(default()));
+            }
+            app.insert_resource(map);
+            app.world_mut().entity_mut(home).insert(Loc::new(Qrz { q: 14, r: 0, z: 1 }));
+            let hunter = npc(&mut app, home, 0);
+            on_four(&mut app, hunter, true);
+            app.world_mut().get_mut::<Chase>(hunter).unwrap().roams = roams;
+            let by = |app: &App| app.world().get::<Loc>(hunter).unwrap().flat_distance(&Qrz { q: 14, r: 0, z: 1 }) <= STROLL as i32;
+            assert!(live(&mut app, 1600, by), "roams {roams}: it is at {:?}", app.world().get::<Loc>(hunter));
+        }
     }
 
     #[test]
@@ -643,14 +808,19 @@ mod tests {
         assert!(app.world().get::<Status>(hunter).is_some_and(|status| !status.burden), "a target in sight, it runs");
     }
 
+    /// Over open ground every step leads nearer, whatever the levels: a tile no
+    /// nearer that lies level with the goal is as far from it as a nearer one a
+    /// level off, and between two such it would go to and fro.
     #[test]
-    fn a_step_goes_to_the_neighbour_nearest_the_goal() {
-        let (app, _) = ground();
-        let (map, tree) = (app.world().resource::<Map>(), app.world().resource::<NNTree>());
-        let from = Qrz { q: 0, r: 0, z: 0 };
-        let next = step(map, tree, from, Qrz { q: 6, r: 0, z: 0 }).unwrap();
-        assert_eq!(next.flat_distance(&Qrz { q: 6, r: 0, z: 0 }), 5, "one tile closer");
-        assert_eq!(next.flat_distance(&from), 1);
+    fn a_step_over_open_ground_leads_nearer_and_onto_no_full_tile() {
+        let (mut app, _) = ground();
+        lay(&mut app, |q, _| (if q == 1 { -1 } else { 0 }, common::Cover::NONE));
+        let full = (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |cover, k| cover.with_boulder(k));
+        let (from, goal) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 6, r: -2, z: 0 });
+        let steps = |app: &App| nearer(app.world().resource::<Map>(), app.world().resource::<NNTree>(), from, None, goal).collect::<Vec<_>>();
+        assert_eq!(steps(&app), [Qrz { q: 1, r: 0, z: -1 }, Qrz { q: 1, r: -1, z: -1 }]);
+        lay(&mut app, |q, r| (if q == 1 { -1 } else { 0 }, if (q, r) == (1, 0) { full } else { common::Cover::NONE }));
+        assert_eq!(steps(&app), [Qrz { q: 1, r: -1, z: -1 }]);
     }
 
     /// Lays the ground again, each tile's level and cover as `lies` says.

@@ -215,8 +215,8 @@ mod tests {
             at, Side::PLAYERS, Fighter::new(&tuning, default(), Moment::ZERO), Loadout::DEFAULT, Heading::default(), Turn::default(), Position::at_tile(stands), AirTime::default(),
         )).id();
         app.world_mut().entity_mut(one).insert(NearestNeighbor::new(one, at));
-        app.world_mut().run_system_cached_with(|In((kind, tuning, (q, r), z)): In<(EnemyArchetype, Tuning, (i32, i32), i32)>, mut commands: Commands, time: Res<Time>| {
-            crate::engagement::spawn_engagement(&tuning, Qrz { q, r, z: z + 1 }, ActorIdentity::Npc(kind), Side::WILD, 10, 25, 1, |_, _| z, &mut commands, &time);
+        app.world_mut().run_system_cached_with(|In((kind, tuning, (q, r), z)): In<(EnemyArchetype, Tuning, (i32, i32), i32)>, map: Res<Map>, mut commands: Commands, time: Res<Time>| {
+            crate::engagement::spawn_engagement(&tuning, Qrz { q, r, z: z + 1 }, ActorIdentity::Npc(kind), Side::WILD, 10, 25, 1, &map, &mut commands, &time);
         }, (kind, tuning, from, level(from.0, from.1))).unwrap();
         (app, one, at)
     }
