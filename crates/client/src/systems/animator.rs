@@ -763,6 +763,10 @@ fn grazes(ent: Entity, now: Duration) -> bool {
     (now.as_millis() + offset) / SPELL.as_millis() % 2 == 0
 }
 
+/// How far into a jump's push, of the way to where it leaves the ground, the
+/// knees are bent the most.
+const CROUCHED: f32 = 0.5;
+
 pub fn update(
     mut commands: Commands,
     mut query: Query<(Entity, &AirTime, &Animates, &VisualPosition, &Heading, &Transform, Option<&mut Jumping>, Option<&crate::systems::gathering::Gathering>, Option<&crate::systems::mount::Mount>, Option<&EntityType>, Option<&Status>, (Has<behind::Behind>, Option<&RemoteMotion>, Has<DeathMarker>))>,
@@ -893,8 +897,18 @@ pub fn update(
             }
             continue;
         }
-        // On a mount with no body of its own it stands as that carries it.
-        let is_moving = is_moving && (afloat || !status.and_then(|status| status.mounted).is_some_and(|kind| kind.body().is_none()));
+        // On a mount with no body of its own it stands as that carries it, its
+        // knees bent as for a jump.
+        let stands = !afloat && !airborne && status.and_then(|status| status.mounted).is_some_and(|kind| kind.body().is_none());
+        if let Some((node, moments)) = stood.filter(|_| stands) {
+            if main != Some(node) {
+                transitions.play(&mut player, node, SETTLE);
+            }
+            if let Some(anim) = player.animation_mut(node) {
+                anim.set_seek_time(moments.leave * CROUCHED).set_speed(0.0);
+            }
+            continue;
+        }
         // An actor with no jump keeps its gait in the air.
         if is_moving || (airborne && stood.is_none()) {
             let current = main.filter(|&node| clips.is_gait(node));

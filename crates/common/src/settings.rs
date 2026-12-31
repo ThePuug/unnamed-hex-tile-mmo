@@ -145,7 +145,7 @@ settings! {
     /// The share of its turn a glider keeps: under whole, it steers a
     /// wider circle than its bearer walks.
     GlideTurn = Row {
-        id: 12, subject: Subject::Travel, advanced: true, hot: true, name: "Glide Turn", unit: Unit::Percent, default: 60, range: (10, 300),
+        id: 12, subject: Subject::Travel, advanced: true, hot: true, name: "Glide Turn", unit: Unit::Percent, default: 35, range: (10, 300),
         says: "How fast a glider turns, against its bearer on foot",
     },
     /// The share of its speed a mounted actor moves at, its horse's run

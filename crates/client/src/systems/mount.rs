@@ -226,25 +226,22 @@ pub fn seat(
     }
 }
 
-/// The skis under an actor's feet, its children.
+/// The skis under an actor's feet, its child.
 #[derive(Component)]
-pub struct Skis([Entity; 2]);
+pub struct Skis(Entity);
 
-/// Each ski: across, up and along, and how far to a side of the actor's
-/// middle it lies, in world units.
-const SKI: Vec3 = Vec3::new(0.1, 0.03, 1.7);
-const APART: f32 = 0.14;
+const SKIS: &str = "models/skis.glb";
 
-/// Lays a ski under each foot of an actor that has them on, along the ground
-/// it stands on, and takes them away as they come off. Unbuilt: a model of
-/// their own, poles, and a skier's stance.
+/// Lays the skis under an actor that has them on, along the ground it stands
+/// on, and takes them away as they come off. Unbuilt: poles, and a clip of a
+/// skier's own (`animator::update`).
 pub fn ski(
     mut commands: Commands,
     actors: Query<(Entity, &Status, &Heading, &VisualPosition, &AirTime, Option<&Skis>), With<Animates>>,
-    mut boards: Query<&mut Transform>,
+    mut laid: Query<&mut Transform>,
+    asset_server: Res<AssetServer>,
     (map, origin): (Res<Map>, Res<RenderOrigin>),
     predicted: crate::systems::movement::Predicted,
-    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
 ) {
     let player = predicted.rider();
     for (actor, status, heading, visual, air, skis) in &actors {
@@ -255,17 +252,14 @@ pub fn ski(
         } == Some(Kind::Skis);
         match skis {
             None if skiing => {
-                let (mesh, material) = (meshes.add(Cuboid::from_size(SKI)), materials.add(Color::srgb(0.75, 0.16, 0.12)));
-                let boards = [-APART, APART].map(|x| {
-                    commands.spawn((Name::new("mount:ski"), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::from_xyz(x, SKI.y / 2.0, 0.0), ChildOf(actor))).id()
-                });
-                commands.entity(actor).insert(Skis(boards));
+                let pair = commands.spawn((Name::new("mount:skis"), WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(SKIS))), Transform::IDENTITY, ChildOf(actor))).id();
+                commands.entity(actor).insert(Skis(pair));
             }
-            Some(Skis(boards)) if !skiing => {
-                boards.iter().for_each(|&board| commands.entity(board).despawn());
+            Some(&Skis(pair)) if !skiing => {
+                commands.entity(pair).despawn();
                 commands.entity(actor).remove::<Skis>();
             }
-            Some(Skis(laid)) => {
+            Some(&Skis(pair)) => {
                 let at = Position::new(origin.tile(), visual.current());
                 let ahead = heading.to_world_dir();
                 let over = |by: f32| {
@@ -274,10 +268,8 @@ pub fn ski(
                     Some(surface_y_from(at.tile, xz, floor, &map))
                 };
                 let climbs = over(0.3).zip(over(-0.3)).filter(|_| !air.step.airborne()).map_or(0.0, |(fore, aft)| ((fore - aft) / 0.6).clamp(-1.0, 1.0));
-                for &board in laid {
-                    if let Ok(mut board) = boards.get_mut(board) {
-                        board.rotation = Quat::from_rotation_x(climbs.atan());
-                    }
+                if let Ok(mut pair) = laid.get_mut(pair) {
+                    pair.rotation = Quat::from_rotation_x(climbs.atan());
                 }
             }
             None => {}
@@ -319,19 +311,19 @@ mod tests {
     /// Skis are laid under an actor that has them on, and taken as they come off.
     #[test]
     fn skis_are_drawn_while_they_are_on() {
-        let mut world = World::new();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<WorldAsset>().init_asset::<Gltf>();
+        let world = app.world_mut();
         world.insert_resource(Map::new(qrz::Map::new(HEX_RADIUS, RISE)));
         world.init_resource::<RenderOrigin>();
         world.init_resource::<InputQueues>();
         world.init_resource::<Settings>();
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
         let rig = world.spawn_empty().id();
         let actor = world.spawn((Status { mounted: Some(Kind::Skis), ..default() }, Heading::default(), VisualPosition::default(), AirTime::default(), Animates(rig))).id();
         for _ in 0..2 {
             world.run_system_once(ski).unwrap();
         }
-        assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 2);
+        assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 1);
         world.get_mut::<Status>(actor).unwrap().mounted = None;
         world.run_system_once(ski).unwrap();
         assert_eq!(world.get::<Children>(actor).map_or(0, |children| children.len()), 0);

@@ -503,7 +503,7 @@ pub fn setup(
         .id();
     crate::systems::skills_panel::spawn_tab(&mut commands, content, &asset_server);
     equipment_panel::spawn_tab(&mut commands, content);
-    crate::systems::mounts_panel::spawn_tab(&mut commands, content, &asset_server);
+    crate::systems::mounts_panel::spawn_tab(&mut commands, content);
     bag_panel::spawn_tab(&mut commands, content);
 
     commands

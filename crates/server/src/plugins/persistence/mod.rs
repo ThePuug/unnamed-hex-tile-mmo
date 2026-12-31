@@ -59,6 +59,7 @@ use common_bevy::{
         heading::Heading,
         loadout::Loadout,
         status::Status,
+        Mounts,
         look::Look,
         name::CharacterName,
         ActorAttributes, Home, Lives, Loc,
@@ -255,7 +256,7 @@ struct Keeper {
 }
 
 /// A character in the world, and everything of it that is kept.
-type Playing = (&'static Character, &'static Look, &'static Equipment, &'static Inventory, &'static ActorAttributes, &'static Loadout, &'static Status, &'static Loc, &'static Heading, Option<&'static Home>, Option<&'static Lives>);
+type Playing = (&'static Character, &'static Look, &'static Equipment, &'static Inventory, &'static ActorAttributes, &'static Loadout, (&'static Status, &'static Mounts), &'static Loc, &'static Heading, Option<&'static Home>, Option<&'static Lives>);
 
 impl Keeper {
     fn new(store: Store) -> Self {
@@ -437,10 +438,10 @@ impl Keeper {
         let mut changed = std::mem::take(&mut self.changed);
         let mut states: Vec<(Identity, String)> = Vec::new();
         let none = Dormant::default();
-        for (&Character(identity), &look, equipment, inventory, attrs, loadout, status, loc, heading, home, lives) in playing {
+        for (&Character(identity), &look, equipment, inventory, attrs, loadout, (status, mounts), loc, heading, home, lives) in playing {
             if changed.remove(&identity) || every {
                 let dormant = self.dormant.get(&identity).unwrap_or(&none);
-                states.push((identity, character::state(Some(look), equipment, inventory, attrs, loadout, status.second, **loc, *heading, home.map(|home| home.0), lives.map(|lives| lives.0), dormant)));
+                states.push((identity, character::state(Some(look), equipment, inventory, attrs, loadout, status.second, mounts, **loc, *heading, home.map(|home| home.0), lives.map(|lives| lives.0), dormant)));
             }
         }
         // Those left are out of the world, as they left it

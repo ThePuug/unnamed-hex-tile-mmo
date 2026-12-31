@@ -56,11 +56,13 @@ const ACTIVATION_PX: f32 = 300.;
 /// Lays out what the viewed actor fights by, along the bottom of the
 /// screen: its action bar in one row, the pools' hexagon between its halves,
 /// each half empty until `sync_loadout` fills it; over the row its
-/// activation bar, and over that the marks of its status.
+/// activation bar, and over that the marks of its status; and over the row's
+/// right end the mounts the player has with it.
 pub fn setup(
     mut commands: Commands,
     query: Query<Entity, With<IsDefaultUiCamera>>,
     mut materials: ResMut<Assets<pools::PoolsMaterial>>,
+    assets: Res<AssetServer>,
 ) {
     let camera = query.single().expect("query did not return exactly one result");
 
@@ -87,6 +89,7 @@ pub fn setup(
             bar.spawn((row.clone(), AbilitySlots(0)));
             pools::hexagon(bar, &mut materials, Val::Vh(HEXAGON * SLOT_VH));
             bar.spawn((row, AbilitySlots(KEYS.len() / 2)));
+            crate::systems::mounts_panel::spawn_beside(bar, &assets);
         });
     });
 }

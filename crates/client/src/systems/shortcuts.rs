@@ -24,7 +24,6 @@ use crate::{
         input::{KEYCODE_DASH, KEYCODE_PARRY, KEYCODE_SWING},
         lock::{Lock, KEYCODE_LOCK},
         keycap::{keycap, Cap},
-        mount::KEYCODE_MOUNT,
         planning::{Planning, KEYCODE_PLAN},
         text_box::{FILL, MARGIN, PADDING},
     },
@@ -41,7 +40,6 @@ pub enum Shortcut {
     Build,
     Map,
     Plan,
-    Horse,
     Help,
     Menu,
 }
@@ -55,7 +53,7 @@ const ROW_VW: f32 = 30.0;
 
 /// The row, left to right: each with the cap of its key and its sign in
 /// the glyph font.
-const ROW: [(Shortcut, Cap, &str); 11] = [
+const ROW: [(Shortcut, Cap, &str); 10] = [
     (Shortcut::Swing, Cap::of(KEYCODE_SWING), "\u{f04e5}"),
     (Shortcut::Parry, Cap::of(KEYCODE_PARRY), "\u{f132}"),
     (Shortcut::Dash, Cap::of(KEYCODE_DASH), "\u{f046e}"),
@@ -64,7 +62,6 @@ const ROW: [(Shortcut, Cap, &str); 11] = [
     (Shortcut::Build, Cap::of(KEYCODE_BUILD), "\u{f08ea}"),
     (Shortcut::Map, Cap::of(KEYCODE_MAP), "\u{f279}"),
     (Shortcut::Plan, Cap::of(KEYCODE_PLAN), "\u{f0821}"),
-    (Shortcut::Horse, Cap::of(KEYCODE_MOUNT), "\u{f15bf}"),
     (Shortcut::Help, Cap::of(KEYCODE_HELP), "\u{f128}"),
     (Shortcut::Menu, Cap::of(KeyCode::Escape), "\u{f0c9}"),
 ];
@@ -154,14 +151,14 @@ pub fn update(
     sheltered: Res<Sheltered>,
     lock: Res<Lock>,
     (tuning, settings, buffers): (Res<Tuning>, Res<Settings>, Res<InputQueues>),
-    player: Query<(Entity, Option<&Equipment>, Option<&Status>, Option<&Endurance>, Option<&Target>), (With<Actor>, With<PlayerControlled>)>,
+    player: Query<(Entity, Option<&Equipment>, Option<&Endurance>, Option<&Target>), (With<Actor>, With<PlayerControlled>)>,
     mut row: Single<&mut Visibility, With<Row>>,
     mut signs: Query<(&Shortcut, &mut TextColor)>,
 ) {
     // A view has no character, and its keys act on nothing
     let player = player.single().ok().filter(|_| *stage.get() == Stage::Playing && !menu.open);
     row.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
-    let Some((ent, worn, status, endurance, target)) = player else { return };
+    let Some((ent, worn, endurance, target)) = player else { return };
     let sprints = buffers.get(&ent).is_some_and(|buffer| buffer.sprints);
     let pays = |cost: f32| endurance.is_some_and(|endurance| endurance.state >= cost);
     for (shortcut, mut colour) in &mut signs {
@@ -174,7 +171,6 @@ pub fn update(
             Shortcut::Build => Shade::of(build.open, true),
             Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),
             Shortcut::Plan => Shade::of(planning.open(), sheltered.0),
-            Shortcut::Horse => Shade::of(status.is_some_and(|status| status.mounted == Some(common::mount::Kind::Horse)), true),
             Shortcut::Help => Shade::of(keys.are_asked_about(), true),
             Shortcut::Menu => Shade::Plain,
         };

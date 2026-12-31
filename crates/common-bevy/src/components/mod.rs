@@ -181,6 +181,18 @@ impl Default for Turn {
     }
 }
 
+/// The mounts a player's character has unlocked, in the order it did. Server
+/// authority, sent to its owner alone.
+#[derive(Clone, Component, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Mounts(pub Vec<common::mount::Kind>);
+
+impl Default for Mounts {
+    /// What every character begins with.
+    fn default() -> Self {
+        Mounts(vec![common::mount::Kind::Horse, common::mount::Kind::Glider])
+    }
+}
+
 #[derive(Clone, Component, Copy, Default)]
 #[require(status::Status)]
 pub struct Actor;

@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use common::mount::{Dismount, Kind};
 use common_bevy::{
-    components::{resources::CombatState, status::Status, AirTime},
+    components::{resources::CombatState, status::Status, AirTime, Mounts},
     message::{Component, Event, *},
 };
 
@@ -42,13 +42,13 @@ pub fn try_mount(
     }
 }
 
-/// Has a player take another second mount with it as its client asks, on its
-/// feet or its first.
-pub fn try_second(mut reader: MessageReader<Try>, mut writer: MessageWriter<Do>, mut statuses: Query<&mut Status>) {
+/// Has a player take another second mount it has unlocked with it as its client
+/// asks, on its feet or its first.
+pub fn try_second(mut reader: MessageReader<Try>, mut writer: MessageWriter<Do>, mut statuses: Query<&mut Status>, unlocked: Query<&Mounts>) {
     for message in reader.read() {
         let Try { event: Event::Second { ent, kind } } = message else { continue };
         let (ent, kind) = (*ent, *kind);
-        if !kind.is_second() || !statuses.get(ent).is_ok_and(|status| status.second != kind && status.mounted != Some(status.second)) {
+        if !kind.is_second() || !unlocked.get(ent).is_ok_and(|mounts| mounts.0.contains(&kind)) || !statuses.get(ent).is_ok_and(|status| status.second != kind && status.mounted != Some(status.second)) {
             continue;
         }
         info!("mount: {ent} has {kind:?} for its second");
@@ -116,19 +116,21 @@ mod tests {
 
     #[test]
     fn a_second_mount_is_changed_but_not_while_it_is_ridden() {
-        let has = |mounted: Option<Kind>, second: Kind, kind: Kind| {
+        let has = |mounts: &Mounts, mounted: Option<Kind>, second: Kind, kind: Kind| {
             let mut world = World::new();
             world.init_resource::<Messages<Try>>();
             world.init_resource::<Messages<Do>>();
-            let ent = world.spawn(Status { mounted, second, ..default() }).id();
+            let ent = world.spawn((Status { mounted, second, ..default() }, mounts.clone())).id();
             world.write_message(Try { event: Event::Second { ent, kind } });
             world.run_system_once(try_second).unwrap();
             world.get::<Status>(ent).unwrap().second
         };
-        assert_eq!(has(None, Kind::Glider, Kind::Skis), Kind::Skis);
-        assert_eq!(has(Some(Kind::Horse), Kind::Skis, Kind::Glider), Kind::Glider);
-        assert_eq!(has(Some(Kind::Skis), Kind::Skis, Kind::Glider), Kind::Skis);
-        assert_eq!(has(None, Kind::Glider, Kind::Horse), Kind::Glider);
+        let all = &Mounts(Kind::ALL.to_vec());
+        assert_eq!(has(&Mounts::default(), None, Kind::Glider, Kind::Skis), Kind::Glider, "it is not unlocked");
+        assert_eq!(has(all, None, Kind::Glider, Kind::Skis), Kind::Skis);
+        assert_eq!(has(all, Some(Kind::Horse), Kind::Skis, Kind::Glider), Kind::Glider);
+        assert_eq!(has(all, Some(Kind::Skis), Kind::Skis, Kind::Glider), Kind::Skis);
+        assert_eq!(has(all, None, Kind::Glider, Kind::Horse), Kind::Glider);
     }
 
     #[test]

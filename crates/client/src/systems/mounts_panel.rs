@@ -1,28 +1,30 @@
-//! The character panel's mounts tab: the first mount and the second, each with
-//! the key that rides it, and below them every mount there is, worked from the
-//! numpad.
+//! The character panel's mounts tab: a column to the first mount and one to the
+//! second, each with the key that rides it, the one the player has with it, and
+//! under that every mount it has unlocked for that place, worked from the numpad.
+//! And the two it has with it, small, by the action bar.
 
 use bevy::prelude::*;
 
 use common::{mount::Kind, settings::Setting};
 use common_bevy::{
-    components::{behaviour::PlayerControlled, status::Status, Actor},
-    message::{Event, Try},
+    components::{behaviour::PlayerControlled, resources::CombatState, status::Status, Actor, Air, AirTime, Mounts},
+    message::{Do, Event, Try},
     settings::Settings,
 };
 
 use crate::systems::{
     character_panel::{CharacterPanelState, PanelTab, TabContent},
-    equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
+    equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
     gathering::ENTRY_KEYS,
     input::KEYCODE_JUMP,
-    keycap::{hint_row, keycap, Hint},
+    keycap::{corner_keycap, hint_row, keycap, Hint},
     mount::KEYCODE_MOUNT,
 };
 
-const FONT: &str = "fonts/IosevkaNerdFont-Regular.ttf";
 const EQUIPPED: Color = Color::srgb(0.85, 0.65, 0.13);
 const PALE: Color = Color::srgb(0.6, 0.6, 0.6);
+const COLUMN: f32 = 330.0;
+const HELD: f32 = 104.0;
 
 /// The place of a mount: the first, or the second.
 #[derive(Clone, Copy, Component, Debug, PartialEq, Eq)]
@@ -39,143 +41,271 @@ impl Place {
             Place::Second => status.second,
         }
     }
+
+    fn of(kind: Kind) -> Place {
+        if kind.is_second() { Place::Second } else { Place::First }
+    }
 }
 
-/// The sign of the mount in a place.
+/// The picture of the mount in a place, and the mount it shows.
 #[derive(Component)]
-pub struct PlaceSign(Place);
+pub struct Held {
+    place: Place,
+    shown: Option<Kind>,
+}
 
-/// A mount's row, and the line of it that says how it goes.
+/// Where the mounts unlocked for a place are listed.
 #[derive(Component)]
-pub struct Row(Kind);
+pub struct Unlocked(Place);
+
+/// A mount's cell, and the line beside it that says how it goes.
+#[derive(Component)]
+pub struct Cell(Kind);
 #[derive(Component)]
 pub struct Goes(Kind);
 
-/// A mount's sign in the glyph font.
-fn sign(kind: Kind) -> &'static str {
+/// Where a mount's icon is: a picture of its model, as an item's is.
+fn icon(kind: Kind) -> &'static str {
     match kind {
-        Kind::Horse => "\u{f15bf}",
-        Kind::Glider => "\u{f1985}",
-        Kind::Skis => "\u{f1304}",
+        Kind::Horse => "icons/horse.png",
+        Kind::Glider => "icons/glider-0.png",
+        Kind::Skis => "icons/skis.png",
     }
 }
 
 /// How a mount goes, in a line, as the settings have it.
 fn goes(kind: Kind, settings: &Settings) -> String {
     let ride = kind.ride();
-    let read = |setting: Setting| settings.get(setting);
     let speed = if ride.momentum.is_some() { "Up to " } else { "" };
-    format!("{speed}{}% of your run, {}% of your turn", read(ride.pace), read(ride.turn))
+    let read = |setting: Setting| settings.get(setting);
+    format!("{speed}{}% speed, {}% turn", read(ride.pace), read(ride.turn))
 }
 
-/// Spawns the tab's content under `content`, hidden until the tab is chosen.
-pub fn spawn_tab(commands: &mut Commands, content: Entity, assets: &AssetServer) {
-    let glyph = |size: f32| TextFont { font: assets.load(FONT).into(), font_size: FontSize::Px(size), ..default() };
-    let text = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
-    let square = |size: f32| Node {
+/// The mounts of `unlocked` in the order the digits take them: the first
+/// place's, then the second's.
+fn listed(unlocked: &Mounts) -> Vec<Kind> {
+    let of = |place: Place| unlocked.0.iter().copied().filter(move |&kind| Place::of(kind) == place);
+    of(Place::First).chain(of(Place::Second)).collect()
+}
+
+fn column(gap: f32) -> Node {
+    Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), ..default() }
+}
+
+fn square(size: f32) -> (Node, BackgroundColor, BorderColor) {
+    let node = Node {
         width: Val::Px(size),
         height: Val::Px(size),
         flex_shrink: 0.0,
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
+        border: UiRect::all(Val::Px(2.)),
+        border_radius: BorderRadius::all(Val::Px(4.)),
         ..default()
     };
-    let column = |gap: f32| Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), ..default() };
-    commands
-        .spawn((TabContent(PanelTab::Mounts), Node { display: Display::None, ..column(16.) }, ChildOf(content)))
-        .with_children(|tab| {
-            tab.spawn(Node { column_gap: Val::Px(24.), ..default() }).with_children(|places| {
-                for (place, name, key, does) in [
-                    (Place::First, "First", crate::cap!(KEYCODE_MOUNT), "from the ground"),
-                    (Place::Second, "Second", crate::cap!(KEYCODE_JUMP), "again, in a jump or a fall"),
-                ] {
-                    places.spawn(Node { column_gap: Val::Px(10.), align_items: AlignItems::Center, ..default() }).with_children(|at| {
-                        at.spawn((
-                            Node { border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::all(Val::Px(4.)), ..square(72.) },
-                            BackgroundColor(OTHER_ROW),
-                            BorderColor::all(EQUIPPED),
-                        ))
-                        .with_children(|cell| {
-                            cell.spawn((PlaceSign(place), Text::default(), glyph(44.)));
-                        });
-                        at.spawn(column(4.)).with_children(|says| {
-                            says.spawn((Text::new(name), text(16.)));
-                            hint_row(says, None, &[Hint::key(key, does)]);
-                        });
-                    });
-                }
-            });
+    (node, BackgroundColor(OTHER_ROW), BorderColor::all(UNWORN))
+}
 
-            tab.spawn(column(4.)).with_children(|rows| {
-                hint_row(rows, Some("Mounts"), &[Hint::range(&crate::caps!(ENTRY_KEYS)[..Kind::ALL.len()], "take it with you")]);
-                for (kind, cap) in Kind::ALL.into_iter().zip(crate::caps!(ENTRY_KEYS)) {
-                    rows.spawn((
-                        Row(kind),
-                        Node {
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(12.),
-                            padding: UiRect::all(Val::Px(8.)),
-                            border: UiRect::all(Val::Px(2.)),
-                            border_radius: BorderRadius::all(Val::Px(4.)),
-                            ..default()
-                        },
-                        BackgroundColor(OTHER_ROW),
-                        BorderColor::all(UNWORN),
-                    ))
-                    .with_children(|row| {
-                        keycap(row, cap);
-                        row.spawn(square(44.)).with_children(|cell| {
-                            cell.spawn((Text::new(sign(kind)), glyph(32.)));
-                        });
-                        row.spawn(column(2.)).with_children(|says| {
-                            says.spawn((Text::new(kind.name()), text(16.)));
-                            says.spawn((Text::new(kind.says()), text(13.), TextColor(PALE)));
-                            says.spawn((Goes(kind), Text::default(), text(13.), TextColor(PALE)));
-                        });
+/// Spawns the tab's content under `content`, hidden until the tab is chosen.
+pub fn spawn_tab(commands: &mut Commands, content: Entity) {
+    commands
+        .spawn((TabContent(PanelTab::Mounts), Node { display: Display::None, column_gap: Val::Px(24.), ..default() }, ChildOf(content)))
+        .with_children(|tab| {
+            for (place, name, key, does) in [
+                (Place::First, "First mount", crate::cap!(KEYCODE_MOUNT), "from the ground"),
+                (Place::Second, "Second mount", crate::cap!(KEYCODE_JUMP), "in the air"),
+            ] {
+                tab.spawn(Node { width: Val::Px(COLUMN), ..column(10.) }).with_children(|at| {
+                    hint_row(at, Some(name), &[Hint::key(key, does)]);
+                    at.spawn(square(HELD)).insert(BorderColor::all(EQUIPPED)).with_children(|cell| {
+                        cell.spawn((Held { place, shown: None }, ImageNode::default(), Node { width: Val::Px(HELD - 8.), height: Val::Px(HELD - 8.), ..default() }));
                     });
-                }
-            });
+                    at.spawn((Unlocked(place), column(6.)));
+                });
+            }
         });
 }
 
-/// While the tab shows, a digit takes the mount of its row as the second. The
+/// The mounts by the action bar.
+#[derive(Component)]
+pub struct Beside;
+
+/// Side of a mount's picture there, in px: under a skill's.
+const SMALL: f32 = 38.0;
+/// `md-chevron_double_up`, beside the key that rides the second: what it does
+/// it does off the ground alone.
+const ALOFT: &str = "\u{f013f}";
+
+/// Spawns the two mounts over the right end of `bar`, each over its key, and
+/// takes no room in it.
+pub fn spawn_beside(bar: &mut ChildSpawnerCommands, assets: &AssetServer) {
+    let place = Node { position_type: PositionType::Absolute, right: Val::Px(0.), bottom: Val::Percent(100.), margin: UiRect::bottom(Val::Px(8.)), column_gap: Val::Px(8.), ..default() };
+    bar.spawn((Beside, place, Visibility::Hidden)).with_children(|row| {
+        for (place, key) in [(Place::First, crate::cap!(KEYCODE_MOUNT)), (Place::Second, crate::cap!(KEYCODE_JUMP))] {
+            row.spawn(Node { align_items: AlignItems::Center, ..column(3.) }).with_children(|at| {
+                at.spawn(square(SMALL)).with_children(|cell| {
+                    cell.spawn((Held { place, shown: None }, ImageNode::default(), Node { width: Val::Px(SMALL - 4.), height: Val::Px(SMALL - 4.), ..default() }));
+                });
+                at.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(2.), ..default() }).with_children(|named| {
+                    keycap(named, key);
+                    if place == Place::Second {
+                        named.spawn((
+                            Text::new(ALOFT),
+                            TextFont { font: assets.load("fonts/IosevkaNerdFont-Regular.ttf").into(), font_size: FontSize::Px(16.), ..default() },
+                            TextColor(PALE),
+                        ));
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// How a mount by the bar is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shade {
+    /// Its key does nothing here
+    Dim,
+    Plain,
+    Ridden,
+}
+
+/// How the mount of `place` is drawn: ridden, or as its key would have the
+/// player on it, the first's on the ground and out of a fight and the second's
+/// off the ground alone (`movement::press`, `server::systems::mount`).
+fn shade(place: Place, status: &Status, air: Air, fights: bool) -> Shade {
+    let kind = place.holds(status);
+    let ridden = status.mounted == Some(kind) || kind == Kind::Glider && air == Air::Gliding;
+    let acts = match place {
+        Place::First => !air.airborne() && !fights,
+        Place::Second => matches!(air, Air::Rising(_) | Air::Falling(_)),
+    };
+    match (ridden, acts) {
+        (true, _) => Shade::Ridden,
+        (false, true) => Shade::Plain,
+        (false, false) => Shade::Dim,
+    }
+}
+
+/// Shows the mounts by the bar while the player has a character, and shades
+/// each.
+pub fn update_beside(
+    asset_server: Res<AssetServer>,
+    player: Query<(&Status, &AirTime, Option<&CombatState>), (With<Actor>, With<PlayerControlled>, With<Mounts>)>,
+    mut beside: Query<&mut Visibility, With<Beside>>,
+    mut held: Query<(&mut Held, &mut ImageNode, &ChildOf)>,
+    mut borders: Query<&mut BorderColor>,
+    parents: Query<&ChildOf>,
+    besides: Query<(), With<Beside>>,
+) {
+    let player = player.single().ok();
+    for mut visibility in &mut beside {
+        visibility.set_if_neq(if player.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    let Some((status, air, combat)) = player else { return };
+    for (mut held, mut image, cell) in &mut held {
+        if !parents.iter_ancestors(cell.parent()).any(|over| besides.contains(over)) {
+            continue;
+        }
+        show(&mut held, &mut image, status, &asset_server);
+        let shade = shade(held.place, status, air.step, combat.is_some_and(|combat| combat.in_combat));
+        let tint = if shade == Shade::Dim { Color::srgba(1., 1., 1., 0.3) } else { Color::WHITE };
+        if image.color != tint {
+            image.color = tint;
+        }
+        if let Ok(mut border) = borders.get_mut(cell.parent()) {
+            border.set_if_neq(BorderColor::all(if shade == Shade::Ridden { EQUIPPED } else { UNWORN }));
+        }
+    }
+}
+
+/// Has a picture show the mount in its place under `status`.
+fn show(held: &mut Mut<Held>, image: &mut Mut<ImageNode>, status: &Status, asset_server: &AssetServer) {
+    let kind = held.place.holds(status);
+    if held.shown != Some(kind) {
+        held.shown = Some(kind);
+        image.image = asset_server.load(icon(kind));
+    }
+}
+
+/// Takes what the server says the player has unlocked.
+pub fn do_mounts(mut reader: MessageReader<Do>, mut commands: Commands) {
+    for message in reader.read() {
+        let Event::Mounts { ent, mounts } = &message.event else { continue };
+        if let Ok(mut player) = commands.get_entity(*ent) {
+            player.insert(mounts.clone());
+        }
+    }
+}
+
+/// Lists the mounts unlocked again whenever they change.
+pub fn list(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    player: Query<&Mounts, (With<Actor>, With<PlayerControlled>, Changed<Mounts>)>,
+    lists: Query<(Entity, &Unlocked)>,
+) {
+    let Ok(unlocked) = player.single() else { return };
+    let text = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
+    for (list, place) in &lists {
+        commands.entity(list).despawn_related::<Children>();
+        commands.entity(list).with_children(|rows| {
+            for (kind, cap) in listed(unlocked).into_iter().zip(crate::caps!(ENTRY_KEYS)).filter(|&(kind, _)| Place::of(kind) == place.0) {
+                rows.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), ..default() }).with_children(|row| {
+                    row.spawn((Cell(kind), square(CELL))).with_children(|cell| {
+                        cell.spawn((ImageNode::new(asset_server.load(icon(kind))), Node { width: Val::Px(CELL - 8.), height: Val::Px(CELL - 8.), ..default() }));
+                        corner_keycap(cell, cap);
+                    });
+                    row.spawn(column(2.)).with_children(|says| {
+                        says.spawn((Text::new(kind.name()), text(15.)));
+                        says.spawn((Goes(kind), Text::default(), text(12.), TextColor(PALE)));
+                        says.spawn((Text::new(kind.says()), text(12.), TextColor(PALE)));
+                    });
+                });
+            }
+        });
+    }
+}
+
+/// While the tab shows, a digit takes the mount of its cell as the second. The
 /// server refuses it while the one it is to replace is ridden.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
     state: Res<CharacterPanelState>,
-    player: Query<(Entity, &Status), (With<Actor>, With<PlayerControlled>)>,
+    player: Query<(Entity, &Status, &Mounts), (With<Actor>, With<PlayerControlled>)>,
     mut writer: MessageWriter<Try>,
 ) {
     if !state.visible || state.tab != PanelTab::Mounts {
         return;
     }
-    let Ok((ent, status)) = player.single() else { return };
+    let Ok((ent, status, unlocked)) = player.single() else { return };
     let mut keys = keys.of(crate::systems::focus::Panel::Character);
-    for (kind, &key) in Kind::ALL.into_iter().zip(&ENTRY_KEYS) {
-        if keys.pressed(key, "Take the mount of this row with you") && kind.is_second() && kind != status.second {
+    for (kind, &key) in listed(unlocked).into_iter().zip(&ENTRY_KEYS) {
+        if keys.pressed(key, "Take this mount with you") && kind.is_second() && kind != status.second {
             writer.write(Try { event: Event::Second { ent, kind } });
         }
     }
 }
 
-/// Shows the mount in each place, marks those rows, and says how each goes.
+/// Shows the mount in each place, marks its cell, and says how each goes.
 pub fn update(
     state: Res<CharacterPanelState>,
     settings: Res<Settings>,
+    asset_server: Res<AssetServer>,
     player: Query<&Status, (With<Actor>, With<PlayerControlled>)>,
-    mut rows: Query<(&Row, &mut BackgroundColor, &mut BorderColor)>,
-    mut signs: Query<(&PlaceSign, &mut Text), Without<Goes>>,
-    mut lines: Query<(&Goes, &mut Text), Without<PlaceSign>>,
+    mut held: Query<(&mut Held, &mut ImageNode)>,
+    mut cells: Query<(&Cell, &mut BackgroundColor, &mut BorderColor)>,
+    mut lines: Query<(&Goes, &mut Text)>,
 ) {
     if !state.visible || state.tab != PanelTab::Mounts {
         return;
     }
     let Ok(status) = player.single() else { return };
-    for (of, mut text) in &mut signs {
-        text.set_if_neq(Text::new(sign(of.0.holds(status))));
+    for (mut held, mut image) in &mut held {
+        show(&mut held, &mut image, status, &asset_server);
     }
-    for (row, mut background, mut border) in &mut rows {
-        let with = [Place::First, Place::Second].iter().any(|place| place.holds(status) == row.0);
+    for (cell, mut background, mut border) in &mut cells {
+        let with = Place::of(cell.0).holds(status) == cell.0;
         background.set_if_neq(BackgroundColor(if with { CURSOR_ROW } else { OTHER_ROW }));
         border.set_if_neq(BorderColor::all(if with { EQUIPPED } else { UNWORN }));
     }
@@ -189,17 +319,37 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
-    /// The tab shows what its player has with it, by the mount's own sign.
+    /// A mount is lit where its key would have the player on it: the first on
+    /// the ground, the second off it, and whichever it rides.
     #[test]
-    fn the_second_mount_is_shown() {
-        let mut world = World::new();
-        world.insert_resource(CharacterPanelState { visible: true, tab: PanelTab::Mounts, ..default() });
-        world.init_resource::<Settings>();
-        world.spawn((Actor, PlayerControlled, Status { second: Kind::Skis, ..default() }));
-        let shown = world.spawn((PlaceSign(Place::Second), Text::default())).id();
-        let rows = Kind::ALL.map(|kind| world.spawn((Row(kind), BackgroundColor::default(), BorderColor::default())).id());
-        world.run_system_once(update).unwrap();
-        assert_eq!(world.get::<Text>(shown).unwrap().0, sign(Kind::Skis));
-        assert_eq!(rows.map(|row| world.get::<BorderColor>(row) == Some(&BorderColor::all(EQUIPPED))), [true, false, true]);
+    fn a_mount_is_lit_where_its_key_acts() {
+        let shades = |status: Status, air: Air, fights: bool| [Place::First, Place::Second].map(|place| shade(place, &status, air, fights));
+        let skis = Status { second: Kind::Skis, ..default() };
+        assert_eq!(shades(skis, Air::Grounded, false), [Shade::Plain, Shade::Dim]);
+        assert_eq!(shades(skis, Air::Falling(80), false), [Shade::Dim, Shade::Plain]);
+        assert_eq!(shades(skis, Air::Grounded, true), [Shade::Dim, Shade::Dim]);
+        assert_eq!(shades(Status { mounted: Some(Kind::Skis), ..skis }, Air::Grounded, false), [Shade::Plain, Shade::Ridden]);
+        assert_eq!(shades(Status::default(), Air::Gliding, false), [Shade::Dim, Shade::Ridden]);
+    }
+
+    /// Each place lists what is unlocked for it and nothing else, and marks
+    /// the one its player has with it.
+    #[test]
+    fn a_place_lists_what_is_unlocked_for_it() {
+        let cells = |mounts: Mounts, second: Kind| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Image>().init_resource::<Settings>();
+            app.insert_resource(CharacterPanelState { visible: true, tab: PanelTab::Mounts, ..default() });
+            let world = app.world_mut();
+            world.spawn((Actor, PlayerControlled, Status { second, ..default() }, mounts));
+            let places = [Place::First, Place::Second].map(|place| world.spawn((Unlocked(place), Node::default())).id());
+            world.run_system_once(list).unwrap();
+            world.run_system_once(update).unwrap();
+            let mut found = world.query::<(&Cell, &BorderColor, &ChildOf)>();
+            let rows: Vec<(Kind, bool, Entity)> = found.iter(world).map(|(cell, border, row)| (cell.0, *border == BorderColor::all(EQUIPPED), row.parent())).collect();
+            places.map(|place| rows.iter().filter(|(.., row)| world.get::<ChildOf>(*row).unwrap().parent() == place).map(|&(kind, with, _)| (kind, with)).collect::<Vec<_>>())
+        };
+        assert_eq!(cells(Mounts::default(), Kind::Glider), [vec![(Kind::Horse, true)], vec![(Kind::Glider, true)]], "no word of the skis");
+        assert_eq!(cells(Mounts(Kind::ALL.to_vec()), Kind::Skis), [vec![(Kind::Horse, true)], vec![(Kind::Glider, false), (Kind::Skis, true)]]);
     }
 }

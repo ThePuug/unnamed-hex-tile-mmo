@@ -210,7 +210,7 @@ pub fn do_presence(
     mut admission: ResMut<Admission>,
     characters: Query<(), With<PlayerControlled>>,
     (actors, synced): (Query<(&EntityType, &Loc, Option<&ActorAttributes>), Without<RespawnTimer>>, Query<crate::systems::world::Synced>),
-    mut known: ResMut<Characters>,
+    (mut known, admins): (ResMut<Characters>, Res<Admins>),
     playing: Query<Playing>,
 ) {
     match trigger.event() {
@@ -238,9 +238,13 @@ pub fn do_presence(
                 }
                 let (Some(spawn_point), true) = (spawn_point, known.knows(identity) && !looking) else { return wait() };
                 info!("Player {} entered the world", client_id);
-                let Kept { look, equipment, inventory: bag, attrs, loadout, second, at: qrz, heading, home, lives } = known.as_left(identity).cloned().unwrap_or_else(|| {
+                let Kept { look, equipment, inventory: bag, attrs, loadout, second, mut mounts, at: qrz, heading, home, lives } = known.as_left(identity).cloned().unwrap_or_else(|| {
                     first(identity, spawn_point.0, |entry| { commands.write_message(entry); })
                 });
+                // An admin's has every mount. Unbuilt: how a player unlocks one
+                if admins.has(identity) {
+                    mounts.0.extend(common::mount::Kind::ALL.into_iter().filter(|kind| !mounts.0.contains(kind)).collect::<Vec<_>>());
+                }
                 // One entering with none chosen is given one, the same
                 // each time until its player chooses
                 let look = look.unwrap_or_else(|| Look::drawn(identity.name().bytes().fold(0, |seed: u64, byte| seed.wrapping_mul(31).wrapping_add(byte as u64))));
@@ -268,6 +272,7 @@ pub fn do_presence(
                     bag.clone(),
                     (Character(identity), look, loadout, heading),
                     common_bevy::components::status::Status { second, ..default() },
+                    mounts.clone(),
                 ));
                 if let Some(name) = name {
                     commands.entity(ent).insert(name);
@@ -321,6 +326,7 @@ pub fn do_presence(
                 // The bag goes to its owner only, after Init so the client has its entity
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::Inventory { ent, bag }});
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::SetLoadout { ent, loadout }});
+                conn.send(client_id, Channel::Ordered, &Do { event: Event::Mounts { ent, mounts }});
 
                 // Write Spawn to message bus so `do_stream` streams the ground round it
                 writer.write(Do { event: Event::Spawn { ent, typ, qrz, attrs: Some(attrs) } });
@@ -413,7 +419,7 @@ type Playing = (
     &'static Inventory,
     &'static ActorAttributes,
     &'static common_bevy::components::loadout::Loadout,
-    &'static common_bevy::components::status::Status,
+    (&'static common_bevy::components::status::Status, &'static common_bevy::components::Mounts),
     &'static Loc,
     &'static common_bevy::components::heading::Heading,
     Option<&'static common_bevy::components::Home>,
@@ -424,10 +430,10 @@ type Playing = (
 /// Keeps `ent` as it stands, where it is a character, for when its player
 /// next enters; one that lies dead, as it would have stood again.
 fn remember(ent: Entity, playing: &Query<Playing>, spawn_point: Option<&SpawnPoint>, map: &common_bevy::resources::map::Map, known: &mut Characters) {
-    let Ok((&Character(identity), look, equipment, inventory, attrs, loadout, status, loc, heading, home, lives, dead)) = playing.get(ent) else { return };
+    let Ok((&Character(identity), look, equipment, inventory, attrs, loadout, (status, mounts), loc, heading, home, lives, dead)) = playing.get(ent) else { return };
     let at = spawn_point.filter(|_| dead).map_or(**loc, |spawn_point| common_bevy::systems::combat::resources::stands_again(spawn_point, home, Some(map)));
     let (home, lives) = (home.map(|home| home.0), lives.map(|lives| lives.0));
-    known.leave(identity, Kept { look: Some(*look), equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, second: status.second, at, heading: *heading, home, lives });
+    known.leave(identity, Kept { look: Some(*look), equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, second: status.second, mounts: mounts.clone(), at, heading: *heading, home, lives });
 }
 
 /// Takes `ent`, a lobby entry its client just left, out of the client's
@@ -636,6 +642,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Queued { ent, .. }
         | Event::Confirm { ent, .. }
         | Event::SetLoadout { ent, .. }
+        | Event::Mounts { ent, .. }
         | Event::Inventory { ent, .. }
         | Event::Place { ent, .. }
         | Event::Home { ent, .. }

@@ -7,7 +7,7 @@ use common_bevy::components::{
     heading::Heading,
     loadout::Loadout,
     look::Look,
-    ActorAttributes,
+    ActorAttributes, Mounts,
 };
 use qrz::Qrz;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,10 @@ struct State {
     /// Its second mount; none in a row kept before there was a choice.
     #[serde(default)]
     second: Option<u32>,
+    /// The mounts it has unlocked, by number; none in a row kept before any
+    /// were to be.
+    #[serde(default)]
+    mounts: Option<Vec<u32>>,
     at: Qrz,
     heading: Heading,
     /// Where it stands at the home it lives in; none where it lives in
@@ -57,7 +61,7 @@ pub struct Dormant {
 /// A character looking as `look`, standing at `at` facing `heading`, returning to `home`,
 /// living at `lives` and holding `dormant` besides, as the store keeps it.
 #[allow(clippy::too_many_arguments)]
-pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, loadout: &Loadout, second: Kind, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
+pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, loadout: &Loadout, second: Kind, mounts: &Mounts, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
     let state = State {
         look: match &dormant.look {
             Some((read, kept)) if *read == look => Some(kept.clone()),
@@ -69,6 +73,7 @@ pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, a
         attrs: *attrs,
         loadout: stored::loadout(loadout),
         second: Some(second.id()),
+        mounts: Some(mounts.0.iter().map(|kind| kind.id()).collect()),
         at,
         heading,
         home: lives,
@@ -79,7 +84,7 @@ pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, a
 
 /// `kept`, holding `dormant` besides, as the store keeps it.
 pub fn kept(kept: &Kept, dormant: &Dormant) -> String {
-    state(kept.look, &kept.equipment, &kept.inventory, &kept.attrs, &kept.loadout, kept.second, kept.at, kept.heading, kept.home, kept.lives, dormant)
+    state(kept.look, &kept.equipment, &kept.inventory, &kept.attrs, &kept.loadout, kept.second, &kept.mounts, kept.at, kept.heading, kept.home, kept.lives, dormant)
 }
 
 /// The character `state` keeps, and what of it this build cannot play. It
@@ -101,6 +106,7 @@ pub fn recalled(state: Value) -> Result<(Kept, Dormant), serde_json::Error> {
         inventory: Inventory { items, stock },
         attrs: state.attrs,
         loadout: stored::bar(&state.loadout),
+        mounts: state.mounts.map_or_else(Mounts::default, |ids| Mounts(ids.into_iter().filter_map(Kind::of).collect())),
         second: state.second.and_then(Kind::of).filter(|kind| kind.is_second()).unwrap_or_default(),
         at: state.at,
         heading: state.heading,
@@ -124,14 +130,18 @@ mod tests {
         was.inventory.items.extend([piece(0), piece(1)]);
         was.equipment.wear(piece(0));
         was.second = Kind::Skis;
+        was.mounts.0.push(Kind::Skis);
         let text = kept(&was, &Dormant::default());
         let (back, dormant) = recalled(serde_json::from_str(&text).unwrap()).unwrap();
         assert_eq!(dormant, Dormant::default());
         assert_eq!(kept(&back, &dormant), text);
-        assert_eq!((back.equipment, &back.inventory, back.at, back.second), (was.equipment, &was.inventory, was.at, was.second));
+        assert_eq!((back.equipment, &back.inventory, back.at, back.second, &back.mounts), (was.equipment, &was.inventory, was.at, was.second, &was.mounts));
         let mut before: Value = serde_json::from_str(&text).unwrap();
-        before.as_object_mut().unwrap().remove("second");
-        assert_eq!(recalled(before).unwrap().0.second, Kind::Glider, "one kept before has its glider");
+        for since in ["second", "mounts"] {
+            before.as_object_mut().unwrap().remove(since);
+        }
+        let before = recalled(before).unwrap().0;
+        assert_eq!((before.second, before.mounts), (Kind::Glider, Mounts::default()), "one kept before has what every character begins with");
     }
 
     /// A character kept before looks were is whole, with one to choose,

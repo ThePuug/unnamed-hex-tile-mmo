@@ -134,6 +134,9 @@ pub enum Event {
     /// Client → Server (Try): have `kind` with it as its second mount; the
     /// server answers with the actor's `Status`
     Second { ent: Entity, kind: common::mount::Kind },
+    /// Server → Client: the mounts the character has unlocked, sent to its
+    /// owner only
+    Mounts { ent: Entity, mounts: crate::components::Mounts },
     /// Server → Client: the bag, sent to its owner only
     Inventory { ent: Entity, bag: Inventory },
     /// Client → Server (Try): gather what stands in `slot` of the tile the
@@ -353,6 +356,7 @@ impl Event {
             | Event::Wear { ent, .. }
             | Event::Mount { ent, .. }
             | Event::Second { ent, .. }
+            | Event::Mounts { ent, .. }
             | Event::Inventory { ent, .. }
             | Event::Gather { ent, .. }
             | Event::CoverChanged { ent, .. }
