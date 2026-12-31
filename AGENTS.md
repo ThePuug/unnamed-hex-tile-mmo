@@ -1552,9 +1552,11 @@ that break loudly:
   no resource without the pin. Every render pipeline built on the mesh
   pipeline carries this, in Bevy's own plugins as much as ours.
 
-`VisualPosition` needs no pin: `advance_interpolation` runs in `PreUpdate`,
-and every re-target starts from `current()`, so `actor::update` and
-`camera::update` read the same value in any order. A reader that takes the
+`VisualPosition` needs no pin: it is run on by the clock its targets are set
+by, to each fixed tick and then to where the frame falls between two
+(`movement::Interpolation`), all before Update, so `actor::update` and
+`camera::update` read the same `current()` in any order. Run on by whole frames
+it leaps in each frame that two ticks fall in. A reader that takes the
 actor's `Transform` instead sees this frame's or last frame's depending on
 the executor, and the player shakes in a close frame.
 

@@ -158,14 +158,10 @@ fn main() {
         movement::predict_local_player,
     ));
 
-    // The visual advances once per frame here, so every Update reader —
-    // the actor's transform, the camera — sees the same current() whatever
-    // their order. A fixed tick between re-targets it from current(), which
-    // does not move it.
+    app.add_plugins(movement::Interpolation);
     app.add_systems(PreUpdate, (
         renet::write_do,
         renet::read_stream,
-        movement::advance_interpolation,
         crate::resources::rebase_origin,
         // Update takes what the server says of an actor in the frame of its
         // spawn, and finds it whole; placed about the origin once that has moved

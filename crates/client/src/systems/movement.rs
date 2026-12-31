@@ -275,16 +275,37 @@ pub fn simulate_remote(
     }
 }
 
-/// Advance VisualPosition interpolation once per frame, before anything
-/// reads it: `current()` then holds through the schedules that follow,
-/// since every re-target starts from it.
-pub fn advance_interpolation(
-    time: Res<Time>,
-    mut query: Query<&mut VisualPosition>,
-) {
-    let delta = time.delta_secs();
+/// Runs what is drawn on by the clock its targets are set by: up to each fixed
+/// tick before that sets one, and once the frame's ticks are run, on to where
+/// between two the frame falls. Run on by whole frames instead, a frame two
+/// ticks fall in leaps, which at sixty frames a second is one in fifteen.
+/// Nothing reads it before Update, and `current()` holds from there on.
+pub struct Interpolation;
+
+impl Plugin for Interpolation {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PastTick>()
+            .add_systems(FixedFirst, interpolate_to_tick)
+            .add_systems(RunFixedMainLoop, interpolate_to_frame.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop));
+    }
+}
+
+/// How far past the last fixed tick what is drawn has been run, in seconds.
+#[derive(Resource, Default)]
+struct PastTick(f32);
+
+fn interpolate_to_tick(tick: Res<Time<Fixed>>, mut past: ResMut<PastTick>, mut query: Query<&mut VisualPosition>) {
+    let left = tick.timestep().as_secs_f32() - std::mem::take(&mut past.0);
     for mut visual in &mut query {
-        visual.advance(delta);
+        visual.advance(left);
+    }
+}
+
+fn interpolate_to_frame(tick: Res<Time<Fixed>>, mut past: ResMut<PastTick>, mut query: Query<&mut VisualPosition>) {
+    let to = tick.overstep().as_secs_f32();
+    let left = to - std::mem::replace(&mut past.0, to);
+    for mut visual in &mut query {
+        visual.advance(left);
     }
 }
 
@@ -530,7 +551,7 @@ mod tests {
         let ends = RenderOrigin::default().render(&map, &at);
         let drawn = VisualPosition::at(RenderOrigin::default().render(&map, &start));
         app.insert_resource(map);
-        app.add_systems(PreUpdate, advance_interpolation).add_systems(FixedUpdate, simulate_remote).add_systems(Update, apply_intent);
+        app.add_plugins(Interpolation).add_systems(FixedUpdate, simulate_remote).add_systems(Update, apply_intent);
         let ent = app.world_mut().spawn((start, Heading::NORTH, Lies(None), AirTime::default(), drawn, RemoteMotion::default(), Status::default())).id();
         let whole = MOVEMENT_SPEED * FRAME.as_millis() as f32;
         let mut last = drawn.current();
@@ -548,6 +569,33 @@ mod tests {
             last = here;
         }
         assert!(told.is_empty() && last.distance(ends) < 0.01, "it stands at {last} and the server has it at {ends}");
+    }
+
+    /// What goes at one pace is drawn going at one pace, whatever share of the
+    /// frames a second the ticks are.
+    #[test]
+    fn a_steady_pace_is_drawn_steady_at_any_frame_rate() {
+        use bevy::time::TimeUpdateStrategy;
+        for frames in [30, 60, 64, 75, 144] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, Interpolation));
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1) / frames));
+            let ent = app.world_mut().spawn(VisualPosition::default()).id();
+            app.add_systems(FixedUpdate, |tick: Res<Time<Fixed>>, mut at: Local<f32>, mut visuals: Query<&mut VisualPosition>| {
+                *at += 15.0 * tick.timestep().as_secs_f32();
+                for mut visual in &mut visuals {
+                    visual.interpolate_toward(Vec3::X * *at, tick.timestep().as_secs_f32() * VISUAL_TICKS);
+                }
+            });
+            let whole = 15.0 / frames as f32;
+            let mut last = 0.0;
+            for n in 0..200 {
+                app.update();
+                let here = app.world().get::<VisualPosition>(ent).unwrap().current().x;
+                assert!(n < 60 || (here - last - whole).abs() < 0.02 * whole, "at {frames} a second a frame goes {} and not {whole}", here - last);
+                last = here;
+            }
+        }
     }
 
     /// One on two legs that stands at the origin, on open ground
