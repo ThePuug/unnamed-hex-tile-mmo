@@ -155,11 +155,9 @@ pub(super) fn uncrowded(nntree: &NNTree, tile: Qrz) -> bool {
 }
 
 /// The neighbour of the floor tile `from` a returning NPC steps to on its
-/// way to `goal`: the nearest to it that is not crowded.
+/// way to `goal`: the nearest to it of those it walks onto, not crowded.
 fn step(map: &Map, nntree: &NNTree, from: Qrz, goal: Qrz) -> Option<Qrz> {
-    map.neighbors(from)
-        .into_iter()
-        .map(|(neighbor, _)| neighbor)
+    map.steps(from, Climb::WALK)
         .filter(|&neighbor| uncrowded(nntree, neighbor))
         .min_by_key(|neighbor| neighbor.distance(&goal))
 }
@@ -579,6 +577,25 @@ mod tests {
         run(&mut app);
         assert_eq!(target_of(&app, hunter), Some(nearer), "its target fell: the next in sight");
         let _ = friend;
+    }
+
+    /// Over open ground it goes home by a tile it can walk onto, whichever of
+    /// those nearer home a tree or a boulder fills.
+    #[test]
+    fn on_its_way_home_it_walks_into_no_full_tile() {
+        use common_bevy::components::entity_type::decorator::Decorator;
+        let full = (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |cover, k| cover.with_boulder(k));
+        for (q, r) in [(8, -1), (8, -2), (8, -3), (8, -4), (9, 0), (9, -4)] {
+            let far = Qrz { q, r, z: 1 };
+            for step in qrz::DIRECTIONS.into_iter().filter(|&step| (far + step).flat_distance(&Qrz::default()) < far.flat_distance(&Qrz::default())) {
+                let (mut app, home) = ground();
+                let hunter = npc(&mut app, home, 1);
+                on_four(&mut app, hunter, true);
+                app.world().resource::<Map>().insert(far + step - Qrz::Z, EntityType::Decorator(Decorator { cover: full, is_solid: true }));
+                app.world_mut().entity_mut(hunter).insert((Loc::new(far), Position::at_tile(far), Status { returning: true, ..default() }));
+                assert!(live(&mut app, 160, |app| !app.world().get::<Status>(hunter).unwrap().returning), "from {far:?}, {step:?} of it full, it stands at {:?}", app.world().get::<Loc>(hunter));
+            }
+        }
     }
 
     #[test]
