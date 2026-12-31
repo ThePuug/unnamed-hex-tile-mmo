@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q, r, state AS \"state: Json<serde_json::Value>\" FROM herd",
+  "query": "SELECT q, r, since FROM broken_nest",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "herd",
+            "table": "broken_nest",
             "name": "q"
           }
         }
@@ -20,19 +20,19 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "herd",
+            "table": "broken_nest",
             "name": "r"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "state: Json<serde_json::Value>",
-        "type_info": "Jsonb",
+        "name": "since",
+        "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "herd",
-            "name": "state"
+            "table": "broken_nest",
+            "name": "since"
           }
         }
       }
@@ -46,5 +46,5 @@
       false
     ]
   },
-  "hash": "79133471ecf415e1fd645e0748916513a2a5ea3fc2d2da4ad9adee182fa6a436"
+  "hash": "9bad0f74a40c8cff4ca2f1b1bfaaa4f6da7e3075c6db966a872ec82b8af687f4"
 }

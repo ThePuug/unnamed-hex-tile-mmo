@@ -33,8 +33,9 @@ pub struct Profile {
     /// The attribute its build goes into, up to a bare facet of its
     /// commitment ([`calculate_enemy_attributes`])
     pub build: Attribute,
-    /// The ground it dens on: a den site of this habitat is one of its
-    pub habitat: Habitat,
+    /// The ground it dens on: a den site of this habitat is one of its. None
+    /// of one that wanders, and has no den in the world
+    pub habitat: Option<Habitat>,
 }
 
 impl EnemyArchetype {
@@ -65,18 +66,19 @@ impl EnemyArchetype {
         use Approach::*;
         use Resilience::*;
         match self {
-            Self::Berserker  => Profile { name: "Wild Dog",      cycle: &[Bite, Bite, Flurry, Rush], approach: Direct,        resilience: Primal,   build: Attribute::Technique, habitat: Habitat::Open },
-            Self::Juggernaut => Profile { name: "Juggernaut",    cycle: &[Slash, Slam, Smash],       approach: Binding,       resilience: Vital,    build: Attribute::Vitality,  habitat: Habitat::Rock },
-            Self::Flanker    => Profile { name: "Forest Sprite", cycle: &[Slip, Slip, Smash],        approach: Subversive,    resilience: Mental,   build: Attribute::Talent,    habitat: Habitat::Woods },
-            Self::Defender   => Profile { name: "Defender",      cycle: &[Slash, Slash, Riposte],    approach: Vigilant,      resilience: Hardened, build: Attribute::Resolve,   habitat: Habitat::Range },
-            Self::Skirmisher => Profile { name: "Skirmisher",    cycle: &[Nick, Rush],               approach: Fluid,         resilience: Shielded, build: Attribute::Knowledge, habitat: Habitat::Scrub },
-            Self::Ambusher   => Profile { name: "Ambusher",      cycle: &[Bite, Fade, Smash],        approach: Opportunistic, resilience: Blessed,  build: Attribute::Power,     habitat: Habitat::River },
+            Self::Berserker  => Profile { name: "Wild Dog",      cycle: &[Bite, Bite, Flurry, Rush], approach: Direct,        resilience: Primal,   build: Attribute::Technique, habitat: None },
+            Self::Juggernaut => Profile { name: "Juggernaut",    cycle: &[Slash, Slam, Smash],       approach: Binding,       resilience: Vital,    build: Attribute::Vitality,  habitat: Some(Habitat::Rock) },
+            Self::Flanker    => Profile { name: "Forest Sprite", cycle: &[Slip, Slip, Smash],        approach: Subversive,    resilience: Mental,   build: Attribute::Talent,    habitat: Some(Habitat::Woods) },
+            Self::Defender   => Profile { name: "Defender",      cycle: &[Slash, Slash, Riposte],    approach: Vigilant,      resilience: Hardened, build: Attribute::Resolve,   habitat: Some(Habitat::Range) },
+            Self::Skirmisher => Profile { name: "Skirmisher",    cycle: &[Nick, Rush],               approach: Fluid,         resilience: Shielded, build: Attribute::Knowledge, habitat: Some(Habitat::Scrub) },
+            Self::Ambusher   => Profile { name: "Ambusher",      cycle: &[Bite, Fade, Smash],        approach: Opportunistic, resilience: Blessed,  build: Attribute::Power,     habitat: Some(Habitat::River) },
         }
     }
 
-    /// The archetype that dens on `habitat`
-    pub fn denning_on(habitat: Habitat) -> Self {
-        Self::ALL.into_iter().find(|archetype| archetype.profile().habitat == habitat).unwrap_or_default()
+    /// The archetype that dens on `habitat`; none in the open, where what
+    /// lives wanders
+    pub fn denning_on(habitat: Habitat) -> Option<Self> {
+        Self::ALL.into_iter().find(|archetype| archetype.profile().habitat == Some(habitat))
     }
 
     /// The stem of its den's model, `models/den-<stem>-active.glb` and its
@@ -110,11 +112,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_habitat_has_the_one_archetype_that_dens_on_it() {
+    fn every_habitat_but_the_open_has_the_one_archetype_that_dens_on_it() {
         for habitat in Habitat::ALL {
-            let denning: Vec<_> = EnemyArchetype::ALL.into_iter().filter(|archetype| archetype.profile().habitat == habitat).collect();
-            assert_eq!(denning.len(), 1, "{habitat:?}");
-            assert_eq!(EnemyArchetype::denning_on(habitat), denning[0]);
+            let denning: Vec<_> = EnemyArchetype::ALL.into_iter().filter(|archetype| archetype.profile().habitat == Some(habitat)).collect();
+            assert_eq!(denning.len(), (habitat != Habitat::Open) as usize, "{habitat:?}");
+            assert_eq!(EnemyArchetype::denning_on(habitat), denning.first().copied());
         }
     }
 

@@ -77,12 +77,9 @@ pub struct Batch {
     /// Each den site written, by its `(q, r)`: its den's JSON, or none
     /// where it has none any more.
     pub dens: Vec<(ChunkId, (i32, i32), Option<String>)>,
-    /// Each colony written, by its number: its JSON, or none where
-    /// every nest of it stands again.
-    pub colonies: Vec<((i32, i32), Option<String>)>,
-    /// What the herds of each island written have lost, by its number: its
-    /// JSON, or none where every one is whole again.
-    pub herds: Vec<((i32, i32), Option<String>)>,
+    /// Each den site whose nest broke or was raised, by its `(q, r)`: when
+    /// that broke, on the calendar, or none where it stands
+    pub nests: Vec<((i32, i32), Option<i64>)>,
     /// Each bridge written, by the cells of the islands it joins: the towers
     /// that stand and the spans laid of it, a bit each.
     pub bridges: Vec<([(i32, i32); 2], [i32; 2])>,
@@ -329,24 +326,9 @@ impl Store {
             .collect())
     }
 
-    /// Every colony kept, by its number, as its JSON.
-    pub async fn colonies(&self) -> Result<Vec<((i32, i32), serde_json::Value)>, sqlx::Error> {
-        Ok(sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM colony"#)
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .map(|row| ((row.q, row.r), row.state.0))
-            .collect())
-    }
-
-    /// What the herds of each island have lost, by its number, as its JSON.
-    pub async fn herds(&self) -> Result<Vec<((i32, i32), serde_json::Value)>, sqlx::Error> {
-        Ok(sqlx::query!(r#"SELECT q, r, state AS "state: Json<serde_json::Value>" FROM herd"#)
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .map(|row| ((row.q, row.r), row.state.0))
-            .collect())
+    /// Every broken nest, by its site's `(q, r)`, and when it broke.
+    pub async fn broken_nests(&self) -> Result<Vec<((i32, i32), i64)>, sqlx::Error> {
+        Ok(sqlx::query!("SELECT q, r, since FROM broken_nest").fetch_all(&self.pool).await?.into_iter().map(|row| ((row.q, row.r), row.since)).collect())
     }
 
     /// Every bridge begun, by the cells of the islands it joins, with the
@@ -638,43 +620,23 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let colony_qs: Vec<i32> = batch.colonies.iter().map(|c| c.0 .0).collect();
-        let colony_rs: Vec<i32> = batch.colonies.iter().map(|c| c.0 .1).collect();
-        let colony_states: Vec<Option<String>> = batch.colonies.iter().map(|c| c.1.clone()).collect();
+        let nest_qs: Vec<i32> = batch.nests.iter().map(|n| n.0 .0).collect();
+        let nest_rs: Vec<i32> = batch.nests.iter().map(|n| n.0 .1).collect();
+        let nest_sinces: Vec<Option<i64>> = batch.nests.iter().map(|n| n.1).collect();
         sqlx::query!(
-            "DELETE FROM colony c USING UNNEST($1::INT[], $2::INT[]) AS t(q, r) WHERE c.q = t.q AND c.r = t.r",
-            &colony_qs,
-            &colony_rs,
+            "DELETE FROM broken_nest n USING UNNEST($1::INT[], $2::INT[]) AS t(q, r) WHERE n.q = t.q AND n.r = t.r",
+            &nest_qs,
+            &nest_rs,
         )
         .execute(&mut *tx)
         .await?;
         sqlx::query!(
-            "INSERT INTO colony (q, r, state)
-             SELECT q, r, state::JSONB FROM UNNEST($1::INT[], $2::INT[], $3::TEXT[]) AS t(q, r, state)
-             WHERE state IS NOT NULL",
-            &colony_qs,
-            &colony_rs,
-            &colony_states as &[Option<String>],
-        )
-        .execute(&mut *tx)
-        .await?;
-        let herd_qs: Vec<i32> = batch.herds.iter().map(|h| h.0 .0).collect();
-        let herd_rs: Vec<i32> = batch.herds.iter().map(|h| h.0 .1).collect();
-        let herd_states: Vec<Option<String>> = batch.herds.iter().map(|h| h.1.clone()).collect();
-        sqlx::query!(
-            "DELETE FROM herd h USING UNNEST($1::INT[], $2::INT[]) AS t(q, r) WHERE h.q = t.q AND h.r = t.r",
-            &herd_qs,
-            &herd_rs,
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "INSERT INTO herd (q, r, state)
-             SELECT q, r, state::JSONB FROM UNNEST($1::INT[], $2::INT[], $3::TEXT[]) AS t(q, r, state)
-             WHERE state IS NOT NULL",
-            &herd_qs,
-            &herd_rs,
-            &herd_states as &[Option<String>],
+            "INSERT INTO broken_nest (q, r, since)
+             SELECT q, r, since FROM UNNEST($1::INT[], $2::INT[], $3::BIGINT[]) AS t(q, r, since)
+             WHERE since IS NOT NULL",
+            &nest_qs,
+            &nest_rs,
+            &nest_sinces as &[Option<i64>],
         )
         .execute(&mut *tx)
         .await?;
@@ -1011,25 +973,13 @@ mod tests {
 
     #[test]
     #[ignore = "needs the PostgreSQL the server keeps to"]
-    fn a_colony_is_kept_until_it_is_whole_again() {
+    fn a_nest_is_kept_broken_until_it_is_raised() {
         scratch(async |store| {
-            let broken = Batch { colonies: vec![((3, -4), Some(r#"{"of":2}"#.into())), ((5, 5), Some(r#"{"of":3}"#.into()))], ..Default::default() };
+            let broken = Batch { nests: vec![((3, -4), Some(70)), ((5, 5), Some(80))], ..Default::default() };
             assert!(store.write(broken).await.unwrap().is_empty());
-            let changed = Batch { colonies: vec![((3, -4), None), ((5, 5), Some(r#"{"of":4}"#.into()))], ..Default::default() };
+            let changed = Batch { nests: vec![((3, -4), None), ((5, 5), Some(90))], ..Default::default() };
             assert!(store.write(changed).await.unwrap().is_empty());
-            assert_eq!(store.colonies().await.unwrap(), vec![((5, 5), serde_json::json!({"of": 4}))]);
-        });
-    }
-
-    #[test]
-    #[ignore = "needs the PostgreSQL the server keeps to"]
-    fn what_a_herd_lost_is_kept_until_it_is_whole_again() {
-        scratch(async |store| {
-            let lost = Batch { herds: vec![((3, -4), Some(r#"{"1":[2,90]}"#.into())), ((5, 5), Some(r#"{"0":[1,10]}"#.into()))], ..Default::default() };
-            assert!(store.write(lost).await.unwrap().is_empty());
-            let changed = Batch { herds: vec![((3, -4), None), ((5, 5), Some(r#"{"0":[2,20]}"#.into()))], ..Default::default() };
-            assert!(store.write(changed).await.unwrap().is_empty());
-            assert_eq!(store.herds().await.unwrap(), vec![((5, 5), serde_json::json!({"0": [2, 20]}))]);
+            assert_eq!(store.broken_nests().await.unwrap(), vec![((5, 5), 90)]);
         });
     }
 

@@ -216,7 +216,7 @@ pub fn spawn_member(
     let chase = crate::behaviour::chase::Chase {
         acquisition_range: notice,
         leash_distance: crate::behaviour::LEASH_DISTANCE,
-        roams: matches!(kind, ActorIdentity::Animal(_)),
+        roams: false,
     };
     commands.entity(npc_entity).insert((
         NearestNeighbor::new(npc_entity, npc_loc),
@@ -232,6 +232,14 @@ pub fn spawn_member(
         common_bevy::components::movement_intent_state::MovementIntentState::default(),
     ));
     npc_entity
+}
+
+/// Has each of `members` follow its engagement's place along a route, or
+/// keep to it where that stays ([`crate::behaviour::chase::Chase::roams`]).
+pub fn roam(members: &[Entity], roams: bool, commands: &mut Commands) {
+    for &member in members {
+        commands.entity(member).entry::<crate::behaviour::chase::Chase>().and_modify(move |mut chase| chase.roams = roams);
+    }
 }
 
 /// Where the `index`th member of a pack stands round its place: one of

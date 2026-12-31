@@ -1,6 +1,5 @@
 //! A den as the store keeps it: where it stands and what lives in it.
-//! Whether its nest stands is its colony's to keep
-//! (`systems::dens::Colony`, kept as its own JSON).
+//! Whether its nest is broken is kept beside it, by its site.
 
 use common_bevy::archetype::EnemyArchetype;
 use qrz::Qrz;
@@ -25,11 +24,11 @@ pub fn kept(den: &Den) -> Option<String> {
 }
 
 /// The den `state` keeps, with nothing of it out in the world. None where
-/// it cannot be read or its archetype is gone from the game.
+/// it cannot be read, or its archetype is gone from the game or dens nowhere.
 pub fn recalled(state: serde_json::Value) -> Option<Den> {
     let state: State = serde_json::from_value(state).ok()?;
     Some(Den {
-        archetype: EnemyArchetype::kept_as(state.archetype)?,
+        archetype: EnemyArchetype::kept_as(state.archetype).filter(|archetype| archetype.profile().habitat.is_some())?,
         groups: state.groups.clamp(GROUPS.0, GROUPS.1),
         at: Some(state.at),
         out: Out::default(),
@@ -59,5 +58,7 @@ mod tests {
     fn a_den_kept_as_one_pack_is_recalled_in_groups() {
         let old = serde_json::json!({"archetype": EnemyArchetype::Flanker.id(), "level": 4, "size": 3, "at": {"q": 1, "r": 2, "z": 3}, "cleared": true, "since": 9});
         assert_eq!(recalled(old).map(|den| den.groups), Some(3));
+        let wanders = serde_json::json!({"archetype": EnemyArchetype::Berserker.id(), "groups": 2, "at": {"q": 1, "r": 2, "z": 3}});
+        assert_eq!(recalled(wanders), None, "and none of what has no den");
     }
 }

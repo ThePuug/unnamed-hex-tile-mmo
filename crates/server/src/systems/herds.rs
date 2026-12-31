@@ -1,37 +1,38 @@
-//! Herds: animals that wander an island from landing to landing.
+//! Herds: creatures that wander an island from landing to landing.
 //!
-//! An island has a few ([`Herd`]), each with a home landing, whose ground
-//! says its kind, and the landings about it no walk between which takes
-//! more than [`WALKED`] of a stretch. What a herd is and where it is bound is
-//! drawn from its island's own seed, so it is the same herd after a restart.
+//! A landing takes one herd, from when that is called to it until it leaves
+//! ([`Herd::landing`]); one where a nest stands, or is due to be raised
+//! (`Dens::holds`), takes none. A herd grazes there for
+//! [`Setting::HerdStretch`] of daylight and moves on to another. An island
+//! left alone has a few ([`Country::few`]). For each killed two are called
+//! ([`CALLED`]), to the free landings nearest where it fell, and set out
+//! [`Setting::HerdReturn`] later: so a hunted island fills until each of its
+//! landings has one, and there it holds. Where there are more than its few,
+//! one that has done grazing leaves, as one short of its number does anywhere.
+//! And where a broken nest is due a herd of its kind comes and raises it.
 //!
-//! The calendar says where one is. Its daytime is parted into stretches of
-//! [`Setting::HerdStretch`], and in each a herd has a landing no other has
-//! ([`Country::bound`]): it sets out as the stretch begins, comes there
-//! before it ends and grazes until the next. While no player is near nothing
-//! of it is in the world: its place is worked out from the time
-//! ([`Country::place`]). As one comes near it is brought out there, an
-//! engagement like a den's group, and from then its place walks: a tile at a
-//! time toward the landing the calendar gives, from wherever it stands, its
-//! animals strolling about it (`combat::behaviour::chase::Chase::roams`). It
-//! stands while any of them fights and waits for them where they fall
-//! behind. Left unwatched it goes as any engagement does, and where that was
-//! is held till the stretch is out ([`Left`]): it goes on from there, and
-//! grazes the less.
+//! None comes or goes in sight. A herd sets out from ground no player can see
+//! ([`unseen`]), looked for as it is about to and kept nowhere, and one that
+//! leaves goes to such ground.
 //!
-//! A route is found on a chart of the island laid for a body that jumps
+//! The herds of an island are held while a player is near it, and nothing of
+//! them is kept: found again it has its few, somewhere on it. A herd's place
+//! goes along its way a tile at a time whether or not anyone is by. Its
+//! creatures are out in the world only while a player is near that, an
+//! engagement like a den's group, strolling about it
+//! (`combat::behaviour::chase::Chase::roams`), and it stands while any of them
+//! fights and waits for them where they fall behind.
+//!
+//! A way is found on a chart of the island laid for a body that jumps
 //! ([`Climb::JUMP`]), with the sea and quiet ground (`Hubs::quiet`) shut to
 //! it, so no herd wanders to a hub. The chart is read from the world's
 //! generator with what players changed laid over it, off the main thread:
 //! an island is wider than the ground a server holds about a player at its
-//! shore. It is read again as its ground changes and as each stretch begins.
-//!
-//! Only the dead are kept ([`Losses`]): a herd is whole again
-//! [`Setting::HerdReturn`] after it last lost an animal, once no player is
-//! near its place.
+//! shore. It is read again as its ground changes, and every
+//! [`Setting::HerdStretch`], since quiet ground spreads.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -40,9 +41,11 @@ use bevy::{
     prelude::*,
     tasks::{block_on, futures_lite::future::poll_once, AsyncComputeTaskPool, Task},
 };
-use combat::{behaviour::chase::STROLL, engagement::{spawn_engagement, spawn_member, Engagement}};
+use combat::{behaviour::chase::STROLL, dice::{Dice, Roll}, engagement::{roam, spawn_engagement, spawn_member, Engagement}};
+use common::den::Habitat;
 use common_bevy::{
     animal::Animal,
+    archetype::EnemyArchetype,
     chart::{Chart, Leaf, Leg},
     chunk::{calculate_visible_chunks, chunk_tiles, loc_to_chunk, ChunkId, CHUNK_SPACING},
     components::{behaviour::Side, entity_type::actor::ActorIdentity, status::Status, target::Target, Loc},
@@ -51,168 +54,177 @@ use common_bevy::{
     moment::Moment,
     resources::map::Map,
     settings::{Setting, Settings},
-    systems::{movement::{Climb, COVER_FULL, MOVEMENT_SPEED}, When},
+    systems::movement::{Climb, COVER_FULL, MOVEMENT_SPEED},
     tuning::Tuning,
 };
 use qrz::Qrz;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     resources::{islands::Islands, Lobby},
     systems::{
-        dens::{sited, EngagementEnded, NOTICE, PLACE_RANGE},
+        clouds::Sent,
+        dens::{sited, Dens, EngagementEnded, GROUP, NOTICE, PACK_BELOW, PLACE_RANGE},
         gathering::{TileChanged, WorldChanges},
     },
 };
 
 type Tile = (i32, i32);
 
-/// The fewest and the most herds an island has.
+/// The fewest and the most herds an island left alone has.
 const HERDS: (u8, u8) = (2, 4);
 
 /// One herd in so many is pumas'.
-const PUMAS: u64 = 4;
+const PUMAS: usize = 4;
+
+/// How many herds are called for one killed.
+const CALLED: usize = 2;
 
 /// How often herds are tended.
 const TEND: Duration = Duration::from_millis(250);
 
 /// How long after its ground first changes a country is read again: a hub
 /// going up changes it many times a minute. And how long after a herd comes
-/// to where its route is shut.
+/// to where its way is shut, or finds no ground out of sight, it is asked again.
 const CHANGED: Duration = Duration::from_secs(60);
 const SHUT: Duration = Duration::from_secs(1);
 
-/// The most of a stretch a walk between two of a herd's landings takes: the
-/// rest is for grazing, and makes up what a herd is held up.
-const WALKED: f32 = 2.0 / 3.0;
-
-/// The share of a stroll's pace a herd's place goes at, so its animals keep
+/// The share of a stroll's pace a herd's place goes at, so its creatures keep
 /// up with it.
 const PLACE_PACE: f32 = 0.9;
 
-/// How far a herd's nearest animal may be from its place before that waits,
+/// How far a herd's nearest creature may be from its place before that waits,
 /// in tiles.
 const BEHIND: i32 = 2 * STROLL as i32;
 
-/// A number drawn from an island's `seed` for `what` of its `nth` herd:
-/// SplitMix64, the same on every build, since what a herd lost is kept by
-/// which one it is.
-fn draw(seed: u64, nth: u8, what: u64) -> u64 {
-    let mut x = seed ^ (nth as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (what + 1).wrapping_mul(0xd1b5_4a32_d192_ed03);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
+/// How near a player ground is seen whatever lies between, in tiles: it need
+/// only take a few steps.
+const CLEAR: i32 = 25;
+
+/// How far from its landing a herd may set out, in tiles, and the most steps
+/// it may walk there.
+const FROM: i32 = 150;
+const WALK: usize = 300;
+
+/// How many tiles are looked at in one search for ground no player sees, before
+/// the herd that waits on it has another begun.
+const LOOKS: usize = 200;
+
+/// How many levels over the ground a herd's creature may be seen by.
+const TALL: i32 = 2;
+
+/// How many levels over its player's feet a camera may be, back on its boom.
+fn eye() -> i32 {
+    (common::camera::camera_height(common::camera::MAX_GAMEPLAY_FOV) / common::grid::RISE).ceil() as i32
 }
 
-/// What is drawn, each its own `what` of [`draw`]: three of a herd, and past
-/// them the order of an island's landings in each stretch.
-mod drawn {
-    pub const PUMA: u64 = 0;
-    pub const SIZE: u64 = 1;
-    pub const HOME: u64 = 2;
-    pub const BOUND: u64 = 16;
+/// What wanders to a landing whose ground is of `habitat`, by two rolls: pumas
+/// anywhere, now and then, and in the open wild dogs as often as what grazes
+/// there.
+fn wandering(habitat: Habitat, rolls: [Roll; 2]) -> ActorIdentity {
+    match (habitat, rolls[0].pick(PUMAS), rolls[1].pick(2)) {
+        (_, 0, _) => ActorIdentity::Animal(Animal::Puma),
+        (Habitat::Open, _, 0) => ActorIdentity::Npc(EnemyArchetype::Berserker),
+        _ => ActorIdentity::Animal(Animal::grazing_on(habitat)),
+    }
 }
 
-/// One herd of an island.
+/// The fewest and the most of `kind` that wander together, and how many levels
+/// below the country's each is.
+fn together(kind: ActorIdentity) -> ((u8, u8), u8) {
+    match kind {
+        ActorIdentity::Animal(animal) => (animal.together(), animal.below()),
+        _ => ((2, 4), 4),
+    }
+}
+
+/// A landing a herd can stand on.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Herd {
-    pub nth: u8,
-    pub animal: Animal,
-    /// How many it is whole
-    pub size: u8,
-    /// The landings it wanders among, its home first
-    pub landings: Vec<Tile>,
-    seed: u64,
+struct Landing {
+    /// Its middle, by which it is known, to a den's site among others
+    tile: Tile,
+    /// Where a herd has its place there: its middle, or open ground beside it
+    at: Tile,
+    habitat: Habitat,
+    /// What dens there, where it is a den's site
+    dens: Option<EnemyArchetype>,
 }
 
-impl Herd {
-    /// Its landings in the order the stretch `stretch` puts them in, the
-    /// one it would soonest go to first.
-    fn order(&self, stretch: u64) -> Vec<Tile> {
-        let mut landings = self.landings.clone();
-        landings.sort_unstable_by_key(|&(q, r)| draw(self.seed ^ (q as u32 as u64) << 32 ^ r as u32 as u64, 0, drawn::BOUND + stretch));
-        landings
-    }
-}
-
-/// Gives each of `herds` a landing of its own in the stretch `stretch`,
-/// past those `taken`: the first in its order that leaves one for each herd
-/// after it. False where there is no such sharing.
-fn share(herds: &[Herd], stretch: u64, taken: &mut Vec<Tile>) -> bool {
-    let Some((herd, rest)) = herds.split_first() else { return true };
-    for landing in herd.order(stretch) {
-        if taken.contains(&landing) {
-            continue;
-        }
-        taken.push(landing);
-        if share(rest, stretch, taken) {
-            return true;
-        }
-        taken.pop();
-    }
-    false
-}
-
-/// Where a herd that was in the world was as it left it: the stretch, how
-/// much of it had gone, and the tile.
-type Left = (u64, Duration, Tile);
-
-/// What a herd does in a stretch: it sets out from `from` once `began` of
-/// it has gone, and goes by `way` to the landing it is bound for. One with
-/// no way there stays.
-struct Journey {
+/// The level of each tile of an island's open ground, in one piece: a line of
+/// sight asks after hundreds, which a chart keeps a chunk at a time.
+struct Lie {
+    /// The least of each axis it holds, and how many tiles wide it is
     from: Tile,
-    began: Duration,
-    way: Option<Vec<Leg>>,
-    bound: Tile,
+    wide: i32,
+    levels: Vec<i16>,
 }
 
-/// An island's ground as its herds go over it, and the herds.
+impl Lie {
+    const NONE: i16 = i16::MIN;
+
+    fn of(tiles: &[(Tile, i32)]) -> Self {
+        let span = |axis: fn(&(Tile, i32)) -> i32| (tiles.iter().map(axis).min().unwrap_or(0), tiles.iter().map(axis).max().unwrap_or(0));
+        let ((q, far), (r, last)) = (span(|tile| tile.0 .0), span(|tile| tile.0 .1));
+        let mut lie = Self { from: (q, r), wide: far - q + 1, levels: Vec::new() };
+        lie.levels.resize((lie.wide * (last - r + 1)) as usize, Self::NONE);
+        for &(tile, level) in tiles {
+            let at = lie.place(tile).expect("within what all of them span");
+            lie.levels[at] = level as i16;
+        }
+        lie
+    }
+
+    fn place(&self, (q, r): Tile) -> Option<usize> {
+        let (dq, dr) = (q - self.from.0, r - self.from.1);
+        ((0..self.wide).contains(&dq) && dr >= 0).then(|| (dr * self.wide + dq) as usize).filter(|&at| at < self.levels.len())
+    }
+
+    fn level(&self, tile: Tile) -> Option<i32> {
+        self.place(tile).map(|at| self.levels[at]).filter(|&level| level != Self::NONE).map(i32::from)
+    }
+}
+
+/// An island's ground as its herds go over it.
 pub struct Country {
     chart: Chart,
-    herds: Vec<Herd>,
-    /// The journey of each herd in the stretch last asked after
-    journeys: Option<(u64, Vec<Journey>)>,
-    /// The stretch it was read in, and when it is to be read again, where
-    /// its ground has changed since
-    read: u64,
-    again: Option<Moment>,
+    lie: Lie,
+    landings: Vec<Landing>,
+    /// How many herds it has left alone
+    few: u8,
 }
 
 impl Country {
-    /// Has it read again by `by`, or when it was to be if that is sooner.
-    fn read_by(&mut self, by: Moment) {
-        self.again = Some(self.again.map_or(by, |again| again.min(by)));
-    }
-}
-
-/// The daytime there has been by `when`, in stretches of `stretch`: which
-/// this is, and how much of it has gone. By night none goes.
-fn stretch_at(when: When, stretch: Duration) -> (u64, Duration) {
-    let day = when.daytime_since(When(0));
-    ((day.as_millis() / stretch.as_millis()) as u64, Duration::from_millis((day.as_millis() % stretch.as_millis()) as u64))
-}
-
-/// How many tiles a second a herd's place goes.
-fn pace(settings: &Settings) -> f32 {
-    MOVEMENT_SPEED * 1000.0 * settings.share(Setting::BurdenedPace) * PLACE_PACE / (common::grid::HEX_RADIUS * 3f32.sqrt())
-}
-
-/// The tile `steps` steps along `way` over `chart`, its end where it is no
-/// longer.
-fn along(chart: &Chart, way: &[Leg], mut steps: u32) -> Option<Tile> {
-    for leg in way {
-        if steps < leg.steps {
-            return chart.walk(*leg).get(steps as usize).map(|tile| (tile.q, tile.r));
+    /// The country of the island of `cloud`, each tile as `ground` says: its
+    /// level and whether it is full, or shut to a herd; each landing's ground
+    /// is of the habitat `habitat` reads.
+    pub fn read(cloud: &world::island::Cloud, ground: impl Fn(i32, i32) -> (i32, bool), habitat: impl Fn(i32, i32) -> Habitat) -> Self {
+        let (mut chart, mut levels) = (Chart::default(), Vec::new());
+        for chunk in chunks(cloud) {
+            let tiles: Vec<(i32, bool)> = chunk_tiles(chunk).map(|(q, r)| ground(q, r)).collect();
+            levels.extend(std::iter::zip(chunk_tiles(chunk), &tiles).map(|(tile, &(level, _))| (tile, level)));
+            chart.lay(Arc::new(Leaf::climbed(chunk, tiles, Vec::new(), Climb::JUMP).expect("a chunk's tiles")));
         }
-        steps -= leg.steps;
+        let (sites, mut seen) = (sited(cloud), HashSet::new());
+        let landings = cloud
+            .landings()
+            .filter_map(|(tile, _)| {
+                let at = standing(&chart, tile).filter(|&at| seen.insert(at))?;
+                let habitat = habitat(tile.0, tile.1);
+                Some(Landing { tile, at, habitat, dens: EnemyArchetype::denning_on(habitat).filter(|_| sites.contains(&tile)) })
+            })
+            .collect();
+        Self { chart, lie: Lie::of(&levels), landings, few: HERDS.0 + (cloud.seed % (HERDS.1 - HERDS.0 + 1) as u64) as u8 }
     }
-    way.last().map(|leg| (leg.to.q, leg.to.r))
-}
 
-/// The way over `chart` from the open ground of `from` to that of `to`.
-fn way(chart: &Chart, from: Tile, to: Tile) -> Option<Vec<Leg>> {
-    chart.way(chart.ground(from)?, chart.ground(to)?)
+    fn landing(&self, tile: Tile) -> Option<&Landing> {
+        self.landings.iter().find(|landing| landing.tile == tile)
+    }
+
+    /// The tiles from `from` to `to`, `from` left out; none where nothing
+    /// joins them.
+    fn route(&self, from: Tile, to: Tile) -> Option<VecDeque<Tile>> {
+        let way: Vec<Leg> = self.chart.way(self.chart.ground(from)?, self.chart.ground(to)?)?;
+        Some(way.into_iter().flat_map(|leg| self.chart.walk(leg).into_iter().skip(1)).map(|tile| (tile.q, tile.r)).collect())
+    }
 }
 
 /// The open ground of `tile`, or that of the first tile beside it, a herd can
@@ -221,96 +233,57 @@ fn standing(chart: &Chart, tile: Tile) -> Option<Tile> {
     chart.beside(chart.ground(tile)?).map(|tile| (tile.q, tile.r))
 }
 
-impl Country {
-    /// The country of the island of `cloud`, each tile as `ground` says: its
-    /// level and whether it is full, or shut to a herd. Its home's ground
-    /// says a herd's kind as `habitat` reads it. No walk between two of a
-    /// herd's landings is over `most` steps, and a den's landing is no herd's.
-    pub fn read(cloud: &world::island::Cloud, stretch: u64, most: u32, ground: impl Fn(i32, i32) -> (i32, bool), habitat: impl Fn(i32, i32) -> common::den::Habitat) -> Self {
-        let mut chart = Chart::default();
-        for chunk in chunks(cloud) {
-            let tiles = chunk_tiles(chunk).map(|(q, r)| ground(q, r)).collect();
-            chart.lay(Arc::new(Leaf::climbed(chunk, tiles, Vec::new(), Climb::JUMP).expect("a chunk's tiles")));
-        }
-        let dens = sited(cloud);
-        let mut seen = HashSet::new();
-        let open: Vec<(Tile, Option<Tile>)> =
-            cloud.landings().map(|(tile, _)| tile).filter(|tile| !dens.contains(tile)).map(|tile| (tile, standing(&chart, tile).filter(|&beside| seen.insert(beside)))).collect();
-        // How many steps a walk takes, where it is not too many: each found once
-        let mut walks: HashMap<(Tile, Tile), Option<u32>> = HashMap::new();
-        let mut walk = |a: Tile, b: Tile| {
-            let steps = walks.entry((a.min(b), a.max(b))).or_insert_with_key(|&(a, b)| Some(way(&chart, a, b)?.iter().map(|leg| leg.steps).sum()));
-            steps.filter(|&steps| steps <= most)
-        };
-        let many = HERDS.0 + (draw(cloud.seed, u8::MAX, 0) % (HERDS.1 - HERDS.0 + 1) as u64) as u8;
-        let mut taken = HashSet::new();
-        let mut herds: Vec<Herd> = Vec::new();
-        for nth in 0..many {
-            // Which landing is whose never turns on which are shut
-            let first = draw(cloud.seed, nth, drawn::HOME) as usize % open.len().max(1);
-            let Some(own) = (0..open.len()).map(|k| (first + k) % open.len()).find(|k| taken.insert(*k)) else { break };
-            let (landing, Some(home)) = open[own] else { continue };
-            let animal = match draw(cloud.seed, nth, drawn::PUMA) % PUMAS {
-                0 => Animal::Puma,
-                _ => Animal::grazing_on(habitat(landing.0, landing.1)),
-            };
-            let (few, most) = animal.together();
-            let mut near: Vec<(u32, Tile)> = open.iter().filter_map(|(_, tile)| *tile).filter(|&tile| tile != home).filter_map(|tile| Some((walk(home, tile)?, tile))).collect();
-            near.sort_unstable();
-            let mut landings = vec![home];
-            for (_, tile) in near {
-                if landings.iter().all(|&other| walk(other, tile).is_some()) {
-                    landings.push(tile);
-                }
-            }
-            herds.push(Herd {
-                nth,
-                animal,
-                size: few + (draw(cloud.seed, nth, drawn::SIZE) % (most - few + 1) as u64) as u8,
-                landings,
-                seed: cloud.seed,
-            });
-        }
-        Self { chart, herds, journeys: None, read: stretch, again: None }
+/// Whether a player whose feet are on `from` may see a creature on the ground
+/// `at`: it is near, or no land of `lie` stands between its camera, wherever
+/// that looks, and the creature.
+fn sees(lie: &Lie, eye: i32, from: Qrz, at: Qrz) -> bool {
+    let far = from.flat_distance(&at);
+    if far <= CLEAR || far > PLACE_RANGE {
+        return far <= CLEAR;
     }
+    let (over, onto) = (from.z + eye, at.z + TALL);
+    from.between(at).zip(1..).all(|((tile, _), k)| {
+        // The line's level there, `far` times over
+        let line = over * (far - k) + onto * k;
+        lie.level((tile.q, tile.r)).is_none_or(|level| level * far <= line)
+    })
+}
 
-    /// The landing each herd is bound for in the stretch `stretch`, no two
-    /// the same one.
-    fn bound(&self, stretch: u64) -> Vec<Tile> {
-        let mut bound = Vec::new();
-        // No two are at home on one landing, so there is always a sharing
-        assert!(share(&self.herds, stretch, &mut bound), "each at home is one");
-        bound
-    }
+/// Whether no player of `players`, by where their feet are, may see `at`.
+fn hidden(lie: &Lie, eye: i32, players: &[Qrz], at: Tile) -> bool {
+    lie.level(at).is_some_and(|z| !players.iter().any(|&player| sees(lie, eye, player, Qrz { q: at.0, r: at.1, z })))
+}
 
-    /// What each herd does in the stretch `stretch`: from the landing it was
-    /// bound for before, or from where `left` says that herd was left in it.
-    fn journeys(&mut self, stretch: u64, left: impl Fn(u8) -> Option<Left>) -> &[Journey] {
-        if self.journeys.as_ref().is_none_or(|&(of, _)| of != stretch) {
-            let landings = std::iter::zip(self.bound(stretch.saturating_sub(1)), self.bound(stretch));
-            let journeys = std::iter::zip(&self.herds, landings).map(|(herd, (last, bound))| {
-                let left = left(herd.nth).filter(|&(of, ..)| of == stretch).and_then(|(_, gone, at)| Some((standing(&self.chart, at)?, gone)));
-                let (from, began) = left.unwrap_or((last, Duration::ZERO));
-                Journey { from, began, way: way(&self.chart, from, bound), bound }
-            });
-            self.journeys = Some((stretch, journeys.collect()));
-        }
-        &self.journeys.as_ref().expect("just found").1
-    }
+/// Ground no player may see within [`FROM`] tiles of `by`, and the way there
+/// from it: the first to serve of [`LOOKS`] tiles drawn about it by `roll`,
+/// the nearer the likelier. A way back is the same the other way round.
+fn unseen(country: &Country, players: &[Qrz], by: Tile, mut roll: impl FnMut() -> Roll) -> Option<(Tile, VecDeque<Tile>)> {
+    let (eye, middle) = (eye(), Qrz { q: by.0, r: by.1, z: 0 });
+    // Who is nearest is likeliest to see it, and is asked first
+    let mut players: Vec<Qrz> = players.to_vec();
+    players.sort_unstable_by_key(|player| player.flat_distance(&middle));
+    (0..LOOKS).find_map(|_| {
+        let far = CLEAR + ((FROM - CLEAR) as f32 * roll().share().powi(2)) as i32;
+        let ring = middle.ring(far as u32);
+        let at = ring[roll().pick(ring.len())];
+        let at = standing(&country.chart, (at.q, at.r)).filter(|&at| hidden(&country.lie, eye, &players, at))?;
+        country.route(by, at).filter(|way| way.len() <= WALK).map(|way| (at, way))
+    })
+}
 
-    /// Where the herd `herd` is, `gone` into the stretch whose journeys were
-    /// last asked after, going `pace` tiles a second.
-    fn place(&self, herd: usize, gone: Duration, pace: f32) -> Tile {
-        let journey = &self.journeys.as_ref().expect("a journey is asked after first").1[herd];
-        let steps = (gone.saturating_sub(journey.began).as_secs_f32() * pace) as u32;
-        journey.way.as_ref().map_or(journey.from, |way| along(&self.chart, way, steps).unwrap_or(journey.bound))
-    }
+/// A search for ground no player sees, off the main thread: it asks of every
+/// player near a tile what lies between, and may ask it of many.
+type Search = Task<Option<(Tile, VecDeque<Tile>)>>;
 
-    /// The tiles from `from` to `to`, `from` left out; none where nothing
-    /// joins them.
-    fn route(&self, from: Tile, to: Tile) -> Option<VecDeque<Tile>> {
-        Some(way(&self.chart, from, to)?.into_iter().flat_map(|leg| self.chart.walk(leg).into_iter().skip(1)).map(|tile| (tile.q, tile.r)).collect())
-    }
+fn search(country: &Arc<Country>, players: &Arc<[Qrz]>, by: Tile, seed: Roll) -> Search {
+    let (country, players, dice) = (country.clone(), players.clone(), Dice::seeded(seed.share().to_bits() as u64));
+    AsyncComputeTaskPool::get().spawn(async move {
+        let mut nth = 0u32;
+        unseen(&country, &players, by, || {
+            nth += 1;
+            dice.roll(("unseen", nth))
+        })
+    })
 }
 
 /// How far from its middle an island's shore runs, in tiles.
@@ -323,77 +296,87 @@ fn chunks(cloud: &world::island::Cloud) -> impl Iterator<Item = ChunkId> {
     calculate_visible_chunks(loc_to_chunk(Qrz { q: cloud.centre.0, r: cloud.centre.1, z: 0 }), (shore(cloud) / CHUNK_SPACING) as u8 + 1).into_iter()
 }
 
-/// What an island's herds have lost, by which of them each is: how many,
-/// and when the last.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Losses(BTreeMap<u8, (u8, When)>);
-
-/// A herd in the world: its engagement and animals, where its place is, the
-/// way still ahead of that and the landing it leads to, and how long it has
-/// been on the step to the next tile.
-struct Out {
-    engagement: Entity,
-    animals: Vec<Entity>,
-    at: Tile,
-    way: VecDeque<Tile>,
-    bound: Option<Tile>,
-    spent: Duration,
+/// How many tiles a second a herd's place goes.
+fn pace(settings: &Settings) -> f32 {
+    MOVEMENT_SPEED * 1000.0 * settings.share(Setting::BurdenedPace) * PLACE_PACE / (common::grid::HEX_RADIUS * 3f32.sqrt())
 }
 
-/// Every island near a player as its herds go over it, the herds out in the
-/// world, and what any has lost.
+/// What a herd is at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Doing {
+    /// Called, it sets out once this has come and there is ground no one sees
+    Waits(Moment),
+    /// On its way, the tiles of it still ahead, and how long it has been on
+    /// the step to the next
+    Goes(VecDeque<Tile>, Duration),
+    /// At its landing, for so much of the day
+    Grazes(Duration),
+}
+
+/// Creatures of one kind that go together.
+pub struct Herd {
+    kind: ActorIdentity,
+    /// How many they are whole, and how many live
+    size: u8,
+    living: u8,
+    /// The landing that is theirs, by its middle; none where they are leaving
+    landing: Option<Tile>,
+    /// Whether they come to raise the nest that lies broken there
+    raises: bool,
+    doing: Doing,
+    /// Where their place is; of no meaning while they wait
+    at: Tile,
+    /// The search for ground to set out from, or to be gone on
+    search: Option<Search>,
+    /// Their engagement and themselves, while they are out in the world
+    out: Option<(Entity, Vec<Entity>)>,
+}
+
+impl Herd {
+    fn called(kind: ActorIdentity, size: u8, landing: Tile, by: Moment) -> Self {
+        Self { kind, size, living: size, landing: Some(landing), raises: false, doing: Doing::Waits(by), at: landing, search: None, out: None }
+    }
+}
+
+/// Every island near a player as its herds go over it, and the herds.
 #[derive(Resource, Default)]
 pub struct Herds {
-    countries: HashMap<Tile, Country>,
+    /// Each country, and when it is to be read again
+    countries: HashMap<Tile, (Arc<Country>, Moment)>,
     /// The country being read, one at a time
     reading: Option<(Tile, Task<Country>)>,
-    out: HashMap<(Tile, u8), Out>,
-    /// Where each herd that was out in this stretch was left
-    left: HashMap<(Tile, u8), Left>,
-    lost: HashMap<Tile, Losses>,
-    changed: HashSet<Tile>,
+    herds: HashMap<Tile, Vec<Herd>>,
+    /// How many rolls herds have asked for: each its own
+    rolls: u64,
 }
 
 impl Herds {
-    /// Sets what the herds of the island `cell` had lost in an earlier run.
-    pub fn recall(&mut self, cell: Tile, losses: Losses) {
-        self.lost.insert(cell, losses);
+    /// Whether the herds of the island in the cell `island` are held, a player
+    /// near it.
+    pub fn roam(&self, island: Tile) -> bool {
+        self.herds.contains_key(&island)
     }
 
-    /// The islands whose herds lost an animal or came whole since the last
-    /// call.
-    pub fn take_changed(&mut self) -> Vec<Tile> {
-        self.changed.drain().collect()
-    }
-
-    /// What the herds of the island `cell` have lost; none where every one
-    /// is whole.
-    pub fn losses(&self, cell: Tile) -> Option<&Losses> {
-        self.lost.get(&cell)
-    }
-
-    fn dead(&self, cell: Tile, nth: u8) -> u8 {
-        self.lost.get(&cell).and_then(|losses| losses.0.get(&nth)).map_or(0, |lost| lost.0)
-    }
-
-    /// Notes that `animal` died at `now`, where it was a herd's.
-    fn died(&mut self, animal: Entity, now: When) {
-        let Some((&(cell, nth), out)) = self.out.iter_mut().find(|(_, out)| out.animals.contains(&animal)) else { return };
-        out.animals.retain(|&other| other != animal);
-        let lost = self.lost.entry(cell).or_default().0.entry(nth).or_insert((0, now));
-        *lost = (lost.0 + 1, now);
-        self.changed.insert(cell);
-    }
-
-    /// Lets the herd `nth` of `cell` be whole again.
-    fn whole(&mut self, cell: Tile, nth: u8) {
-        let Some(losses) = self.lost.get_mut(&cell) else { return };
-        losses.0.remove(&nth);
-        if losses.0.is_empty() {
-            self.lost.remove(&cell);
+    /// Takes `creature` off its herd as it dies. The last of one takes the
+    /// herd with it, which is returned with its island's cell.
+    fn died(&mut self, creature: Entity) -> Option<(Tile, Herd)> {
+        for (&cell, herds) in &mut self.herds {
+            let own = |herd: &Herd| herd.out.as_ref().is_some_and(|(_, creatures)| creatures.contains(&creature));
+            let Some(nth) = herds.iter().position(own) else { continue };
+            let herd = &mut herds[nth];
+            herd.out.as_mut().expect("it is out").1.retain(|&other| other != creature);
+            herd.living = herd.living.saturating_sub(1);
+            return (herd.living == 0).then(|| (cell, herds.swap_remove(nth)));
         }
-        self.changed.insert(cell);
+        None
     }
+}
+
+/// The landings of `country` free for a herd: none of `herds` has one, and no
+/// den holds it.
+fn free<'c>(country: &'c Country, herds: &[Herd], held: impl Fn(Tile) -> bool) -> Vec<&'c Landing> {
+    let taken: HashSet<Tile> = herds.iter().filter_map(|herd| herd.landing).collect();
+    country.landings.iter().filter(|landing| !taken.contains(&landing.tile) && !(landing.dens.is_some() && held(landing.tile))).collect()
 }
 
 /// Notes the ground of each country that players changed, so it is read
@@ -405,42 +388,41 @@ pub fn heed_ground(mut herds: ResMut<Herds>, mut changed: MessageReader<TileChan
         cells.extend(islands.cell_of(change.tile.q, change.tile.r));
     }
     for cell in cells {
-        if let Some(country) = herds.countries.get_mut(&cell) {
-            country.read_by(now + CHANGED);
+        if let Some((_, again)) = herds.countries.get_mut(&cell) {
+            *again = (*again).min(now + CHANGED);
         }
     }
 }
 
 /// Reads the country of each island a player is near, off the main thread
-/// and one at a time, once every change kept of its ground is held: anew, as
-/// its ground has changed, and as each stretch begins, since quiet ground
-/// spreads. Lets go of those no player is near.
+/// and one at a time, once every change kept of its ground is held: anew, and
+/// again when that is due. Lets go of those no player is near, and their
+/// herds.
 pub fn read_countries(
     mut herds: ResMut<Herds>,
     mut changes: ResMut<WorldChanges>,
     islands: Res<Islands>,
     hubs: Res<Hubs>,
     lobby: Res<Lobby>,
-    players: Query<&Loc>,
+    players: Query<(&Loc, &Sent)>,
     time: Res<Time>,
-    runtime: Res<combat::RunTime>,
     settings: Res<Settings>,
 ) {
     let now = Moment::ZERO + time.elapsed();
-    let herds = &mut *herds;
-    if let Some((cell, task)) = &mut herds.reading {
+    let held = &mut *herds;
+    if let Some((cell, task)) = &mut held.reading {
         let Some(country) = block_on(poll_once(task)) else { return };
-        debug!("herds: {} on the island of {cell:?}: {:?}", country.herds.len(), country.herds.iter().map(|herd| (herd.animal, herd.size, herd.landings.len())).collect::<Vec<_>>());
-        herds.countries.insert(*cell, country);
-        herds.reading = None;
+        debug!("herds: the island of {cell:?} has {} landings for them, and {} herds left alone", country.landings.len(), country.few);
+        held.countries.insert(*cell, (Arc::new(country), now + settings.lasts(Setting::HerdStretch)));
+        held.reading = None;
     }
-    let near: HashSet<Tile> = lobby.right_values().filter_map(|&player| players.get(player).ok()).flat_map(|loc| islands.cells_about(loc.q, loc.r, 1)).collect();
-    herds.countries.retain(|cell, _| near.contains(cell) || herds.out.keys().any(|(island, _)| island == cell));
-    let (stretch, _) = stretch_at(runtime.when(&time), settings.lasts(Setting::HerdStretch));
-    let due = |country: Option<&Country>| country.is_none_or(|country| country.read != stretch || country.again.is_some_and(|again| now >= again));
-    let mut wanted: Vec<Tile> = near.into_iter().filter(|cell| due(herds.countries.get(cell))).collect();
+    let about = lobby.right_values().filter_map(|&player| players.get(player).ok()).filter(|(_, sent)| sent.drawn());
+    let near: HashSet<Tile> = about.flat_map(|(loc, _)| islands.cells_about(loc.q, loc.r, 1)).collect();
+    held.herds.retain(|cell, herds| near.contains(cell) || herds.iter().any(|herd| herd.out.is_some()));
+    held.countries.retain(|cell, _| near.contains(cell) || held.herds.contains_key(cell));
+    let mut wanted: Vec<Tile> = near.into_iter().filter(|cell| held.countries.get(cell).is_none_or(|(_, again)| now >= *again)).collect();
     // Those not read at all before those to read again
-    wanted.sort_unstable_by_key(|cell| (herds.countries.contains_key(cell), *cell));
+    wanted.sort_unstable_by_key(|cell| (held.countries.contains_key(cell), *cell));
     for cell in wanted {
         let Some(cloud) = islands.cloud(cell) else { continue };
         // Every chunk is asked after, so those not held come
@@ -449,53 +431,50 @@ pub fn read_countries(
         }
         let laid = changes.about(cloud.centre, shore(&cloud) + 3 * CHUNK_SPACING);
         let (islands, hubs) = (islands.clone(), hubs.clone());
-        let most = (settings.lasts(Setting::HerdStretch).as_secs_f32() * pace(&settings) * WALKED) as u32;
-        herds.reading = Some((cell, AsyncComputeTaskPool::get().spawn(async move {
+        held.reading = Some((cell, AsyncComputeTaskPool::get().spawn(async move {
             let ground = |q: i32, r: i32| {
                 let level = islands.elevation_at(q, r);
                 let cover = laid.get(&(q, r)).copied().unwrap_or_else(|| islands.cover_at(q, r));
                 (level, level < 0 || cover.fullness() >= COVER_FULL || hubs.quiet((q, r)))
             };
-            Country::read(&cloud, stretch, most, ground, |q, r| islands.habitat_at(q, r))
+            Country::read(&cloud, ground, |q, r| islands.habitat_at(q, r))
         })));
         return;
     }
 }
 
-/// Hears every frame which animals died and which herds left the world, and
-/// each [`TEND`] brings out every herd whose place a player has come near,
-/// and walks the place of each that is out.
+/// Hears every frame which creatures died and which herds left the world, and
+/// each [`TEND`] calls the herds that are to come, has each go on with what it
+/// is at, and brings out every one whose place a player has come near.
 #[allow(clippy::too_many_arguments)]
 pub fn tend_herds(
     mut herds: ResMut<Herds>,
+    mut dens: ResMut<Dens>,
     mut ended: MessageReader<EngagementEnded>,
-    mut messages: MessageReader<Do>,
+    mut messages: ParamSet<(MessageReader<Do>, MessageWriter<Do>)>,
     lobby: Res<Lobby>,
     locs: Query<&Loc, Without<Engagement>>,
     fighting: Query<(&Target, Option<&Status>)>,
     map: Res<Map>,
     tuning: Res<Tuning>,
     time: Res<Time>,
-    runtime: Res<combat::RunTime>,
+    (runtime, dice): (Res<combat::RunTime>, Res<Dice>),
     settings: Res<Settings>,
     hubs: Res<Hubs>,
     mut last: Local<Moment>,
+    mut fallen: Local<Vec<(Tile, Herd)>>,
     mut commands: Commands,
 ) {
     let (now, when) = (Moment::ZERO + time.elapsed(), runtime.when(&time));
-    let herds = &mut *herds;
-    for message in messages.read() {
+    let held = &mut *herds;
+    for message in messages.p0().read() {
         if let Do { event: Event::Despawn { ent, died: true } } = message {
-            herds.died(*ent, when);
+            fallen.extend(held.died(*ent));
         }
     }
-    let at = stretch_at(when, settings.lasts(Setting::HerdStretch));
-    let pace = pace(&settings);
     for ending in ended.read() {
-        let Some((key, out)) = herds.out.extract_if(|_, out| out.engagement == ending.engagement).next() else { continue };
-        herds.left.insert(key, (at.0, at.1, out.at));
-        if let Some(country) = herds.countries.get_mut(&key.0) {
-            country.journeys = None;
+        for herd in held.herds.values_mut().flatten() {
+            herd.out.take_if(|(engagement, _)| *engagement == ending.engagement);
         }
     }
     let since = now.since(*last);
@@ -504,242 +483,370 @@ pub fn tend_herds(
     }
     *last = now;
 
-    let players: Vec<Loc> = lobby.right_values().filter_map(|&player| locs.get(player).ok()).copied().collect();
+    let (pace, day, stretch) = (pace(&settings), !when.is_night(), settings.lasts(Setting::HerdStretch));
+    let players: Vec<Qrz> = lobby.right_values().filter_map(|&player| locs.get(player).ok()).map(|loc| **loc - Qrz::Z).collect();
     let near = |(q, r): Tile| players.iter().any(|player| player.flat_distance(&Qrz { q, r, z: 0 }) <= PLACE_RANGE);
-    herds.left.retain(|_, (stretch, ..)| *stretch == at.0);
+    let busy = |creature: &Entity| fighting.get(*creature).is_ok_and(|(target, status)| target.entity.is_some() || status.is_some_and(|status| status.returning));
+    let rolls = &mut held.rolls;
+    let mut roll = || {
+        *rolls += 1;
+        dice.roll(("herd", *rolls))
+    };
+    let mut gone: Vec<(Entity, Vec<Entity>)> = Vec::new();
 
-    let cells: Vec<Tile> = herds.countries.keys().copied().collect();
+    let mut cells: Vec<Tile> = held.countries.keys().copied().collect();
+    cells.sort_unstable();
     for cell in cells {
-        let many = herds.countries[&cell].herds.len();
-        for k in 0..many {
-            let country = herds.countries.get_mut(&cell).expect("it is one of those held");
-            let herd = country.herds[k].clone();
-            let bound = country.journeys(at.0, |nth| herds.left.get(&(cell, nth)).copied())[k].bound;
-            let key = (cell, herd.nth);
-            if let Some(out) = herds.out.get_mut(&key) {
-                walk(out, country, bound, when.is_night(), since, pace, now, &map, &locs, &fighting, &mut commands);
-                continue;
-            }
-            let place = country.place(k, at.1, pace);
-            let watched = near(place);
-            let lost = herds.lost.get(&cell).and_then(|losses| losses.0.get(&herd.nth)).copied();
-            if let Some((_, since)) = lost.filter(|_| !watched) {
-                if when >= since + settings.lasts(Setting::HerdReturn) {
-                    herds.whole(cell, herd.nth);
+        let (country, again) = held.countries.get_mut(&cell).expect("it is one of those held");
+        let den = |dens: &Dens, tile: Tile| dens.holds(tile, when, &settings);
+        // Who may see any of it: a player off another shore as well
+        let about: Arc<[Qrz]> = players.iter().copied().filter(|player| country.landings.iter().any(|landing| player.flat_distance(&Qrz { q: landing.at.0, r: landing.at.1, z: 0 }) <= PLACE_RANGE + FROM)).collect();
+        let call = |herds: &mut Vec<Herd>, landing: &Landing, by: Moment, roll: &mut dyn FnMut() -> Roll| {
+            let kind = wandering(landing.habitat, [roll(), roll()]);
+            let ((few, most), _) = together(kind);
+            herds.push(Herd::called(kind, few + roll().pick((most - few + 1) as usize) as u8, landing.tile, by));
+        };
+
+        // Come upon, it has its few already, but none where it would be seen
+        // to be there of a sudden
+        let herds = held.herds.entry(cell).or_insert_with(|| {
+            let mut herds = Vec::new();
+            for _ in 0..country.few {
+                let free = free(country, &herds, |tile| den(&dens, tile));
+                let Some(landing) = (!free.is_empty()).then(|| free[roll().pick(free.len())]) else { break };
+                call(&mut herds, landing, now, &mut roll);
+                if hidden(&country.lie, eye(), &about, landing.at) {
+                    let herd = herds.last_mut().expect("just called");
+                    (herd.at, herd.doing) = (landing.at, Doing::Grazes(stretch.mul_f32(roll().share())));
                 }
+            }
+            herds
+        });
+
+        for (_, herd) in fallen.extract_if(.., |(on, _)| *on == cell) {
+            if let Some(nest) = herd.landing.filter(|_| herd.raises) {
+                dens.put_off(nest, when);
                 continue;
             }
-            let living = herd.size.saturating_sub(herds.dead(cell, herd.nth));
-            if !watched || living == 0 {
-                continue;
+            let mut free = free(country, herds, |tile| den(&dens, tile));
+            free.sort_by_key(|landing| (qrz::hex_distance(landing.at, herd.at), landing.tile));
+            for landing in free.into_iter().take(CALLED) {
+                call(herds, landing, now + settings.lasts(Setting::HerdReturn), &mut roll);
             }
-            let Some((floor, _)) = map.get_by_qr(place.0, place.1) else { continue };
-            let level = hubs.level(place).saturating_sub(herd.animal.below()).max(1);
-            let elevation = |q: i32, r: i32| map.get_by_qr(q, r).map_or(floor.z, |(floor, _)| floor.z);
-            let kind = ActorIdentity::Animal(herd.animal);
-            let engagement = spawn_engagement(&tuning, floor + Qrz::Z, kind, Side::WILD, level, NOTICE, 0, elevation, &mut commands, &time);
-            let animals = (0..living as usize).map(|i| spawn_member(&tuning, engagement, floor + Qrz::Z, i, kind, Side::WILD, level, NOTICE, elevation, &mut commands, &time)).collect();
-            info!("herd: {living} {} at level {level} at {place:?}, bound for {bound:?}", herd.animal.name());
-            herds.out.insert(key, Out { engagement, animals, at: place, way: VecDeque::new(), bound: None, spent: Duration::ZERO });
         }
+        for landing in &country.landings {
+            let Some(archetype) = landing.dens.filter(|_| dens.wants_raising(landing.tile, when, &settings)) else { continue };
+            if !herds.iter().any(|herd| herd.landing == Some(landing.tile)) {
+                herds.push(Herd { raises: true, ..Herd::called(ActorIdentity::Npc(archetype), GROUP, landing.tile, now) });
+            }
+        }
+        let at_large = |herds: &[Herd]| herds.iter().filter(|herd| !herd.raises).count();
+        if at_large(herds) < country.few as usize {
+            let free = free(country, herds, |tile| den(&dens, tile));
+            if !free.is_empty() {
+                call(herds, free[roll().pick(free.len())], now, &mut roll);
+            }
+        }
+
+        // What a herd's search has come to, once it has: ground still unseen by
+        // then, or none
+        let found = |search: &mut Option<Search>, by: Tile, roll: &mut dyn FnMut() -> Roll| {
+            let found = block_on(poll_once(search.get_or_insert_with(|| self::search(country, &about, by, roll()))))?;
+            *search = None;
+            Some(found.filter(|(at, _)| hidden(&country.lie, eye(), &about, *at)))
+        };
+        let mut nth = 0;
+        while nth < herds.len() {
+            let many = at_large(herds) > country.few as usize;
+            let herd = &herds[nth];
+            let landing = herd.landing.and_then(|tile| country.landing(tile)).cloned();
+            let fights = herd.out.as_ref().is_some_and(|(_, creatures)| creatures.iter().any(busy));
+            // Done grazing it goes to another landing, or for good
+            let mut next: Option<Tile> = None;
+            if let Doing::Grazes(grazed) = herd.doing {
+                if landing.is_some() && !fights && grazed >= stretch && !many && herd.living == herd.size {
+                    let free = free(country, herds, |tile| den(&dens, tile));
+                    next = (!free.is_empty()).then(|| free[roll().pick(free.len())].tile);
+                }
+            }
+            let herd = &mut herds[nth];
+            if herd.landing.is_some() && landing.is_none() {
+                // Its landing is no herd's now: quiet ground has come over it, or it is built on
+                herd.landing = None;
+                if let Doing::Waits(_) = herd.doing {
+                    herds.swap_remove(nth);
+                    continue;
+                }
+                herd.doing = Doing::Goes(VecDeque::new(), Duration::ZERO);
+            }
+            match &mut herd.doing {
+                Doing::Waits(until) if now >= *until => {
+                    let to = landing.expect("one that waits has a landing").at;
+                    match found(&mut herd.search, to, &mut roll) {
+                        Some(Some((from, way))) => {
+                            // Found the way back, it is turned about
+                            let way: VecDeque<Tile> = way.into_iter().rev().skip(1).chain([to]).collect();
+                            (herd.at, herd.doing) = (from, Doing::Goes(way, Duration::ZERO));
+                        }
+                        Some(None) => *until = now + SHUT,
+                        None => {}
+                    }
+                }
+                Doing::Waits(_) => {}
+                Doing::Grazes(grazed) => {
+                    *grazed += if day { since } else { Duration::ZERO };
+                    if *grazed >= stretch && !fights {
+                        if many || herd.living < herd.size {
+                            (herd.landing, herd.doing) = (None, Doing::Goes(VecDeque::new(), Duration::ZERO));
+                        } else {
+                            let to = next.and_then(|tile| Some((tile, country.route(herd.at, country.landing(tile)?.at)?)));
+                            *grazed = Duration::ZERO;
+                            if let Some((tile, way)) = to.filter(|(_, way)| way.len() <= WALK) {
+                                (herd.landing, herd.doing) = (Some(tile), Doing::Goes(way, Duration::ZERO));
+                            }
+                        }
+                    }
+                }
+                Doing::Goes(way, spent) if way.is_empty() => match landing.filter(|landing| landing.at == herd.at) {
+                    Some(landing) if herd.raises => {
+                        let herd = herds.swap_remove(nth);
+                        info!("den: {} {} raise the nest at {:?} again", herd.living, herd.kind.display_name(), landing.tile);
+                        let post = dens.raise(landing.tile, herd.out.as_ref().map(|(engagement, _)| *engagement));
+                        if let Some((engagement, creatures)) = herd.out {
+                            roam(&creatures, false, &mut commands);
+                            commands.entity(engagement).try_insert(Loc::new(post.unwrap_or(Qrz { q: landing.at.0, r: landing.at.1, z: 0 })));
+                        }
+                        continue;
+                    }
+                    Some(_) => herd.doing = Doing::Grazes(Duration::ZERO),
+                    // Held up on its way, it looks for another from where it is
+                    None if herd.landing.is_some() => {
+                        *spent = Duration::ZERO;
+                        let to = country.landing(herd.landing.expect("it has one")).expect("its landing is there").at;
+                        match standing(&country.chart, herd.at).and_then(|from| country.route(from, to)) {
+                            Some(on) => *way = on,
+                            None => herd.landing = None,
+                        }
+                    }
+                    None if !near(herd.at) || hidden(&country.lie, eye(), &about, herd.at) => {
+                        gone.extend(herds.swap_remove(nth).out);
+                        continue;
+                    }
+                    None => {
+                        if let Some((_, off)) = standing(&country.chart, herd.at).and_then(|at| found(&mut herd.search, at, &mut roll)).flatten() {
+                            *way = off;
+                        }
+                    }
+                },
+                Doing::Goes(way, spent) => {
+                    let out = herd.out.as_ref();
+                    let beside = |creatures: &Vec<Entity>| creatures.iter().filter_map(|creature| locs.get(*creature).ok()).any(|loc| loc.flat_distance(&Qrz { q: herd.at.0, r: herd.at.1, z: 0 }) <= BEHIND);
+                    if !fights && out.is_none_or(|(_, creatures)| beside(creatures)) {
+                        *spent += since;
+                        let shut = !walk(&mut herd.at, way, spent, pace, out.map(|_| &*map));
+                        if shut {
+                            way.clear();
+                            *again = (*again).min(now + SHUT);
+                        }
+                        if let Some(((engagement, _), (floor, _))) = out.zip(map.get_by_qr(herd.at.0, herd.at.1)) {
+                            commands.entity(*engagement).try_insert(Loc::new(floor + Qrz::Z));
+                        }
+                    }
+                }
+            }
+            if herd.out.is_none() && !matches!(herd.doing, Doing::Waits(_)) && near(herd.at) {
+                if let Some((floor, _)) = map.get_by_qr(herd.at.0, herd.at.1) {
+                    let below = if herd.raises { PACK_BELOW } else { together(herd.kind).1 };
+                    let level = hubs.level(herd.at).saturating_sub(below).max(1);
+                    let elevation = |q: i32, r: i32| map.get_by_qr(q, r).map_or(floor.z, |(floor, _)| floor.z);
+                    let engagement = spawn_engagement(&tuning, floor + Qrz::Z, herd.kind, Side::WILD, level, NOTICE, 0, elevation, &mut commands, &time);
+                    let creatures: Vec<Entity> = (0..herd.living as usize).map(|i| spawn_member(&tuning, engagement, floor + Qrz::Z, i, herd.kind, Side::WILD, level, NOTICE, elevation, &mut commands, &time)).collect();
+                    roam(&creatures, true, &mut commands);
+                    debug!("herd: {} {} at level {level} at {:?}, bound for {:?}", herd.living, herd.kind.display_name(), herd.at, herd.landing);
+                    herd.out = Some((engagement, creatures));
+                }
+            }
+            nth += 1;
+        }
+    }
+    // Of an island let go of since, one killed calls no other
+    fallen.clear();
+
+    // One that left takes what it had out with it, as an engagement abandoned
+    // goes
+    let mut writer = messages.p1();
+    for (engagement, creatures) in gone {
+        for creature in creatures {
+            writer.write(Do { event: Event::Despawn { ent: creature, died: false } });
+        }
+        commands.entity(engagement).try_despawn();
     }
 }
 
-/// Walks the place of a herd in the world on through `since` toward the
-/// landing it is `bound` for: not by night, nor while one of its animals
-/// fights or none is by it, nor onto ground not built yet. Where the ground
-/// no longer gives its next step its country is to be read again, and it
-/// goes on from there by that.
-#[allow(clippy::too_many_arguments)]
-fn walk(out: &mut Out, country: &mut Country, bound: Tile, night: bool, since: Duration, pace: f32, now: Moment, map: &Map, locs: &Query<&Loc, Without<Engagement>>, fighting: &Query<(&Target, Option<&Status>)>, commands: &mut Commands) {
-    let busy = |animal: &Entity| fighting.get(*animal).is_ok_and(|(target, status)| target.entity.is_some() || status.is_some_and(|status| status.returning));
-    let at = Qrz { q: out.at.0, r: out.at.1, z: 0 };
-    let beside = out.animals.iter().filter_map(|animal| locs.get(*animal).ok()).any(|loc| loc.flat_distance(&at) <= BEHIND);
-    if night || !beside || out.animals.iter().any(busy) {
-        return;
-    }
-    if out.bound != Some(bound) {
-        // Off the route its chart gives, it waits for one read anew
-        let Some(from) = standing(&country.chart, out.at) else { return };
-        (out.bound, out.way, out.spent) = (Some(bound), country.route(from, bound).unwrap_or_default(), Duration::ZERO);
-    }
-    out.spent += since;
+/// Has a herd's place go on along `way` from `at` for the time `spent` on it at
+/// `pace` tiles a second: over `map` where the herd is out in the world, no
+/// further than that is built. False where the ground there no longer gives its
+/// next step.
+fn walk(at: &mut Tile, way: &mut VecDeque<Tile>, spent: &mut Duration, pace: f32, map: Option<&Map>) -> bool {
     let step = Duration::from_secs_f32(1.0 / pace);
-    while out.spent >= step {
-        out.spent -= step;
-        let Some(&next) = out.way.front() else {
-            out.spent = Duration::ZERO;
-            return;
+    while *spent >= step {
+        *spent -= step;
+        let Some(&next) = way.front() else {
+            *spent = Duration::ZERO;
+            return true;
         };
-        let Some(((from, _), (onto, _))) = map.get_by_qr(out.at.0, out.at.1).zip(map.get_by_qr(next.0, next.1)) else {
-            out.spent = Duration::ZERO;
-            return;
-        };
-        if !Climb::JUMP.takes(map, from, onto) {
-            out.bound = None;
-            country.read_by(now + SHUT);
-            return;
+        if let Some(map) = map {
+            let Some(((from, _), (onto, _))) = map.get_by_qr(at.0, at.1).zip(map.get_by_qr(next.0, next.1)) else {
+                *spent = Duration::ZERO;
+                return true;
+            };
+            if !Climb::JUMP.takes(map, from, onto) {
+                return false;
+            }
         }
-        out.way.pop_front();
-        out.at = next;
-        commands.entity(out.engagement).try_insert(Loc::new(onto + Qrz::Z));
+        way.pop_front();
+        *at = next;
     }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An hour of the game's day, which is four of the clock's.
-    const HOUR: u64 = 4 * 3_600_000 / 24;
-
-    /// The `nth` herd of an island of three landings.
-    fn herd(nth: u8) -> Herd {
-        Herd { nth, animal: Animal::Goat, size: 3, landings: vec![(0, 0), (40, 0), (0, 40)], seed: 77 }
-    }
-
-    /// Open flat ground some chunks round the origin.
-    fn plain(reach: u8) -> Chart {
-        let mut chart = Chart::default();
+    /// Open flat ground some chunks round the origin, at `level` where that
+    /// says.
+    fn land(reach: u8, level: impl Fn(Tile) -> i32) -> (Chart, Lie) {
+        let (mut chart, mut levels) = (Chart::default(), Vec::new());
         for chunk in calculate_visible_chunks(ChunkId(0, 0), reach) {
-            chart.lay(Arc::new(Leaf::climbed(chunk, vec![(5, false); common_bevy::chunk::CHUNK_TILES], Vec::new(), Climb::JUMP).unwrap()));
+            let tiles = chunk_tiles(chunk).map(|tile| (level(tile), false)).collect();
+            levels.extend(chunk_tiles(chunk).map(|tile| (tile, level(tile))));
+            chart.lay(Arc::new(Leaf::climbed(chunk, tiles, Vec::new(), Climb::JUMP).unwrap()));
         }
-        chart
+        (chart, Lie::of(&levels))
     }
 
-    fn country(herds: Vec<Herd>) -> Country {
-        Country { chart: plain(4), herds, journeys: None, read: 0, again: None }
+    fn landing(q: i32, dens: Option<EnemyArchetype>) -> Landing {
+        Landing { tile: (q, 0), at: (q, 0), habitat: Habitat::Open, dens }
     }
 
-    /// A stretch is the day's: by night none passes, and by morning the next
-    /// has only begun.
+    fn country((chart, lie): (Chart, Lie), landings: Vec<Landing>) -> Country {
+        Country { chart, lie, landings, few: 1 }
+    }
+
+    fn herd(landing: Option<Tile>, creatures: &[Entity]) -> Herd {
+        let engagement = Entity::from_raw_u32(900).unwrap();
+        Herd { landing, out: Some((engagement, creatures.to_vec())), ..Herd::called(ActorIdentity::Animal(Animal::Goat), creatures.len() as u8, (0, 0), Moment::ZERO) }
+    }
+
+    /// A ridge hides what is behind it, from either side alike, and nothing
+    /// hides what is near.
     #[test]
-    fn no_time_goes_for_a_herd_by_night() {
-        let stretch = Duration::from_secs(600);
-        let day = 24 * HOUR;
-        let at = |hour: u64| stretch_at(When(day * 700 + hour * HOUR), stretch);
-        assert_eq!(at(22), at(23));
-        assert_eq!(stretch_at(When(day * 700 + 22 * HOUR), stretch), stretch_at(When(day * 701 + 6 * HOUR), stretch), "dusk and dawn");
-        assert!(at(8).0 > at(7).0, "and by day it does");
+    fn land_between_hides_a_creature_from_a_player() {
+        let (_, ridge) = land(8, |(q, _)| if (60..66).contains(&q) { 60 } else { 0 });
+        let (_, plain) = land(8, |_| 0);
+        let at = |q: i32| Qrz { q, r: 0, z: ridge.level((q, 0)).unwrap() };
+        assert!(!sees(&ridge, 24, at(0), at(100)) && !sees(&ridge, 24, at(100), at(0)));
+        assert!(sees(&ridge, 24, at(0), at(50)) && sees(&ridge, 24, at(0), at(62)), "what is before it, and on it");
+        assert!(sees(&ridge, 24, at(56), at(56 + CLEAR)), "near is seen through anything");
+        assert!(sees(&plain, 24, at(0), at(100)), "and on open ground all is");
+        assert!(!sees(&plain, 24, at(-60), Qrz { q: PLACE_RANGE - 59, r: 0, z: 0 }), "but what is past where a player is told of an actor");
+        assert!(hidden(&ridge, 24, &[at(0), at(-30)], (100, 0)) && !hidden(&ridge, 24, &[at(0), at(120)], (100, 0)), "one player is enough");
     }
 
-    /// The landings a herd is bound for are the same however often they are
-    /// asked and every one is come to, and two herds of an island are never
-    /// bound for one at once.
+    /// Ground to set out from is hidden from every player and joined to the
+    /// landing by its way, and where all is seen there is none.
     #[test]
-    fn a_herd_goes_to_every_landing_it_has_and_its_own_way() {
-        let country = country(vec![herd(0), herd(1), Herd { landings: vec![(40, 0)], ..herd(2) }]);
-        let bound: Vec<Vec<Tile>> = (0..60).map(|stretch| country.bound(stretch)).collect();
-        assert_eq!(bound, (0..60).map(|stretch| country.bound(stretch)).collect::<Vec<_>>());
-        assert!(bound.iter().all(|bound| bound[0] != bound[1] && bound[2] == (40, 0) && !bound[..2].contains(&bound[2])), "one with nowhere else to go has its home");
-        assert!([(0, 0), (0, 40)].iter().all(|landing| bound.iter().any(|bound| bound[0] == *landing)));
-    }
-
-    /// Unwatched, a herd is along its route from the last landing as far as
-    /// the time has brought it, never two steps on in the time of one, and at
-    /// its landing from when it comes there.
-    #[test]
-    fn unwatched_it_goes_along_its_route_and_grazes_at_its_end() {
-        let mut country = country(vec![herd(0)]);
-        let stretch = (1..).find(|&stretch| country.bound(stretch - 1) != country.bound(stretch)).unwrap();
-        let (from, to) = (country.bound(stretch - 1)[0], country.bound(stretch)[0]);
-        assert_eq!(country.journeys(stretch, |_| None)[0].bound, to);
-        let steps: Vec<Tile> = (0..200).map(|secs| country.place(0, Duration::from_secs(secs), 1.0)).collect();
-        assert_eq!(steps[0], from);
-        assert!(steps.windows(2).all(|pair| qrz::hex_distance(pair[0], pair[1]) <= 1), "a step at a time");
-        assert_eq!(steps[199], to);
-        let left = steps.iter().position(|&at| at == to).unwrap() as i32;
-        assert!(left >= qrz::hex_distance(from, to), "no sooner than its steps take it");
-    }
-
-    /// Left anywhere, on its way or off it, a herd goes on from that very
-    /// tile a step at a time and comes to its landing yet; in the next stretch
-    /// it sets out from there.
-    #[test]
-    fn left_by_a_player_it_goes_on_from_where_it_stands() {
-        let mut country = country(vec![herd(0)]);
-        let stretch = (1..).find(|&stretch| country.bound(stretch - 1) != country.bound(stretch)).unwrap();
-        let to = country.bound(stretch)[0];
-        let left = |_: u8| Some((stretch, Duration::from_secs(60), (22, 9)));
-        country.journeys(stretch, left);
-        let steps: Vec<Tile> = (60..260).map(|secs| country.place(0, Duration::from_secs(secs), 1.0)).collect();
-        assert_eq!((steps[0], steps[199]), ((22, 9), to));
-        assert!(steps.windows(2).all(|pair| qrz::hex_distance(pair[0], pair[1]) <= 1), "it never skips");
-        country.journeys(stretch + 1, left);
-        assert_eq!(country.place(0, Duration::ZERO, 1.0), to);
-    }
-
-    /// The dead are kept by island and herd until the herd is whole, and the
-    /// store is told of each change.
-    #[test]
-    fn what_a_herd_lost_is_told_until_it_is_whole() {
-        let mut herds = Herds::default();
-        let animals: Vec<Entity> = (1..=3).map(|n| Entity::from_raw_u32(n).unwrap()).collect();
-        let out = |animals: Vec<Entity>| Out { engagement: Entity::from_raw_u32(9).unwrap(), animals, at: (0, 0), way: VecDeque::new(), bound: None, spent: Duration::ZERO };
-        herds.out.insert(((4, 5), 1), out(animals.clone()));
-        herds.died(animals[0], When(10));
-        herds.died(animals[0], When(11));
-        herds.died(Entity::from_raw_u32(50).unwrap(), When(12));
-        herds.died(animals[2], When(20));
-        assert_eq!((herds.dead((4, 5), 1), herds.dead((4, 5), 0)), (2, 0));
-        assert_eq!(herds.take_changed(), vec![(4, 5)]);
-        let kept = serde_json::to_value(herds.losses((4, 5)).unwrap()).unwrap();
-        assert_eq!(kept, serde_json::json!({"1": [2, 20]}));
-        let mut after = Herds::default();
-        after.recall((4, 5), serde_json::from_value(kept).unwrap());
-        assert_eq!(after.dead((4, 5), 1), 2);
-        after.whole((4, 5), 1);
-        assert!(after.losses((4, 5)).is_none() && after.take_changed() == vec![(4, 5)]);
-    }
-
-    /// The herds of real islands: each has its kind and its landings, none a
-    /// den's, each a walk that fits a stretch from every other, and joined to
-    /// its home there and back over ground none of which is sea, full or
-    /// shut; reading the island again gives the same.
-    #[test]
-    fn a_real_islands_herds_have_somewhere_to_go() {
-        const MOST: u32 = 500;
-        let islands = Islands::new(world::WORLD_SEED, default(), default());
-        let read = |cloud: &world::island::Cloud| {
-            let ground = |q: i32, r: i32| (islands.elevation_at(q, r), islands.elevation_at(q, r) < 0 || islands.cover_at(q, r).fullness() >= COVER_FULL);
-            Country::read(cloud, 3, MOST, ground, |q, r| islands.habitat_at(q, r))
+    fn a_herd_sets_out_from_ground_no_one_sees() {
+        let ridge = || land(10, |(q, _)| if (40..46).contains(&q) { 60 - (q - 40) * 12 } else if q < 40 { 60 } else { 0 });
+        let dice = Dice::seeded(3);
+        let mut nth = 0u64;
+        let mut roll = || {
+            nth += 1;
+            dice.roll(("test", nth))
         };
-        let cells = islands.cells_about(0, 0, 1);
-        let mut roam = 0;
-        for cell in cells.iter().take(2) {
-            let cloud = islands.cloud(*cell).unwrap();
-            let began = std::time::Instant::now();
-            let country = read(&cloud);
-            println!("island {cell:?} in {:.2?}: {:?}", began.elapsed(), country.herds.iter().map(|herd| (herd.animal, herd.size, herd.landings.len())).collect::<Vec<_>>());
-            assert_eq!(read(&cloud).herds, country.herds);
-            let dens = sited(&cloud);
-            for stretch in 0..20 {
-                let bound: HashSet<Tile> = country.bound(stretch).into_iter().collect();
-                assert_eq!(bound.len(), country.herds.len(), "no two bound for one landing");
+        let open = country(land(10, |_| 0), Vec::new());
+        let players = [open.chart.ground((0, 0)).unwrap(), open.chart.ground((30, 0)).unwrap()];
+        assert!(unseen(&open, &players, (10, 0), &mut roll).is_none(), "all of a plain is seen");
+        let (from, way) = unseen(&open, &[], (10, 0), &mut roll).expect("with no one near any ground will do");
+        assert_eq!(way.back(), Some(&from));
+
+        let cut = country(ridge(), Vec::new());
+        let over = cut.chart.ground((0, 0)).unwrap();
+        for _ in 0..20 {
+            let (from, way) = unseen(&cut, &[over], (90, 0), &mut roll).expect("the foot of the ridge is out of sight");
+            assert!(hidden(&cut.lie, eye(), &[over], from));
+            let mut at = (90, 0);
+            for step in way {
+                let (a, b) = (cut.chart.ground(at).unwrap(), cut.chart.ground(step).unwrap());
+                assert!(a.flat_distance(&b) == 1 && a.z.abs_diff(b.z) <= common::grid::JUMP);
+                at = step;
             }
-            for herd in &country.herds {
-                let (few, most) = herd.animal.together();
-                assert!((few..=most).contains(&herd.size));
-                assert!(herd.landings.iter().all(|landing| !dens.contains(landing)));
-                roam += (herd.landings.len() > 1) as u32;
-                for from in &herd.landings {
-                    let far = herd.landings.iter().map(|to| country.route(*from, *to).expect("a route joins them").len()).max().unwrap();
-                    assert!(far as f32 <= MOST as f32 / WALKED, "it comes to any from any other within a stretch, and that took {far}");
-                }
-                for &landing in &herd.landings {
-                    let there = country.route(herd.landings[0], landing).expect("a route joins them");
-                    assert!(country.route(landing, herd.landings[0]).is_some(), "and one back");
-                    let mut at = herd.landings[0];
-                    for step in there {
-                        let (from, onto) = (country.chart.ground(at).unwrap(), country.chart.ground(step).unwrap());
-                        assert!(from.flat_distance(&onto) == 1 && country.chart.node(onto).is_some() && onto.z >= 0 && from.z.abs_diff(onto.z) <= common::grid::JUMP);
-                        at = step;
-                    }
-                    assert_eq!(at, landing);
-                }
-            }
+            assert_eq!(at, from);
         }
-        assert!(roam > 0, "some herd has another landing to go to");
+    }
+
+    /// A landing a herd has, on it or on its way, is no other's, and nor is a
+    /// den's while its nest holds it.
+    #[test]
+    fn a_landing_takes_one_herd() {
+        let country = country(land(2, |_| 0), vec![landing(0, None), landing(5, None), landing(10, Some(EnemyArchetype::Juggernaut))]);
+        let of = |herds: &[Herd], held: bool| free(&country, herds, |_| held).into_iter().map(|landing| landing.tile.0).collect::<Vec<_>>();
+        assert_eq!(of(&[], true), [0, 5]);
+        assert_eq!(of(&[], false), [0, 5, 10], "a nest broken, its landing is any herd's");
+        assert_eq!(of(&[herd(Some((5, 0)), &[])], false), [0, 10]);
+        assert_eq!(of(&[herd(None, &[])], false), [0, 5, 10], "one leaving has none");
+    }
+
+    /// The last of a herd to die takes it from the island, and no other does.
+    #[test]
+    fn a_herd_falls_with_its_last() {
+        let [a, b, c] = [1, 2, 3].map(|n| Entity::from_raw_u32(n).unwrap());
+        let mut herds = Herds::default();
+        herds.herds.insert((4, 5), vec![herd(Some((0, 0)), &[a, b]), herd(Some((5, 0)), &[c])]);
+        assert!(herds.died(Entity::from_raw_u32(50).unwrap()).is_none() && herds.died(a).is_none());
+        let first = |herds: &Herds| herds.herds[&(4, 5)].iter().find(|herd| herd.landing == Some((0, 0))).map(|herd| (herd.living, herd.size));
+        assert_eq!(first(&herds), Some((1, 2)));
+        let (cell, fell) = herds.died(b).expect("the last of it");
+        assert_eq!((cell, fell.landing, first(&herds)), ((4, 5), Some((0, 0)), None));
+    }
+
+    /// A herd's place goes a tile at a time, no further than its way, and holds
+    /// the time short of a step.
+    #[test]
+    fn a_herds_place_goes_a_tile_at_a_time() {
+        let (mut at, mut way, mut spent) = ((0, 0), VecDeque::from([(1, 0), (2, 0), (3, 0)]), Duration::ZERO);
+        let mut stood = Vec::new();
+        for _ in 0..8 {
+            spent += Duration::from_millis(250);
+            assert!(walk(&mut at, &mut way, &mut spent, 2.0, None));
+            stood.push(at.0);
+        }
+        assert_eq!(stood, [0, 1, 1, 2, 2, 3, 3, 3]);
+        assert!(way.is_empty() && spent < Duration::from_millis(500));
+    }
+
+    /// The landings of real islands: every one a herd may be called to is open
+    /// ground, none of it the sea's, and near every one of them is another a
+    /// herd can walk to.
+    #[test]
+    fn a_real_islands_landings_are_joined() {
+        let islands = Islands::new(world::WORLD_SEED, default(), default());
+        for cell in islands.cells_about(0, 0, 1).into_iter().take(2) {
+            let cloud = islands.cloud(cell).unwrap();
+            let ground = |q: i32, r: i32| (islands.elevation_at(q, r), islands.elevation_at(q, r) < 0 || islands.cover_at(q, r).fullness() >= COVER_FULL);
+            let began = std::time::Instant::now();
+            let country = Country::read(&cloud, ground, |q, r| islands.habitat_at(q, r));
+            println!("island {cell:?} in {:.2?}: {} landings, {} herds", began.elapsed(), country.landings.len(), country.few);
+            assert!((HERDS.0..=HERDS.1).contains(&country.few) && country.landings.len() > HERDS.1 as usize);
+            let sites = sited(&cloud);
+            let joined = country.landings.iter().filter(|landing| {
+                let stand = country.chart.ground(landing.at).unwrap();
+                assert!(stand.z >= 0 && country.chart.node(stand).is_some() && (landing.dens.is_none() || sites.contains(&landing.tile)));
+                country.landings.iter().any(|other| other.at != landing.at && country.route(landing.at, other.at).is_some_and(|way| way.len() <= WALK))
+            });
+            assert!(joined.count() * 10 >= country.landings.len() * 9);
+        }
     }
 
     /// Animals following their place over real ground, its corners bent
@@ -755,10 +862,10 @@ mod tests {
         let islands = Islands::new(world::WORLD_SEED, default(), default());
         let cloud = islands.cloud(islands.cells_about(0, 0, 1)[0]).unwrap();
         let ground = |q: i32, r: i32| (islands.elevation_at(q, r), islands.elevation_at(q, r) < 0 || islands.cover_at(q, r).fullness() >= COVER_FULL);
-        let country = Country::read(&cloud, 3, 500, ground, |q, r| islands.habitat_at(q, r));
-        let pairs = country.herds.iter().flat_map(|herd| herd.landings.windows(2).take(3));
-        let ways: Vec<Vec<Tile>> = pairs.map(|pair| country.route(pair[0], pair[1]).expect("a route joins them").into_iter().take(TILES).collect()).collect();
-        assert!(!ways.is_empty(), "some herd has another landing to go to");
+        let country = Country::read(&cloud, ground, |q, r| islands.habitat_at(q, r));
+        let pairs = country.landings.windows(2).filter_map(|pair| country.route(pair[0].at, pair[1].at));
+        let ways: Vec<Vec<Tile>> = pairs.filter(|way| way.len() > TILES / 2).map(|way| way.into_iter().take(TILES).collect()).take(8).collect();
+        assert!(!ways.is_empty(), "some landing is joined to another");
         std::thread::scope(|scope| for way in &ways {
             let islands = &islands;
             scope.spawn(move || {

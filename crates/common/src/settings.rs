@@ -72,7 +72,6 @@ pub enum Unit {
 const MILLIS: Unit = Unit::Time { name: "ms", ms: 1 };
 const SECONDS: Unit = Unit::Time { name: "seconds", ms: 1000 };
 const MINUTES: Unit = Unit::Time { name: "minutes", ms: 60 * 1000 };
-const HOURS: Unit = Unit::Time { name: "hours", ms: 60 * 60 * 1000 };
 
 impl Unit {
     pub fn name(self) -> &'static str {
@@ -343,31 +342,23 @@ settings! {
         id: 27, subject: Subject::Dens, advanced: false, hot: true, name: "Creature Return", unit: SECONDS, default: 20, range: (1, 3600),
         says: "How long a nest takes to bring back one of its dead",
     },
-    /// How long a colony with a nest standing takes to raise one of its
-    /// broken nests again, from when it last changed, on the calendar.
+    /// How long a broken nest lies before creatures of its kind come to raise
+    /// it, on the calendar.
     NestReturn = Row {
-        id: 28, subject: Subject::Dens, advanced: false, hot: true, name: "Nest Return", unit: MINUTES, default: 10, range: (1, 7 * 24 * 60),
-        says: "How long a colony takes to raise a broken nest again",
+        id: 28, subject: Subject::Dens, advanced: false, hot: true, name: "Nest Return", unit: MINUTES, default: 60, range: (1, 7 * 24 * 60),
+        says: "How long a broken nest lies before its kind comes to raise it",
     },
-    /// How long a colony with no nest standing lies dead beside one that
-    /// stands before a nest of its own is raised from there, on the
-    /// calendar.
-    ColonyReturn = Row {
-        id: 29, subject: Subject::Dens, advanced: true, hot: true, name: "Colony Return", unit: HOURS, default: 72, range: (1, 60 * 24),
-        says: "How long a cleared colony lies dead beside a living one",
-    },
-    /// How long a herd has a landing for: the walk there and the grazing,
-    /// in the day. It wanders among landings it can walk between in that. A
-    /// change moves every herd no player is near.
+    /// How long a herd grazes at a landing, in the day, before it moves on,
+    /// and how long the ground its ways are found on may go unread.
     HerdStretch = Row {
         id: 43, subject: Subject::Dens, advanced: true, hot: true, name: "Herd Stretch", unit: MINUTES, default: 30, range: (5, 160),
-        says: "How long a herd has a landing for: less keeps it nearer home",
+        says: "How long a herd grazes at a landing before it moves on",
     },
-    /// How long after it last lost an animal a herd is whole again, on the
-    /// calendar.
+    /// How long after a herd is killed those it draws set out, for the ground
+    /// it fell on among other.
     HerdReturn = Row {
-        id: 44, subject: Subject::Dens, advanced: false, hot: true, name: "Herd Return", unit: HOURS, default: 12, range: (1, 60 * 24),
-        says: "How long a herd takes to make up what it lost",
+        id: 63, subject: Subject::Dens, advanced: false, hot: true, name: "Herd Return", unit: SECONDS, default: 120, range: (0, 3600),
+        says: "How long ground lies empty before the herds a kill draws set out",
     },
     /// How long an engagement stands with no client watching it.
     PackUnwatched = Row {

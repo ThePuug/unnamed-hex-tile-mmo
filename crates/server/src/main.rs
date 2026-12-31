@@ -157,8 +157,13 @@ fn main() {
         common_bevy::systems::movement::update_burden,
         engagement_cleanup::update_engagement_proximity.run_if(on_timer(Duration::from_secs(1))),
         engagement_cleanup::cleanup_engagements.run_if(on_timer(Duration::from_secs(5))),
-        (crate::systems::dens::age_hubs.run_if(on_timer(Duration::from_secs(1))), crate::systems::dens::tend_dens).chain(),
-        (crate::systems::herds::heed_ground, crate::systems::herds::read_countries.run_if(on_timer(Duration::from_secs(1))), crate::systems::herds::tend_herds).chain(),
+        (
+            crate::systems::dens::age_hubs.run_if(on_timer(Duration::from_secs(1))),
+            crate::systems::dens::tend_dens,
+            crate::systems::herds::heed_ground,
+            crate::systems::herds::read_countries.run_if(on_timer(Duration::from_secs(1))),
+            crate::systems::herds::tend_herds,
+        ).chain(),
         (crate::systems::dens::show_dens, crate::systems::places::stand_hubs, crate::systems::bridges::stand_bridges).chain().run_if(on_timer(Duration::from_secs(1))),
         // A player comes within reach of what has not changed, too
         crate::systems::places::tell.after(crate::systems::bridges::stand_bridges).after(crate::systems::bridges::finish_bridge).run_if(on_timer(Duration::from_secs(1)).or_eager(resource_changed::<crate::systems::places::Places>)),

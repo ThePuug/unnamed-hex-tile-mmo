@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO broken_nest (q, r, since)\n             SELECT q, r, since FROM UNNEST($1::INT[], $2::INT[], $3::BIGINT[]) AS t(q, r, since)\n             WHERE since IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "Int4Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9d9e4739f73435326c8773775ee70e41540c691613f7bd230268c048e583412d"
+}

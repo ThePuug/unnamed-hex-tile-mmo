@@ -1161,16 +1161,19 @@ before it stands.
 **Nests.** The world knows nothing of dens: its landings are bare, for
 whatever comes to live there. The server says where one stands, on any
 tile, and for now puts a few on each island's narrowest landings
-(`server::systems::dens::sited`), every one of a colony known at once. A
-nest stands on every site unless its colony says it is broken
-(`server::systems::dens::Colony`): the country is full where no one has
-been, and only what players changed is kept.
-Nothing breaks a nest or raises one but `Dens::died`, `Dens::grow` and
-quiet ground (`Hubs::quiet`); a path that puts a den on a site because a
-player is near refills what was cleared. A nest's creatures are at
-`Hubs::level` where it stands, read as they are made and kept nowhere,
-so a hub's push reaches the nests already there. A den's pack is groups,
-each its own engagement at a post. A creature with nothing to fight
+(`server::systems::dens::sited`), every one of an island known at once. In
+the open nothing dens (`EnemyArchetype::denning_on`). A
+nest stands on every site unless it is broken (`Dens::broken`): the country is
+full where no one has been, and only what players changed is kept, a tile and
+the moment it broke. Nothing breaks a nest or raises one but `Dens::died`,
+`Dens::raise` and quiet ground (`Hubs::quiet`); a path that puts a den on a
+site because a player is near refills what was cleared. One is due
+`Setting::NestReturn` after it broke: raised where it lies on an island whose
+herds no one holds, and on one they do hold only by the herd of its kind that
+comes to it (**Herds**), or it would stand up before a player. A nest's
+creatures are at `Hubs::level` where it stands, read as they are made and kept
+nowhere, so a hub's push reaches the nests already there. A den's pack is
+groups, each its own engagement at a post. A creature with nothing to fight
 strolls round its post (`chase::STROLL`), its spot a draw on the clock
 (`chase::spot`) and nothing kept, and takes a target from
 `dens::NOTICE` of where it is, alone: nothing calls another creature to
@@ -1213,22 +1216,25 @@ under it, or every hop would shake a creature off. A step that leaves
 the ground is gone through with (`Trail::onto`), whatever its creature
 decides meanwhile.
 
-**Herds.** Animals wander an island's landings (`server::systems::herds`).
-An animal is a kind (`animal::Animal`) that fights as an archetype does
+**Herds.** What dens nowhere wanders an island's landings
+(`server::systems::herds`): the animals, and the wild dog, an archetype. An
+animal is a kind (`animal::Animal`) that fights as an archetype does
 (`ActorIdentity::fights_as`), so it needs no blow or build of its
 own; whatever asks how a creature fights asks that, never for
-`ActorIdentity::Npc`. What a herd is and where it is bound are drawn from
-its island's seed, never from `Dice`, whose rolls change with every run
-while a herd's dead are kept by which one it is. The calendar's daytime
-says the landing it has, one no other herd of its island has then
-(`Country::bound`), so an unwatched herd's place is worked out and nothing
-of it is in the world. One in sight is an engagement whose place walks
-(`Chase::roams`), toward the landing the calendar has now, from where it
-stands. A herd's landings are only those it can walk between in a stretch
-(`Setting::HerdStretch`), so it is at one as the next is drawn and never
-skips on; one a fight or a wall held up goes on from the tile it was left
-on (`Left`) for that stretch alone, since herds each on a time of their own
-would come to be bound for one landing. Its country, a chart by
+`ActorIdentity::Npc`. A landing is one herd's from when that is called to it
+(`Herd::landing`), and none's while a nest holds it (`Dens::holds`): that is
+the whole of what keeps herds apart and the only bound on how many come, since
+two are called for each killed. A second way for one to come that does not ask
+`herds::free` fills the roads without end. None comes or goes where a player
+could see it: it sets out from ground hidden from every player as it does
+(`herds::unseen`), found by looking and never kept, and one that leaves is gone
+only on such ground. What may be seen is judged from a camera's height over
+each player, all round it, against the land alone, and looked for off the main
+thread (`herds::search`), since a tile is asked of every player near. The herds of an island are held while
+a player is near it and kept nowhere, so nothing outside may count on one. One
+in sight is an engagement whose place walks (`Chase::roams`, set by
+`engagement::roam`), and one no player is near walks the same way with nothing
+of it in the world. The country, a chart by
 `Climb::JUMP` with the sea and quiet ground shut, is read off the main
 thread from the world's generator with what players changed laid over it,
 since an island is wider than what a server holds about a player on its

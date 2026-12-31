@@ -1,4 +1,4 @@
-//! Keeps the changed world, its dens, their colonies and its characters past the server, in the
+//! Keeps the changed world, its dens and its characters past the server, in the
 //! PostgreSQL at `DATABASE_URL`, or the local one ([`LOCAL`]) where that is
 //! unset. The rest of the server never learns how: kept changes are
 //! recalled into [`WorldChanges`], [`Piles`] and [`Dens`], and kept
@@ -78,7 +78,6 @@ use crate::{
         economy::Moved,
         gathering::{Joins, Piles, TileChanged, WorldChanges},
         haul::Depots,
-        herds::Herds,
         settlers::Camps,
     },
 };
@@ -144,10 +143,8 @@ struct Held {
 struct Carried {
     tiles: Vec<Qrz>,
     dens: Vec<Qrz>,
-    /// Each colony, by its number.
-    colonies: Vec<(i32, i32)>,
-    /// Each island whose herds lost an animal or came whole, by its number.
-    herds: Vec<(i32, i32)>,
+    /// Each site whose nest broke or was raised.
+    nests: Vec<(i32, i32)>,
     /// Each bridge, by the islands it joins.
     bridges: Vec<Joins>,
     /// Each camp, by its hearth.
@@ -171,7 +168,7 @@ struct Carried {
 
 impl Carried {
     fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.dens.is_empty() && self.colonies.is_empty() && self.herds.is_empty() && self.bridges.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
+        self.tiles.is_empty() && self.dens.is_empty() && self.nests.is_empty() && self.bridges.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
     }
 }
 
@@ -187,10 +184,8 @@ struct Keeper {
     dirty: HashSet<Qrz>,
     /// Den sites whose den changed since the last write.
     changed_dens: HashSet<Qrz>,
-    /// Colonies that changed since the last write.
-    changed_colonies: HashSet<(i32, i32)>,
-    /// Islands whose herds' losses changed since the last write.
-    changed_herds: HashSet<(i32, i32)>,
+    /// Sites whose nest broke or was raised since the last write.
+    changed_nests: HashSet<(i32, i32)>,
     /// Bridges built on since the last write.
     changed_bridges: HashSet<Joins>,
     /// Hearths whose camp changed since the last write.
@@ -269,8 +264,7 @@ impl Keeper {
             accounts: HashMap::new(),
             dirty: HashSet::new(),
             changed_dens: HashSet::new(),
-            changed_colonies: HashSet::new(),
-            changed_herds: HashSet::new(),
+            changed_nests: HashSet::new(),
             changed_bridges: HashSet::new(),
             changed_camps: HashSet::new(),
             camped: HashMap::new(),
@@ -341,7 +335,7 @@ impl Keeper {
     /// state is as the store holds it is not written.
     #[allow(clippy::too_many_arguments)]
     fn batch(&mut self, world: &World, playing: &Query<Playing>, known: &Characters, every: bool) -> (Carried, Batch) {
-        let World { changes, piles, dens, herds, constructs, hubs, camps, charts, depots } = world;
+        let World { changes, piles, dens, constructs, hubs, camps, charts, depots } = world;
         let mut batch = Batch { economy: std::mem::take(&mut self.due), when: self.when.0 as i64, ..default() };
         let calendar_changed = std::mem::take(&mut self.changed_calendar);
         batch.calendar = calendar_changed.then_some(self.calendar);
@@ -388,12 +382,10 @@ impl Keeper {
             }
             batch.dens.push((chunk, (site.q, site.r), dens.den_on(site).and_then(|den| den::kept(&den))));
         }
-        let colonies: Vec<(i32, i32)> = self.changed_colonies.drain().collect();
-        let islands: Vec<(i32, i32)> = self.changed_herds.drain().collect();
-        batch.herds = islands.iter().map(|&id| (id, herds.losses(id).map(|losses| serde_json::to_string(losses).expect("a herd's losses serialize")))).collect();
+        let nests: Vec<(i32, i32)> = self.changed_nests.drain().collect();
+        batch.nests = nests.iter().map(|&site| (site, dens.broken(site).map(|since| since.0 as i64))).collect();
         let bridges: Vec<Joins> = self.changed_bridges.drain().collect();
         batch.bridges = bridges.iter().map(|&of| (of, changes.built(of))).map(|(of, built)| (of, [i32::from(built.towers), built.spans as i32])).collect();
-        batch.colonies = colonies.iter().map(|&id| (id, dens.colony(id).map(|colony| serde_json::to_string(colony).expect("a colony serializes")))).collect();
 
         // What this build cannot play follows a hub taken in to the one that took it
         let camp = |key| hubs.of_hearth(key).and_then(|id| crate::systems::settlers::camp_of(hubs, camps, id));
@@ -477,7 +469,7 @@ impl Keeper {
                 None => error!("store: {moved:?} names a player whose account this server does not hold; the ledger lacks it"),
             }
         }
-        (Carried { tiles, dens: sites, colonies, herds: islands, bridges, camps: hearths, characters, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
+        (Carried { tiles, dens: sites, nests, bridges, camps: hearths, characters, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
     }
 
     /// The write carrying `carried` landed, was refused or failed.
@@ -537,8 +529,7 @@ impl Keeper {
     fn rewrite(&mut self, carried: Carried) {
         self.dirty.extend(carried.tiles);
         self.changed_dens.extend(carried.dens);
-        self.changed_colonies.extend(carried.colonies);
-        self.changed_herds.extend(carried.herds);
+        self.changed_nests.extend(carried.nests);
         self.changed_bridges.extend(carried.bridges);
         self.changed_camps.extend(carried.camps);
         self.changed_hubs |= carried.hubs;
@@ -560,7 +551,6 @@ struct World<'w> {
     changes: Res<'w, WorldChanges>,
     piles: Res<'w, Piles>,
     dens: Res<'w, Dens>,
-    herds: Res<'w, Herds>,
     camps: Res<'w, Camps>,
     constructs: Res<'w, Constructs>,
     hubs: Res<'w, Hubs>,
@@ -578,7 +568,7 @@ fn keep(
     mut hubs: ResMut<Hubs>,
     mut charts: ResMut<Charts>,
     mut depots: ResMut<Depots>,
-    (mut dens, mut herds): (ResMut<Dens>, ResMut<Herds>),
+    mut dens: ResMut<Dens>,
     mut runtime: ResMut<combat::RunTime>,
     islands: Res<Islands>,
     anchor: Res<crate::systems::world::Anchor>,
@@ -633,27 +623,18 @@ fn keep(
     let kept = block_on(keeper.store.dens()).unwrap_or_else(|e| panic!("the store's dens cannot be read: {e}"));
     info!("store: recalled {} dens", kept.len());
     for (site, state) in kept {
-        for (colony, tiles) in crate::systems::dens::colonies_about(&islands, site) {
-            dens.settle(colony, &tiles);
+        for (island, tiles) in crate::systems::dens::sites_about(&islands, site) {
+            dens.settle(island, &tiles);
         }
         let Some(den) = den::recalled(state) else { continue };
         if !dens.recall(site, den) {
             warn!("store: the den kept at {site:?} is on no site; it stays kept and does not stand");
         }
     }
-    let colonies = block_on(keeper.store.colonies()).unwrap_or_else(|e| panic!("the store's colonies cannot be read: {e}"));
-    info!("store: recalled {} colonies with nests broken", colonies.len());
-    for (id, state) in colonies {
-        match serde_json::from_value(state) {
-            Ok(colony) => dens.recall_colony(id, colony),
-            Err(e) => error!("store: colony {id:?} cannot be read, and stands whole: {e}"),
-        }
-    }
-    for (id, state) in block_on(keeper.store.herds()).unwrap_or_else(|e| panic!("the store's herds cannot be read: {e}")) {
-        match serde_json::from_value(state) {
-            Ok(losses) => herds.recall(id, losses),
-            Err(e) => error!("store: what the herds of island {id:?} lost cannot be read, and they are whole: {e}"),
-        }
+    let nests = block_on(keeper.store.broken_nests()).unwrap_or_else(|e| panic!("the store's broken nests cannot be read: {e}"));
+    info!("store: recalled {} broken nests", nests.len());
+    for (site, since) in nests {
+        dens.recall_broken(site, When(since as u64));
     }
     let bridges = block_on(keeper.store.bridges()).unwrap_or_else(|e| panic!("the store's bridges cannot be read: {e}"));
     info!("store: recalled {} bridges", bridges.len());
@@ -752,7 +733,7 @@ fn note(
     mut reader: MessageReader<TileChanged>,
     mut moved: MessageReader<Moved>,
     bags: Query<&Character, Changed<Inventory>>,
-    (mut dens, mut herds, mut changes): (ResMut<Dens>, ResMut<Herds>, ResMut<WorldChanges>),
+    (mut dens, mut changes): (ResMut<Dens>, ResMut<WorldChanges>),
     mut camps: ResMut<Camps>,
     mut hubs: ResMut<Hubs>,
     mut charts: ResMut<Charts>,
@@ -795,8 +776,7 @@ fn note(
     keeper.changed.extend(&left);
     keeper.leaving.extend(left);
     keeper.changed_dens.extend(dens.take_changed());
-    keeper.changed_colonies.extend(dens.take_changed_colonies());
-    keeper.changed_herds.extend(herds.take_changed());
+    keeper.changed_nests.extend(dens.take_changed_nests());
     keeper.changed_bridges.extend(changes.take_bridged());
     keeper.changed_camps.extend(camps.take_changed());
     keeper.changed_hubs |= hubs.take_changed();

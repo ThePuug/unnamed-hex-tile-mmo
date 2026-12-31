@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM broken_nest n USING UNNEST($1::INT[], $2::INT[]) AS t(q, r) WHERE n.q = t.q AND n.r = t.r",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e6923c36460b9edb28370a3eb10b8186571c9f777069a3ba99253cbc2b6045fa"
+}
