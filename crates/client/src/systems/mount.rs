@@ -241,6 +241,9 @@ pub struct Skis {
     /// The bearing it was last drawn at, and its lean, to its left, in radians
     facing: Option<f32>,
     lean: f32,
+    /// How the ground is drawn to climb under it, ahead and to its right, and how
+    /// far it stands over that, each come to as the ground changes and in the air
+    ground: Vec3,
 }
 
 const SKI: &str = "models/ski.glb";
@@ -252,6 +255,9 @@ const SOLE: f32 = 0.05;
 const LEANS_BY: f32 = 32.0;
 const MOST: f32 = 0.6;
 const LEAN_EASE: f32 = 7.0;
+/// How fast its skis come to lie as the ground under them does, which bends at
+/// every tile and is gone at once in the air.
+const LIES_EASE: f32 = 14.0;
 const UPRIGHT: f32 = 0.5;
 /// How far to a side a foot stands, and how far past its rider's lean a ski
 /// rolls to lie on ground that slopes across it.
@@ -289,7 +295,7 @@ pub fn ski(
         match skis {
             None if skiing => {
                 let pair = [(); 2].map(|_| commands.spawn((Name::new("mount:ski"), WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(SKI))), Transform::IDENTITY, ChildOf(actor))).id());
-                commands.entity(actor).insert(Skis { pair, feet: None, stands: None, chest: None, clip: None, facing: None, lean: 0.0 });
+                commands.entity(actor).insert(Skis { pair, feet: None, stands: None, chest: None, clip: None, facing: None, lean: 0.0, ground: Vec3::ZERO });
             }
             Some(skis) if !skiing => {
                 skis.pair.iter().for_each(|&ski| commands.entity(ski).despawn());
@@ -361,13 +367,16 @@ pub fn lean(
         // How the ground rises from one side of its feet to the other
         let rises = |along: Vec3| height(along).zip(height(-along)).filter(|_| !air.step.airborne()).map_or(0.0, |(far, near)| ((far - near) / (2.0 * along.length())).clamp(-1.0, 1.0));
         let (climbs, across) = (rises(Vec3::NEG_Z * 0.3).atan(), rises(Vec3::X * 0.3).atan());
+        let over = (across.tan() - (skis.lean + (across - skis.lean).clamp(-ROLLS, ROLLS)).tan()).abs().min(0.6);
+        skis.ground = skis.ground + (Vec3::new(climbs, across, over) - skis.ground) * (1.0 - (-LIES_EASE * dt).exp());
+        let Vec3 { x: climbs, y: across, z: over } = skis.ground;
         let rolls = (across - skis.lean).clamp(-ROLLS, ROLLS);
         // Over the ground by a ski, and as much as its lower one would lie in it
-        let up = Vec3::Y * (SOLE + APART * (across.tan() - (skis.lean + rolls).tan()).abs().min(0.6));
+        let up = Vec3::Y * (SOLE + APART * over);
         let Some((root, standing)) = skis.stands else { continue };
-        let over = Quat::from_rotation_z(skis.lean);
+        let leans = Quat::from_rotation_z(skis.lean);
         if let Ok(mut root) = transforms.get_mut(root) {
-            root.set_if_neq(Transform { translation: up + over * standing.translation, rotation: over * standing.rotation, ..standing });
+            root.set_if_neq(Transform { translation: up + leans * standing.translation, rotation: leans * standing.rotation, ..standing });
         }
         // Of a joint, in the actor's frame
         let stands = |joint: Entity, transforms: &Query<&mut Transform>| {
@@ -477,7 +486,7 @@ mod tests {
         let foot = world.spawn((Transform::from_xyz(0.1, 0.1, 0.0), ChildOf(root))).id();
         let pair = [(); 2].map(|_| world.spawn((Transform::IDENTITY, ChildOf(actor))).id());
         let feet = Some([(foot, Quat::IDENTITY, Vec3::new(0.1, 0.1, 0.0)); 2]);
-        world.entity_mut(actor).insert(Skis { pair, feet, stands: Some((root, Transform::IDENTITY)), chest: Some(chest), clip: None, facing: None, lean: 0.0 });
+        world.entity_mut(actor).insert(Skis { pair, feet, stands: Some((root, Transform::IDENTITY)), chest: Some(chest), clip: None, facing: None, lean: 0.0, ground: Vec3::ZERO });
         for step in 0..40 {
             world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(16));
             // To its left, which is counter-clockwise from above
