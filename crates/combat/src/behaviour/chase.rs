@@ -102,11 +102,7 @@ fn spot(dice: &crate::dice::Dice, npc: Entity, home: Qrz, now: Moment) -> Qrz {
 /// way to the column `spot`: one nearer it, dry and not crowded. None
 /// where it has arrived or no such tile leads on, and it stands.
 fn stroll(map: &Map, nntree: &NNTree, from: Qrz, spot: Qrz) -> Option<Qrz> {
-    let left = from.flat_distance(&spot);
-    map.neighbors(from)
-        .into_iter()
-        .map(|(neighbor, _)| neighbor)
-        .find(|neighbor| neighbor.flat_distance(&spot) < left && map.water_over(*neighbor).is_none() && uncrowded(nntree, *neighbor))
+    nearer(map, nntree, from, None, spot).find(|next| map.water_over(*next).is_none())
 }
 
 /// Holds `npc` to a walk, or lets it run, from its next tick on: the last
@@ -154,12 +150,12 @@ pub(super) fn uncrowded(nntree: &NNTree, tile: Qrz) -> bool {
     nntree.locate_all_at_point(&Loc::new(tile + Qrz::Z)).count() < 7
 }
 
-/// The neighbour of the floor tile `from` a returning NPC steps to on its
-/// way to `goal`: the nearest to it of those it walks onto, not crowded.
-fn step(map: &Map, nntree: &NNTree, from: Qrz, goal: Qrz) -> Option<Qrz> {
-    map.steps(from, Climb::WALK)
-        .filter(|&neighbor| uncrowded(nntree, neighbor))
-        .min_by_key(|neighbor| neighbor.distance(&goal))
+/// The tiles beside the floor tile `from` it walks onto on its way to `goal`
+/// over open ground: those that lie nearer that and are not crowded, and that a
+/// body longer than a tile goes on to from the one it `came` from ([`goes_on`]).
+fn nearer<'a>(map: &'a Map, nntree: &'a NNTree, from: Qrz, came: Option<Qrz>, goal: Qrz) -> impl Iterator<Item = Qrz> + 'a {
+    let left = from.flat_distance(&goal);
+    map.steps(from, Climb::WALK).filter(move |next| next.flat_distance(&goal) < left && goes_on(came, *next) && uncrowded(nntree, *next))
 }
 
 /// Whether `blow`, struck by a body longer than a tile that lies on `lies`, its
@@ -266,7 +262,7 @@ pub fn chase(
                 let next = match trail.lead_home(&map, floor, &came, place, |at, _| at.flat_distance(&place) <= HOME, bound, now) {
                     Lead::Along(next, _) => Some(next),
                     // With no way home it goes as near as it can
-                    Lead::Open | Lead::Shut => step(&map, &nntree, floor, *home),
+                    Lead::Open | Lead::Shut => nearer(&map, &nntree, floor, came.first().copied(), *home).next(),
                 };
                 if let Some(next) = next {
                     trail.steps(&map, floor, next);
@@ -336,7 +332,7 @@ pub fn chase(
                     let to = map.stood(Qrz { z: home.z, ..to })?;
                     match trail.lead(&map, floor, &came, to, |at, _| at == to, jump, now) {
                         Lead::Along(next, _) => Some(next),
-                        Lead::Open => map.steps(floor, Climb::WALK).find(|next| next.flat_distance(&to) < floor.flat_distance(&to) && goes_on(came.first().copied(), *next) && uncrowded(&nntree, *next)),
+                        Lead::Open => nearer(&map, &nntree, floor, came.first().copied(), to).next(),
                         Lead::Shut => None,
                     }
                 }
@@ -660,14 +656,19 @@ mod tests {
         assert!(app.world().get::<Status>(hunter).is_some_and(|status| !status.burden), "a target in sight, it runs");
     }
 
+    /// Over open ground every step leads nearer, whatever the levels: a tile no
+    /// nearer that lies level with the goal is as far from it as a nearer one a
+    /// level off, and between two such it would go to and fro.
     #[test]
-    fn a_step_goes_to_the_neighbour_nearest_the_goal() {
-        let (app, _) = ground();
-        let (map, tree) = (app.world().resource::<Map>(), app.world().resource::<NNTree>());
-        let from = Qrz { q: 0, r: 0, z: 0 };
-        let next = step(map, tree, from, Qrz { q: 6, r: 0, z: 0 }).unwrap();
-        assert_eq!(next.flat_distance(&Qrz { q: 6, r: 0, z: 0 }), 5, "one tile closer");
-        assert_eq!(next.flat_distance(&from), 1);
+    fn a_step_over_open_ground_leads_nearer_and_onto_no_full_tile() {
+        let (mut app, _) = ground();
+        lay(&mut app, |q, _| (if q == 1 { -1 } else { 0 }, common::Cover::NONE));
+        let full = (0..common::TILE_SLOTS as usize).fold(common::Cover::NONE, |cover, k| cover.with_boulder(k));
+        let (from, goal) = (Qrz { q: 0, r: 0, z: 0 }, Qrz { q: 6, r: -2, z: 0 });
+        let steps = |app: &App| nearer(app.world().resource::<Map>(), app.world().resource::<NNTree>(), from, None, goal).collect::<Vec<_>>();
+        assert_eq!(steps(&app), [Qrz { q: 1, r: 0, z: -1 }, Qrz { q: 1, r: -1, z: -1 }]);
+        lay(&mut app, |q, r| (if q == 1 { -1 } else { 0 }, if (q, r) == (1, 0) { full } else { common::Cover::NONE }));
+        assert_eq!(steps(&app), [Qrz { q: 1, r: -1, z: -1 }]);
     }
 
     /// Lays the ground again, each tile's level and cover as `lies` says.
