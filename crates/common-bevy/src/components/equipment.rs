@@ -166,6 +166,11 @@ impl Item {
         (self.seed >> 6) as usize % self.piece.cuts() as usize
     }
 
+    /// What its cut is called, before its own name; none for the common one.
+    pub fn prefix(self) -> Option<&'static str> {
+        self.shape().checked_sub(1).map(|cut| self.piece.set().cuts[cut])
+    }
+
     /// Which of its set's colourings it is made in.
     pub fn colouring(self) -> usize {
         (self.seed & 0b111) as usize % self.piece.set().colourings.len()

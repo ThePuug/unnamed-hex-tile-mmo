@@ -1113,7 +1113,8 @@ is a piece, what it gives (**Gear**) and a seed, a byte: the cut in the high two
 bits, the colouring in the low three, each wrapping at what the piece and
 its set have, so every cut comes in every colouring. The three between are
 for the skin a cut wears, of which there is one yet, and are nought in every
-seed made. A seed is made by `equipment::make` alone and read
+seed made. What a cut but the common one is called is its set's to say
+(`kit::Set::cuts`), and stands before a piece's name (`Item::prefix`). A seed is made by `equipment::make` alone and read
 through `Item::shape` and `Item::colouring` and nowhere else. The first cut of
 a piece is its common one. The piece
 loads from `models/<piece>-<cut>.glb`, scene = its cut, `<cut>` the body
@@ -1141,8 +1142,9 @@ nothing is worn: its pieces are drawn in the slots left empty
 more than the sets of kind `Hair`, `Beard`, `Tail` and `Marking` are
 (`Kind::is_item`).
 
-**Gear.** An item has a level and gives some stats or none (`gear::Gives`), and how
-many is how good it is: two pieces of a level give as much of a stat as each
+**Gear.** An item has a level and gives some stats or none (`gear::Gives`), which
+go together only as a `gear::Suffix` has them, so many of its stats in its order,
+and how many is how good it is: two pieces of a level give as much of a stat as each
 other, to whoever wears them, so nothing else of a find varies. What is worn
 moves an absolute, a contest or one of the three no build gives, and never a
 share (`ActorAttributes::share`), so it reaches no rung of a commitment. A stat
@@ -1156,8 +1158,8 @@ from the other. Nothing goes on or off in a fight.
 
 **Loot.** What a creature leaves is drawn as it dies (`loot::leave_loot`), and
 nothing lists what is where: its level is the creature's, each stat it gives
-comes by one chance asked again, so most give none, the first of the attribute
-that creature builds, and its look is the land's (`loot::Fashion`): a style to a
+comes by one chance asked again, so most give none, its suffix is one the
+attribute that creature builds leads, and its look is the land's (`loot::Fashion`): a style to a
 continent, in the style's common cut, or now and then in the one its island has
 for its own, and in any colouring. It is for one of the players who fought the creature (`landing::Fought`),
 drawn evenly, and that one's alone for a while: a second way to share it, a
@@ -1214,11 +1216,11 @@ made of its sounds as they stand, and when one is let out is
 one sound for all (`sfx::Play::heave`), asked for before the blow lands. Only
 what has a look lets out either, so a beast is silent.
 
-**Kept by number.** The store keeps a piece, a stat it gives, a material, a skill, an
+**Kept by number.** The store keeps a piece, a suffix it has, a material, a skill, an
 archetype, an animal, which is numbered with them, and a ledger entry's
 cause by its `id()`, never by a name or a
 place in a table: a piece's from the assets (`kit.IDS` in modelgen,
-shipped in `kit.json`), `Stat::id`, `Material::id`, `AbilityType::id`,
+shipped in `kit.json`), `Suffix::id`, `Material::id`, `AbilityType::id`,
 `EnemyArchetype::id`, `economy::Cause::id` and `settings::Setting::id` in code. A number is given once. A rename or a rework
 keeps it, a new thing takes the next never used, and a removed thing's is
 never given again, or every one a player holds becomes the other thing.

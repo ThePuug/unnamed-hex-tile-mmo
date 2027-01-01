@@ -1693,15 +1693,12 @@ mod tests {
     /// its damage and is told as one.
     #[test]
     fn a_critical_hit_lands_harder_and_is_told_as_one() {
-        use common_bevy::{components::equipment::{Equipment, Item, Piece}, gear::Stat};
+        use common_bevy::gear::Stat;
         let hit = |chance: f32| {
             let mut app = level_ground();
             app.world_mut().resource_mut::<Tuning>().gear_precision = chance;
-            let tuning = *app.world().resource::<Tuning>();
             let (caster, foe) = peers(&mut app);
-            let mut worn = Equipment::default();
-            worn.wear(Item { level: LEVEL as u8, gives: [Stat::Precision].into_iter().collect(), ..Item::of(Piece::named("ranger-vest"), 0) });
-            app.world_mut().entity_mut(caster).insert(ActorAttributes::default().at_level(LEVEL).geared(&tuning, Some(&worn)));
+            app.world_mut().entity_mut(caster).insert(ActorAttributes::default().at_level(LEVEL).with_gear([(Stat::Precision, 1.0)].into_iter().collect()));
             used(&mut app, caster, AbilityType::Frenzy, Some(foe)).into_iter().find_map(|event| match event {
                 GameEvent::Resolved { ent, damage, critical, outcome: Outcome::Landed, .. } if ent == caster => Some((damage, critical)),
                 _ => None,

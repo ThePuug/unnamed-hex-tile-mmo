@@ -98,11 +98,13 @@ impl Kind {
 /// A colour, linear RGB, to each of [`MATERIALS`].
 pub type Colouring = [[f32; 3]; MATERIALS.len()];
 
-/// One set of the kit, and every colouring of it the build ships.
+/// One set of the kit, and every colouring of it the build ships; `cuts`, what
+/// each cut of its pieces after the first, the common one, is called.
 #[derive(Debug)]
 pub struct Set {
     pub name: &'static str,
     pub kind: Kind,
+    pub cuts: &'static [&'static str],
     pub colourings: &'static [Colouring],
 }
 
@@ -171,6 +173,7 @@ mod tests {
         assert!(PIECES.len() <= u8::MAX as usize + 1);
         for piece in PIECES {
             assert!(!piece.fills.is_empty() && piece.shapes > 0 && piece.set < SETS.len(), "{}", piece.name);
+            assert_eq!(SETS[piece.set].cuts.len(), piece.shapes as usize - 1, "{}: each cut but the common one is called something", piece.name);
         }
     }
 

@@ -11,7 +11,7 @@ use common_bevy::{
         loadout::Loadout,
         look::{Look, People, Trait},
     },
-    gear::{Gives, Stat},
+    gear::{Gives, Suffix},
     message::AbilityType,
     systems::When,
 };
@@ -26,8 +26,8 @@ pub fn item(item: Item) -> Value {
     if item.level > 0 {
         kept["level"] = json!(item.level);
     }
-    if item.gives.quality() > 0 {
-        kept["gives"] = item.gives.stats().map(Stat::id).collect();
+    if let Some(suffix) = item.gives.suffix() {
+        (kept["suffix"], kept["quality"]) = (json!(suffix.id()), json!(item.gives.quality()));
     }
     if let Some(instance) = item.instance {
         kept["instance"] = json!(instance);
@@ -158,10 +158,10 @@ fn read_item(kept: &Value) -> Option<Item> {
         Some(_) => Some(number(kept, "instance")?),
         None => None,
     };
-    // A stat this build has not makes the piece one it cannot play, which is
+    // A suffix this build has not makes the piece one it cannot play, which is
     // kept as it is
-    let gives = match kept.get("gives") {
-        Some(gives) => gives.as_array()?.iter().map(|id| Stat::kept_as(id.as_u64()?.try_into().ok()?)).collect::<Option<Gives>>()?,
+    let gives = match number(kept, "suffix") {
+        Some(suffix) => Gives::new(Suffix::kept_as(suffix)?, number(kept, "quality")?),
         None => Gives::NONE,
     };
     let level = number(kept, "level").unwrap_or(0).try_into().ok()?;
@@ -247,7 +247,7 @@ mod tests {
         assert!(distinct(EnemyArchetype::ALL.map(EnemyArchetype::id).to_vec()));
         assert!(distinct(Zone::ALL.map(Zone::id).to_vec()));
         assert!(distinct(What::ALL.map(What::id).to_vec()));
-        assert!(distinct(Stat::ALL.map(Stat::id).to_vec()));
+        assert!(distinct(Suffix::ALL.map(Suffix::id).to_vec()));
     }
 
     #[test]
@@ -259,11 +259,11 @@ mod tests {
         assert_eq!(items(vec![gone.clone(), item(vest)]), (vec![vest], vec![gone]));
         let one = Item { instance: Some(9), ..vest };
         assert_eq!(items(vec![item(one)]).0, vec![one], "one of a kind keeps its number");
-        let fine = Item { level: 12, gives: [Stat::Force, Stat::Recovery].into_iter().collect(), ..vest };
+        let fine = Item { level: 12, gives: Gives::new(Suffix::Swallow, 2), ..vest };
         assert_eq!(items(vec![item(fine)]).0, vec![fine], "a piece keeps its level and what it gives");
         let mut newer = item(fine);
-        newer["gives"] = json!([Stat::Force.id(), 4_000_000]);
-        assert_eq!(items(vec![newer.clone()]), (vec![], vec![newer]), "nor is one that gives what this build has not read as giving less");
+        newer["suffix"] = json!(4_000_000);
+        assert_eq!(items(vec![newer.clone()]), (vec![], vec![newer]), "nor is one that gives what this build has not read as giving nothing");
         assert_eq!((since(&lying(fine.into(), When(77))), since(&lot(fine.into()))), (Some(When(77)), None));
         assert_eq!(stacks(vec![stack(wood), odd.clone()]), (vec![wood], vec![odd.clone()]));
         assert_eq!(lots(vec![lot(one.into()), odd.clone(), lot(wood.into())]), (vec![one.into(), wood.into()], vec![odd]), "a pile holds either");

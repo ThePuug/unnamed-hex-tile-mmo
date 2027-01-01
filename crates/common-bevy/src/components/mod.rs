@@ -434,7 +434,12 @@ impl ActorAttributes {
 
     /// The same build in `worn`, or in nothing
     pub fn geared(self, tuning: &Tuning, worn: Option<&equipment::Equipment>) -> Self {
-        Self { gear: worn.map_or(Gear::default(), |worn| Gear::of(tuning, worn, self.level)), ..self }
+        self.with_gear(worn.map_or(Gear::default(), |worn| Gear::of(tuning, worn, self.level)))
+    }
+
+    /// The same build given `gear` by what it wears
+    pub fn with_gear(self, gear: Gear) -> Self {
+        Self { gear, ..self }
     }
 
     /// What its actor wears gives it
@@ -763,7 +768,6 @@ mod tests {
     /// share, so gear neither reaches a rung nor fills a build out.
     #[test]
     fn what_is_worn_moves_its_own_stat_and_no_attribute() {
-        use crate::components::equipment::{Equipment, Item, Piece};
         let tuning = Tuning::DEFAULT;
         let reads: [(Stat, fn(&ActorAttributes, &Tuning) -> f32); 15] = [
             (Stat::Constitution, |attrs, tuning| attrs.constitution(tuning)),
@@ -784,9 +788,7 @@ mod tests {
         ];
         let bare = all_in(Attribute::Power, 4).at_level(20);
         for own in Stat::ALL {
-            let mut worn = Equipment::default();
-            worn.wear(Item { level: 20, gives: [own].into_iter().collect(), ..Item::of(Piece::named("ranger-vest"), 0) });
-            let geared = bare.geared(&tuning, Some(&worn));
+            let geared = bare.with_gear([(own, 1.0)].into_iter().collect());
             for (stat, read) in reads {
                 let (with, without) = (read(&geared, &tuning), read(&bare, &tuning));
                 assert!(if stat == own { with > without } else { with == without }, "{own:?} worn, {stat:?} goes from {without} to {with}");
@@ -800,11 +802,9 @@ mod tests {
     /// less long.
     #[test]
     fn haste_quickens_a_blow_and_no_parry() {
-        use crate::{components::equipment::{Equipment, Item, Piece}, message::AbilityType};
+        use crate::message::AbilityType;
         let tuning = Tuning::DEFAULT;
-        let mut worn = Equipment::default();
-        worn.wear(Item { gives: [Stat::Haste].into_iter().collect(), ..Item::of(Piece::named("ranger-vest"), 0) });
-        let (bare, quick) = (ActorAttributes::default(), ActorAttributes::default().geared(&tuning, Some(&worn)));
+        let (bare, quick) = (ActorAttributes::default(), ActorAttributes::default().with_gear([(Stat::Haste, 1.0)].into_iter().collect()));
         assert!(quick.activation(&tuning, AbilityType::Cut) < bare.activation(&tuning, AbilityType::Cut));
         assert!(quick.rests(&tuning, 0.0) < bare.rests(&tuning, 0.0));
         assert_eq!(quick.activation(&tuning, AbilityType::Parry), bare.activation(&tuning, AbilityType::Parry));

@@ -189,9 +189,10 @@ fn kit() -> String {
             })
             .collect();
         out.push_str(&format!(
-            "    Set {{ name: {:?}, kind: Kind::{}, colourings: &[{}] }},\n",
+            "    Set {{ name: {:?}, kind: Kind::{}, cuts: &{:?}, colourings: &[{}] }},\n",
             set["name"].as_str().expect("a set's name"),
             variant(set["kind"].as_str().expect("a set's kind")),
+            set["cuts"].as_array().map_or(Vec::new(), |cuts| cuts.iter().map(|cut| cut.as_str().expect("a cut's name")).collect::<Vec<_>>()),
             colourings.join(", "),
         ));
     }

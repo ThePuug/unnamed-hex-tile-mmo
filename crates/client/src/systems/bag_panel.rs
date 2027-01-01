@@ -313,11 +313,13 @@ pub(crate) fn cell_contents(cell: &mut ChildSpawnerCommands, asset_server: &Asse
     }
 }
 
-/// A piece's name as the detail writes it: its stem in words.
+/// A piece's name as the detail writes it: what its cut is called, its stem in
+/// words, and its suffix, where it has them.
 fn piece_title(item: Item) -> String {
-    let words = item.piece.name().replace('-', " ");
-    let mut chars = words.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+    let stem = item.piece.name().replace('-', " ");
+    let words: Vec<&str> = item.prefix().into_iter().chain([&*stem]).chain(item.gives.suffix().map(|suffix| suffix.name())).collect();
+    let title = words.join(" ");
+    title[..1].to_uppercase() + &title[1..]
 }
 
 /// The detail of `selected`: its icon, name and weight, what a piece `adds` to
@@ -367,5 +369,22 @@ fn spawn_detail(pane: &mut ChildSpawnerCommands, asset_server: &AssetServer, sel
                 hint_row(pane, None, &[Hint::key(crate::cap!(KEYCODE_DROP), does)]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common_bevy::{components::equipment::{make, Piece}, gear::{Gives, Suffix}};
+
+    /// A name says what is to be seen of a piece's cut and what it gives, and of a
+    /// common one in the common cut neither.
+    #[test]
+    fn a_piece_is_named_by_its_cut_and_its_suffix() {
+        let vest = |cut: u8, gives: Gives| piece_title(Item { gives, ..Item::of(Piece::named("ranger-vest"), make(cut, 3)) });
+        assert_eq!(vest(0, Gives::NONE), "Ranger vest");
+        assert_eq!(vest(1, Gives::NONE), "Studded ranger vest");
+        assert_eq!(vest(0, Gives::new(Suffix::Bear, 1)), "Ranger vest of the Bear");
+        assert_eq!(vest(2, Gives::new(Suffix::Owl, 4)), "Strapped ranger vest of the Owl");
     }
 }
