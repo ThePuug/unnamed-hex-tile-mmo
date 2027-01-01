@@ -46,12 +46,15 @@ pub struct Status {
     /// sent as it changes
     pub bleeds: u8,
     /// What it rides, which has a speed, a turn and may have a momentum of
-    /// its own (`common::mount`), until it fights, uses a skill, gathers or
-    /// glides
+    /// its own (`common::mount`), until something ends the ride
+    /// (`Kind::ends`) or it glides
     pub mounted: Option<Kind>,
     /// The second mount it has with it, which a press of the jump key in the
     /// air has it on. Unbuilt: a slot of its equipment to hold it
     pub second: Kind,
+    /// Struck lately: it gets on no second mount, and glides under none, for
+    /// `remaining` seconds ([`Status::shake`]); its `pace` is unused
+    pub shaken: Option<Timed>,
     /// Pinned: no skill of its own that is only a move, for `remaining`
     /// seconds ([`Status::pin`]); its `pace` is unused
     pub pinned: Option<Timed>,
@@ -317,6 +320,18 @@ impl Status {
         self.slow = Some(Timed { pace: (pace * held).max(floor.min(pace)), remaining: seconds.max(left) });
     }
 
+    /// Whether it was struck too lately to get on its second mount
+    pub fn is_shaken(&self) -> bool {
+        self.shaken.is_some_and(|shaken| shaken.remaining > 0.0)
+    }
+
+    /// Strikes it off what it rides and keeps it off its second mount for
+    /// `seconds` from now.
+    pub fn shake(&mut self, seconds: f32) {
+        self.dismount(Dismount::Struck);
+        self.shaken = Some(Timed { pace: 1.0, remaining: seconds });
+    }
+
     /// Whether it is pinned now: no skill that is only a move
     pub fn is_pinned(&self) -> bool {
         self.pinned.is_some_and(|pinned| pinned.remaining > 0.0)
@@ -336,7 +351,7 @@ impl Status {
     /// Returns whether any was counting.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut counted = false;
-        for slot in [&mut self.slow, &mut self.root, &mut self.held, &mut self.pinned, &mut self.perfect_stride, &mut self.bloodlust, &mut self.braced, &mut self.surge, &mut self.vigil, &mut self.lurk, &mut self.flow] {
+        for slot in [&mut self.slow, &mut self.root, &mut self.held, &mut self.shaken, &mut self.pinned, &mut self.perfect_stride, &mut self.bloodlust, &mut self.braced, &mut self.surge, &mut self.vigil, &mut self.lurk, &mut self.flow] {
             if let Some(timed) = slot {
                 timed.remaining -= dt;
                 if timed.remaining <= 0.0 {

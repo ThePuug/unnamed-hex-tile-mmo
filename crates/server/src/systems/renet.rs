@@ -636,6 +636,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Activate { ent, .. }
         | Event::RespecAttributes { ent, .. }
         | Event::Say { ent, .. }
+        | Event::Fell { ent, .. }
         | Event::Resolved { ent, .. } => Some(Route::Seen(*ent)),
         // Only its owner's bar shows a recharge
         Event::Recharge { ent, .. }

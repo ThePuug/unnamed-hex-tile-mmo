@@ -83,6 +83,9 @@ pub enum Event {
     /// that ends with nothing done. `dot` marks a wound's tick, shown
     /// apart from a blow.
     Resolved { ent: Entity, ability: AbilityType, target: Option<Entity>, damage: f32, outcome: Outcome, dot: bool },
+    /// Server → Client: `ent` came down from a fall that took `damage` of its
+    /// health.
+    Fell { ent: Entity, damage: f32 },
     /// Server → Client: `ent`'s `ability` recharges from `began`, on the
     /// game clock, for `length`, sent once as its activation ends.
     Recharge { ent: Entity, ability: AbilityType, began: Moment, length: std::time::Duration },
@@ -345,6 +348,7 @@ impl Event {
             | Event::UseAbility { ent, .. }
             | Event::Activate { ent, .. }
             | Event::Resolved { ent, .. }
+            | Event::Fell { ent, .. }
             | Event::Recharge { ent, .. }
             | Event::MovementIntent { ent, .. }
             | Event::Displace { ent, .. }

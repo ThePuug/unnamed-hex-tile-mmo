@@ -26,7 +26,7 @@ use common_bevy::{
     resources::{map::Map, InputQueues, Piece, Queued},
     settings::Settings,
     systems::bodies::Shut,
-    systems::movement::{advance, calculate_movement, dash, press, support_y_from, Afoot, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, SPRINT_LAPSE_MS, TURN_REPEAT_MS},
+    systems::movement::{advance, calculate_movement, dash, press, shaken_off, support_y_from, Afoot, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, SPRINT_LAPSE_MS, TURN_REPEAT_MS},
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -117,7 +117,7 @@ pub(crate) fn replayed(
     settings: &Settings,
 ) -> (MovementOutput, Status) {
     let mut status = Status::default();
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry: turn.carry };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry: turn.carry, fell_ms: 0 };
     let end = queue.iter().rev().fold(start, |at, queued| {
         status = queued.under.unwrap_or(status);
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk, sprint_ms: at.sprint_ms, carry: at.carry };
@@ -186,10 +186,11 @@ pub fn replay(
     let key_bits = if Status::holds(Some(&*status)) { KeyBits::default() } else { *key_bits };
     let course = key_bits.course();
     let mut carry = turn.carry;
-    if key_bits.is_pressed(KB_JUMP) { air = press(air, course, typ, status, &mut carry, settings, queued.fights); }
+    air = shaken_off(air, status, settings);
+    if key_bits.is_pressed(KB_JUMP) { air = press(air, course, typ, status, &mut carry, settings); }
     // Whether its player can pay for a dash is asked as the key is pressed
     if key_bits.is_pressed(KB_DASH) { air = dash(air, course, key_bits.faced(turn.heading, status.turn_pace(settings)), status, settings); }
-    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry };
+    let start = MovementOutput { position, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: air, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry, fell_ms: 0 };
     let unsent = Piece { dt: *unsent, shut: queued.shut };
     queued.sent.iter().chain([&unsent]).fold(start, |at, &Piece { dt, shut }| {
         let turns = status.turn_pace(settings);

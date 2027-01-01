@@ -17,7 +17,7 @@ use common_bevy::{
     message::{Event, *},
     resources::{map::Map, InputQueues},
     settings::Setting,
-    systems::{bodies::{Held, Shut}, movement::{advance, dash, press, Afoot, MovementInput, MOVEMENT_SPEED}},
+    systems::{bodies::{Held, Shut}, movement::{advance, dash, hurt, press, shaken_off, Afoot, MovementInput, MOVEMENT_SPEED}},
 };
 use common::network::Identity;
 use crate::{network::ServerNet, *};
@@ -235,12 +235,14 @@ pub fn try_input(
 /// a rider off its horse, or a bouncer that throws it off, is sent as the
 /// whole of its status, behind the input before it, so its client replays
 /// each on what it rode or walked. A press that dashes is paid for as it is taken, and is nothing where its
-/// player has not the endurance for it, or has a parry under way.
+/// player has not the endurance for it, or has a parry under way. A fall it
+/// comes down from takes its part of the player's health
+/// (`movement::hurt`), which no build and no block spares.
 pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
     mut buffers: ResMut<InputQueues>,
-    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Has<RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>, Option<&common_bevy::components::resources::CombatState>)>,
+    mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Has<RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>, Option<&mut Health>)>,
     map: Res<Map>,
     held: Res<Held>,
     settings: Res<common_bevy::settings::Settings>,
@@ -250,7 +252,7 @@ pub fn apply(
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
         let (ent, key_bits, dt, seq) = (*ent, *key_bits, *dt, *seq);
         let Some(buffer) = buffers.get_mut(&ent) else { continue };
-        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ, endurance, side, intent, activating, combat)) = query.get_mut(ent) else { continue };
+        let Ok((mut heading, mut turn, mut position, mut airtime, attrs, dead, kept, typ, endurance, side, intent, activating, health)) = query.get_mut(ent) else { continue };
         let Some(common_bevy::resources::Queued { input: front, .. }) = buffer.queue.front_mut() else {
             panic!("Queue invariant violation: entity {ent} has empty queue");
         };
@@ -272,10 +274,11 @@ pub fn apply(
         // A held or a dead player's keys do nothing; the client predicts it the same way
         let key_bits = if dead || Status::holds(Some(&status)) { KeyBits::default() } else { key_bits };
         let course = key_bits.course();
+        airtime.state = shaken_off(airtime.state, &status, &settings);
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
         if opens && key_bits.is_pressed(KB_JUMP) {
-            airtime.state = press(airtime.state, course, typ, &mut status, &mut turn.carry, &settings, combat.is_some_and(|combat| combat.in_combat));
+            airtime.state = press(airtime.state, course, typ, &mut status, &mut turn.carry, &settings);
         }
         let faced = key_bits.faced(turn.heading, status.turn_pace(&settings));
         if opens && key_bits.is_pressed(KB_DASH) {
@@ -322,6 +325,13 @@ pub fn apply(
         if let Some(mut kept) = kept.filter(|kept| **kept != status) {
             *kept = status;
             commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Status(status) } });
+        }
+        let hurts = hurt(out.fell_ms, &settings);
+        if let Some(mut health) = health.filter(|health| hurts > 0.0 && health.state > 0.0) {
+            let damage = hurts * health.max;
+            health.state = (health.state - damage).max(0.0);
+            commands.write_message(Do { event: Event::Fell { ent, damage } });
+            commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Health(*health) } });
         }
         // Where it is over the ground: a tile higher or lower is no step.
         let over = |at: &Position| (at.tile.q, at.tile.r, at.offset.xz());
@@ -651,29 +661,47 @@ mod tests {
         assert_eq!(dashes(100.0, Activating(Some(parry))), (100.0, false));
     }
 
-    /// A player gets on its skis out of a fight and never in one.
+    /// A player falls unhurt as far as is safe, loses half its health halfway
+    /// from there to the fall that kills it, whatever its health, and is told of
+    /// it; one struck lately opens no glider, and is let go by the one it has.
     #[test]
-    fn no_skis_are_got_on_in_a_fight() {
-        let mounted = |in_combat: bool| {
+    fn a_fall_hurts_and_a_hit_keeps_a_glider_shut() {
+        use common_bevy::components::{entity_type::{decorator::Decorator, EntityType}, Air};
+        let settings = common_bevy::settings::Settings::default();
+        let (safe, deadly) = (settings.get(Setting::SafeFall), settings.get(Setting::DeadlyFall));
+        let falls = |levels: i32, max: f32, state: Air, status: Status| {
             let mut app = App::new();
             app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
             app.add_message::<Do>();
             app.init_resource::<InputQueues>();
-            app.init_resource::<common_bevy::settings::Settings>();
+            app.insert_resource(settings);
             app.init_resource::<Held>();
-            app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            map.insert(qrz::Qrz::default(), EntityType::Decorator(Decorator::default()));
+            app.insert_resource(map);
             app.add_systems(Update, apply);
-            let falling = AirTime { state: common_bevy::components::Air::Falling(0), ..default() };
-            let combat = common_bevy::components::resources::CombatState { in_combat, ..default() };
-            let ent = app.world_mut().spawn((Heading::default(), Turn::default(), Position::default(), falling, Status { second: common::mount::Kind::Skis, ..default() }, combat)).id();
+            let at = Position::new(qrz::Qrz::Z, Vec3::Y * levels as f32 * common::grid::RISE);
+            let ent = app.world_mut().spawn((Heading::default(), Turn::default(), at, AirTime { state, ..default() }, status, Health::full(max))).id();
             app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
                 queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
-            app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: KeyBits::from(KB_JUMP), dt: 0, seq: 2 } });
-            app.update();
-            app.world().get::<Status>(ent).unwrap().mounted
+            let mut told = 0.0;
+            for dt in std::iter::once(0).chain([50; 60]) {
+                app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: KeyBits::from(KB_JUMP), dt, seq: 2 } });
+                app.update();
+                told += app.world_mut().resource_mut::<Messages<Do>>().drain().map(|message| if let Event::Fell { damage, .. } = message.event { damage } else { 0.0 }).sum::<f32>();
+            }
+            let world = app.world();
+            (1.0 - world.get::<Health>(ent).unwrap().state / max, told / max, world.get::<AirTime>(ent).unwrap().state)
         };
-        assert_eq!(mounted(false), Some(common::mount::Kind::Skis));
-        assert_eq!(mounted(true), None);
+        let shaken = Status { shaken: Some(common_bevy::components::status::Timed { pace: 1.0, remaining: 1.0 }), ..default() };
+        for max in [1000.0, 1400.0] {
+            assert_eq!(falls(safe, max, Air::Falling(0), shaken), (0.0, 0.0, Air::Grounded));
+            let (lost, told, air) = falls((safe + deadly) / 2, max, Air::Falling(0), shaken);
+            assert!((lost - 0.5).abs() < 0.01 && lost == told && air == Air::Grounded, "halfway took {lost} of {max}");
+            assert_eq!(falls(deadly + 1, max, Air::Falling(0), shaken).0, 1.0);
+        }
+        assert_eq!(falls((safe + deadly) / 2, 1000.0, Air::Falling(0), Status::default()).2, Air::Gliding, "unstruck it opens its glider");
+        assert!(falls((safe + deadly) / 2, 1000.0, Air::Gliding, shaken).0 > 0.5, "struck under it, it falls");
     }
 
     /// A blow that lands ends the sprint of whoever it lands on and of who

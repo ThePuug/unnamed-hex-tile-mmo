@@ -210,6 +210,20 @@ settings! {
         id: 72, subject: Subject::Travel, advanced: true, hot: true, name: "Ski Late Jump", unit: MILLIS, default: 200, range: (0, 250),
         says: "How long after flying off an edge a skier may still jump",
     },
+    /// The levels a player falls unhurt: over what a jump, a throw's wall or a
+    /// skier's flight down a slope comes to.
+    SafeFall = Row {
+        id: 73, subject: Subject::Travel, advanced: false, hot: true, name: "Safe Fall", unit: Unit::Of("levels"), default: 8, range: (0, 200),
+        says: "How far a player falls without being hurt",
+    },
+    /// The levels of a fall that takes the whole of a player's health. One
+    /// halfway to it from [`Setting::SafeFall`] takes half, and lasts as long
+    /// as a hit keeps a player off its second mount
+    /// (`movement::shakes`).
+    DeadlyFall = Row {
+        id: 74, subject: Subject::Travel, advanced: false, hot: true, name: "Deadly Fall", unit: Unit::Of("levels"), default: 40, range: (1, 500),
+        says: "How far a fall kills; one that takes half times a hit's remount wait",
+    },
     /// A swimmer's pace, as a share of its pace on land: water deep enough
     /// to float it is a crossing, never a road.
     SwimPace = Row {

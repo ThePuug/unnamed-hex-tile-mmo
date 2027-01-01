@@ -15,7 +15,7 @@ use common_bevy::{
         heading::Heading,
         keybits::*,
         position::Position,
-        resources::{CombatState, Endurance},
+        resources::Endurance,
         status::Status,
         target::Target,
         ActorAttributes, AirTime, Turn,
@@ -82,7 +82,7 @@ impl Settling {
 pub fn update_keybits(
     mut keys: crate::systems::help::Keys,
     mut presses: crate::systems::action_bar::Presses,
-    mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>, Option<&common_bevy::components::activation::Activating>, &Status, Option<&CombatState>), With<Actor>>,
+    mut query: Query<(Entity, &mut KeyBits, &Target, Option<&common_bevy::components::loadout::Loadout>, Option<&common_bevy::components::ActorAttributes>, Option<&common_bevy::components::activation::Activating>, &Status), With<Actor>>,
     (tuning, settings): (Res<common_bevy::tuning::Tuning>, Res<common_bevy::settings::Settings>),
     mut writer: MessageWriter<Try>,
     mut buffers: ResMut<InputQueues>,
@@ -94,8 +94,7 @@ pub fn update_keybits(
     sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
     (lock, shuts, stamina, fallen): (Res<Lock>, Shuts, Query<(&Endurance, &AirTime), With<Actor>>, Query<(), With<DeathMarker>>),
 ) {
-    let Ok((ent, mut keybits0, target, held, attrs, activating, &status, combat)) = query.single_mut() else { return };
-    let fights = combat.is_some_and(|combat| combat.in_combat);
+    let Ok((ent, mut keybits0, target, held, attrs, activating, &status)) = query.single_mut() else { return };
     let attrs = attrs.copied().unwrap_or_default();
     // The dead have no skill and no key but to look about, as on the server
     let fallen = fallen.contains(ent);
@@ -194,7 +193,7 @@ pub fn update_keybits(
     // does, behind a press that settles, as a slide begins, since the one
     // open began before it, after INPUT_ROLL_MS so the server confirms at
     // least that often,
-    let now = Carried::by(ent, &status, fights, &settings);
+    let now = Carried::by(ent, &status, &settings);
     let under = (carried.replace(now) != Some(now)).then_some(status);
     // and as a foe comes to stand beside it or leaves, since which of the two
     // sees that first tells where it can walk
@@ -203,7 +202,7 @@ pub fn update_keybits(
     if opens || !keybits0.same_input(&keybits) || keybits0.accumulator >= INPUT_ROLL_MS * 1_000_000 {
         *keybits0 = keybits;
         let Some(buffer) = buffers.get_mut(&ent) else { return };
-        open_input(buffer, ent, keybits, under, fights, &mut writer);
+        open_input(buffer, ent, keybits, under, &mut writer);
     }
 }
 
@@ -284,10 +283,7 @@ pub fn strike(
     *early = None;
 }
 
-/// What a status and a fight have an actor move under: what the physics reads
-/// of them. A fight is told of late, and the server may have refused a mount
-/// for it that its player is on here, so hearing of one has the player on what
-/// the server says.
+/// What a status has an actor move under: what the physics reads of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carried {
     ent: Entity,
@@ -295,27 +291,29 @@ pub struct Carried {
     pace: f32,
     turn_pace: f32,
     mounted: Option<Kind>,
-    fights: bool,
+    /// What a press in the air gets it on, and whether it may
+    second: Kind,
+    shaken: bool,
 }
 
 impl Carried {
-    fn by(ent: Entity, status: &Status, fights: bool, settings: &common_bevy::settings::Settings) -> Self {
-        Carried { ent, held: status.is_held(), pace: status.pace(settings), turn_pace: status.turn_pace(settings), mounted: status.mounted, fights }
+    fn by(ent: Entity, status: &Status, settings: &common_bevy::settings::Settings) -> Self {
+        Carried { ent, held: status.is_held(), pace: status.pace(settings), turn_pace: status.turn_pace(settings), mounted: status.mounted, second: status.second, shaken: status.is_shaken() }
     }
 }
 
 /// Opens input `seq + 1` at the front of the queue, `under` a status that
-/// has changed, its player in a fight where it `fights`, and puts it on the wire, after flushing what the closing
+/// has changed, and puts it on the wire, after flushing what the closing
 /// input has not sent yet, so the server sees the old input whole before
 /// the new one.
-fn open_input(buffer: &mut InputQueue, ent: Entity, key_bits: KeyBits, under: Option<Status>, fights: bool, writer: &mut MessageWriter<Try>) {
+fn open_input(buffer: &mut InputQueue, ent: Entity, key_bits: KeyBits, under: Option<Status>, writer: &mut MessageWriter<Try>) {
     let Some(front) = buffer.queue.front_mut() else {
         panic!("Queue invariant violation: entity {ent} has empty queue");
     };
     send(front, writer);
     let Event::Input { seq, .. } = front.input else { panic!("not input") };
     let input = Event::Input { ent, key_bits, dt: 0, seq: seq.wrapping_add(1) };
-    buffer.queue.push_front(Queued { under, fights, ..Queued::next(input.clone()) });
+    buffer.queue.push_front(Queued { under, ..Queued::next(input.clone()) });
     writer.write(Try { event: input });
 }
 
@@ -522,10 +520,10 @@ mod tests {
         assert!(!moves(Some((Panel::Menu, Takes::Screen)), KEYCODE_JUMP, true));
     }
 
-    /// One that got on its skis here before it heard of the fight the server
-    /// refused them for is off them as it hears, and gets on none after.
+    /// One that hears of a hit is off its second mount and gets on none until
+    /// that is over, and a mount it has changed to is the one it then gets on.
     #[test]
-    fn news_of_a_fight_has_a_player_off_what_it_was_refused() {
+    fn news_of_a_hit_has_a_player_off_its_second_mount_for_a_while() {
         let mut app = App::new();
         app.insert_resource(rough());
         app.init_resource::<ButtonInput<KeyCode>>();
@@ -544,11 +542,15 @@ mod tests {
         app.add_message::<Try>();
         app.add_message::<Do>();
         app.add_systems(Update, update_keybits);
-        let player = app.world_mut().spawn((Actor, KeyBits::default(), Target::default(), Status { second: Kind::Skis, ..default() }, CombatState::default())).id();
+        let player = app.world_mut().spawn((Actor, KeyBits::default(), Target::default(), Status { second: Kind::Skis, ..default() })).id();
         app.world_mut().resource_mut::<InputQueues>().extend_one((player, InputQueue {
             queue: [Queued::next(Event::Input { ent: player, key_bits: default(), dt: 0, seq: 1 })].into(), ..default() }));
-        let mut rides = |jumps: bool, in_combat: bool| {
-            app.world_mut().get_mut::<CombatState>(player).unwrap().in_combat = in_combat;
+        let mut rides = |jumps: bool, hit: bool, second: Kind| {
+            let mut status = Status { second, ..default() };
+            if hit {
+                status.shake(1.0);
+            }
+            *app.world_mut().get_mut::<Status>(player).unwrap() = status;
             let mut keys = ButtonInput::<KeyCode>::default();
             if jumps {
                 keys.press(KEYCODE_JUMP);
@@ -558,12 +560,16 @@ mod tests {
             let world = app.world();
             let queue = &world.resource::<InputQueues>().get(&player).unwrap().queue;
             let above = Position { tile: Qrz { q: 0, r: 0, z: 40 }, offset: Vec3::ZERO };
-            crate::systems::movement::replayed(queue, above, Turn::default(), Air::Falling(0), MOVEMENT_SPEED, None, 0, world.resource::<Map>(), world.resource::<Settings>()).1.mounted
+            let (out, status) = crate::systems::movement::replayed(queue, above, Turn::default(), Air::Falling(0), MOVEMENT_SPEED, None, 0, world.resource::<Map>(), world.resource::<Settings>());
+            (status.mounted, out.airtime == Air::Gliding)
         };
-        assert_eq!(rides(false, false), None);
-        assert_eq!(rides(true, false), Some(Kind::Skis), "it has not heard");
-        assert_eq!(rides(false, true), None, "it hears");
-        assert_eq!(rides(true, true), None, "and in the fight gets on none");
+        assert_eq!(rides(false, false, Kind::Skis), (None, false));
+        assert_eq!(rides(true, false, Kind::Skis), (Some(Kind::Skis), false), "it has not heard");
+        assert_eq!(rides(false, true, Kind::Skis), (None, false), "it hears");
+        assert_eq!(rides(true, true, Kind::Skis), (None, false), "and gets on none");
+        assert_eq!(rides(false, false, Kind::Glider), (None, false), "it is over it, and has taken its glider");
+        assert_eq!(rides(true, false, Kind::Glider), (None, true), "which it opens at once");
+        assert_eq!(rides(false, true, Kind::Glider), (None, false), "and another hit has it from under that");
     }
 
     /// The server runs a player's messages as they come and its client runs
@@ -618,9 +624,7 @@ mod tests {
                 queue: [Queued { under: Some(rides), ..Queued::next(Event::Input { ent, key_bits: default(), dt: 0, seq: 1 }) }].into(), ..default() }));
             let turn = Turn { heading: common_bevy::components::heading::Heading::from_slot(walk as u8), ..default() };
             let start = Position::at_tile(map.get_by_qr(walk as i32 % 5 - 2, walk as i32 % 7 - 3).unwrap().0 + Qrz::Z);
-            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry: turn.carry };
-            // In a fight for a part of some walks, where a press gets it on no skis
-            let fighting = |tick: u32| walk % 5 == 0 && (tick / 60) % 2 == 0;
+            let mut server = MovementOutput { position: start, heading: turn.heading, since_step_ms: turn.since_step_ms, airtime: Air::Grounded, trunk: turn.trunk, sprint_ms: turn.sprint_ms, carry: turn.carry, fell_ms: 0 };
             let mut open = 1;
             for tick in 0..250u32 {
                 // New keys every so often, a jump, a press in the air and a
@@ -630,9 +634,8 @@ mod tests {
                 if keyed || faced && tick % 7 == 0 || tick % 120 == 0 {
                     let faces = faced.then(|| common_bevy::components::heading::Heading::from_slot((tick * 5 / 7 % 24) as u8));
                     let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK, KB_FORWARD | KB_SIDE_LEFT, KB_SIDE_RIGHT | KB_DASH, KB_SIDE_RIGHT, KB_FORWARD | KB_EASE, KB_DASH][((tick / 23 + walk) % 10) as usize];
-                    let fights = fighting(tick);
                     world.run_system_once(move |mut buffers: ResMut<InputQueues>, mut writer: MessageWriter<Try>| {
-                        open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { faces, ..keys.into() }, None, fights, &mut writer);
+                        open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { faces, ..keys.into() }, None, &mut writer);
                     }).unwrap();
                 }
                 world.resource_mut::<Time>().advance_by(std::time::Duration::from_micros(15_625));
@@ -640,7 +643,7 @@ mod tests {
                 for Try { event } in world.resource_mut::<Messages<Try>>().drain() {
                     let Event::Input { key_bits, dt, seq, .. } = event else { continue };
                     if seq != open && key_bits.is_pressed(KB_JUMP) {
-                        server.airtime = press(server.airtime, key_bits.course(), Some(&typ), &mut status, &mut server.carry, &settings, fighting(tick));
+                        server.airtime = press(server.airtime, key_bits.course(), Some(&typ), &mut status, &mut server.carry, &settings);
                     }
                     if seq != open && key_bits.is_pressed(KB_DASH) {
                         server.airtime = dash(server.airtime, key_bits.course(), key_bits.faced(server.heading, status.turn_pace(&settings)), &status, &settings);

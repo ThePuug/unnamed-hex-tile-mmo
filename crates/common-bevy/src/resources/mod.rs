@@ -69,9 +69,6 @@ pub struct Queued {
     /// where it runs on what the one before it left: the client's, which
     /// replays each on what its player moved under then.
     pub under: Option<Status>,
-    /// Whether its player was in a fight as it opened, the client's, which a
-    /// press asks ([`crate::systems::movement::press`])
-    pub fights: bool,
 }
 
 /// A piece of an input's time, and the tiles shut to its player as it began:
@@ -86,7 +83,7 @@ pub struct Piece {
 impl Queued {
     /// `input`, run on what the one before it leaves.
     pub fn next(input: Event) -> Self {
-        Queued { input, sent: Vec::new(), shut: Shut::NONE, under: None, fights: false }
+        Queued { input, sent: Vec::new(), shut: Shut::NONE, under: None }
     }
 }
 

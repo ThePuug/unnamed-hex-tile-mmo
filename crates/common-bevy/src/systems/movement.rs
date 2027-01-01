@@ -275,10 +275,10 @@ pub fn glide_fall(settings: &Settings) -> f32 {
 /// has it. On its skis, with the ground only now gone from under it, the press
 /// is the jump it was late for. One that has begun its jump and not left the ground
 /// has nothing to get on yet, and a dash is gone through with. Whatever it rode
-/// it is off by the same press. One that `fights` gets on no second mount but
-/// its glider, which a fight does not end: `status` is left as the
+/// it is off by the same press. One struck lately gets on nothing
+/// ([`Status::shake`]). `status` is left as the
 /// press leaves the actor, for this input and every one after it.
-pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status: &mut Status, carry: &mut Carry, settings: &Settings, fights: bool) -> Air {
+pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status: &mut Status, carry: &mut Carry, settings: &Settings) -> Air {
     match air {
         Air::Grounded => jump(ActorIdentity::crouch_of(typ, Some(&*status), settings), JUMP_DURATION_MS),
         Air::Crouching { .. } | Air::Dashing { .. } | Air::Striding { .. } => air,
@@ -290,19 +290,32 @@ pub fn press(air: Air, course: Option<Course>, typ: Option<&EntityType>, status:
             status.mounted = None;
             air
         }
+        Air::Rising(_) | Air::Falling(_) if status.is_shaken() => air,
         Air::Rising(_) | Air::Falling(_) if status.second == Kind::Glider => {
             status.mounted = None;
             Air::Gliding
         }
-        Air::Rising(_) | Air::Falling(_) if fights => air,
         Air::Rising(_) | Air::Falling(_) => {
             let went = status.mounted.map_or(100, |kind| settings.get(kind.ride().pace));
             *carry = Carry::at(if course.is_some_and(|course| !course.aback()) { went } else { 0 });
             status.mounted = Some(status.second);
             air
         }
-        Air::Gliding => Air::Falling((glide_sink(settings) / GRAVITY) as i16),
+        Air::Gliding => dropped(settings),
     }
+}
+
+/// The air of one whose glider is gone from over it: a fall of the age that
+/// has gathered the glide's sink.
+fn dropped(settings: &Settings) -> Air {
+    Air::Falling((glide_sink(settings) / GRAVITY) as i16)
+}
+
+/// `air` as what struck its actor leaves it: no glider holds one up that is
+/// shaken ([`Status::shake`]). Asked before an input is run, by the server of
+/// each piece and by the client as it replays.
+pub fn shaken_off(air: Air, status: &Status, settings: &Settings) -> Air {
+    if air == Air::Gliding && status.is_shaken() { dropped(settings) } else { air }
 }
 
 /// A jump begun on the ground: its `crouch`, where that has any length, and
@@ -422,6 +435,28 @@ pub fn is_full(map: &Map, floor: Qrz) -> bool {
 pub fn fall(fallen_ms: f32, dt: f32) -> f32 {
     let gathering = (TERMINAL_SPEED / GRAVITY - fallen_ms).clamp(0.0, dt);
     GRAVITY * (fallen_ms * gathering + gathering * gathering / 2.0) + TERMINAL_SPEED * (dt - gathering)
+}
+
+/// The levels a player falls unhurt, and those that take all its health.
+fn hurting(settings: &Settings) -> (f32, f32) {
+    let safe = settings.get(Setting::SafeFall) as f32;
+    (safe, (settings.get(Setting::DeadlyFall) as f32).max(safe + 1.0))
+}
+
+/// The share of a player's whole health that coming down from a fall
+/// `fell_ms` old takes ([`MovementOutput::fell_ms`]): the same for every
+/// player, whatever its level and its build.
+pub fn hurt(fell_ms: u16, settings: &Settings) -> f32 {
+    let (safe, deadly) = hurting(settings);
+    ((fall(0.0, fell_ms as f32) / RISE - safe) / (deadly - safe)).clamp(0.0, 1.0)
+}
+
+/// The seconds a hit keeps a player off its second mount
+/// ([`Status::shake`]): those of a fall that takes half its health, so one
+/// struck off its glider has fallen that far before it can open it again.
+pub fn shakes(settings: &Settings) -> f32 {
+    let (safe, deadly) = hurting(settings);
+    fall_time((safe + deadly) / 2.0 * RISE, 0.0).ceil() / 1000.0
 }
 
 /// How long a fall `fallen_ms` old takes to drop `height` more, in
@@ -737,6 +772,11 @@ pub struct MovementOutput {
     pub sprint_ms: u16,
     /// At rest without a momentum
     pub carry: Carry,
+    /// The age of the fall it came down from in this time, the longest of
+    /// them, which [`hurt`] reads: less what the ground fell away under it the
+    /// way it went, so a flight down a slope lands as softly as it looks, and
+    /// none where water or a bouncer took it
+    pub fell_ms: u16,
 }
 
 /// The levels a step from over `here_floor` onto `next_floor` passes
@@ -2079,6 +2119,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
     let mut since_step_ms = input.since_step_ms;
     let mut sprint_ms = input.sprint_ms;
     let mut carry = input.carry;
+    let mut fell_ms = 0;
     let clings = input.frame.filter(|frame| clings(Some(frame))).map(|frame| Climb::BOUND.by(Some(&frame), 0.0));
     let mut frame = input.frame.filter(|_| clings.is_none());
     let mut walker = Walker {
@@ -2388,6 +2429,14 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
             _ => landed.map_or((y, walker.aged(dt)), |under| (under, Air::Grounded)),
         };
         (offset.y, walker.trunk) = (walker.y, trunk);
+        if let (Air::Falling(age @ 0..), Air::Grounded) = (flew, walker.air) {
+            let caught = over.is_some_and(|floor| floats(floor, walker.draft, map)) || walker.bounced(offset.xz(), here, over).is_some();
+            if !caught {
+                let way = walked.moved / dt as f32;
+                let climbs = over.map_or(0.0, |floor| walker.grade(offset.xz(), way.normalize_or_zero(), floor)) * STEEPEST * way.length();
+                fell_ms = fell_ms.max((age as f32 + dt as f32 + climbs.min(0.0) / GRAVITY).max(0.0) as u16);
+            }
+        }
         if let Some(momentum) = input.momentum {
             match walker.air {
                 Air::Falling(_) if stood => carry = carry.slips(momentum),
@@ -2415,6 +2464,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         trunk: walker.trunk,
         sprint_ms,
         carry: if input.momentum.is_some() { carry } else { Carry::default() },
+        fell_ms,
     }
 }
 
@@ -2422,6 +2472,19 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
 mod tests {
     use super::*;
     use crate::outline::bent::{bend, drawn};
+
+    /// A hit keeps a player off its glider for as long as a fall that takes half
+    /// its health, and no longer.
+    #[test]
+    fn a_hit_shakes_for_the_fall_that_takes_half() {
+        for (safe, deadly) in [(8, 40), (0, 20), (30, 200)] {
+            let mut settings = Settings::default();
+            settings.set(Setting::SafeFall, safe);
+            settings.set(Setting::DeadlyFall, deadly);
+            let ms = (shakes(&settings) * 1000.0).round() as u16;
+            assert!((hurt(ms, &settings) - 0.5).abs() < 0.01, "{safe} to {deadly}: {ms} ms takes {}", hurt(ms, &settings));
+        }
+    }
     use crate::components::entity_type::{decorator::Decorator, EntityType};
 
     /// The game's grid: the surface the feet are held to reads its rise.
@@ -3434,6 +3497,50 @@ mod tests {
         (map, MovementInput { draft: DRAFT, ..walking(Heading::NORTH, false) })
     }
 
+    /// A fall is as old as it was where it came down, however its time is
+    /// sliced: younger for one going on down a slope, as the ground fell from
+    /// it, no older for one going up one, and none into deep water or onto a
+    /// bouncer, which take it.
+    #[test]
+    fn a_fall_is_told_by_what_it_comes_down_on() {
+        const LEVELS: f32 = 20.0;
+        let whole = fall_time(LEVELS * RISE, 0.0).ceil() as u16;
+        let fell = |map: &Map, mut input: MovementInput, slice: i16| {
+            input.position.offset.y += LEVELS * RISE;
+            input.airtime = Air::Falling(0);
+            let mut fell = 0;
+            for _ in 0..3000 / slice {
+                let out = calculate_movement(input, slice, map);
+                fell = fell.max(out.fell_ms);
+                input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+            }
+            fell
+        };
+        let flat = create_test_map();
+        flat_ground(&flat, 30);
+        for slice in [1, 16, 250, 3000] {
+            assert_eq!(fell(&flat, walking(Heading::NORTH, false), slice), whole, "{slice} ms slices");
+            assert_eq!(fell(&flat, walking(Heading::NORTH, true), slice), whole, "going ahead, {slice} ms slices");
+        }
+        let hill = create_test_map();
+        for (q, r) in (-60..=60).flat_map(|q| (-60..=60).map(move |r| (q, r))) {
+            hill.insert(Qrz { q, r, z: -q }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: true }));
+        }
+        let going = |degrees: f32| MovementInput { movement_speed: 2.0 * MOVEMENT_SPEED, ..walking(Heading::from_degrees(degrees), true) };
+        let (down, up) = (going(90.0), going(270.0));
+        let of = |input: MovementInput| {
+            let out = calculate_movement(MovementInput { airtime: Air::Falling(0), position: Position { offset: Vec3::Y * LEVELS * RISE, ..input.position }, ..input }, 3000, &hill);
+            out.fell_ms
+        };
+        // It is longer falling after the ground, and comes down on it no harder
+        // than what it gains on it
+        assert!(of(down) < whole + 200 && of(down) > whole / 2, "{} against {whole}", of(down));
+        assert!(of(up) < whole, "up a slope it has less far to fall: {}", of(up));
+        assert_eq!(fell(&lake(3, 6).0, lake(3, 6).1, 16), 0, "deep water takes it");
+        assert!(fell(&lake(1, 6).0, lake(1, 6).1, 16) > 0, "shallow does not");
+        assert_eq!(fell(&sprung(5, 0), walking(Heading::NORTH, false), 16), 0, "and a bouncer throws it again");
+    }
+
     /// Runs `input` `ms` milliseconds in `slice` millisecond steps.
     fn run(mut input: MovementInput, ms: i16, slice: i16, map: &Map) -> MovementInput {
         for _ in 0..ms / slice {
@@ -3714,15 +3821,15 @@ mod tests {
             let riding = Status { mounted: Some(mount::Kind::Horse), ..afoot };
             for before in [afoot, riding] {
                 let mut status = before;
-                let jumped = press(Air::Grounded, None, None, &mut status, &mut Carry::default(), &settings, false);
+                let jumped = press(Air::Grounded, None, None, &mut status, &mut Carry::default(), &settings);
                 assert!(matches!(jumped, Air::Crouching { .. }));
-                assert_eq!(press(jumped, None, None, &mut status, &mut Carry::default(), &settings, false), jumped, "a press in the crouch");
+                assert_eq!(press(jumped, None, None, &mut status, &mut Carry::default(), &settings), jumped, "a press in the crouch");
                 assert_eq!(status, before, "a rider jumps on its horse");
                 for air in [Air::Rising(100), Air::Falling(300)] {
                     let mut status = before;
-                    assert_eq!(press(air, None, None, &mut status, &mut Carry::default(), &settings, false), Air::Gliding, "from {air:?}");
+                    assert_eq!(press(air, None, None, &mut status, &mut Carry::default(), &settings), Air::Gliding, "from {air:?}");
                     assert_eq!(status, afoot, "it glides afoot");
-                    assert!(matches!(press(Air::Gliding, None, None, &mut status, &mut Carry::default(), &settings, false), Air::Falling(_)));
+                    assert!(matches!(press(Air::Gliding, None, None, &mut status, &mut Carry::default(), &settings), Air::Falling(_)));
                     assert_eq!(status, afoot, "and falls so");
                 }
             }
@@ -3793,7 +3900,7 @@ mod tests {
         let still = run(landed, 500, 16, &map);
         assert_eq!(still.position.offset.xz(), landed.position.offset.xz(), "it glided on along the ground");
 
-        let let_go = MovementInput { airtime: press(Air::Gliding, None, None, &mut Status::default(), &mut Carry::default(), &Settings::default(), false), ..aloft(Air::Gliding) };
+        let let_go = MovementInput { airtime: press(Air::Gliding, None, None, &mut Status::default(), &mut Carry::default(), &Settings::default()), ..aloft(Air::Gliding) };
         let (before, after) = (calculate_movement(aloft(Air::Gliding), 16, &map), calculate_movement(let_go, 16, &map));
         let (glide, fall) = (aloft(Air::Gliding).position.offset.y - before.position.offset.y, let_go.position.offset.y - after.position.offset.y);
         assert!(fall >= glide && fall < glide * 1.5, "the first tick of the fall drops {fall} against the glide's {glide}");
@@ -3814,11 +3921,11 @@ mod tests {
                 crate::components::entity_type::actor::Resilience::Vital,
                 ActorIdentity::Player(Default::default()),
             ));
-            let pressed = press(Air::Grounded, None, Some(&player), &mut Status { mounted, ..default() }, &mut Carry::default(), &settings, false);
+            let pressed = press(Air::Grounded, None, Some(&player), &mut Status { mounted, ..default() }, &mut Carry::default(), &settings);
             assert_eq!(pressed, Air::Crouching { left, pace, rises: JUMP_DURATION_MS }, "mounted {mounted:?}");
         }
         settings.set(Setting::JumpCrouch, 0);
-        assert_eq!(press(Air::Grounded, None, None, &mut Status::default(), &mut Carry::default(), &settings, false), Air::Rising(JUMP_DURATION_MS));
+        assert_eq!(press(Air::Grounded, None, None, &mut Status::default(), &mut Carry::default(), &settings), Air::Rising(JUMP_DURATION_MS));
     }
 
     /// Winding up to jump it runs on over the ground at the share of its
@@ -3976,7 +4083,7 @@ mod tests {
             for tick in 0..500 {
                 // Now and again it jumps, as one held against a taller rock does
                 if tick % 60 == 59 && input.airtime == Air::Grounded {
-                    input.airtime = press(input.airtime, None, None, &mut Status::default(), &mut Carry::default(), &input.settings, false);
+                    input.airtime = press(input.airtime, None, None, &mut Status::default(), &mut Carry::default(), &input.settings);
                 }
                 let next = run(input, 16, 16, &map);
                 let moved = next.position.offset.xz().distance(input.position.offset.xz());
@@ -4298,26 +4405,11 @@ mod tests {
         for (mounted, course, pace) in [(None, Some(Course::AHEAD), 1.0), (Some(Kind::Horse), Some(Course::AHEAD), horse), (None, None, 0.0), (Some(Kind::Horse), Some(Course::BACK), 0.0)] {
             for air in [Air::Rising(100), Air::Falling(200), Air::Falling(-300)] {
                 let (mut status, mut carry) = (Status { mounted, second: Kind::Skis, ..default() }, Carry::default());
-                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings, false), air);
+                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings), air);
                 assert_eq!((status.mounted, carry.pace()), (Some(Kind::Skis), pace));
-                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings, false), air);
+                assert_eq!(press(air, course, None, &mut status, &mut carry, &settings), air);
                 assert_eq!(status.mounted, None);
             }
-        }
-    }
-
-    /// One in a fight gets on no skis, and off them and under its glider as ever.
-    #[test]
-    fn a_press_in_a_fight_gets_on_nothing_but_a_glider() {
-        let settings = Settings::default();
-        let pressed = |mounted: Option<Kind>, second: Kind, air: Air| {
-            let (mut status, mut carry) = (Status { mounted, second, ..default() }, Carry::default());
-            (press(air, Some(Course::AHEAD), None, &mut status, &mut carry, &settings, true), status.mounted, carry.pace())
-        };
-        for air in [Air::Rising(100), Air::Falling(200)] {
-            assert_eq!(pressed(None, Kind::Skis, air), (air, None, 0.0));
-            assert_eq!(pressed(Some(Kind::Skis), Kind::Skis, air), (air, None, 0.0));
-            assert_eq!(pressed(None, Kind::Glider, air), (Air::Gliding, None, 0.0));
         }
     }
 
@@ -4329,7 +4421,7 @@ mod tests {
         let floor = Qrz { q: 1, r: 0, z: -1 };
         let after = |kind: Kind, airtime: Air, snow: i32| {
             let mut status = Status { mounted: Some(kind), ..default() };
-            let out = MovementOutput { position: Position::at_tile(floor + Qrz::Z), heading: Heading::NORTH, since_step_ms: 0, airtime, trunk: 0.0, sprint_ms: 0, carry: default() };
+            let out = MovementOutput { position: Position::at_tile(floor + Qrz::Z), heading: Heading::NORTH, since_step_ms: 0, airtime, trunk: 0.0, sprint_ms: 0, carry: default(), fell_ms: 0 };
             settle(&mut status, &out, snow, &map);
             status.mounted
         };
@@ -4437,14 +4529,14 @@ mod tests {
 
         let skis = || Status { mounted: Some(Kind::Skis), second: Kind::Skis, ..default() };
         let (mut status, mut carry) = (skis(), Carry::at(200).slips(skis().momentum(&settings).unwrap()));
-        assert_eq!(press(Air::Falling(30), None, None, &mut status, &mut carry, &settings, false), Air::Rising(JUMP_DURATION_MS));
+        assert_eq!(press(Air::Falling(30), None, None, &mut status, &mut carry, &settings), Air::Rising(JUMP_DURATION_MS));
         assert_eq!(status, skis());
         let mut never = Settings::default();
         never.set(Setting::SkiLate, 0);
         let (mut off, mut late) = (skis(), Carry::at(200).slips(skis().momentum(&never).unwrap()));
-        press(Air::Falling(30), None, None, &mut off, &mut late, &never, false);
+        press(Air::Falling(30), None, None, &mut off, &mut late, &never);
         assert_eq!(off.mounted, None, "nor is any press late where no time is set for it");
-        press(Air::Rising(200), None, None, &mut status, &mut carry, &settings, false);
+        press(Air::Rising(200), None, None, &mut status, &mut carry, &settings);
         assert_eq!(status.mounted, None, "a press after that has them off");
     }
 
@@ -4638,7 +4730,7 @@ mod tests {
         let stood = run(still, 1000, 16, &map);
         assert_eq!((stood.airtime, stood.position), (Air::Grounded, at.position));
 
-        let pressed = press(Air::Grounded, None, None, &mut rider.clone(), &mut Carry::default(), &at.settings, false);
+        let pressed = press(Air::Grounded, None, None, &mut rider.clone(), &mut Carry::default(), &at.settings);
         assert!(matches!(pressed, Air::Crouching { .. }), "a press there jumps, and opens no glider");
         let top = |input: MovementInput| (0..40).fold((input, 0f32), |(at, top), _| { let at = run(at, 16, 16, &map); (at, top.max(at.position.offset.y)) });
         let (gone, ran) = top(MovementInput { airtime: pressed, ..at });

@@ -322,6 +322,7 @@ pub fn hear(
                 };
                 (Log::Fight, format!("{} → {}: {ended}", name(*source), name(*target)), if own == Some(*source) { DEALT } else { TAKEN })
             }
+            GameEvent::Fell { ent, damage } => (Log::Fight, format!("{} fell: {damage:.0} dmg", name(*ent)), TAKEN),
             _ => continue,
         };
         let Some((of, ..)) = lines.iter().find(|(_, lines, _)| lines.0 == log) else { continue };

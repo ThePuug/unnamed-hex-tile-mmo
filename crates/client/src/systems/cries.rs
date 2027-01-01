@@ -85,7 +85,7 @@ pub fn cry(
     });
     let mut out: HashMap<Entity, Cry> = HashMap::new();
     for Do { event } in reader.read() {
-        let Event::Resolved { target: Some(target), damage, outcome: Outcome::Landed, dot: false, .. } = *event else { continue };
+        let (Event::Resolved { target: Some(target), damage, outcome: Outcome::Landed, dot: false, .. } | Event::Fell { ent: target, damage }) = *event else { continue };
         let Ok((_, health)) = voiced.get(target) else { continue };
         let was = cried.entry(target).or_default();
         was.sore += damage / health.max;

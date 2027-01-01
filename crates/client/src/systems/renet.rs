@@ -45,6 +45,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::ChunkData { .. } => "ChunkData",
         Event::Activate { .. } => "Activate",
         Event::Resolved { .. } => "Resolved",
+        Event::Fell { .. } => "Fell",
         Event::Recharge { .. } => "Recharge",
         Event::Pong { .. } => "Pong",
         Event::MovementIntent { .. } => "MovementIntent",
@@ -261,6 +262,7 @@ pub fn write_do(
                 | Event::Layout { .. }
                 | Event::Activity { .. }
                 | Event::Activate { .. }
+                | Event::Fell { .. }
                 | Event::Recharge { .. }
                 | Event::RespecAttributes { .. }
                 | Event::SetLoadout { .. }

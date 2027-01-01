@@ -123,7 +123,7 @@ fn rises(ability: AbilityType, outcome: Outcome, damage: f32) -> Option<(String,
 /// As a skill resolves, the body its damage lands on flashes, as does one
 /// whose blow is parried, and its
 /// damage, or the word for how it ended, rises ([`rises`]) in its
-/// outcome's colour.
+/// outcome's colour. What a fall takes is shown as a blow's damage is.
 pub fn on_resolved(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
@@ -132,6 +132,15 @@ pub fn on_resolved(
 ) {
     let now = Moment::ZERO + time.elapsed();
     for message in reader.read() {
+        if let GameEvent::Fell { ent, damage } = message.event {
+            if let Ok(mut fallen) = commands.get_entity(ent) {
+                fallen.try_insert(Struck(now));
+            }
+            if let Ok(body) = bodies.get(ent) {
+                float(&mut commands, format!("{damage:.0}"), outcome_color(Outcome::Landed), body, now);
+            }
+            continue;
+        }
         let GameEvent::Resolved { ent, ability, target, damage, outcome, dot } = message.event else { continue };
         let Some((text, on_target)) = rises(ability, outcome, damage) else { continue };
         // A strike at no one, or at one gone from here, misses over its user

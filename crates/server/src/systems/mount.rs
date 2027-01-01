@@ -9,8 +9,10 @@ use bevy::prelude::*;
 
 use common::mount::{Dismount, Kind};
 use common_bevy::{
-    components::{resources::CombatState, status::Status, AirTime, Mounts},
+    components::{resources::CombatState, status::Status, Air, AirTime, Mounts},
     message::{Component, Event, *},
+    settings::Settings,
+    systems::movement::shakes,
 };
 
 use crate::systems::gathering::Hands;
@@ -43,12 +45,22 @@ pub fn try_mount(
 }
 
 /// Has a player take another second mount it has unlocked with it as its client
-/// asks, on its feet or its first.
-pub fn try_second(mut reader: MessageReader<Try>, mut writer: MessageWriter<Do>, mut statuses: Query<&mut Status>, unlocked: Query<&Mounts>) {
+/// asks, on its feet or its first, on the ground or off it, and never in a
+/// fight.
+pub fn try_second(
+    mut reader: MessageReader<Try>,
+    mut writer: MessageWriter<Do>,
+    mut statuses: Query<&mut Status>,
+    players: Query<(&Mounts, Option<&CombatState>, Option<&AirTime>)>,
+) {
     for message in reader.read() {
         let Try { event: Event::Second { ent, kind } } = message else { continue };
         let (ent, kind) = (*ent, *kind);
-        if !kind.is_second() || !unlocked.get(ent).is_ok_and(|mounts| mounts.0.contains(&kind)) || !statuses.get(ent).is_ok_and(|status| status.second != kind && status.mounted != Some(status.second)) {
+        let Ok((mounts, combat, air)) = players.get(ent) else { continue };
+        if combat.is_some_and(|combat| combat.in_combat) || air.is_some_and(|air| air.state == Air::Gliding) {
+            continue;
+        }
+        if !kind.is_second() || !mounts.0.contains(&kind) || !statuses.get(ent).is_ok_and(|status| status.second != kind && status.mounted != Some(status.second)) {
             continue;
         }
         info!("mount: {ent} has {kind:?} for its second");
@@ -56,27 +68,38 @@ pub fn try_second(mut reader: MessageReader<Try>, mut writer: MessageWriter<Do>,
     }
 }
 
-/// Puts a rider on its feet as it enters combat, uses a skill or starts
-/// at a gather. Read off the `Do`s those send, so its own goes by
-/// `Commands`: the bus is not both read and written by one system.
+/// Puts a rider on its feet as it enters combat, uses a skill, starts at a
+/// gather or is struck, each where its mount says that ends the ride
+/// (`Kind::ends`). A player a blow hurts gets on no second mount for a while
+/// either (`Status::shake`), whatever it was on, and its glider is gone as its
+/// next input runs (`movement::shaken_off`). Read off the `Do`s those send, so
+/// its own goes by `Commands`: the bus is not both read and written by one
+/// system.
 pub fn dismount(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
-    mut statuses: Query<&mut Status>,
+    mut statuses: Query<(&mut Status, Has<Mounts>)>,
+    settings: Res<Settings>,
 ) {
     for message in reader.read() {
-        let ent = match message.event {
+        if let Event::Resolved { target: Some(struck), outcome: Outcome::Landed, damage, dot: false, .. } = message.event {
+            if let Some((mut status, _)) = statuses.get_mut(struck).ok().filter(|&(_, rides)| rides && damage > 0.0) {
+                status.shake(shakes(&settings));
+                commands.write_message(Do { event: Event::Incremental { ent: struck, component: Component::Status(*status) } });
+            }
+        }
+        let (ent, by) = match message.event {
             // An ability as it starts and as it lands; a wound's tick
             // names its striker long after the blow
             Event::Activate { ent, .. }
             | Event::Resolved { ent, dot: false, .. }
-            | Event::Activity { ent, activity: Some(_) } => ent,
-            Event::Incremental { ent, component: Component::CombatState(CombatState { in_combat: true, .. }) } => ent,
+            | Event::Activity { ent, activity: Some(_) } => (ent, Dismount::Busy),
+            Event::Incremental { ent, component: Component::CombatState(CombatState { in_combat: true, .. }) } => (ent, Dismount::Fight),
             _ => continue,
         };
-        let Ok(mut status) = statuses.get_mut(ent) else { continue };
-        if status.mounted.is_some_and(|kind| kind.ends(Dismount::Busy)) {
-            status.dismount(Dismount::Busy);
+        let Ok((mut status, _)) = statuses.get_mut(ent) else { continue };
+        if status.mounted.is_some_and(|kind| kind.ends(by)) {
+            status.dismount(by);
             commands.write_message(Do { event: Event::Incremental { ent, component: Component::Status(*status) } });
         }
     }
@@ -86,7 +109,6 @@ pub fn dismount(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use common_bevy::components::Air;
 
     /// What a player that rides `from` is on after it asks for `on`, `air` as
     /// it stands or flies.
@@ -115,17 +137,21 @@ mod tests {
     }
 
     #[test]
-    fn a_second_mount_is_changed_but_not_while_it_is_ridden() {
-        let has = |mounts: &Mounts, mounted: Option<Kind>, second: Kind, kind: Kind| {
+    fn a_second_mount_is_changed_out_of_a_fight_and_not_while_it_is_ridden() {
+        let had = |mounts: &Mounts, mounted: Option<Kind>, second: Kind, kind: Kind, state: Air, in_combat: bool| {
             let mut world = World::new();
             world.init_resource::<Messages<Try>>();
             world.init_resource::<Messages<Do>>();
-            let ent = world.spawn((Status { mounted, second, ..default() }, mounts.clone())).id();
+            let ent = world.spawn((Status { mounted, second, ..default() }, mounts.clone(), AirTime { state, ..default() }, CombatState { in_combat, ..default() })).id();
             world.write_message(Try { event: Event::Second { ent, kind } });
             world.run_system_once(try_second).unwrap();
             world.get::<Status>(ent).unwrap().second
         };
+        let has = |mounts: &Mounts, mounted, second, kind| had(mounts, mounted, second, kind, Air::Grounded, false);
         let all = &Mounts(Kind::ALL.to_vec());
+        assert_eq!(had(all, None, Kind::Skis, Kind::Glider, Air::Falling(300), false), Kind::Glider, "off a cliff it may yet take its glider");
+        assert_eq!(had(all, None, Kind::Skis, Kind::Glider, Air::Falling(300), true), Kind::Skis, "but not in a fight");
+        assert_eq!(had(all, None, Kind::Glider, Kind::Skis, Air::Gliding, false), Kind::Glider, "nor under the one it has");
         assert_eq!(has(&Mounts::default(), None, Kind::Glider, Kind::Skis), Kind::Glider, "it is not unlocked");
         assert_eq!(has(all, None, Kind::Glider, Kind::Skis), Kind::Skis);
         assert_eq!(has(all, Some(Kind::Horse), Kind::Skis, Kind::Glider), Kind::Glider);
@@ -133,11 +159,45 @@ mod tests {
         assert_eq!(has(all, None, Kind::Glider, Kind::Horse), Kind::Glider);
     }
 
+    /// A fight begun ends a ride on the horse alone; a blow that hurts ends any
+    /// and keeps its player off its second mount for a while, and one stopped, a
+    /// wound's tick or a blow on a creature does neither.
+    #[test]
+    fn a_hit_has_a_rider_off_any_mount_and_a_fight_off_its_horse() {
+        let after = |mounted: Kind, event: fn(Entity) -> Event, player: bool| {
+            let mut world = World::new();
+            world.init_resource::<Messages<Do>>();
+            world.init_resource::<Settings>();
+            let ent = world.spawn(Status { mounted: Some(mounted), ..default() }).id();
+            if player {
+                world.entity_mut(ent).insert(Mounts::default());
+            }
+            world.write_message(Do { event: event(ent) });
+            world.run_system_once(dismount).unwrap();
+            let status = *world.get::<Status>(ent).unwrap();
+            (status.mounted, status.is_shaken())
+        };
+        let fight = |ent| Event::Incremental { ent, component: Component::CombatState(CombatState { in_combat: true, ..default() }) };
+        assert_eq!(after(Kind::Horse, fight, true), (None, false));
+        assert_eq!(after(Kind::Skis, fight, true), (Some(Kind::Skis), false));
+        let blow = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 5.0, outcome: Outcome::Landed, dot: false };
+        for kind in [Kind::Horse, Kind::Skis] {
+            assert_eq!(after(kind, blow, true), (None, true), "{kind:?}");
+        }
+        assert_eq!(after(Kind::Skis, blow, false), (Some(Kind::Skis), false));
+        let blocked = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 0.0, outcome: Outcome::Blocked, dot: false };
+        let tick = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 5.0, outcome: Outcome::Landed, dot: true };
+        for spares in [blocked as fn(Entity) -> Event, tick] {
+            assert_eq!(after(Kind::Skis, spares, true), (Some(Kind::Skis), false));
+        }
+    }
+
     #[test]
     fn work_has_a_rider_off_any_mount() {
         for kind in [Kind::Horse, Kind::Skis] {
             let mut world = World::new();
             world.init_resource::<Messages<Do>>();
+            world.init_resource::<Settings>();
             let ent = world.spawn(Status { mounted: Some(kind), ..default() }).id();
             world.write_message(Do { event: Event::Activity { ent, activity: Some(common::gathering::Activity::Haul) } });
             world.run_system_once(dismount).unwrap();

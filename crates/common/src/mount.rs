@@ -26,8 +26,12 @@ pub enum Kind {
 /// What has a rider off its mount, but for its own asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dismount {
-    /// A fight, a skill or a gather
+    /// A fight begun
+    Fight,
+    /// A skill of its own or a gather
     Busy,
+    /// A blow that lands on it
+    Struck,
     /// A bouncer
     Thrown,
     /// Its feet on the ground, on snow or off it
@@ -91,8 +95,8 @@ impl Kind {
     pub fn says(self) -> &'static str {
         match self {
             Kind::Horse => "Runs and swims. A fight, work or a bouncer has you off it.",
-            Kind::Glider => "Carries you ahead as it sinks. The ground ends it.",
-            Kind::Skis => "Keep your speed and gather more downhill. Off snow, they come off.",
+            Kind::Glider => "Carries you ahead as it sinks. The ground or a hit ends it.",
+            Kind::Skis => "Keep your speed and gather more downhill. Off snow or at a hit, they come off.",
         }
     }
 
@@ -104,7 +108,8 @@ impl Kind {
     /// Whether `by` has its rider off it.
     pub fn ends(self, by: Dismount) -> bool {
         match (self, by) {
-            (_, Dismount::Busy) => true,
+            (_, Dismount::Busy | Dismount::Struck) => true,
+            (kind, Dismount::Fight) => !kind.is_second(),
             (Kind::Horse, Dismount::Thrown) => true,
             (Kind::Glider | Kind::Skis, Dismount::Thrown) => false,
             (Kind::Horse, Dismount::Grounded { .. }) => false,
