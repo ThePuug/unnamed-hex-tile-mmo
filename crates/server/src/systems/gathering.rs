@@ -28,7 +28,7 @@ use common_bevy::{
     settings::{Setting, Settings},
     moment::Moment,
     resources::map::Map,
-    systems::movement::{floats, stand_point, stepped},
+    systems::{movement::{floats, stand_point, stepped}, When},
 };
 use qrz::Qrz;
 
@@ -223,13 +223,23 @@ impl WorldChanges {
     }
 }
 
-/// A pile: the stack or the piece lying in one slot of a tile, and the
-/// player it is kept for, who gathered it and has its loot window open on
-/// the tile still.
+/// A pile: the stack or the piece lying in one slot of a tile, since when on
+/// the calendar, and the player it is kept for: who gathered it and has its loot
+/// window open on the tile still, or whom it fell to from a creature, `until`
+/// when at the latest.
 #[derive(Clone, Copy, Debug)]
 struct Pile {
     lot: Lot,
+    since: When,
     kept_for: Option<Entity>,
+    until: Option<Moment>,
+}
+
+impl Pile {
+    /// One that is anyone's from `since`.
+    fn of(lot: impl Into<Lot>, since: When) -> Pile {
+        Pile { lot: lot.into(), since, kept_for: None, until: None }
+    }
 }
 
 /// Everything lying on the ground: one stack or one piece to a slot of a
@@ -251,10 +261,15 @@ impl Piles {
         self.0.get(&key).map(|pile| pile.lot)
     }
 
-    /// Lays `lot` at `key` as a pile that is anyone's, on the cover's
-    /// pile there.
-    pub fn lay(&mut self, key: PileKey, lot: impl Into<Lot>) {
-        self.0.insert(key, Pile { lot: lot.into(), kept_for: None });
+    /// What the pile at `key` holds, and since when it has lain.
+    pub fn lies(&self, key: PileKey) -> Option<(Lot, When)> {
+        self.0.get(&key).map(|pile| (pile.lot, pile.since))
+    }
+
+    /// Lays `lot` at `key` at `when` as a pile that is anyone's, on the
+    /// cover's pile there.
+    pub fn lay(&mut self, key: PileKey, lot: impl Into<Lot>, when: When) {
+        self.0.insert(key, Pile::of(lot, when));
     }
 
     /// Takes up every pile on the tile at `tile`, each with its slot. The
@@ -263,10 +278,10 @@ impl Piles {
         (0..common::TILE_SLOTS as usize).filter_map(|slot| Some((slot, self.0.remove(&(tile, slot))?.lot))).collect()
     }
 
-    /// Lays a kept pile holding `lot` at `key`, anyone's, where none
-    /// lies already.
-    pub fn recall(&mut self, key: PileKey, lot: Lot) {
-        self.0.entry(key).or_insert(Pile { lot, kept_for: None });
+    /// Lays a kept pile holding `lot` at `key`, anyone's, which has lain
+    /// there since `since`, where none lies already.
+    pub fn recall(&mut self, key: PileKey, lot: Lot, since: When) {
+        self.0.entry(key).or_insert(Pile::of(lot, since));
     }
 
     /// What `ent` may take at `key`, or anyone may where it is none: the
@@ -528,7 +543,26 @@ pub struct Looters<'w, 's> {
     ground: Ground<'w, 's>,
     hands: Query<'w, 's, (Entity, &'static mut Hands)>,
     moved: MessageWriter<'w, Moved>,
-    settings: Res<'w, Settings>,
+    pub(crate) settings: Res<'w, Settings>,
+    pub(crate) clock: Clock<'w>,
+}
+
+/// What time it is: on the calendar, which what is kept goes by, and on the
+/// server's own clock, which what is not does.
+#[derive(SystemParam)]
+pub struct Clock<'w> {
+    runtime: Res<'w, combat::RunTime>,
+    time: Res<'w, Time>,
+}
+
+impl Clock<'_> {
+    pub fn when(&self) -> When {
+        self.runtime.when(&self.time)
+    }
+
+    pub fn now(&self) -> Moment {
+        Moment::ZERO + self.time.elapsed()
+    }
 }
 
 impl Looters<'_, '_> {
@@ -580,7 +614,7 @@ impl Looters<'_, '_> {
     fn release(&mut self, ent: Entity, tile: Qrz) {
         for slot in 0..common::TILE_SLOTS as usize {
             if let Some(pile) = self.piles.0.get_mut(&(tile, slot)).filter(|pile| pile.kept_for == Some(ent)) {
-                pile.kept_for = None;
+                (pile.kept_for, pile.until) = (None, None);
             }
         }
         self.join(tile);
@@ -598,6 +632,7 @@ impl Looters<'_, '_> {
             self.piles.0.remove(&(tile, slot));
             if let Some(pile) = self.piles.0.get_mut(&(tile, onto)) {
                 pile.lot.grow(stack.count);
+                pile.since = self.clock.when();
             }
             cover = common::gathering::emptied(cover, slot);
             self.moved.write(Moved::stack(stack, Holder::Pile(tile, slot), Holder::Pile(tile, onto), Cause::LetGo));
@@ -637,14 +672,25 @@ impl Looters<'_, '_> {
         if onto {
             if let (Some(pile), Lot::Stack(stack)) = (self.piles.0.get_mut(&(tile, slot)), lot) {
                 pile.lot.grow(stack.count);
+                pile.since = self.clock.when();
             }
             self.ground.altered(tile);
         } else {
-            self.piles.0.insert((tile, slot), Pile { lot, kept_for: None });
+            self.piles.lay((tile, slot), lot, self.clock.when());
             self.ground.set_on(&mut self.writer, tile, lot.left(cover, slot));
         }
         self.refresh(tile, None);
         Some((tile, slot))
+    }
+
+    /// Keeps the pile at `key` for `ent` alone for `Setting::LootKept`, or
+    /// until it lets go.
+    pub(crate) fn keep(&mut self, (tile, slot): PileKey, ent: Entity) {
+        let until = self.clock.now() + self.settings.lasts(Setting::LootKept);
+        if let Some(pile) = self.piles.0.get_mut(&(tile, slot)) {
+            (pile.kept_for, pile.until) = (Some(ent), Some(until));
+        }
+        self.refresh(tile, None);
     }
 
     /// Announces that `lot` went from one holder to another.
@@ -800,12 +846,33 @@ pub fn finish_work(
                 looters.ground.set_on(&mut looters.writer, tile, harvest.cover);
             }
             None => {
-                looters.piles.0.insert((tile, harvest.freed), Pile { lot: stack.into(), kept_for: Some(ent) });
+                let pile = Pile { kept_for: Some(ent), ..Pile::of(stack, looters.clock.when()) };
+                looters.piles.0.insert((tile, harvest.freed), pile);
                 looters.ground.set_on(&mut looters.writer, tile, common::gathering::left(harvest.cover, harvest.freed, harvest.material));
             }
         }
         looters.moved(stack, Holder::World, Holder::Pile(tile, own.unwrap_or(harvest.freed)), Cause::Gather);
         looters.open(ent, tile);
+    }
+}
+
+/// Lets go of what was kept for a player long enough, and clears what has lain
+/// for `Setting::PileLasts`. What lies where the map holds no tile waits until
+/// it does, since its cover is to be changed with it.
+pub fn decay(mut looters: Looters) {
+    let (when, now, lasts) = (looters.clock.when(), looters.clock.now(), looters.settings.lasts(Setting::PileLasts));
+    let loosed: std::collections::BTreeSet<(Entity, (i32, i32, i32))> =
+        looters.piles.0.iter().filter(|(_, pile)| pile.until.is_some_and(|until| until <= now)).filter_map(|(&(tile, _), pile)| Some((pile.kept_for?, (tile.q, tile.r, tile.z)))).collect();
+    for (ent, (q, r, z)) in loosed {
+        looters.release(ent, Qrz { q, r, z });
+    }
+    let gone: Vec<PileKey> = looters.piles.0.iter().filter(|(_, pile)| when.since(pile.since) >= lasts).map(|(&key, _)| key).collect();
+    for (tile, slot) in gone {
+        let Some(cover) = looters.ground.on(tile) else { continue };
+        let Some(pile) = looters.piles.0.remove(&(tile, slot)) else { continue };
+        looters.ground.set_on(&mut looters.writer, tile, common::gathering::emptied(cover, slot));
+        looters.moved(pile.lot, Holder::Pile(tile, slot), Holder::World, Cause::Decay);
+        looters.refresh(tile, None);
     }
 }
 
@@ -1074,6 +1141,7 @@ mod tests {
         world.init_resource::<WorldChanges>();
         world.init_resource::<Piles>();
         world.init_resource::<Settings>();
+        clocked(&mut world);
         world.init_resource::<Messages<Do>>();
         world.init_resource::<Messages<TileChanged>>();
         world.init_resource::<Messages<Moved>>();
@@ -1113,6 +1181,7 @@ mod tests {
             world.init_resource::<WorldChanges>();
             world.init_resource::<Piles>();
             world.init_resource::<Settings>();
+            clocked(&mut world);
             world.init_resource::<Messages<Do>>();
             world.init_resource::<Messages<TileChanged>>();
             world.init_resource::<Messages<Moved>>();
@@ -1141,6 +1210,7 @@ mod tests {
             world.insert_resource(Time::<()>::default());
             world.init_resource::<WorldChanges>();
             world.init_resource::<Settings>();
+            clocked(&mut world);
             world.init_resource::<Messages<Try>>();
             world.init_resource::<Messages<Do>>();
             world.init_resource::<Messages<TileChanged>>();
@@ -1190,8 +1260,55 @@ mod tests {
         assert_eq!(held(&world_), [one, None], "gone from the world, it keeps nothing");
     }
 
+    /// The clocks a pile is laid by.
+    fn clocked(world: &mut World) {
+        world.init_resource::<combat::RunTime>();
+        world.init_resource::<Time>();
+    }
+
+    /// What fell to a player is its alone until a while has passed, and what no
+    /// one takes is gone in the end, its slot free again.
+    #[test]
+    fn what_lies_is_let_go_and_then_gone() {
+        use bevy::ecs::system::RunSystemOnce;
+        let tile = Qrz { q: 0, r: 0, z: 0 };
+        let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+        map.insert(tile, EntityType::Decorator(Decorator { cover: Cover::NONE, is_solid: true }));
+        let mut world = World::new();
+        world.insert_resource(map);
+        world.init_resource::<WorldChanges>();
+        world.init_resource::<Piles>();
+        world.init_resource::<Settings>();
+        clocked(&mut world);
+        world.init_resource::<Messages<Do>>();
+        world.init_resource::<Messages<TileChanged>>();
+        world.init_resource::<Messages<Moved>>();
+        let [own, other] = [(); 2].map(|_| world.spawn(Hands::default()).id());
+        let vest = common_bevy::components::equipment::Item::of(common_bevy::components::equipment::Piece::named("ranger-vest"), 0);
+        let key = world.run_system_once(move |mut looters: Looters| {
+            let key = looters.lay(vest, tile + Qrz::Z, (0, 0), Vec2::ZERO, None).expect("it lies");
+            looters.keep(key, own);
+            key
+        }).unwrap();
+        let open = |world: &World| [own, other].map(|ent| world.resource::<Piles>().open_to(key, Some(ent)).is_some());
+        let after = |world: &mut World, setting: Setting| {
+            let lasts = world.resource::<Settings>().lasts(setting);
+            world.resource_mut::<Time>().advance_by(lasts);
+            world.run_system_once(decay).unwrap();
+        };
+        world.run_system_once(decay).unwrap();
+        assert_eq!(open(&world), [true, false]);
+        after(&mut world, Setting::LootKept);
+        assert_eq!(open(&world), [true, true], "anyone's now");
+        after(&mut world, Setting::PileLasts);
+        assert_eq!(open(&world), [false, false]);
+        assert_eq!(world.resource::<Map>().cover_on(tile), Cover::NONE, "its slot is free");
+        let gone = world.resource_mut::<Messages<Moved>>().drain().last().expect("it is told of");
+        assert_eq!((gone.to, gone.cause), (Holder::World, Cause::Decay));
+    }
+
     fn lying(kind: common::Stackable, count: u32) -> Pile {
-        Pile { lot: common::Stack { kind, count }.into(), kept_for: None }
+        Pile::of(common::Stack { kind, count }, When(0))
     }
 
     /// A drop goes onto the pile it joins, or else to the free slot
@@ -1230,7 +1347,7 @@ mod tests {
         let (tile, frame) = (Qrz { q: 3, r: -2, z: 0 }, (3, -2));
         let cover = vest.left(Cover::NONE, 4);
         let mut piles = Piles::default();
-        piles.lay((tile, 4), vest);
+        piles.lay((tile, 4), vest, When(0));
         let piles = &piles;
         let joins = |key| piles.held(key).is_some_and(|lying| lying.joins(vest));
 

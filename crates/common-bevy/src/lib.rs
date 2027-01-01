@@ -5,6 +5,7 @@ pub mod chunk;
 pub mod commitment;
 pub mod components;
 pub mod den;
+pub mod gear;
 pub mod geometry;
 pub mod message;
 pub mod moment;

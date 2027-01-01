@@ -81,8 +81,8 @@ pub enum Event {
     /// `damage` where it landed. One for every attack as it resolves, an
     /// activation's, a swing's or a block's return; and for an activation
     /// that ends with nothing done. `dot` marks a wound's tick, shown
-    /// apart from a blow.
-    Resolved { ent: Entity, ability: AbilityType, target: Option<Entity>, damage: f32, outcome: Outcome, dot: bool },
+    /// apart from a blow, and `critical` a blow that Precision made the more of.
+    Resolved { ent: Entity, ability: AbilityType, target: Option<Entity>, damage: f32, outcome: Outcome, dot: bool, critical: bool },
     /// Server → Client: `ent` came down from a fall that took `damage` of its
     /// health.
     Fell { ent: Entity, damage: f32 },
@@ -760,6 +760,8 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum Component {
+    /// Its level, its build and what it wears gives it
+    Attributes(ActorAttributes),
     Behind(crate::components::behind::Behind),
     CombatState(CombatState),
     Endurance(Endurance),
@@ -781,6 +783,7 @@ impl Component {
     /// is not set alone.
     pub fn insert_into(self, entity: &mut EntityCommands) {
         match self {
+            Component::Attributes(v) => { entity.insert(v); }
             Component::Behind(v) => { entity.insert(v); }
             Component::CombatState(v) => { entity.insert(v); }
             Component::Endurance(v) => { entity.insert(v); }

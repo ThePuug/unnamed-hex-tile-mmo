@@ -427,6 +427,7 @@ mod tests {
     fn a_pile_lies_on_a_deck() {
         let (mut app, player, crossing) = beside_a_crossing(400);
         app.init_resource::<crate::systems::gathering::Piles>();
+        app.init_resource::<combat::RunTime>();
         hang(&mut app, player, &crossing);
         let first = app.world().resource::<Bridges>().known[&crossing.of].bridge.over.trailing_zeros() as f64;
         stand(&mut app, player, &crossing, first * crossing.long() / f64::from(crossing.spans()) - 0.6, true);

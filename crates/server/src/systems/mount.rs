@@ -180,13 +180,13 @@ mod tests {
         let fight = |ent| Event::Incremental { ent, component: Component::CombatState(CombatState { in_combat: true, ..default() }) };
         assert_eq!(after(Kind::Horse, fight, true), (None, false));
         assert_eq!(after(Kind::Skis, fight, true), (Some(Kind::Skis), false));
-        let blow = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 5.0, outcome: Outcome::Landed, dot: false };
+        let blow = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 5.0, outcome: Outcome::Landed, dot: false, critical: false };
         for kind in [Kind::Horse, Kind::Skis] {
             assert_eq!(after(kind, blow, true), (None, true), "{kind:?}");
         }
         assert_eq!(after(Kind::Skis, blow, false), (Some(Kind::Skis), false));
-        let blocked = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 0.0, outcome: Outcome::Blocked, dot: false };
-        let tick = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 5.0, outcome: Outcome::Landed, dot: true };
+        let blocked = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 0.0, outcome: Outcome::Blocked, dot: false, critical: false };
+        let tick = |target| Event::Resolved { ent: Entity::PLACEHOLDER, ability: AbilityType::Bite, target: Some(target), damage: 5.0, outcome: Outcome::Landed, dot: true, critical: false };
         for spares in [blocked as fn(Entity) -> Event, tick] {
             assert_eq!(after(Kind::Skis, spares, true), (Some(Kind::Skis), false));
         }

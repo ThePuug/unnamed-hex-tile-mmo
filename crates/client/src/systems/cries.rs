@@ -180,7 +180,7 @@ mod tests {
 
     /// `ability` of `ent`'s taking `share` of `target`'s health.
     fn lands(ent: Entity, ability: AbilityType, target: Entity, share: f32) -> Event {
-        Event::Resolved { ent, ability, target: Some(target), damage: share * WHOLE, outcome: Outcome::Landed, dot: false }
+        Event::Resolved { ent, ability, target: Some(target), damage: share * WHOLE, outcome: Outcome::Landed, dot: false, critical: false }
     }
 
     #[test]
@@ -260,10 +260,10 @@ mod tests {
         let beast = fight.app.world_mut().spawn((Health { state: WHOLE, max: WHOLE }, Activating::default())).id();
         assert!(fight.winds_up(beast, AbilityType::Overpower).is_empty());
         assert_eq!(fight.at(REST, &[lands(beast, AbilityType::Overpower, one, SORE)]), [(one, Cry::Hurt)]);
-        let tick = Event::Resolved { ent: striker, ability: AbilityType::Overpower, target: Some(one), damage: SORE * WHOLE, outcome: Outcome::Landed, dot: true };
+        let tick = Event::Resolved { ent: striker, ability: AbilityType::Overpower, target: Some(one), damage: SORE * WHOLE, outcome: Outcome::Landed, dot: true, critical: false };
         assert!(fight.at(REST, &[tick]).is_empty(), "a wound's tick");
         for (ability, outcome) in [(AbilityType::Vigil, Outcome::Landed), (AbilityType::Overpower, Outcome::Interrupted), (AbilityType::Overpower, Outcome::Cancelled)] {
-            assert!(fight.at(REST, &[Event::Resolved { ent: striker, ability, target: None, damage: 0.0, outcome, dot: false }]).is_empty(), "{ability:?} {outcome:?}");
+            assert!(fight.at(REST, &[Event::Resolved { ent: striker, ability, target: None, damage: 0.0, outcome, dot: false, critical: false }]).is_empty(), "{ability:?} {outcome:?}");
         }
     }
 }

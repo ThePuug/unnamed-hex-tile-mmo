@@ -1109,7 +1109,7 @@ rest. One read without it is another body's.
 **Worn pieces.** Which pieces and sets exist is the assets' to say:
 `common::kit::PIECES` and `SETS`, baked from `models/kit.json`, and
 `Piece` is a place in that table, never an enum the code keeps. An item
-is a piece and a seed, a byte in two halves: the cut in the high four
+is a piece, what it gives (**Gear**) and a seed, a byte in two halves: the cut in the high four
 bits, the colouring in the low four, each wrapping at what the piece and
 its set have, so every cut comes in every colouring. The halves are read
 through `Item::shape` and `Item::colouring` and nowhere else. The piece
@@ -1137,6 +1137,28 @@ nothing is worn: its pieces are drawn in the slots left empty
 (`Equipment::shown`) and are never an item, worn, bagged or kept, no
 more than the sets of kind `Hair`, `Beard`, `Tail` and `Marking` are
 (`Kind::is_item`).
+
+**Gear.** An item has a level and gives some stats (`gear::Gives`), and how
+many is how good it is: two pieces of a level give as much of a stat as each
+other, to whoever wears them, so nothing else of a find varies. What is worn
+moves an absolute, a contest or one of the three no build gives, and never a
+share (`ActorAttributes::share`), so it reaches no rung of a commitment. A stat
+worth little to every build is mended in its attribute, never on the piece. What
+a player's gear gives it is in its `ActorAttributes`, worked out by the server
+as what it wears or its level changes (`equipment::gear_up`), told to the
+clients and kept nowhere. So how long a blow or a skill of an actor's takes, and
+its rest, are asked of its attributes (`activation`, `rests`) and not of
+`Tuning`: both sides start a player's blows, and one that misses its Haste parts
+from the other. Nothing goes on or off in a fight.
+
+**Loot.** What a creature leaves is drawn as it dies (`loot::leave_loot`), and
+nothing lists what is where: its level is the creature's, its first stat of the
+attribute that creature builds, each further one by a chance asked again, and
+its look the land's (`loot::Fashion`), a style to a continent and a seed to an
+island. It is for one of the players who fought the creature (`landing::Fought`),
+drawn evenly, and that one's alone for a while: a second way to share it, a
+piece to each, has a crowd bring more into play. A pile of anything keeps since
+when it has lain, by the calendar, and is gone in the end (`gathering::decay`).
 
 **Looks.** What a character may look like is the assets' to say:
 `common::look::PEOPLES`, baked from `actors/looks.json`, a people to a
@@ -1188,11 +1210,11 @@ made of its sounds as they stand, and when one is let out is
 one sound for all (`sfx::Play::heave`), asked for before the blow lands. Only
 what has a look lets out either, so a beast is silent.
 
-**Kept by number.** The store keeps a piece, a material, a skill, an
+**Kept by number.** The store keeps a piece, a stat it gives, a material, a skill, an
 archetype, an animal, which is numbered with them, and a ledger entry's
 cause by its `id()`, never by a name or a
 place in a table: a piece's from the assets (`kit.IDS` in modelgen,
-shipped in `kit.json`), `Material::id`, `AbilityType::id`,
+shipped in `kit.json`), `Stat::id`, `Material::id`, `AbilityType::id`,
 `EnemyArchetype::id`, `economy::Cause::id` and `settings::Setting::id` in code. A number is given once. A rename or a rework
 keeps it, a new thing takes the next never used, and a removed thing's is
 never given again, or every one a player holds becomes the other thing.

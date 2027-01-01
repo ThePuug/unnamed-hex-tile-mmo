@@ -26,6 +26,7 @@ impl Plugin for CombatPlugin {
 
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Wounds>();
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Hurt>();
+        app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Fought>();
         app.register_required_components::<common_bevy::components::ActorAttributes, combat::landing::Deferred>();
 
         app.register_required_components::<common_bevy::components::ActorAttributes, common_bevy::components::activation::Cycle>();

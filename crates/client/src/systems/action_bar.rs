@@ -358,7 +358,7 @@ impl Presses<'_, '_> {
         *self.said = Some(now);
         self.commands.write_message(crate::plugins::sfx::Play::refused());
         if let Ok((_, body)) = self.player.single() {
-            struck::float(&mut self.commands, skill_text::word(reason), struck::REFUSED, body, now);
+            struck::float(&mut self.commands, skill_text::word(reason), struck::REFUSED, struck::RISEN, body, now);
         }
     }
 }

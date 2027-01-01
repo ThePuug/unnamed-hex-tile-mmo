@@ -373,13 +373,13 @@ pub const BACK_PACE: f32 = 0.35;
 /// holds. A remote entity's comes with its intent.
 pub fn update_burden(
     settings: Res<Settings>,
-    mut bags: Query<(Ref<crate::components::equipment::Inventory>, &mut Status)>,
+    mut bags: Query<(Ref<crate::components::equipment::Inventory>, Ref<crate::components::equipment::Equipment>, &mut Status)>,
 ) {
-    for (bag, mut status) in &mut bags {
-        if !bag.is_changed() && !settings.is_changed() {
+    for (bag, worn, mut status) in &mut bags {
+        if !bag.is_changed() && !worn.is_changed() && !settings.is_changed() {
             continue;
         }
-        let burden = bag.is_burdened(&settings);
+        let burden = bag.is_burdened(&worn, &settings);
         if status.burden != burden {
             status.burden = burden;
         }

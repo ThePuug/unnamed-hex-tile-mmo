@@ -98,6 +98,12 @@ impl Islands {
         self.world.cell_of(q, r)
     }
 
+    /// The region of cells whose islands are one continent with the one in
+    /// `cell`.
+    pub fn continent_of(&self, cell: (i32, i32)) -> (i32, i32) {
+        world::continent::region(cell)
+    }
+
     /// The cells of the islands whose middles lie within `rings` cells of a tile, and half of one more.
     pub fn cells_about(&self, q: i32, r: i32, rings: u32) -> Vec<(i32, i32)> {
         self.world.cells_about(q, r, rings)

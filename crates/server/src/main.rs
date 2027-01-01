@@ -126,11 +126,11 @@ fn main() {
         (actor::try_teleport, (world::follow_wall, world::try_change_calendar).chain()),
         engagement_spawner::try_spawn_party,
         (input::try_respec_attributes, input::try_set_loadout),
-        (crate::systems::equipment::try_wear, crate::systems::equipment::try_spawn_outfit, (crate::systems::mount::try_mount, crate::systems::mount::try_second), crate::systems::mount::dismount, input::break_sprint),
+        ((crate::systems::equipment::try_wear, crate::systems::equipment::gear_up).chain(), crate::systems::equipment::try_spawn_outfit, (crate::systems::mount::try_mount, crate::systems::mount::try_second), crate::systems::mount::dismount, input::break_sprint),
         crate::systems::gathering::try_gather,
         crate::systems::gathering::try_take,
         crate::systems::gathering::finish_work,
-        crate::systems::gathering::interrupt_work,
+        (crate::systems::gathering::interrupt_work, crate::systems::gathering::decay.run_if(on_timer(Duration::from_secs(1)))),
         (crate::systems::gathering::leave_off, crate::systems::gathering::show_hands),
         (
             crate::systems::gathering::try_drop,

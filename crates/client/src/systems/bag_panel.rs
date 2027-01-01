@@ -10,16 +10,16 @@ use bevy::prelude::*;
 
 use common_bevy::components::{
     equipment::{Equipment, Inventory, Item, Lot, BAG_STACKS},
-    Actor,
+    Actor, ActorAttributes,
 };
-use common_bevy::message::{Event, Try};
+use common_bevy::{gear::{worth, Stat}, message::{Event, Try}, tuning::Tuning};
 use common_bevy::settings::{Setting, Settings};
 
 use crate::{
     systems::{
         character_panel::{CharacterPanelState, PanelTab, TabContent},
         drop_panel::{DropChoice, KEYCODE_DROP},
-        equipment_panel::{icon, BAG_WIDTH, CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
+        equipment_panel::{edge, icon, quality, BAG_WIDTH, CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
         focus::Panel,
         gathering::ENTRY_KEYS,
         keycap::{corner_keycap, hint_row, Hint},
@@ -28,7 +28,7 @@ use crate::{
 
 /// The detail's width beside the cells.
 pub const DETAIL_WIDTH: f32 = 200.0;
-const SELECTED: Color = Color::srgb(0.85, 0.65, 0.13);
+const SELECTED: Color = Color::srgba(0.55, 0.55, 0.55, 0.95);
 const FAINT: Color = Color::srgb(0.55, 0.55, 0.55);
 
 /// The weight and stack count over the cells.
@@ -185,9 +185,19 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity) {
 }
 
 /// What the tab last laid out: the cells, the cursor's row, what is
-/// selected, the stack the drop panel is open on, and the wagon or
-/// storehouse looked at.
-type Shown = (Vec<Lot>, usize, Option<Lot>, Option<common::Stackable>, Option<crate::systems::settlers::Kept>);
+/// selected, the stack the drop panel is open on, the wagon or
+/// storehouse looked at, and what the selected piece gives the player.
+type Shown = (Vec<Lot>, usize, Option<Lot>, Option<common::Stackable>, Option<crate::systems::settlers::Kept>, Vec<String>);
+
+/// What `item` gives of `stat` to a player of `level`, as the stat is counted.
+fn given(tuning: &Tuning, level: u32, item: Item, stat: Stat) -> String {
+    let adds = stat.line(tuning) * worth(tuning, item, level);
+    match stat {
+        Stat::Repertoire => format!("+{adds:.1} {}", stat.name()),
+        _ if stat.is_amount() => format!("+{adds:.0} {}", stat.name()),
+        _ => format!("+{:.1}% {}", adds * 100.0, stat.name()),
+    }
+}
 
 /// While the tab shows, writes the weight carried and lays the cells and
 /// the detail out again whenever the bag's stacks, the cursor's row, the
@@ -200,8 +210,8 @@ pub fn update(
     mut cursor: ResMut<BagCursor>,
     choice: Res<DropChoice>,
     settings: Res<Settings>,
-    loading: Res<crate::systems::settlers::Loading>,
-    player: Query<(&Inventory, &Equipment), With<Actor>>,
+    (loading, tuning): (Res<crate::systems::settlers::Loading>, Res<Tuning>),
+    player: Query<(&Inventory, &Equipment, Option<&ActorAttributes>), With<Actor>>,
     mut summary: Query<&mut Text, With<BagSummary>>,
     cells: Query<Entity, With<BagCells>>,
     detail: Query<Entity, With<BagDetail>>,
@@ -211,16 +221,16 @@ pub fn update(
         *shown = None;
         return;
     }
-    let (Ok((bag, worn)), Ok(mut summary), Ok(cells), Ok(detail)) =
+    let (Ok((bag, worn, attrs)), Ok(mut summary), Ok(cells), Ok(detail)) =
         (player.single(), summary.single_mut(), cells.single(), detail.single())
     else {
         return;
     };
 
-    let burden = if bag.is_burdened(&settings) { "     overburdened" } else { "" };
+    let burden = if bag.is_burdened(worn, &settings) { "     overburdened" } else { "" };
     let text = format!(
         "Weight {} / {}, slowed past {}{burden}     Stacks {} / {}",
-        bag.weight(), settings.get(Setting::CarryLimit), settings.get(Setting::BurdenLimit), bag.stacks(worn), BAG_STACKS,
+        bag.weight(worn), settings.get(Setting::CarryLimit), settings.get(Setting::BurdenLimit), bag.stacks(worn), BAG_STACKS,
     );
     if summary.0 != text {
         summary.0 = text;
@@ -233,11 +243,15 @@ pub fn update(
         cursor.row = row;
         cursor.picked = selected.map(Pick::of);
     }
-    let now = (all, row, selected, choice.0.map(|c| c.kind), loading.what());
+    let adds = match (selected, attrs) {
+        (Some(Lot::Piece(item)), Some(attrs)) => item.gives.stats().map(|stat| given(&tuning, attrs.total_level(), item, stat)).collect(),
+        _ => Vec::new(),
+    };
+    let now = (all, row, selected, choice.0.map(|c| c.kind), loading.what(), adds);
     if shown.as_ref() == Some(&now) {
         return;
     }
-    let (all, row, selected, dropping, kept) = &now;
+    let (all, row, selected, dropping, kept, adds) = &now;
 
     commands.entity(cells).despawn_related::<Children>();
     let slots: Vec<Option<Lot>> = (0..rows(all.len()) * BAG_WIDTH).map(|k| all.get(k).copied()).collect();
@@ -247,7 +261,7 @@ pub fn update(
             .spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(4.), ..default() }, ChildOf(cells)))
             .with_children(|row_cells| {
                 for (column, &slot) in cells_of_row.iter().enumerate() {
-                    let edge = if slot.is_some() && slot == *selected { SELECTED } else { UNWORN };
+                    let behind = if slot.is_some() && slot == *selected { SELECTED } else if on_cursor { CURSOR_ROW } else { OTHER_ROW };
                     row_cells
                         .spawn((
                             Node {
@@ -259,8 +273,8 @@ pub fn update(
                                 border_radius: BorderRadius::all(Val::Px(4.)),
                                 ..default()
                             },
-                            BackgroundColor(if on_cursor { CURSOR_ROW } else { OTHER_ROW }),
-                            BorderColor::all(edge),
+                            BackgroundColor(behind),
+                            BorderColor::all(edge(slot)),
                         ))
                         .with_children(|cell| {
                             let Some(slot) = slot else { return };
@@ -275,14 +289,15 @@ pub fn update(
 
     commands.entity(detail).despawn_related::<Children>();
     let count = choice.0.map_or(0, |c| c.count);
-    commands.entity(detail).with_children(|pane| spawn_detail(pane, &asset_server, *selected, dropping.map(|kind| (kind, count)), *kept));
+    commands.entity(detail).with_children(|pane| spawn_detail(pane, &asset_server, *selected, dropping.map(|kind| (kind, count)), *kept, adds));
     *shown = Some(now);
 }
 
-/// A cell's icon, and a stack's count on it, at `scale` of a cell.
+/// A cell's icon, and on it a stack's count or a piece's level, at `scale` of a
+/// cell.
 pub(crate) fn cell_contents(cell: &mut ChildSpawnerCommands, asset_server: &AssetServer, slot: Lot, scale: f32) {
     let (image, count) = match slot {
-        Lot::Piece(item) => (icon(asset_server, item), None),
+        Lot::Piece(item) => (icon(asset_server, item), (item.level > 0).then_some(item.level as u32)),
         Lot::Stack(stack) => (stack_icon(asset_server, stack.kind), Some(stack.count)),
     };
     let side = (CELL - 8.0) * scale;
@@ -305,13 +320,14 @@ fn piece_title(item: Item) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The detail of `selected`: its icon, name and weight, and under them
+/// The detail of `selected`: its icon, name and weight, what a piece `adds` to
+/// the player's stats, and under them
 /// what can be done with it — the drop panel where it is open on the
 /// stack, choosing the count it carries, the key that opens it otherwise;
 /// for a piece, the key that drops it. With `kept`, a stack goes to the
 /// wagon or storehouse looked at where it would be dropped, and a piece
 /// stays.
-fn spawn_detail(pane: &mut ChildSpawnerCommands, asset_server: &AssetServer, selected: Option<Lot>, dropping: Option<(common::Stackable, u32)>, kept: Option<crate::systems::settlers::Kept>) {
+fn spawn_detail(pane: &mut ChildSpawnerCommands, asset_server: &AssetServer, selected: Option<Lot>, dropping: Option<(common::Stackable, u32)>, kept: Option<crate::systems::settlers::Kept>, adds: &[String]) {
     let does = kept.map_or("drop", |kept| kept.takes());
     let line = |pane: &mut ChildSpawnerCommands, text: String, size: f32, color: Color| {
         pane.spawn((Text::new(text), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color)));
@@ -330,8 +346,12 @@ fn spawn_detail(pane: &mut ChildSpawnerCommands, asset_server: &AssetServer, sel
     .with_children(|holder| cell_contents(holder, asset_server, slot, 1.25));
     match slot {
         Lot::Piece(item) => {
-            line(pane, piece_title(item), 15.0, Color::srgb(0.9, 0.9, 0.9));
-            line(pane, format!("Weighs {}", item.piece.weight()), 13.0, FAINT);
+            line(pane, piece_title(item), 15.0, if item.gives.quality() > 0 { quality(item) } else { Color::srgb(0.9, 0.9, 0.9) });
+            for adds in adds {
+                line(pane, adds.clone(), 13.0, Color::srgb(0.85, 0.85, 0.85));
+            }
+            let level = if item.level > 0 { format!("Level {}, weighs {}", item.level, item.piece.weight()) } else { format!("Weighs {}", item.piece.weight()) };
+            line(pane, level, 13.0, FAINT);
             if let Some(kept) = kept {
                 line(pane, kept.refuses().into(), 13.0, FAINT);
             } else {

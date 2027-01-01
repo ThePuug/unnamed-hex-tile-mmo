@@ -74,13 +74,17 @@ fn worked(ability: AbilityType) -> Option<&'static str> {
     }
 }
 
-/// Raises `text` in `color` from over `body`, at `now` on the client's
-/// clock: the one way anything floats over an actor.
-pub fn float(commands: &mut Commands, text: impl Into<String>, color: Color, body: &Transform, now: Moment) {
+/// How large what rises over a body is written, and a critical hit's damage.
+pub const RISEN: f32 = 32.0;
+const CRITICAL: f32 = 52.0;
+
+/// Raises `text` in `color`, `size` large, from over `body`, at `now` on the
+/// client's clock: the one way anything floats over an actor.
+pub fn float(commands: &mut Commands, text: impl Into<String>, color: Color, size: f32, body: &Transform, now: Moment) {
     commands.spawn((
         Node { position_type: PositionType::Absolute, ..default() },
         Text::new(text),
-        TextFont { font_size: FontSize::Px(32.0), ..default() },
+        TextFont { font_size: FontSize::Px(size), ..default() },
         TextColor(color),
         TextLayout::justify(Justify::Center),
         FloatingText {
@@ -137,11 +141,11 @@ pub fn on_resolved(
                 fallen.try_insert(Struck(now));
             }
             if let Ok(body) = bodies.get(ent) {
-                float(&mut commands, format!("{damage:.0}"), outcome_color(Outcome::Landed), body, now);
+                float(&mut commands, format!("{damage:.0}"), outcome_color(Outcome::Landed), RISEN, body, now);
             }
             continue;
         }
-        let GameEvent::Resolved { ent, ability, target, damage, outcome, dot } = message.event else { continue };
+        let GameEvent::Resolved { ent, ability, target, damage, outcome, dot, critical } = message.event else { continue };
         let Some((text, on_target)) = rises(ability, outcome, damage) else { continue };
         // A strike at no one, or at one gone from here, misses over its user
         let from = if on_target { target.unwrap_or(ent) } else { ent };
@@ -153,7 +157,7 @@ pub fn on_resolved(
         // A body lies where it fell, so the dead one struck has its Transform
         let Ok(body) = bodies.get(from) else { continue };
         let color = if dot && outcome == Outcome::Landed { DOT_COLOR } else { outcome_color(outcome) };
-        float(&mut commands, text, color, body, now);
+        float(&mut commands, text, color, if critical { CRITICAL } else { RISEN }, body, now);
     }
 }
 
@@ -220,7 +224,7 @@ mod tests {
     }
 
     fn resolved(ent: Entity, ability: AbilityType, target: Option<Entity>, damage: f32, outcome: Outcome) -> Do {
-        Do { event: GameEvent::Resolved { ent, ability, target, damage, outcome, dot: false } }
+        Do { event: GameEvent::Resolved { ent, ability, target, damage, outcome, dot: false, critical: false } }
     }
 
     #[test]

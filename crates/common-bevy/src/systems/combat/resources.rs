@@ -51,26 +51,27 @@ pub fn gather_guard(tuning: Res<Tuning>, mut guards: Query<&mut Guard>, time: Re
 
 /// Regenerates every actor's endurance and health over the tick it runs on.
 /// Endurance regenerates steadily, in combat or out, as fast for a deep
-/// pool as for a shallow one.
+/// pool as for a shallow one, and faster by what its actor wears for it
+/// (`ActorAttributes::recovery`).
 /// Health regenerates at `RETURNING_HEALTH_REGEN` a second on the way
 /// home, else `Setting::RestingHealth` out of combat and
 /// `COMBAT_HEALTH_REGEN` in it.
 pub fn regenerate_resources(
     tuning: Res<Tuning>,
     settings: Res<Settings>,
-    mut query: Query<(&mut Health, Option<&mut Endurance>, &CombatState, Option<&crate::components::status::Status>)>,
+    mut query: Query<(&mut Health, Option<&mut Endurance>, &CombatState, Option<&crate::components::status::Status>, Option<&ActorAttributes>)>,
     time: Res<Time>,
 ) {
     let dt = time.delta_secs();
 
-    for (mut health, endurance, combat_state, status) in &mut query {
+    for (mut health, endurance, combat_state, status, attrs) in &mut query {
         // The dead regenerate nothing, in combat or out
         if health.state <= 0.0 {
             continue;
         }
 
         if let Some(mut endurance) = endurance.filter(|endurance| endurance.state < endurance.max) {
-            let regained = tuning.endurance_regen * tuning.endurance_pool * dt;
+            let regained = tuning.endurance_regen * tuning.endurance_pool * attrs.map_or(1.0, |attrs| attrs.recovery(&tuning)) * dt;
             endurance.state = (endurance.state + regained).min(endurance.max);
         }
 

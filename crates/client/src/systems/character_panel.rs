@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use common_bevy::{
     commitment::Commitment,
     components::{Actor, ActorAttributes, Attribute, Pair},
+    gear,
 };
 
 use crate::systems::{
@@ -147,6 +148,13 @@ pub struct StatCell(pub Stat);
 /// The value shown in a stat's cell
 #[derive(Component)]
 pub struct StatValue(pub Stat);
+
+/// A stat only what is worn gives, in its cell under the pairs
+#[derive(Component)]
+pub struct WornValue(pub gear::Stat);
+
+/// The stats no build gives
+const WORN: [gear::Stat; 3] = [gear::Stat::Haste, gear::Stat::Precision, gear::Stat::Recovery];
 
 /// A pair's section of the attributes tab, by the pair's place in a respec.
 #[derive(Component)]
@@ -473,6 +481,8 @@ pub fn setup(
             BackgroundColor(FRAME),
             BorderColor::all(PANE_EDGE),
             Visibility::Hidden,
+            // Over the text box, which a panel of many wearables reaches down to
+            ZIndex(1),
         ))
         .id();
     spawn_tab_strip(&mut commands, panel);
@@ -532,6 +542,23 @@ pub fn setup(
                         create_stat_section!(pair, left, left_color, right, right_color);
                     });
                 }
+                main.spawn((
+                    Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() },
+                    BackgroundColor(OTHER_ROW),
+                ))
+                .with_children(|row| {
+                    for stat in WORN {
+                        row.spawn((
+                            crate::systems::help::Describes(describe_worn(stat).to_string()),
+                            Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, flex_grow: 1.0, flex_basis: Val::Px(0.), padding: UiRect::axes(Val::Px(4.), Val::Px(2.)), ..default() },
+                        ))
+                        .with_children(|cell| {
+                            let font = TextFont { font_size: FontSize::Px(12.0), ..default() };
+                            cell.spawn((Text::new(stat.name()), font.clone(), TextColor(Color::srgb(0.75, 0.75, 0.75)), Pickable::IGNORE));
+                            cell.spawn((WornValue(stat), Text::new(""), font, TextColor(Color::srgb(0.85, 0.85, 0.85)), Pickable::IGNORE));
+                        });
+                    }
+                });
             });
 
             use crate::systems::keycap::{hint_row, keycap, Hint};
@@ -697,6 +724,7 @@ pub fn update_attributes(
     bar_query: Query<(Entity, &AttributeBar)>,
     mut cells: Query<(&StatCell, &mut crate::systems::help::Describes)>,
     values: Query<(Entity, &StatValue)>,
+    worn: Query<(Entity, &WornValue)>,
     mut spectrum_query: Query<&mut Node, (With<SpectrumRange>, Without<AxisMarker>)>,
     mut axis_query: Query<&mut Node, (With<AxisMarker>, Without<SpectrumRange>)>,
     mut text_query: Query<&mut Text>,
@@ -777,13 +805,25 @@ pub fn update_attributes(
     for (entity, value) in &values {
         say(entity, shown(display_attrs, value.0, &tuning));
     }
+    for (entity, value) in &worn {
+        say(entity, format!("+{:.0}%", display_attrs.gear().adds(&tuning, value.0) * 100.0));
+    }
+}
+
+/// What a stat only worn gives, said to the one who holds it
+fn describe_worn(stat: gear::Stat) -> &'static str {
+    match stat {
+        gear::Stat::Haste => "Your swings and skills are over sooner, and the rest behind a swing with them.",
+        gear::Stat::Precision => "How often a hit of yours is critical, and lands far harder.",
+        _ => "Your pool refills faster.",
+    }
 }
 
 /// What `stat` shows in its cell for an actor with `attrs`. An absolute
 /// is what the fight reads: health, the load a bar holds, how much harder
 /// hits land, how much longer their effects last, the pool, the share of
 /// damage spared at a full pool. A contest is the attribute's share of the
-/// whole build. A commitment is its tier of the ladder's eight, then how
+/// whole build, and what is worn for it. A commitment is its tier of the ladder's eight, then how
 /// much of the core, the facet and the capstone is held.
 fn shown(attrs: &ActorAttributes, stat: Stat, tuning: &Tuning) -> String {
     let percent = |share: f32| format!("{:.0}%", share * 100.0);
@@ -794,7 +834,7 @@ fn shown(attrs: &ActorAttributes, stat: Stat, tuning: &Tuning) -> String {
         (Reading::Absolute, Attribute::Technique) => format!("+{}", percent(attrs.grasp(tuning) - 1.0)),
         (Reading::Absolute, Attribute::Talent) => format!("{:.0}", attrs.reserve(tuning)),
         (Reading::Absolute, Attribute::Resolve) => percent(attrs.composure(tuning, 1.0)),
-        (Reading::Contest, attribute) => percent(attrs.share(attribute)),
+        (Reading::Contest, attribute) => percent(attrs.contest(tuning, attribute)),
         (Reading::Commitment, attribute) => {
             let rungs = attrs.rungs(Commitment::of(attribute));
             format!("{} {} {}  {}/{}", rungs.core, rungs.facet, rungs.capstone, attrs.tier(attribute), common_bevy::commitment::MARKS.len())

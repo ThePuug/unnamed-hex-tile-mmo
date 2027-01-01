@@ -406,7 +406,7 @@ pub fn try_draw(
             charts.copy(of, number);
         }
         // Both halves of the seed go up by one a map
-        let map = Item { piece, seed: number.wrapping_mul(0x11) as u8, instance: Some(number) };
+        let map = Item { instance: Some(number), ..Item::of(piece, number.wrapping_mul(0x11) as u8) };
         if short > 0 {
             let given = common::Stack { kind: cost.kind, count: short };
             bag.add(given);

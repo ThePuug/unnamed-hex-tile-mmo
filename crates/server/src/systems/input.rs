@@ -445,39 +445,24 @@ pub fn broadcast_movement_intent(
 /// Takes the respec a client asks for out of combat where it places every
 /// step the actor holds (`ActorAttributes::is_complete`), and tells every
 /// client that sees it the build it holds now, since a build sets what its
-/// skills do to others. The pools the attributes set, health and
-/// endurance, are resized with it at once, each as full as it was, so a
-/// respec neither heals nor wounds; a bar heavier than the new build
-/// carries lets go its last skills (`Loadout::carried`). Unbuilt: a
+/// skills do to others. Its pools and its bar go with it at once
+/// (`equipment::Held::settle`). Unbuilt: a
 /// respec at a haven only, with a shift alone taken anywhere out of combat.
 pub fn try_respec_attributes(
     tuning: Res<Tuning>,
     mut reader: MessageReader<Try>,
     mut writer: MessageWriter<Do>,
-    mut attrs_query: Query<(&mut ActorAttributes, &mut Health, Option<&mut Endurance>, Option<&common_bevy::components::resources::CombatState>, Option<&mut common_bevy::components::loadout::Loadout>)>,
+    mut builds: Query<(crate::systems::equipment::Held, Option<&common_bevy::components::resources::CombatState>)>,
 ) {
     for message in reader.read() {
         let Try { event: Event::RespecAttributes { ent, pairs } } = message else { continue };
-        let Ok((mut attrs, mut health, endurance, combat, loadout)) = attrs_query.get_mut(*ent) else { continue };
-        if combat.is_some_and(|combat| combat.in_combat) || !ActorAttributes::is_complete(pairs, attrs.total_level()) {
+        let Ok((mut held, combat)) = builds.get_mut(*ent) else { continue };
+        if combat.is_some_and(|combat| combat.in_combat) || !ActorAttributes::is_complete(pairs, held.attrs.total_level()) {
             continue;
         }
-        attrs.apply_respec(*pairs);
-        writer.write(Do { event: Event::RespecAttributes { ent: *ent, pairs: attrs.pairs() } });
-        if let Some(mut loadout) = loadout {
-            let carried = loadout.carried(&tuning, &attrs);
-            if carried != *loadout {
-                *loadout = carried;
-                writer.write(Do { event: Event::SetLoadout { ent: *ent, loadout: carried } });
-            }
-        }
-
-        health.resize(attrs.max_health(&tuning));
-        writer.write(Do { event: Event::Incremental { ent: *ent, component: common_bevy::message::Component::Health(*health) } });
-        if let Some(mut endurance) = endurance {
-            endurance.resize(attrs.max_endurance(&tuning));
-            writer.write(Do { event: Event::Incremental { ent: *ent, component: common_bevy::message::Component::Endurance(*endurance) } });
-        }
+        held.attrs.apply_respec(*pairs);
+        writer.write(Do { event: Event::RespecAttributes { ent: *ent, pairs: held.attrs.pairs() } });
+        held.settle(&tuning, &mut writer);
     }
 }
 
@@ -727,7 +712,7 @@ mod tests {
             app.init_resource::<common_bevy::tuning::Tuning>();
             app.add_systems(Update, break_sprint);
             let [ent, target, other] = std::array::from_fn(|_| app.world_mut().spawn((Turn { sprint_ms: 100, ..default() }, ActorAttributes::in_one(common_bevy::components::Attribute::Talent, steps))).id());
-            app.world_mut().write_message(Do { event: Event::Resolved { ent, ability: common_bevy::message::AbilityType::Cut, target: Some(target), damage: 1.0, outcome, dot } });
+            app.world_mut().write_message(Do { event: Event::Resolved { ent, ability: common_bevy::message::AbilityType::Cut, target: Some(target), damage: 1.0, outcome, dot, critical: false } });
             app.update();
             [ent, target, other].map(|ent| app.world().get::<Turn>(ent).unwrap().sprint_ms > 0)
         };

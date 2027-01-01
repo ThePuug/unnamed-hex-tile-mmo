@@ -13,7 +13,6 @@ use common_bevy::{
     message::{AbilityType, Do, Event as GameEvent, Outcome},
     components::{ActorAttributes, Attribute},
     moment::Moment,
-    systems::combat::damage::rests,
     tuning::Tuning,
 };
 
@@ -36,7 +35,8 @@ impl Heard {
 /// The share of its rest a player with `attrs` rests from a blow of its swing,
 /// as the server has it: a swing names no foe, so by its Intuition alone.
 pub fn swing_rests(attrs: Option<&ActorAttributes>, tuning: &Tuning) -> f32 {
-    rests(tuning, attrs.copied().unwrap_or_default().share(Attribute::Talent))
+    let attrs = attrs.copied().unwrap_or_default();
+    attrs.rests(tuning, attrs.contest(tuning, Attribute::Talent).min(1.0))
 }
 
 /// Takes each skill begun, ended and recharging as the server tells it. A
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(activating(&app, actor), Some(AbilityType::Overpower));
 
         // Another skill of its own resolving ends nothing
-        let resolved = |ability, outcome| Do { event: GameEvent::Resolved { ent: actor, ability, target: None, damage: 0.0, outcome, dot: false } };
+        let resolved = |ability, outcome| Do { event: GameEvent::Resolved { ent: actor, ability, target: None, damage: 0.0, outcome, dot: false, critical: false } };
         app.world_mut().write_message(resolved(AbilityType::Frenzy, Outcome::Landed));
         app.update();
         assert_eq!(activating(&app, actor), Some(AbilityType::Overpower));
@@ -148,7 +148,7 @@ mod tests {
         let (mut app, actor) = app();
         let activation = begun(&app, AbilityType::Rend, Duration::from_secs(2));
         app.world_mut().write_message(Do { event: GameEvent::Activate { ent: actor, activation } });
-        app.world_mut().write_message(Do { event: GameEvent::Resolved { ent: actor, ability: AbilityType::Rend, target: None, damage: 4.0, outcome: Outcome::Landed, dot: true } });
+        app.world_mut().write_message(Do { event: GameEvent::Resolved { ent: actor, ability: AbilityType::Rend, target: None, damage: 4.0, outcome: Outcome::Landed, dot: true, critical: false } });
         app.update();
         assert_eq!(activating(&app, actor), Some(AbilityType::Rend));
     }

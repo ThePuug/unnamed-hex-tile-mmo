@@ -453,7 +453,7 @@ mod tests {
         assert!(names.iter(app.world()).all(|(text, _)| text.0 == "Overpower"), "each naming its skill");
 
         // Each hears how its skill ended and holds the word for it
-        let resolved = |ent, outcome| Do { event: GameEvent::Resolved { ent, ability: AbilityType::Overpower, target: None, damage: 0.0, outcome, dot: false } };
+        let resolved = |ent, outcome| Do { event: GameEvent::Resolved { ent, ability: AbilityType::Overpower, target: None, damage: 0.0, outcome, dot: false, critical: false } };
         app.world_mut().write_message(resolved(foe, Outcome::Blocked));
         app.world_mut().write_message(resolved(viewed, Outcome::Interrupted));
         for actor in [foe, viewed] {

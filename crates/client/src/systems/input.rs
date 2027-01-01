@@ -152,7 +152,7 @@ pub fn update_keybits(
     // and while its key holds it past its length, of which the server's word comes
     // as that runs out
     let held_on = used.filter(|&(_, at)| at >= *dashed && attrs.hold_limit(&tuning) > 1.0).is_some_and(|(ability, at)| {
-        kept <= 0.0 && presses.now() < at + lasting(tuning.activation(ability) * attrs.hold_limit(&tuning))
+        kept <= 0.0 && presses.now() < at + lasting(attrs.activation(&tuning, ability) * attrs.hold_limit(&tuning))
     });
     let rooted = held_on || acts.is_some_and(|activation| activation.roots(kept));
     let jumps = keys.pressed(KEYCODE_JUMP, "Jump; in the air, open the glider or let it go");
@@ -256,7 +256,7 @@ pub fn strike(
     let attrs = attrs.copied().unwrap_or_default();
     let now = presses.now();
     let mut begins = |ability: AbilityType, asks: AbilityType, at: Moment| {
-        let activation = Activation { ability, target: None, began: at, length: lasting(tuning.activation(ability)) };
+        let activation = Activation { ability, target: None, began: at, length: lasting(attrs.activation(&tuning, ability)) };
         asked.write(Try { event: Event::UseAbility { ent, ability: asks, target: None, at } });
         told.write(Do { event: Event::Activate { ent, activation } });
         activation.ends()

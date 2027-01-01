@@ -364,7 +364,7 @@ impl Keeper {
                 batch.constructs.push((chunk, (q, r), constructs.on((q, r)).map(hub::built)));
             }
             for slot in 0..common::TILE_SLOTS as usize {
-                let playable = piles.held((tile, slot)).map(stored::lot).into_iter();
+                let playable = piles.lies((tile, slot)).map(|(lot, since)| stored::lying(lot, since)).into_iter();
                 let held: Vec<_> = playable.chain(self.lying.get(&(tile, slot)).into_iter().flatten().cloned()).collect();
                 if !held.is_empty() {
                     batch.piles.push((chunk, (tile, slot), held));
@@ -839,10 +839,12 @@ fn receive(
                         warn!("store: the pile kept at {key:?} names no tile of the world; it stays kept and is not laid");
                         continue;
                     }
+                    // One kept before a pile said so has lain since now
+                    let since = held.iter().find_map(stored::since).unwrap_or(keeper.when);
                     let (lots, mut unplayable) = stored::lots(held);
                     let mut lots = lots.into_iter();
                     if let Some(lot) = lots.next() {
-                        piles.recall(key, lot);
+                        piles.recall(key, lot, since);
                     }
                     // A slot holds one stack or piece: any more kept under it stay kept
                     unplayable.extend(lots.map(stored::lot));

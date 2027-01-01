@@ -8,7 +8,7 @@ pub use common::kit::Slot;
 use common::kit::{self, Kind};
 
 use super::look::Look;
-use crate::settings::{Setting, Settings};
+use crate::{gear::Gives, settings::{Setting, Settings}};
 
 /// A piece the asset build makes, cut for every body that can wear it:
 /// one of `common::kit::PIECES`, by its place there. Which pieces there
@@ -121,20 +121,24 @@ impl Piece {
 /// cut comes in every colouring. Each half reads the same across a set,
 /// so the pieces of one seed match. A half past what there is wraps, and
 /// is drawn as a further one once the assets have it.
-/// Two items of one make are the same thing, but for a piece each of
+/// What it gives whoever wears it is of a `level` and a few stats
+/// (`crate::gear`); one giving none is plain.
+/// Two items alike in all of it are the same thing, but for a piece each of
 /// which is one of a kind: a map is `instance`, its own number, and
 /// what it has charted is kept by that.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Item {
     pub piece: Piece,
     pub seed: u8,
+    pub level: u8,
+    pub gives: Gives,
     pub instance: Option<u32>,
 }
 
 impl Item {
-    /// The make of `piece` in `seed`, one like any other of it.
+    /// The make of `piece` in `seed`, plain, one like any other of it.
     pub fn of(piece: Piece, seed: u8) -> Item {
-        Item { piece, seed, instance: None }
+        Item { piece, seed, level: 0, gives: Gives::NONE, instance: None }
     }
 
     /// The number of the map this is, where it is one.
@@ -320,16 +324,17 @@ impl Inventory {
         self.bagged(worn).count() + self.stock.len()
     }
 
-    /// What everything the player owns weighs, worn and bagged together.
-    pub fn weight(&self) -> u32 {
-        let pieces: u32 = self.items.iter().map(|i| i.piece.weight()).sum();
+    /// What everything in the bag weighs. What is worn weighs nothing, or
+    /// heavy armour would be paid for in what its wearer can carry home.
+    pub fn weight(&self, worn: &Equipment) -> u32 {
+        let pieces: u32 = self.bagged(worn).map(|i| i.piece.weight()).sum();
         let stock: u32 = self.stock.iter().map(|s| s.weight()).sum();
         pieces + stock
     }
 
     /// Whether the player carries past `Setting::BurdenLimit`.
-    pub fn is_burdened(&self, settings: &Settings) -> bool {
-        self.weight() > settings.get(Setting::BurdenLimit) as u32
+    pub fn is_burdened(&self, worn: &Equipment, settings: &Settings) -> bool {
+        self.weight(worn) > settings.get(Setting::BurdenLimit) as u32
     }
 
     /// How many of `kind` go in: as many as the weight left under
@@ -339,13 +344,13 @@ impl Inventory {
         if self.count(kind) == 0 && self.stacks(worn) >= BAG_STACKS {
             return 0;
         }
-        (settings.get(Setting::CarryLimit) as u32).saturating_sub(self.weight()) / kind.weight().max(1)
+        (settings.get(Setting::CarryLimit) as u32).saturating_sub(self.weight(worn)) / kind.weight().max(1)
     }
 
     /// Whether `piece` goes in: a stack free for it, and its weight
     /// under `Setting::CarryLimit`.
     pub fn takes(&self, worn: &Equipment, piece: Piece, settings: &Settings) -> bool {
-        self.stacks(worn) < BAG_STACKS && self.weight() + piece.weight() <= settings.get(Setting::CarryLimit) as u32
+        self.stacks(worn) < BAG_STACKS && self.weight(worn) + piece.weight() <= settings.get(Setting::CarryLimit) as u32
     }
 
     /// Takes `item` out of the bag; false where it is worn or not owned,
@@ -479,24 +484,27 @@ mod tests {
         assert_eq!(bag.stacks(&worn), 1);
     }
 
-    /// Weight counts what is worn and what is bagged; past the first limit
-    /// a player is burdened, and nothing goes in past the second.
+    /// What is worn weighs nothing, and what is bagged does; past the first
+    /// limit a player is burdened, and nothing goes in past the second.
     #[test]
     fn weight_burdens_and_then_bars() {
         let settings = Settings::default();
         let carried = settings.get(Setting::CarryLimit) as u32;
-        let (worn, mut bag) = dressed();
-        assert!(bag.weight() > 0 && !bag.is_burdened(&settings));
+        let (mut worn, mut bag) = dressed();
+        assert_eq!(bag.weight(&worn), 0);
+        let vest = worn.worn(Slot::Torso).unwrap();
+        worn.take_off(vest);
+        assert!(bag.weight(&worn) == vest.piece.weight() && !bag.is_burdened(&worn, &settings));
         let stone = common::Material::Basement;
         let kind = common::Stackable::Material(stone);
-        while !bag.is_burdened(&settings) {
+        while !bag.is_burdened(&worn, &settings) {
             assert!(bag.room_for(&worn, kind, &settings) > 0);
             bag.add(of(stone, 1));
         }
-        assert!(bag.weight() > settings.get(Setting::BurdenLimit) as u32);
+        assert!(bag.weight(&worn) > settings.get(Setting::BurdenLimit) as u32);
         bag.add(of(stone, bag.room_for(&worn, kind, &settings)));
         assert_eq!(bag.room_for(&worn, kind, &settings), 0);
-        assert!(bag.weight() <= carried && bag.weight() + stone.weight() > carried);
+        assert!(bag.weight(&worn) <= carried && bag.weight(&worn) + stone.weight() > carried);
     }
 
     /// A piece leaves the bag only while it is not worn, goes back in

@@ -12,12 +12,21 @@ use common_bevy::{
     tuning::Tuning,
 };
 
+/// How damage comes: with a blow, one that Precision made the more of, or a
+/// wound's tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    Struck,
+    Critical,
+    Ticks,
+}
+
 /// Takes `damage` from `health`, `target`'s, as `source`'s `ability` and
 /// tells every client: the one place damage lands, whatever dealt it.
-/// `dot` marks a wound's tick, shown apart from a blow.
-pub fn damage(source: Entity, target: Entity, ability: AbilityType, damage: f32, dot: bool, health: &mut Health, writer: &mut MessageWriter<Do>) {
+/// `how` marks a wound's tick, shown apart from a blow, and a critical one.
+pub fn damage(source: Entity, target: Entity, ability: AbilityType, damage: f32, how: How, health: &mut Health, writer: &mut MessageWriter<Do>) {
     health.state = (health.state - damage).max(0.0);
-    writer.write(Do { event: GameEvent::Resolved { ent: source, ability, target: Some(target), damage, outcome: Outcome::Landed, dot } });
+    writer.write(Do { event: GameEvent::Resolved { ent: source, ability, target: Some(target), damage, outcome: Outcome::Landed, dot: how == How::Ticks, critical: how == How::Critical } });
     writer.write(Do { event: GameEvent::Incremental { ent: target, component: Component::Health(*health) } });
 }
 
@@ -118,6 +127,31 @@ impl Hurt {
     }
 }
 
+/// How long after the last blow between them a creature still counts a player
+/// as one that fights it.
+const FIGHTS_FOR: Duration = Duration::from_secs(30);
+
+/// The players a creature fights, and when each last struck it, was struck at
+/// by it or parried it: whose what it leaves is. One that only stood by is none
+/// of them, and one that stood in the way is.
+#[derive(Clone, Component, Debug, Default)]
+pub struct Fought(Vec<(Entity, Moment)>);
+
+impl Fought {
+    /// Notes a blow between it and `player` at `now`.
+    pub fn with(&mut self, player: Entity, now: Moment) {
+        match self.0.iter_mut().find(|(known, _)| *known == player) {
+            Some((_, at)) => *at = now,
+            None => self.0.push((player, now)),
+        }
+    }
+
+    /// Who fights it still at `now`, in the order they came to.
+    pub fn by(&self, now: Moment) -> impl Iterator<Item = Entity> + '_ {
+        self.0.iter().filter(move |(_, at)| now.since(*at) <= FIGHTS_FOR).map(|&(player, _)| player)
+    }
+}
+
 /// Lands every wound's tick that has come due, past every block, drops
 /// the wounds that have none left and keeps the count its bearer's
 /// `Status` carries. The wounds one skill of one
@@ -154,7 +188,7 @@ pub fn tick_wounds(
         }
         for (source, ability, tick) in due {
             if health.state > 0.0 && tick > 0.0 {
-                damage(source, ent, ability, tick * (1.0 - spared), true, &mut health, &mut writer);
+                damage(source, ent, ability, tick * (1.0 - spared), How::Ticks, &mut health, &mut writer);
             }
         }
         wounds.0.retain(|wound| wound.ticks > 0 && health.state > 0.0);
@@ -166,7 +200,7 @@ pub fn tick_wounds(
         while let Some(next) = held.next.filter(|&next| next <= now) {
             let tick = held.ticks[0].min((health.state - kept).max(0.0));
             if let Some((source, ability)) = held.by.filter(|_| tick > 0.0) {
-                damage(source, ent, ability, tick, true, &mut health, &mut writer);
+                damage(source, ent, ability, tick, How::Ticks, &mut health, &mut writer);
             }
             held.ticks.rotate_left(1);
             held.ticks[SPREAD - 1] = 0.0;

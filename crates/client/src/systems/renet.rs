@@ -39,6 +39,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
             Component::Side(_) => "Inc:Side",
             Component::Status(_) => "Inc:Status",
             Component::Equipment(_) => "Inc:Equipment",
+            Component::Attributes(_) => "Inc:Attributes",
             Component::Look(_) => "Inc:Look",
             Component::Name(_) => "Inc:Name",
         },
@@ -231,10 +232,10 @@ pub fn write_do(
             // its user: one whose user is gone here still lands on its
             // target, by no one the client knows, and one on a target not
             // held here, a lurker the server withholds, on no one
-            Do { event: Event::Resolved { ent, ability, target, damage, outcome, dot } } => {
+            Do { event: Event::Resolved { ent, ability, target, damage, outcome, dot, critical } } => {
                 let here = |ent: Entity| l2r.get_by_right(&ent).copied().unwrap_or(Entity::PLACEHOLDER);
                 let (ent, target) = (here(ent), target.map(here));
-                do_writer.write(Do { event: Event::Resolved { ent, ability, target, damage, outcome, dot } });
+                do_writer.write(Do { event: Event::Resolved { ent, ability, target, damage, outcome, dot, critical } });
             }
             // Every other is about an entity, known here by an id of its
             // own; one about an actor fallen or gone from here is about

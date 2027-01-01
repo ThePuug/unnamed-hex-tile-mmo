@@ -36,7 +36,7 @@ use crate::systems::{
     characters::Character,
     dens::Dens,
     economy::{Cause, Holder, Moved},
-    gathering::{Ground, Hands, Piles, Spilled, Task, Working},
+    gathering::{Clock, Ground, Hands, Piles, Spilled, Task, Working},
     haul::{totals, Depots},
     settlers::{camp_of, carry, parked, survey, what_of, Camps, Settling},
 };
@@ -162,6 +162,7 @@ pub struct Site<'w, 's> {
     pub(crate) moved: MessageWriter<'w, Moved>,
     spilled: MessageWriter<'w, Spilled>,
     islands: Res<'w, Islands>,
+    clock: Clock<'w>,
 }
 
 /// Where one that returns to or lives on `tile` stands: the ground the
@@ -474,7 +475,7 @@ pub fn finish_building(
                         commands.write_message(Do { event: Event::Despawn { ent: settler, died: false } });
                     }
                 }
-                site.piles.lay((ground, building::SLOT), stack);
+                site.piles.lay((ground, building::SLOT), stack, site.clock.when());
                 site.moved.write(Moved::stack(stack, Holder::World, Holder::Pile(ground, building::SLOT), Cause::TakeDown));
                 site.ground.set_on(&mut site.writer, ground, cover);
                 rehouse(&site, &homes, &mut commands);

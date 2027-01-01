@@ -255,6 +255,7 @@ pub fn do_presence(
                     Resilience::Vital,
                     ActorIdentity::Player(look.people)));
                 let loc = Loc::new(qrz);
+                let attrs = attrs.geared(&tuning, Some(&equipment));
                 let fighter = Fighter::new(&tuning, attrs, Moment::ZERO + time.elapsed());
                 let (health, endurance, combat_state) = (fighter.health, fighter.endurance, fighter.combat_state);
 
@@ -727,7 +728,7 @@ mod tests {
         assert_eq!(route(&Event::Loot { ent, cells: None }), Some(Route::Owner(ent)));
         let activation = activation::Activation { ability: AbilityType::Frenzy, target: None, began: Moment::ZERO, length: default() };
         assert_eq!(route(&Event::Activate { ent, activation }), Some(Route::Seen(ent)));
-        assert_eq!(route(&Event::Resolved { ent, ability: AbilityType::Frenzy, target: None, damage: 0.0, outcome: Outcome::Missed, dot: false }), Some(Route::Seen(ent)));
+        assert_eq!(route(&Event::Resolved { ent, ability: AbilityType::Frenzy, target: None, damage: 0.0, outcome: Outcome::Missed, dot: false, critical: false }), Some(Route::Seen(ent)));
         assert_eq!(route(&Event::Recharge { ent, ability: AbilityType::Frenzy, began: Moment::ZERO, length: default() }), Some(Route::Owner(ent)));
         assert_eq!(route(&Event::UseAbility { ent, ability: AbilityType::Frenzy, target: None, at: Moment::ZERO }), None, "a skill is asked for, never told as asked");
         assert_eq!(route(&Event::Despawn { ent, died: true }), Some(Route::Seen(ent)));

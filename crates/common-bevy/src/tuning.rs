@@ -81,6 +81,32 @@ pub struct Tuning {
     /// The same of the rest behind a blow (`damage::rests`)
     pub rest_band: f32,
 
+    // --- Gear: what one piece of its wearer's own level gives of each stat
+    // (`gear::Stat::line`), the same whatever its wearer builds ---
+    /// Health
+    pub gear_constitution: f32,
+    /// Load
+    pub gear_repertoire: f32,
+    /// Share harder every hit lands
+    pub gear_force: f32,
+    /// Share longer the effects of a hit last
+    pub gear_grasp: f32,
+    /// Points of the pool
+    pub gear_reserve: f32,
+    /// Share longer its wearer lives with its pool full, evenly less as it
+    /// empties
+    pub gear_composure: f32,
+    /// Share of a build it is worth in a contest
+    pub gear_contest: f32,
+    /// Share quicker blows, skills and the rest behind a blow are over
+    pub gear_haste: f32,
+    /// Chance of a critical hit
+    pub gear_precision: f32,
+    /// Share faster the pool refills
+    pub gear_recovery: f32,
+    /// What a critical hit's damage is multiplied by
+    pub critical: f32,
+
     // --- Every blow ---
     /// Share of an attack's damage its roll lands either side of it; where
     /// in that range is Practice against Toughness
@@ -544,6 +570,17 @@ impl Tuning {
         impact_setback: 0.6,
         recharge_band: 0.3,
         rest_band: 0.5,
+        gear_constitution: 55.0,
+        gear_repertoire: 1.0,
+        gear_force: 0.055,
+        gear_grasp: 0.1,
+        gear_reserve: 10.0,
+        gear_composure: 0.065,
+        gear_contest: 0.15,
+        gear_haste: 0.055,
+        gear_precision: 0.055,
+        gear_recovery: 0.1,
+        critical: 2.0,
         damage_spread: 0.2,
         drag_pace: 8.0,
         block_secs: 2.0,

@@ -61,6 +61,8 @@ pub enum Cause {
     Withdraw,
     /// An admin had it provided, ungathered.
     Grant,
+    /// It lay on the ground until it was gone.
+    Decay,
 }
 
 impl Cause {
@@ -83,6 +85,7 @@ impl Cause {
             Cause::Store => 12,
             Cause::Withdraw => 13,
             Cause::Grant => 14,
+            Cause::Decay => 15,
         }
     }
 }
@@ -134,7 +137,8 @@ mod tests {
                 Cause::Haul => Cause::Store,
                 Cause::Store => Cause::Withdraw,
                 Cause::Withdraw => Cause::Grant,
-                Cause::Grant => return None,
+                Cause::Grant => Cause::Decay,
+                Cause::Decay => return None,
             })
         };
         let mut ids: Vec<u32> = std::iter::successors(Some(Cause::Gather), next).map(|cause| cause.id()).collect();

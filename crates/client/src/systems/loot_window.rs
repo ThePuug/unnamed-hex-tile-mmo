@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::systems::{
     bag_panel::cell_contents,
-    equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
+    equipment_panel::{edge, gives, CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
     gathering::{LootWindow, ENTRY_KEYS},
 };
 
@@ -46,6 +46,8 @@ pub fn update(
         _ => spawn(&mut commands),
     };
     for (slot, lot) in lying.iter().enumerate() {
+        // What a piece gives stands under its cell
+        let column = commands.spawn((Node { flex_direction: FlexDirection::Column, width: Val::Px(CELL), row_gap: Val::Px(2.), ..default() }, ChildOf(cells))).id();
         commands
             .spawn((
                 Node {
@@ -58,8 +60,8 @@ pub fn update(
                     ..default()
                 },
                 BackgroundColor(if lot.is_some() { CURSOR_ROW } else { OTHER_ROW }),
-                BorderColor::all(UNWORN),
-                ChildOf(cells),
+                BorderColor::all(edge(*lot)),
+                ChildOf(column),
             ))
             .with_children(|cell| {
                 if let Some(lot) = lot {
@@ -67,6 +69,9 @@ pub fn update(
                     crate::systems::keycap::corner_keycap(cell, crate::caps!(ENTRY_KEYS)[slot]);
                 }
             });
+        if let Some(common_bevy::components::equipment::Lot::Piece(item)) = *lot {
+            commands.entity(column).with_children(|under| gives(under, item));
+        }
     }
 }
 
@@ -101,7 +106,7 @@ fn spawn(commands: &mut Commands) -> Entity {
                         buttons
                             .spawn((
                                 Node {
-                                    width: Val::Px(120.),
+                                    width: Val::Px(140.),
                                     height: Val::Px((CELL - 4.0) / 2.0),
                                     justify_content: JustifyContent::SpaceBetween,
                                     align_items: AlignItems::Center,

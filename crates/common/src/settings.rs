@@ -31,6 +31,8 @@ pub enum Subject {
     /// What a player's character carries and recovers
     Characters,
     Gathering,
+    /// What creatures leave, and how long it lies
+    Loot,
     Dens,
     Hubs,
     /// Where every player's camera stands
@@ -40,7 +42,7 @@ pub enum Subject {
 }
 
 impl Subject {
-    pub const ALL: [Subject; 8] = [Subject::Travel, Subject::Islands, Subject::Characters, Subject::Gathering, Subject::Dens, Subject::Hubs, Subject::Camera, Subject::Server];
+    pub const ALL: [Subject; 9] = [Subject::Travel, Subject::Islands, Subject::Characters, Subject::Gathering, Subject::Loot, Subject::Dens, Subject::Hubs, Subject::Camera, Subject::Server];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -48,6 +50,7 @@ impl Subject {
             Subject::Islands => "Islands",
             Subject::Characters => "Characters",
             Subject::Gathering => "Gathering",
+            Subject::Loot => "Loot",
             Subject::Dens => "Dens",
             Subject::Hubs => "Hubs",
             Subject::Camera => "Camera",
@@ -387,6 +390,32 @@ settings! {
     ReedYield = Row {
         id: 26, subject: Subject::Gathering, advanced: true, hot: true, name: "Reeds", unit: Unit::Of("fibre"), default: 2, range: (1, 100),
         says: "How much cutting a stand of reeds gives",
+    },
+    /// The chance a creature that a player fought leaves a piece of equipment.
+    LootChance = Row {
+        id: 75, subject: Subject::Loot, advanced: false, hot: true, name: "Equipment", unit: Unit::Percent, default: 10, range: (0, 100),
+        says: "How often a creature leaves a piece of equipment",
+    },
+    /// How many pieces a nest leaves, shared among those who broke it.
+    NestLoot = Row {
+        id: 76, subject: Subject::Loot, advanced: false, hot: true, name: "Nest Equipment", unit: Unit::Of("pieces"), default: 2, range: (0, 20),
+        says: "How many pieces of equipment a broken nest leaves",
+    },
+    /// The chance that a piece gives one stat more than it does, asked again
+    /// for each it comes to give.
+    LootFine = Row {
+        id: 77, subject: Subject::Loot, advanced: false, hot: true, name: "Another Stat", unit: Unit::Percent, default: 25, range: (0, 100),
+        says: "How often a piece has one stat more, asked again for each",
+    },
+    /// How long what a creature left is kept for the player it fell to.
+    LootKept = Row {
+        id: 78, subject: Subject::Loot, advanced: true, hot: true, name: "Kept for its Player", unit: SECONDS, default: 60, range: (0, 3600),
+        says: "How long only the player it fell to may take it",
+    },
+    /// How long anything lies on the ground, on the calendar, before it is gone.
+    PileLasts = Row {
+        id: 79, subject: Subject::Loot, advanced: false, hot: true, name: "Left Lying", unit: MINUTES, default: 720, range: (1, 30 * 24 * 60),
+        says: "How long anything left on the ground lies there",
     },
     /// How far off a den is pinned on the compass, in tiles. A client is
     /// told of none past the far ground's reach, some 2,500.

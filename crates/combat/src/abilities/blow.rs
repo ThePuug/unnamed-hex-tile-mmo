@@ -200,6 +200,7 @@ fn parried(abilities: &mut Abilities, striker: Entity, parriers: &[(Entity, Loc)
     let mut drains = 0.0f32;
     for &(ent, _) in parriers {
         abilities.free(ent, AbilityType::Parry, striker);
+        abilities.met(striker, ent);
         if let Ok(mut effort) = abilities.efforts.get_mut(ent) {
             effort.parried = Some(now);
         }
@@ -327,6 +328,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A creature knows who fights it, by a blow either way or by a parry, for a
+    /// while after the last; and no creature counts another.
+    #[test]
+    fn a_creature_knows_who_fights_it() {
+        let (mut app, one, _) = staged(EnemyArchetype::Juggernaut, (-4, 0), |_, _| 0);
+        app.update();
+        let foe = app.world_mut().query_filtered::<Entity, With<crate::behaviour::Bar>>().single(app.world()).unwrap();
+        let by = |app: &App, ent: Entity, later: u64| {
+            let now = app.world().resource::<crate::RunTime>().now(app.world().resource::<Time>());
+            app.world().get::<crate::landing::Fought>(ent).unwrap().by(now + std::time::Duration::from_secs(later)).collect::<Vec<_>>()
+        };
+        assert!(by(&app, foe, 0).is_empty(), "one that only stands there fights nothing");
+        for _ in 0..(6.0 / STEP.as_secs_f32()) as usize {
+            app.update();
+            app.world_mut().get_mut::<Health>(one).unwrap().state = 1000.0;
+        }
+        assert_eq!(by(&app, foe, 0), vec![one], "struck at by it, it fights it");
+        assert!(by(&app, foe, 120).is_empty(), "and no longer once it is long gone");
+        assert!(by(&app, one, 0).is_empty());
     }
 
     /// A salamander on its way to a player that stands at the origin, on ground

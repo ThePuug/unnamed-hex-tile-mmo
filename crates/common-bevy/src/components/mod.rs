@@ -19,7 +19,7 @@ pub mod target;
 use bevy::prelude::*;
 use qrz::Qrz;
 use serde::{Deserialize, Serialize};
-use crate::tuning::Tuning;
+use crate::{gear::{Gear, Stat}, tuning::Tuning};
 
 #[derive(Clone, Component, Copy, Debug, Default, Deref, DerefMut, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Loc(Qrz);
@@ -364,6 +364,9 @@ impl Pair {
 /// - a **contest** reads the attribute's share as it is shifted now
 ///   (`damage::contest`);
 /// - a **commitment** reads that share in tiers (`crate::commitment`).
+///
+/// What its actor wears adds to its stats here and to no share ([`Gear`]), so a
+/// piece neither reaches a rung nor fills a build out.
 #[derive(Clone, Component, Copy, Debug, Default, Deserialize, Serialize)]
 #[require(status::Status, activation::Activating, activation::Recharges, activation::Effort)]
 pub struct ActorAttributes {
@@ -373,6 +376,10 @@ pub struct ActorAttributes {
     /// The actor's level, which a respec never changes: it holds a step of
     /// the build for each, up to [`Self::STEPS`]
     level: u32,
+    /// What its actor wears gives it, worked out as that or its level changes
+    /// ([`Self::geared`]) and kept nowhere
+    #[serde(default)]
+    gear: Gear,
 }
 
 impl ActorAttributes {
@@ -401,7 +408,7 @@ impl ActorAttributes {
             Pair::new(talent_resolve_axis, talent_resolve_spectrum, talent_resolve_shift),
         ];
         let [vitality_knowledge, power_technique, talent_resolve] = pairs;
-        Self { vitality_knowledge, power_technique, talent_resolve, level: Self::invested(&pairs) }
+        Self { vitality_knowledge, power_technique, talent_resolve, level: Self::invested(&pairs), gear: Gear::default() }
     }
 
     /// A build of `steps` axis steps in `attribute` and nothing else, at
@@ -423,6 +430,16 @@ impl ActorAttributes {
     /// The same build at `level`, never below the steps it places
     pub fn at_level(self, level: u32) -> Self {
         Self { level: level.max(Self::invested(&self.pairs())), ..self }
+    }
+
+    /// The same build in `worn`, or in nothing
+    pub fn geared(self, tuning: &Tuning, worn: Option<&equipment::Equipment>) -> Self {
+        Self { gear: worn.map_or(Gear::default(), |worn| Gear::of(tuning, worn, self.level)), ..self }
+    }
+
+    /// What its actor wears gives it
+    pub fn gear(&self) -> &Gear {
+        &self.gear
     }
 
     /// The steps an actor of `level` holds: one a level, up to [`Self::STEPS`]
@@ -510,9 +527,16 @@ impl ActorAttributes {
     }
 
     /// `attribute`'s share of the whole build as it is shifted now, 0 to
-    /// 1: what its contest and its commitment read
+    /// 1: what its commitment reads, and its contest beside what is worn
+    /// ([`Self::contest`])
     pub fn share(&self, attribute: Attribute) -> f32 {
         (self.value(attribute) as f32 / self.ceiling() as f32).min(1.0)
+    }
+
+    /// What `attribute` brings to its contest: its share, and what is worn for
+    /// that contest as so much more of one
+    pub fn contest(&self, tuning: &Tuning, attribute: Attribute) -> f32 {
+        self.share(attribute) + self.gear.adds(tuning, Stat::contest_of(attribute))
     }
 
     /// `attribute`'s reach as a share of the whole build, 0 to 1: what its
@@ -544,7 +568,7 @@ impl ActorAttributes {
     /// up to `Tuning::health_depth` more for a build whose whole reach is
     /// Vitality
     pub fn constitution(&self, tuning: &Tuning) -> f32 {
-        tuning.base_health * (1.0 + tuning.health_depth * self.reach_share(Attribute::Vitality))
+        tuning.base_health * (1.0 + tuning.health_depth * self.reach_share(Attribute::Vitality)) + self.gear.adds(tuning, Stat::Constitution)
     }
 
     pub fn max_health(&self, tuning: &Tuning) -> f32 {
@@ -555,25 +579,25 @@ impl ActorAttributes {
     /// (`Tuning::load`), `Tuning::repertoire_base` and up to
     /// `Tuning::repertoire_depth` more
     pub fn repertoire(&self, tuning: &Tuning) -> f32 {
-        tuning.repertoire_base + tuning.repertoire_depth * self.reach_share(Attribute::Knowledge)
+        tuning.repertoire_base + tuning.repertoire_depth * self.reach_share(Attribute::Knowledge) + self.gear.adds(tuning, Stat::Repertoire)
     }
 
     /// Force, Power's: what every hit's damage is multiplied by, up to
     /// `Tuning::force` more
     pub fn force(&self, tuning: &Tuning) -> f32 {
-        1.0 + tuning.force * self.reach_share(Attribute::Power)
+        1.0 + tuning.force * self.reach_share(Attribute::Power) + self.gear.adds(tuning, Stat::Force)
     }
 
     /// Grasp, Technique's: what the length of every effect its hits lay on
     /// a foe is multiplied by, up to `Tuning::grasp` longer
     pub fn grasp(&self, tuning: &Tuning) -> f32 {
-        1.0 + tuning.grasp * self.reach_share(Attribute::Technique)
+        1.0 + tuning.grasp * self.reach_share(Attribute::Technique) + self.gear.adds(tuning, Stat::Grasp)
     }
 
     /// Reserve, Talent's, which is the endurance pool:
     /// `Tuning::endurance_pool`, up to `Tuning::endurance_depth` deeper
     pub fn reserve(&self, tuning: &Tuning) -> f32 {
-        tuning.endurance_pool * (1.0 + tuning.endurance_depth * self.reach_share(Attribute::Talent))
+        tuning.endurance_pool * (1.0 + tuning.endurance_depth * self.reach_share(Attribute::Talent)) + self.gear.adds(tuning, Stat::Reserve)
     }
 
     pub fn max_endurance(&self, tuning: &Tuning) -> f32 {
@@ -582,9 +606,45 @@ impl ActorAttributes {
 
     /// Composure, Resolve's: the share of every blow's and every wound
     /// tick's damage it is spared with its pool `fullness` full, 0 to 1,
-    /// evenly less as the pool empties: up to `Tuning::composure` of it
+    /// evenly less as the pool empties: up to `Tuning::composure` of it, and
+    /// of what that lets by, less the more is worn for it: each piece so much
+    /// longer to live, as health is, or the last of them would be worth all the
+    /// others
     pub fn composure(&self, tuning: &Tuning, fullness: f32) -> f32 {
-        tuning.composure * self.reach_share(Attribute::Resolve) * fullness.clamp(0.0, 1.0)
+        let fullness = fullness.clamp(0.0, 1.0);
+        let built = tuning.composure * self.reach_share(Attribute::Resolve) * fullness;
+        1.0 - (1.0 - built) / (1.0 + self.gear.adds(tuning, Stat::Composure) * fullness)
+    }
+
+    // The three no build gives, each nothing with nothing worn
+
+    /// Haste: how many times as quickly its blows and skills complete, and it
+    /// is ready again behind a blow
+    pub fn haste(&self, tuning: &Tuning) -> f32 {
+        1.0 + self.gear.adds(tuning, Stat::Haste)
+    }
+
+    /// Precision: the chance a hit of its is critical (`Tuning::critical`)
+    pub fn precision(&self, tuning: &Tuning) -> f32 {
+        self.gear.adds(tuning, Stat::Precision).min(1.0)
+    }
+
+    /// Recovery: how many times as fast its pool refills
+    pub fn recovery(&self, tuning: &Tuning) -> f32 {
+        1.0 + self.gear.adds(tuning, Stat::Recovery)
+    }
+
+    /// Seconds `ability` takes it to complete: what it is authored at, sooner by
+    /// Haste. A parry is no quicker over: that is how long it is up.
+    pub fn activation(&self, tuning: &Tuning, ability: crate::message::AbilityType) -> f32 {
+        let authored = tuning.activation(ability);
+        if ability == crate::message::AbilityType::Parry { authored } else { authored / self.haste(tuning) }
+    }
+
+    /// The share of its rest a blow is rested from, where Intuition against
+    /// Study went `edge` its way, sooner by Haste
+    pub fn rests(&self, tuning: &Tuning, edge: f32) -> f32 {
+        crate::systems::combat::damage::rests(tuning, edge) / self.haste(tuning)
     }
 
     /// The actor's level, whether or not a draft laid over it has placed
@@ -697,6 +757,57 @@ mod tests {
         let tuning = Tuning::DEFAULT;
         assert!(all_in(Attribute::Power, 10).force(&tuning) > 1.0);
         assert_eq!(all_in(Attribute::Vitality, 10).force(&tuning), 1.0);
+    }
+
+    /// Every stat a piece may give moves one number of its wearer's and moves no
+    /// share, so gear neither reaches a rung nor fills a build out.
+    #[test]
+    fn what_is_worn_moves_its_own_stat_and_no_attribute() {
+        use crate::components::equipment::{Equipment, Item, Piece};
+        let tuning = Tuning::DEFAULT;
+        let reads: [(Stat, fn(&ActorAttributes, &Tuning) -> f32); 15] = [
+            (Stat::Constitution, |attrs, tuning| attrs.constitution(tuning)),
+            (Stat::Toughness, |attrs, tuning| attrs.contest(tuning, Attribute::Vitality)),
+            (Stat::Repertoire, |attrs, tuning| attrs.repertoire(tuning)),
+            (Stat::Study, |attrs, tuning| attrs.contest(tuning, Attribute::Knowledge)),
+            (Stat::Force, |attrs, tuning| attrs.force(tuning)),
+            (Stat::Impact, |attrs, tuning| attrs.contest(tuning, Attribute::Power)),
+            (Stat::Grasp, |attrs, tuning| attrs.grasp(tuning)),
+            (Stat::Practice, |attrs, tuning| attrs.contest(tuning, Attribute::Technique)),
+            (Stat::Reserve, |attrs, tuning| attrs.reserve(tuning)),
+            (Stat::Intuition, |attrs, tuning| attrs.contest(tuning, Attribute::Talent)),
+            (Stat::Composure, |attrs, tuning| attrs.composure(tuning, 1.0)),
+            (Stat::Focus, |attrs, tuning| attrs.contest(tuning, Attribute::Resolve)),
+            (Stat::Haste, |attrs, tuning| attrs.haste(tuning)),
+            (Stat::Precision, |attrs, tuning| attrs.precision(tuning)),
+            (Stat::Recovery, |attrs, tuning| attrs.recovery(tuning)),
+        ];
+        let bare = all_in(Attribute::Power, 4).at_level(20);
+        for own in Stat::ALL {
+            let mut worn = Equipment::default();
+            worn.wear(Item { level: 20, gives: [own].into_iter().collect(), ..Item::of(Piece::named("ranger-vest"), 0) });
+            let geared = bare.geared(&tuning, Some(&worn));
+            for (stat, read) in reads {
+                let (with, without) = (read(&geared, &tuning), read(&bare, &tuning));
+                assert!(if stat == own { with > without } else { with == without }, "{own:?} worn, {stat:?} goes from {without} to {with}");
+            }
+            assert!(Attribute::ALL.into_iter().all(|attribute| geared.share(attribute) == bare.share(attribute) && geared.tier(attribute) == bare.tier(attribute)));
+            assert_eq!(geared.geared(&tuning, None).gear(), bare.gear(), "taken off, nothing of it is left");
+        }
+    }
+
+    /// Haste has a blow over sooner, and the rest behind it, and a parry up no
+    /// less long.
+    #[test]
+    fn haste_quickens_a_blow_and_no_parry() {
+        use crate::{components::equipment::{Equipment, Item, Piece}, message::AbilityType};
+        let tuning = Tuning::DEFAULT;
+        let mut worn = Equipment::default();
+        worn.wear(Item { gives: [Stat::Haste].into_iter().collect(), ..Item::of(Piece::named("ranger-vest"), 0) });
+        let (bare, quick) = (ActorAttributes::default(), ActorAttributes::default().geared(&tuning, Some(&worn)));
+        assert!(quick.activation(&tuning, AbilityType::Cut) < bare.activation(&tuning, AbilityType::Cut));
+        assert!(quick.rests(&tuning, 0.0) < bare.rests(&tuning, 0.0));
+        assert_eq!(quick.activation(&tuning, AbilityType::Parry), bare.activation(&tuning, AbilityType::Parry));
     }
 
     #[test]

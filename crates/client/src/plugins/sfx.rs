@@ -141,7 +141,7 @@ pub fn hear(mut reader: MessageReader<Do>, mut heard: Local<Heard>, mut plays: M
     for message in reader.read() {
         let play = match message.event {
             GameEvent::Activate { ent, activation } if !activation.length.is_zero() && heard.fresh(ent, &activation) => Some(Play { pool: WINDUP, at: Some(ent) }),
-            GameEvent::Resolved { ent, ability, target, damage, outcome, dot } => resolved(ent, ability, target, damage, outcome, dot),
+            GameEvent::Resolved { ent, ability, target, damage, outcome, dot, .. } => resolved(ent, ability, target, damage, outcome, dot),
             _ => None,
         };
         if let Some(play) = play {

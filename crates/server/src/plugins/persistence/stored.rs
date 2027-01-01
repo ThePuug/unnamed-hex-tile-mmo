@@ -11,15 +11,24 @@ use common_bevy::{
         loadout::Loadout,
         look::{Look, People, Trait},
     },
+    gear::{Gives, Stat},
     message::AbilityType,
+    systems::When,
 };
 use serde_json::{json, Value};
 
 use crate::systems::haul::Owned;
 
-/// An item, and its own number where it is one of a kind.
+/// An item, its level and what it gives where it gives anything, and its own
+/// number where it is one of a kind.
 pub fn item(item: Item) -> Value {
     let mut kept = json!({"piece": item.piece.id(), "seed": item.seed});
+    if item.level > 0 {
+        kept["level"] = json!(item.level);
+    }
+    if item.gives.quality() > 0 {
+        kept["gives"] = item.gives.stats().map(Stat::id).collect();
+    }
     if let Some(instance) = item.instance {
         kept["instance"] = json!(instance);
     }
@@ -56,6 +65,19 @@ pub fn lot(lot: Lot) -> Value {
         Lot::Stack(held) => stack(held),
         Lot::Piece(held) => item(held),
     }
+}
+
+/// What lies in a pile, and the calendar's moment it has lain there since.
+pub fn lying(held: Lot, since: When) -> Value {
+    let mut kept = lot(held);
+    kept["since"] = json!(since.0);
+    kept
+}
+
+/// The moment the pile `kept` says it has lain since; none for one kept
+/// before any were said.
+pub fn since(kept: &Value) -> Option<When> {
+    kept.get("since")?.as_u64().map(When)
 }
 
 /// A bar, a skill's number to a key and nothing for an empty one.
@@ -136,7 +158,14 @@ fn read_item(kept: &Value) -> Option<Item> {
         Some(_) => Some(number(kept, "instance")?),
         None => None,
     };
-    Some(Item { piece: Piece::kept_as(number(kept, "piece")?)?, seed: number(kept, "seed")?.try_into().ok()?, instance })
+    // A stat this build has not makes the piece one it cannot play, which is
+    // kept as it is
+    let gives = match kept.get("gives") {
+        Some(gives) => gives.as_array()?.iter().map(|id| Stat::kept_as(id.as_u64()?.try_into().ok()?)).collect::<Option<Gives>>()?,
+        None => Gives::NONE,
+    };
+    let level = number(kept, "level").unwrap_or(0).try_into().ok()?;
+    Some(Item { piece: Piece::kept_as(number(kept, "piece")?)?, seed: number(kept, "seed")?.try_into().ok()?, level, gives, instance })
 }
 
 fn read_stack(kept: &Value) -> Option<Stack> {
@@ -218,6 +247,7 @@ mod tests {
         assert!(distinct(EnemyArchetype::ALL.map(EnemyArchetype::id).to_vec()));
         assert!(distinct(Zone::ALL.map(Zone::id).to_vec()));
         assert!(distinct(What::ALL.map(What::id).to_vec()));
+        assert!(distinct(Stat::ALL.map(Stat::id).to_vec()));
     }
 
     #[test]
@@ -229,6 +259,12 @@ mod tests {
         assert_eq!(items(vec![gone.clone(), item(vest)]), (vec![vest], vec![gone]));
         let one = Item { instance: Some(9), ..vest };
         assert_eq!(items(vec![item(one)]).0, vec![one], "one of a kind keeps its number");
+        let fine = Item { level: 12, gives: [Stat::Force, Stat::Recovery].into_iter().collect(), ..vest };
+        assert_eq!(items(vec![item(fine)]).0, vec![fine], "a piece keeps its level and what it gives");
+        let mut newer = item(fine);
+        newer["gives"] = json!([Stat::Force.id(), 4_000_000]);
+        assert_eq!(items(vec![newer.clone()]), (vec![], vec![newer]), "nor is one that gives what this build has not read as giving less");
+        assert_eq!((since(&lying(fine.into(), When(77))), since(&lot(fine.into()))), (Some(When(77)), None));
         assert_eq!(stacks(vec![stack(wood), odd.clone()]), (vec![wood], vec![odd.clone()]));
         assert_eq!(lots(vec![lot(one.into()), odd.clone(), lot(wood.into())]), (vec![one.into(), wood.into()], vec![odd]), "a pile holds either");
         let (mine, no_ones) = (Owned { who: Some(Identity::Key([4; 16])), stack: wood }, Owned { who: None, stack: wood });

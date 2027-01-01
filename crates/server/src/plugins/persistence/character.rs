@@ -9,6 +9,7 @@ use common_bevy::components::{
     look::Look,
     ActorAttributes, Mounts,
 };
+use common_bevy::tuning::Tuning;
 use qrz::Qrz;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -70,7 +71,8 @@ pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, a
         owned: inventory.items.iter().copied().map(stored::item).chain(dormant.owned.iter().cloned()).collect(),
         worn: equipment.items().map(stored::item).chain(dormant.worn.iter().cloned()).collect(),
         stock: inventory.stock.iter().copied().map(stored::stack).chain(dormant.stock.iter().cloned()).collect(),
-        attrs: *attrs,
+        // What it wears gives it that again as it enters
+        attrs: attrs.geared(&Tuning::DEFAULT, None),
         loadout: stored::loadout(loadout),
         second: Some(second.id()),
         mounts: Some(mounts.0.iter().map(|kind| kind.id()).collect()),
