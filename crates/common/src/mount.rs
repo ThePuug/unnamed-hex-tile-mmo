@@ -247,8 +247,17 @@ impl Carry {
     }
 
     /// Its beat begun again at the speed it has: in the air nothing changes it.
+    /// As it leaves ground it was climbing, what of its speed goes up is no
+    /// more speed ahead, or a ramp would give it some.
     pub fn flies(self) -> Carry {
-        Carry { beat_ms: 0, grade: None, ..self }
+        Carry { speed: self.ahead(), beat_ms: 0, grade: None, ..self }
+    }
+
+    /// What of its speed goes ahead once it is off the ground: all of it, but
+    /// off a climb the cosine of that.
+    fn ahead(self) -> i32 {
+        let (one, slope) = (ONE as i64, self.grade.unwrap_or(0).max(0) as i64 * STEEPEST / ONE as i64);
+        (self.speed as i64 * one / (one * one + slope * slope).isqrt()) as i32
     }
 
     /// Whether the ground, climbing at `grade` from here, falls away from under
@@ -295,10 +304,10 @@ impl Carry {
         Carry { speed, grade: None, slipped_ms: None, ..self }
     }
 
-    /// How fast it goes up, a share of its run where [`ONE`]'s grade climbs as
-    /// far as it goes, and under nought down.
+    /// How fast it goes up if it leaves the ground here, a share of its run
+    /// where [`ONE`]'s grade climbs as far as it goes, and under nought down.
     pub fn climbs(self) -> f32 {
-        self.grade.map_or(0.0, |grade| part(grade, self.speed) as f32 / ONE as f32)
+        self.grade.map_or(0.0, |grade| part(grade, self.ahead()) as f32 / ONE as f32)
     }
 
     /// Its beat begun again under `by` on ground that climbs at `grade` the way
@@ -380,6 +389,19 @@ mod tests {
         assert!(!on(2.0, -0.8).lifts(0), "nor at a slope's foot");
         assert!(!on(2.0, 0.0).carves(skis()).lifts(-ONE), "nor turning down a slope");
         assert!(!on(2.0, 0.6).flies().lifts(-ONE), "nor as it lands");
+    }
+
+    #[test]
+    fn a_ramp_gives_it_no_speed() {
+        for (pace, grade) in [(1.5, 0.4), (2.0, 1.0), (3.3, 1.0)] {
+            let on = Carry { grade: Some(counted(grade)), ..going(pace) };
+            let (up, off) = (on.climbs() * STEEPEST as f32 / ONE as f32, on.flies());
+            assert!((up.hypot(off.pace()) - pace).abs() < 0.001, "{pace} up {grade}: {up} up and {} ahead", off.pace());
+            assert!((up / off.pace() - grade * STEEPEST as f32 / ONE as f32).abs() < 0.001, "and it leaves the way the ramp points");
+            assert_eq!(off.flies(), off, "once");
+        }
+        let down = Carry { grade: Some(-ONE), ..going(2.0) };
+        assert_eq!(down.flies().pace(), 2.0, "off a slope it was going down it keeps its speed ahead");
     }
 
     #[test]

@@ -405,9 +405,10 @@ the two sides part. It holds for a beat (`mount::BEAT_MS`), and a sub-step
 ends with the beat, since a walk is solved at one speed; what the ground gives
 is read only as a beat ends. In the air it holds. One
 that comes fast over ground that falls away, a crest, a ramp's end, the edge
-of a slope, leaves it at the speed it went up or down at (`Carry::lifts`,
+of a slope, leaves it the way the ground went (`Carry::lifts`,
 `movement::launched`): a fall from before its top, as a bouncer's throw is, so
-nothing new flies it. It comes down by what of its fall lies along the
+nothing new flies it. Off a climb its speed is shared between up and ahead
+(`Carry::flies`), or the ramp would add some. It comes down by what of its fall lies along the
 ground (`Carry::lands`), a jump off ground it climbs rises longer
 (`Walker::springs`), and for a moment after the ground is gone unasked a press
 is still the jump. What of them a character has unlocked is its
