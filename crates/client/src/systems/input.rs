@@ -25,7 +25,7 @@ use common_bevy::{
     resources::{map::Map, *},
     settings::Setting,
     skill_text,
-    systems::{bodies::{Held, Shut}, combat::gate::AbilityFailReason, movement::{dash, MOVEMENT_SPEED}},
+    systems::{bodies::{Held, Shut}, combat::gate::AbilityFailReason, movement::dash},
 };
 
 pub const KEYCODE_JUMP: KeyCode = KeyCode::Numpad0;
@@ -61,8 +61,9 @@ pub const INPUT_ROLL_MS: u128 = 1000;
 pub const INPUT_SEND_MS: u16 = 50;
 
 /// How much longer the walk keys read as released: `activation::SETTLE`
-/// from the press of a skill that takes time, a gather or a build, which
-/// a walk key let go a moment late would break off. A new input opens
+/// from the press of a skill that roots its user, until the server's word of it,
+/// or of a gather or a build, which a walk key let go a moment late would break
+/// off. A new input opens
 /// behind the press, so the server confirms where the press left the
 /// player without waiting on the keys to change.
 #[derive(Resource, Default)]
@@ -89,7 +90,7 @@ pub fn update_keybits(
     dt: Res<Time>,
     mut look: ResMut<crate::systems::camera::Look>,
     mut settling: ResMut<Settling>,
-    (mut used, mut carried, mut beside, mut dashed): (Local<Option<AbilityType>>, Local<Option<Carried>>, Local<u8>, Local<Moment>),
+    (mut used, mut carried, mut beside, mut dashed): (Local<Option<(AbilityType, Moment)>>, Local<Option<Carried>>, Local<u8>, Local<Moment>),
     mut landed: MessageReader<Do>,
     sliding: Query<(), (With<Actor>, Changed<Displacing>)>,
     (lock, shuts, stamina, fallen): (Res<Lock>, Shuts, Query<(&Endurance, &AirTime), With<Actor>>, Query<(), With<DeathMarker>>),
@@ -120,27 +121,49 @@ pub fn update_keybits(
             if let Some(reason) = refused {
                 presses.refuse(ability, reason);
             } else {
-                if tuning.activation(ability) > 0.0 {
+                if tuning.activation(ability) > 0.0 && attrs.pace_kept(&tuning) <= 0.0 {
                     settling.begin();
                 }
                 // Behind a skill under way the press queues, and
                 // begins nothing its key holds
                 if under_way.is_none() {
-                    *used = Some(ability);
+                    *used = Some((ability, presses.now()));
                 }
             }
             writer.write(Try { event: Event::UseAbility { ent, ability, target: target.entity, at: presses.now() }});
         }
     }
 
-    keybits.set_pressed([KB_JUMP], keys.pressed(KEYCODE_JUMP, "Jump; in the air, open the glider or let it go"));
+    // Asked here of what the server will ask again: a dash it will not
+    // pay for is none of its player's
+    let dashes = stamina.single().is_ok_and(|(endurance, air)| {
+        endurance.state >= settings.get(Setting::DashCost) as f32 && dash(air.step, None, Heading::NORTH, &status, &settings) != air.step
+    });
+    if keys.pressed(KEYCODE_DASH, "Dash the way the arrows go and sprint on while they are held, or dash back with none held") && dashes && !activating.is_some_and(Activating::parries) {
+        // What settles holds no walk the dash is to go by
+        settling.left = std::time::Duration::ZERO;
+        keybits.set_pressed([KB_DASH], true);
+        *dashed = presses.now();
+    }
+    // What it has under way, which a dash has broken off before the server says
+    // so. A blow and a skill keep it where it stands until they land
+    let acts = activating.and_then(|activating| activating.0).filter(|activation| activation.began >= *dashed);
+    let kept = attrs.pace_kept(&tuning);
+    // and while its key holds it past its length, of which the server's word comes
+    // as that runs out
+    let held_on = used.filter(|&(_, at)| at >= *dashed && attrs.hold_limit(&tuning) > 1.0).is_some_and(|(ability, at)| {
+        kept <= 0.0 && presses.now() < at + lasting(tuning.activation(ability) * attrs.hold_limit(&tuning))
+    });
+    let rooted = held_on || acts.is_some_and(|activation| activation.roots(kept));
+    let jumps = keys.pressed(KEYCODE_JUMP, "Jump; in the air, open the glider or let it go");
+    keybits.set_pressed([KB_JUMP], jumps && !rooted);
     if keys.held(KEYCODE_LOOK, "Hold to look around: the arrows look instead of moving") {
         let right = keys.held(KEYCODE_RIGHT, "Look right") as i32 - keys.held(KEYCODE_LEFT, "Look left") as i32;
         let up = keys.held(KEYCODE_UP, "Look up") as i32 - keys.held(KEYCODE_DOWN, "Look down") as i32;
         *look = look.moved(Vec2::new(right as f32, up as f32), dt.delta_secs());
     } else {
         *look = default();
-        let walks = settling.left.is_zero();
+        let walks = settling.left.is_zero() && !rooted;
         keybits.set_pressed([KB_FORWARD], keys.held(KEYCODE_UP, "Move forward") && walks);
         keybits.set_pressed([KB_BACK], keys.held(KEYCODE_DOWN, "Move back, facing ahead") && walks);
         let locked = lock.foe.is_some();
@@ -151,24 +174,13 @@ pub fn update_keybits(
         keybits.set_pressed([KB_LEFT], !locked && left);
         keybits.set_pressed([KB_RIGHT], !locked && right);
     }
-    // Asked here of what the server will ask again: a dash it will not
-    // pay for is none of its player's
-    let dashes = stamina.single().is_ok_and(|(endurance, air)| {
-        endurance.state >= settings.get(Setting::DashCost) as f32 && dash(air.step, None, Heading::NORTH, &status, &settings) != air.step
-    });
-    if keys.pressed(KEYCODE_DASH, "Dash the way the arrows go and sprint on while they are held, or dash back with none held") && dashes && !activating.is_some_and(Activating::parries) {
-        // A skill's settling holds no walk the dash is to go by
-        settling.left = std::time::Duration::ZERO;
-        keybits.set_pressed([KB_DASH], true);
-        *dashed = presses.now();
-    }
-    // A blow or a parry of its own ends its sprint, and so does a blow that
-    // lands on it, which the server has ended it by already. What a dash broke
-    // off is not over here until the server says so
-    let strikes = activating.and_then(|activating| activating.0).is_some_and(|activation| activation.began >= *dashed);
+    // It goes slower through a blow and a skill of its own, or not at all, by
+    // its build. A parry ends its sprint but for a build that keeps one, and a
+    // blow that lands on it ends any, as on the server already
     let struck = landed.read().filter(|said| matches!(said.event, Event::Resolved { target: Some(target), outcome: Outcome::Landed, dot: false, .. } if target == ent)).count() > 0;
     let sprints = buffers.get(&ent).is_some_and(|buffer| buffer.sprints);
-    keybits.set_pressed([KB_EASE], sprints && (strikes || struck));
+    keybits.set_pressed([KB_EASE], acts.is_some_and(|activation| activation.roots(0.0)));
+    keybits.set_pressed([KB_HALT], sprints && (struck || acts.is_some() && kept <= 0.0));
     if fallen {
         keybits = KeyBits::default();
     }
@@ -180,7 +192,7 @@ pub fn update_keybits(
         if ability.is_none() || !keys.released(key) {
             continue;
         }
-        let asked = *used == ability;
+        let asked = used.map(|(ability, _)| ability) == ability;
         if asked {
             *used = None;
         }
@@ -279,7 +291,7 @@ pub fn strike(
     }
     let at = if from.until(now) < std::time::Duration::from_millis(50) { from } else { now };
     let (place, ability) = cycle.swing(at, &tuning);
-    cycle.strike(place, begins(ability, AbilityType::Cut, at));
+    cycle.strike(place, begins(ability, AbilityType::Cut, at), crate::systems::combat::swing_rests(Some(&attrs), &tuning));
     *early = None;
 }
 
@@ -372,7 +384,7 @@ pub fn do_confirm(
     mut buffers: ResMut<InputQueues>,
     mut query: Query<(&mut Position, &mut AirTime, &mut Turn, Option<&ActorAttributes>, Option<&common_bevy::components::entity_type::EntityType>)>,
     map: Res<Map>,
-    settings: Res<common_bevy::settings::Settings>,
+    (settings, tuning): (Res<common_bevy::settings::Settings>, Res<common_bevy::tuning::Tuning>),
     mut corrections: ResMut<crate::systems::movement::Corrections>,
     snow: crate::systems::movement::Snow,
 ) {
@@ -392,8 +404,8 @@ pub fn do_confirm(
 
         let mut status = removed.under.unwrap_or_default();
         if let Ok((mut pos, mut air, mut turn0, attrs, typ)) = query.get_mut(ent) {
-            let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, speed, &mut status, typ, snow.level(&pos), &map, &settings).position;
+            let gait = crate::systems::movement::Gait::of(attrs, &tuning);
+            let predicted = crate::systems::movement::replay(&removed, *pos, *turn0, air.state, gait, &mut status, typ, snow.level(&pos), &map, &settings).position;
             let off = map.convert(position.tile - predicted.tile) + position.offset - predicted.offset;
             corrections.furthest = corrections.furthest.max(off.length());
             *pos = *position;
@@ -520,6 +532,122 @@ mod tests {
         assert!(!moves(Some((Panel::Menu, Takes::Screen)), KEYCODE_JUMP, true));
     }
 
+    /// The arrows go nowhere while a blow or a skill is under way, but for a
+    /// build that moves through one, and a dash goes the way they point; through
+    /// a parry they go as ever.
+    #[test]
+    fn a_blow_or_a_skill_under_way_holds_the_arrows_and_not_the_dash() {
+        use common_bevy::components::Attribute;
+        let goes = |ability: AbilityType, talent: i8, dashes: bool| {
+            let mut world = World::new();
+            world.insert_resource(Map::new(qrz::Map::new(1.0, 1.0)));
+            world.init_resource::<ButtonInput<KeyCode>>();
+            world.init_resource::<crate::systems::help::Help>();
+            world.init_resource::<bevy::diagnostic::FrameCount>();
+            world.init_resource::<Time>();
+            world.init_resource::<common_bevy::tuning::Tuning>();
+            world.init_resource::<Settings>();
+            world.init_resource::<crate::systems::focus::Focus>();
+            world.init_resource::<InputQueues>();
+            world.init_resource::<crate::systems::camera::Look>();
+            world.init_resource::<Settling>();
+            world.init_resource::<Held>();
+            world.init_resource::<Lock>();
+            world.init_resource::<Messages<Try>>();
+            world.init_resource::<Messages<Do>>();
+            let mut server = crate::resources::Server::default();
+            server.sync(Moment::from_millis(10_000), 0);
+            let now = server.now(0);
+            world.insert_resource(server);
+            let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KEYCODE_UP);
+            if dashes {
+                keys.press(KEYCODE_DASH);
+            }
+            let activation = Activation { ability, target: None, began: now - std::time::Duration::from_millis(300), length: std::time::Duration::from_secs(1) };
+            let player = world.spawn((
+                Actor, KeyBits::default(), Target::default(), Status::default(), Activating(Some(activation)), AirTime::default(),
+                Endurance { state: 100.0, max: 100.0 }, ActorAttributes::in_one(Attribute::Talent, talent),
+            )).id();
+            world.run_system_once(update_keybits).unwrap();
+            let keys = world.get::<KeyBits>(player).unwrap();
+            (keys.is_pressed(KB_FORWARD), keys.is_pressed(KB_DASH))
+        };
+        assert_eq!(goes(AbilityType::Overpower, 0, false), (false, false));
+        assert_eq!(goes(AbilityType::Overpower, 4, false), (true, false), "a build of Flow's");
+        assert_eq!([goes(AbilityType::Cut, 0, false), goes(AbilityType::Cut, 4, false)], [(false, false), (true, false)]);
+        assert_eq!(goes(AbilityType::Parry, 0, false), (true, false));
+        assert_eq!(goes(AbilityType::Overpower, 0, true), (true, true), "a dash breaks out, ahead");
+    }
+
+    /// Runs a player for `secs` with Up held throughout and the swing's key down
+    /// in the spans of `held`, in seconds: each blow it struck and when, and
+    /// whether it was under way with the player walking, or between two with the
+    /// player standing, for longer than a few frames of either.
+    fn swung(secs: f32, held: &[(f32, f32)]) -> (Vec<(AbilityType, f32)>, usize, usize) {
+        const FRAME: f32 = 0.016;
+        let mut app = App::new();
+        app.insert_resource(Map::new(qrz::Map::new(1.0, 1.0)));
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<crate::systems::help::Help>().init_resource::<bevy::diagnostic::FrameCount>();
+        app.init_resource::<Time>().init_resource::<common_bevy::tuning::Tuning>().init_resource::<Settings>().init_resource::<crate::systems::focus::Focus>();
+        app.init_resource::<InputQueues>().init_resource::<crate::systems::camera::Look>().init_resource::<Settling>().init_resource::<Held>().init_resource::<Lock>();
+        app.add_message::<Try>().add_message::<Do>();
+        let mut server = crate::resources::Server::default();
+        server.sync(Moment::from_millis(10_000), 0);
+        app.insert_resource(server);
+        app.add_systems(Update, (strike, crate::systems::combat::track, update_keybits).chain());
+        let player = app.world_mut().spawn((
+            Actor, KeyBits::default(), Target::default(), Status::default(), Activating::default(), AirTime::default(), Cycle::default(),
+            Endurance { state: 100.0, max: 100.0 }, Transform::default(), Loc::default(), Heading::default(),
+            common_bevy::components::activation::Recharges::default(),
+        )).id();
+        let start = Moment::from_millis(10_000);
+        let (mut blows, mut walked, mut stood) = (Vec::new(), 0, 0);
+        for frame in 0..(secs / FRAME) as usize {
+            let t = frame as f32 * FRAME;
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(FRAME));
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            keys.press(KEYCODE_UP);
+            if held.iter().any(|&(from, to)| (from..to).contains(&t)) { keys.press(KEYCODE_SWING) } else { keys.release(KEYCODE_SWING) }
+            app.update();
+            for message in app.world_mut().resource_mut::<Messages<Do>>().drain() {
+                if let Event::Activate { activation, .. } = message.event {
+                    blows.push((activation.ability, activation.began.since(start).as_secs_f32()));
+                }
+            }
+            let acts = app.world().get::<Activating>(player).unwrap().0.is_some();
+            let walks = app.world().get::<KeyBits>(player).unwrap().is_pressed(KB_FORWARD);
+            walked += (acts && walks) as usize;
+            stood += (!acts && !walks) as usize;
+        }
+        (blows, walked, stood)
+    }
+
+    /// A tap strikes one blow, the next of the swing where it follows soon
+    /// enough, and a key kept down strikes on, its player walking between the
+    /// blows and standing through each.
+    #[test]
+    fn a_tap_strikes_one_blow_and_a_held_key_lets_its_player_go_between_them() {
+        use AbilityType::{Backcut, Cleave, Cut};
+        let struck = |held: &[(f32, f32)]| swung(3.0, held).0.into_iter().map(|(blow, _)| blow).collect::<Vec<_>>();
+        assert_eq!(struck(&[(0.1, 0.2)]), [Cut]);
+        assert_eq!(struck(&[(0.1, 0.2), (0.7, 0.8)]), [Cut, Backcut]);
+        assert_eq!(struck(&[(0.1, 0.2), (0.7, 0.8), (1.4, 1.5)]), [Cut, Backcut, Cleave]);
+        assert_eq!(struck(&[(0.1, 0.2), (0.45, 0.5)]), [Cut, Backcut], "a tap a little early is kept for its moment");
+        assert_eq!(struck(&[(0.1, 0.2), (1.9, 2.0)]), [Cut, Cut], "one too late begins again");
+
+        let tuning = common_bevy::tuning::Tuning::DEFAULT;
+        let (blows, walked, stood) = swung(5.0, &[(0.1, 5.0)]);
+        assert!(blows.iter().map(|&(blow, _)| blow).eq(AbilityType::SWING.into_iter().cycle().take(blows.len())) && blows.len() >= 5, "{blows:?}");
+        for pair in blows.windows(2) {
+            let gap = pair[1].1 - pair[0].1 - tuning.activation(pair[0].0);
+            assert!(gap > 0.1, "{gap} s free behind {:?}", pair[0].0);
+        }
+        // The keys are read a frame behind what begins and ends
+        assert!(walked <= blows.len() && stood <= blows.len() + 1, "it walked {walked} frames of its blows and stood {stood} between them");
+    }
+
     /// One that hears of a hit is off its second mount and gets on none until
     /// that is over, and a mount it has changed to is the one it then gets on.
     #[test]
@@ -560,7 +688,7 @@ mod tests {
             let world = app.world();
             let queue = &world.resource::<InputQueues>().get(&player).unwrap().queue;
             let above = Position { tile: Qrz { q: 0, r: 0, z: 40 }, offset: Vec3::ZERO };
-            let (out, status) = crate::systems::movement::replayed(queue, above, Turn::default(), Air::Falling(0), MOVEMENT_SPEED, None, 0, world.resource::<Map>(), world.resource::<Settings>());
+            let (out, status) = crate::systems::movement::replayed(queue, above, Turn::default(), Air::Falling(0), default(), None, 0, world.resource::<Map>(), world.resource::<Settings>());
             (status.mounted, out.airtime == Air::Gliding)
         };
         assert_eq!(rides(false, false, Kind::Skis), (None, false));
@@ -583,7 +711,7 @@ mod tests {
         const SNOW: i32 = 0;
         let (map, settings) = (rough(), Settings::default());
         let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(default())));
-        let run = |at: MovementOutput, status: &mut Status, keys: KeyBits, dt: u16| {
+        let run = |at: MovementOutput, status: &mut Status, keys: KeyBits, dt: u16, gait: crate::systems::movement::Gait| {
             let out = advance(MovementInput {
                 position: at.position,
                 heading: keys.faced(at.heading, status.turn_pace(&settings)),
@@ -591,7 +719,7 @@ mod tests {
                 turn: keys.turn(),
                 since_step_ms: at.since_step_ms,
                 airtime: at.airtime,
-                movement_speed: MOVEMENT_SPEED,
+                movement_speed: gait.speed,
                 pace: status.pace(&settings),
                 turn_pace: status.turn_pace(&settings),
                 collides: true,
@@ -600,7 +728,8 @@ mod tests {
                 draft: ActorIdentity::draft_of(Some(&typ), Some(status)),
                 shut: Shut::NONE,
                 sprint_ms: at.sprint_ms,
-                eases: keys.is_pressed(KB_EASE) || status.mounted.is_some(),
+                keeps: keys.keeps(gait.kept),
+                halts: keys.halts(gait.kept) || status.mounted.is_some(),
                 momentum: status.momentum(&settings),
                 carry: at.carry,
                 afoot: Afoot::of(Some(&typ), Some(status), &settings),
@@ -609,8 +738,11 @@ mod tests {
             common_bevy::systems::movement::settle(status, &out, SNOW, &map);
             out
         };
-        let (mut glided, mut dashed, mut sprinted, mut rode, mut skied, mut thrown) = (0, 0, 0, 0, 0, 0);
+        let (mut glided, mut dashed, mut sprinted, mut eased, mut rode, mut skied, mut thrown) = (0, 0, 0, 0, 0, 0, 0);
         for walk in 0..36u32 {
+            // Half of them of a build that moves through its own blows
+            let gait = crate::systems::movement::Gait { kept: [0.0, 0.6][walk as usize / 2 % 2], ..default() };
+            let run = |at: MovementOutput, status: &mut Status, keys: KeyBits, dt: u16| run(at, status, keys, dt, gait);
             let mut world = World::new();
             world.init_resource::<Messages<Try>>();
             world.init_resource::<Time>();
@@ -633,7 +765,7 @@ mod tests {
                 let (keyed, faced) = (tick % 23 == walk % 23, (tick / 60) % 2 == 1);
                 if keyed || faced && tick % 7 == 0 || tick % 120 == 0 {
                     let faces = faced.then(|| common_bevy::components::heading::Heading::from_slot((tick * 5 / 7 % 24) as u8));
-                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK, KB_FORWARD | KB_SIDE_LEFT, KB_SIDE_RIGHT | KB_DASH, KB_SIDE_RIGHT, KB_FORWARD | KB_EASE, KB_DASH][((tick / 23 + walk) % 10) as usize];
+                    let keys = [KB_FORWARD, KB_FORWARD | KB_JUMP, KB_FORWARD | KB_JUMP | KB_LEFT, KB_FORWARD | KB_RIGHT, KB_BACK, KB_FORWARD | KB_SIDE_LEFT, KB_SIDE_RIGHT | KB_DASH, KB_SIDE_RIGHT, KB_FORWARD | KB_EASE, KB_DASH, KB_FORWARD | KB_HALT][((tick / 23 + walk) % 11) as usize];
                     world.run_system_once(move |mut buffers: ResMut<InputQueues>, mut writer: MessageWriter<Try>| {
                         open_input(buffers.get_mut(&ent).unwrap(), ent, KeyBits { faces, ..keys.into() }, None, &mut writer);
                     }).unwrap();
@@ -654,7 +786,7 @@ mod tests {
                     thrown += (mounted && status.mounted.is_none()) as u32;
                 }
                 let queue = &world.resource::<InputQueues>().get(&ent).unwrap().queue;
-                let (client, left) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, MOVEMENT_SPEED, Some(&typ), SNOW, &map, &settings);
+                let (client, left) = crate::systems::movement::replayed(queue, start, turn, Air::Grounded, gait, Some(&typ), SNOW, &map, &settings);
                 let Event::Input { key_bits, dt: unsent, .. } = queue.front().unwrap().input else { unreachable!() };
                 let mut status = status;
                 assert_eq!(client, run(server, &mut status, key_bits, unsent), "walk {walk}, tick {tick}");
@@ -663,10 +795,12 @@ mod tests {
                 skied += (left.mounted == Some(Kind::Skis) && client.carry.pace() > 0.0) as u32;
                 glided += (client.airtime == Air::Gliding) as u32;
                 dashed += matches!(client.airtime, Air::Dashing { .. }) as u32;
-                sprinted += (client.sprint_ms > 0 && !matches!(client.airtime, Air::Dashing { .. })) as u32;
+                let sprints = client.sprint_ms > 0 && !matches!(client.airtime, Air::Dashing { .. });
+                sprinted += sprints as u32;
+                eased += (sprints && key_bits.is_pressed(KB_EASE)) as u32;
             }
         }
-        assert!(glided > 100 && dashed > 100 && sprinted > 100 && rode > 100 && skied > 100, "it glided {glided} ticks, dashed {dashed}, sprinted {sprinted}, rode {rode} and skied {skied}");
+        assert!(glided > 100 && dashed > 100 && sprinted > 100 && eased > 100 && rode > 100 && skied > 100, "it glided {glided} ticks, dashed {dashed}, sprinted {sprinted}, {eased} of them through a blow, rode {rode} and skied {skied}");
         assert!(thrown > 2, "bouncers threw {thrown} off a horse");
     }
 }

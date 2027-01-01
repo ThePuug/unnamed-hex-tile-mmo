@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use qrz::Convert;
 use common_bevy::{
     components::{
-        activation::Activating, heading::{Course, Heading}, keybits::*, movement_intent_state::MovementIntentState,
+        activation::{Activating, SETTLE}, heading::{Course, Heading}, keybits::*, movement_intent_state::MovementIntentState,
         position::Position, resources::{Endurance, Health, RespawnTimer}, status::Status, *,
     },
     message::{Event, *},
@@ -229,15 +229,14 @@ pub fn try_input(
 /// entry, the open input (INV-002); a message with the next sequence closes
 /// it, confirming the position and turn state it left the entity at, and
 /// replaces it in place. A dead player's keys do nothing, and its body still
-/// comes down. An input that walks a player is told as its step
-/// (`combat::Stepped`), which cancels the skill it is activating once its
-/// user has settled; a turn or a jump in place never is. A press that gets
+/// comes down. A press that gets
 /// a rider off its horse, or a bouncer that throws it off, is sent as the
 /// whole of its status, behind the input before it, so its client replays
 /// each on what it rode or walked. A press that dashes is paid for as it is taken, and is nothing where its
 /// player has not the endurance for it, or has a parry under way. A fall it
 /// comes down from takes its part of the player's health
-/// (`movement::hurt`), which no build and no block spares.
+/// (`movement::hurt`), which no build and no block spares. One that has a blow
+/// or a skill under way goes nowhere but by a dash (`Activation::roots`).
 pub fn apply(
     mut reader: MessageReader<Do>,
     mut commands: Commands,
@@ -245,8 +244,8 @@ pub fn apply(
     mut query: Query<(&mut Heading, &mut Turn, &mut Position, &mut AirTime, Option<&ActorAttributes>, Has<RespawnTimer>, Option<&mut Status>, Option<&common_bevy::components::entity_type::EntityType>, Option<&mut Endurance>, Option<&common_bevy::components::behaviour::Side>, Option<&mut MovementIntentState>, Option<&Activating>, Option<&mut Health>)>,
     map: Res<Map>,
     held: Res<Held>,
-    settings: Res<common_bevy::settings::Settings>,
-    calendar: Option<(Res<combat::RunTime>, Res<Time>, Res<crate::resources::islands::Islands>)>,
+    (settings, tuning): (Res<common_bevy::settings::Settings>, Res<common_bevy::tuning::Tuning>),
+    (clock, islands): (Option<(Res<combat::RunTime>, Res<Time>)>, Option<Res<crate::resources::islands::Islands>>),
 ) {
     for message in reader.read() {
         let Do { event: Event::Input { ent, key_bits, dt, seq } } = message else { continue };
@@ -273,17 +272,24 @@ pub fn apply(
         let mut status = kept.as_deref().copied().unwrap_or_default();
         // A held or a dead player's keys do nothing; the client predicts it the same way
         let key_bits = if dead || Status::holds(Some(&status)) { KeyBits::default() } else { key_bits };
-        let course = key_bits.course();
+        // A blow or a skill under way keeps its player where it stands, whose
+        // client sends no way to go meanwhile. As it begins and as it ends the two
+        // sides have it a little apart, and nothing is made of a step there
+        let now = clock.as_ref().map(|(runtime, time)| runtime.now(time));
+        let skill = activating.and_then(|activating| activating.0).filter(|skill| skill.roots(kept_of(attrs, &tuning)));
+        let rooted = skill.zip(now).is_some_and(|(skill, now)| skill.settled(now) && skill.left(now) > SETTLE);
+        let goes = key_bits.course();
+        let course = goes.filter(|_| !rooted);
         airtime.state = shaken_off(airtime.state, &status, &settings);
         // A press acts once, as its input opens: the messages that add
         // to an input carry the bit again.
-        if opens && key_bits.is_pressed(KB_JUMP) {
+        if opens && key_bits.is_pressed(KB_JUMP) && !rooted {
             airtime.state = press(airtime.state, course, typ, &mut status, &mut turn.carry, &settings);
         }
         let faced = key_bits.faced(turn.heading, status.turn_pace(&settings));
         if opens && key_bits.is_pressed(KB_DASH) {
             let cost = settings.get(Setting::DashCost) as f32;
-            let dashed = dash(airtime.state, course, faced, &status, &settings);
+            let dashed = dash(airtime.state, goes, faced, &status, &settings);
             let open = activating.is_some_and(Activating::parries);
             if let Some(mut endurance) = endurance.filter(|endurance| !open && dashed != airtime.state && endurance.state >= cost) {
                 endurance.state -= cost;
@@ -292,6 +298,8 @@ pub fn apply(
                 commands.trigger(combat::Dashed { ent });
             }
         }
+        // A dash breaks it off
+        let course = if matches!(airtime.state, common_bevy::components::Air::Dashing { .. }) { goes } else { course };
         if let Some(mut intent) = intent {
             intent.course = course;
         }
@@ -311,13 +319,14 @@ pub fn apply(
             draft: common_bevy::components::entity_type::actor::ActorIdentity::draft_of(typ, Some(&status)),
             shut: side.map_or(Shut::NONE, |&side| held.about(position.tile, side, &map)),
             sprint_ms: turn.sprint_ms,
-            eases: key_bits.is_pressed(KB_EASE) || status.mounted.is_some(),
+            keeps: key_bits.keeps(kept_of(attrs, &tuning)),
+            halts: key_bits.halts(kept_of(attrs, &tuning)) || status.mounted.is_some(),
             momentum: status.momentum(&settings),
             carry: turn.carry,
             afoot: Afoot::of(typ, Some(&status), &settings),
             settings: *settings,
         }, dt, &map);
-        let snow = calendar.as_ref().map_or(i32::MAX, |(runtime, time, islands)| {
+        let snow = clock.as_ref().zip(islands.as_ref()).map_or(i32::MAX, |((runtime, time), islands)| {
             let biome = islands.cell_of(out.position.tile.q, out.position.tile.r).and_then(|cell| islands.biome(cell));
             snow_level(runtime.calendar.at(runtime.now(time)), biome)
         });
@@ -333,12 +342,6 @@ pub fn apply(
             commands.write_message(Do { event: Event::Fell { ent, damage } });
             commands.write_message(Do { event: Event::Incremental { ent, component: common_bevy::message::Component::Health(*health) } });
         }
-        // Where it is over the ground: a tile higher or lower is no step.
-        let over = |at: &Position| (at.tile.q, at.tile.r, at.offset.xz());
-        let walked = course.is_some() && over(&out.position) != over(&position);
-        if walked {
-            commands.trigger(combat::Stepped { ent });
-        }
         *position = out.position;
         airtime.state = out.airtime;
         turn.since_step_ms = out.since_step_ms;
@@ -352,13 +355,21 @@ pub fn apply(
     }
 }
 
-/// Ends the sprint of a player a blow lands on, and of one whose blow lands,
-/// whose client ends it as the blow begins (`KB_EASE`).
-pub fn break_sprint(mut reader: MessageReader<Do>, mut turns: Query<&mut Turn>) {
+/// The share of its pace one of `attrs` keeps through its own blows
+/// (`ActorAttributes::pace_kept`)
+fn kept_of(attrs: Option<&ActorAttributes>, tuning: &common_bevy::tuning::Tuning) -> f32 {
+    attrs.map_or(0.0, |attrs| attrs.pace_kept(tuning))
+}
+
+/// Ends the sprint of a player a blow lands on, and of one whose blow lands but
+/// for a build that moves through its own, whose client ends it as the blow
+/// begins (`KB_EASE`).
+pub fn break_sprint(mut reader: MessageReader<Do>, mut turns: Query<(&mut Turn, Option<&ActorAttributes>)>, tuning: Res<common_bevy::tuning::Tuning>) {
     for message in reader.read() {
         let Do { event: Event::Resolved { ent, target: Some(target), outcome: Outcome::Landed, dot: false, .. } } = message else { continue };
         for one in [*ent, *target] {
-            if let Some(mut turn) = turns.get_mut(one).ok().filter(|turn| turn.sprint_ms > 0) {
+            let Ok((mut turn, attrs)) = turns.get_mut(one) else { continue };
+            if turn.sprint_ms > 0 && (one == *target || kept_of(attrs, &tuning) <= 0.0) {
                 turn.sprint_ms = 0;
             }
         }
@@ -541,45 +552,46 @@ mod tests {
         assert_eq!(world.get::<ActorAttributes>(ent).unwrap().pairs(), mighty.pairs(), "refused in a fight");
     }
 
-    /// The steps `apply` told of, after the open input of a player
-    /// activating a skill is extended by `dt` ms of `keys`.
-    fn stepped_by(keys: u16, dt: u16) -> usize {
-        use common_bevy::components::activation::{Activating, Activation};
-        #[derive(Default, Resource)]
-        struct Steps(usize);
-
-        let mut app = App::new();
-        app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
-        app.add_message::<Do>();
-        app.init_resource::<InputQueues>();
-        app.init_resource::<Steps>();
-        app.init_resource::<combat::RunTime>();
-        app.init_resource::<common_bevy::settings::Settings>();
-        app.init_resource::<Held>();
-        app.init_resource::<Time>();
-        app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
-        app.add_observer(|_: On<combat::Stepped>, mut steps: ResMut<Steps>| steps.0 += 1);
-        app.add_systems(Update, apply);
-
-        let activation = Activation { ability: AbilityType::Overpower, target: None, began: Moment::ZERO, length: Duration::from_secs(1) };
-        let ent = app.world_mut().spawn((
-            Heading::default(), Turn::default(), Position::default(), AirTime::default(), Activating(Some(activation)),
-        )).id();
-        let key_bits = KeyBits::from(keys);
-        app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
-            queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits, dt: 0, seq: 1 })].into(), ..default() }));
-        app.world_mut().write_message(Do { event: Event::Input { ent, key_bits, dt, seq: 1 } });
-        app.update();
-        app.world().resource::<Steps>().0
-    }
-
+    /// A player with a blow or a skill under way goes nowhere by its keys until
+    /// that has landed, but for a build of Flow's; one that parries goes on.
     #[test]
-    fn a_walk_is_told_as_a_step_and_a_turn_or_a_jump_is_not() {
-        assert_eq!(stepped_by(0, 200), 0, "standing, nothing is told");
-        assert_eq!(stepped_by(KB_JUMP, 200), 0, "nor through a jump in place");
-        assert_eq!(stepped_by(KB_RIGHT, 200), 0, "nor through a turn");
-        assert_eq!(stepped_by(KB_FORWARD, 200), 1, "a step is");
-        assert_eq!(stepped_by(KB_FORWARD, 0), 0, "keys held for no time move nothing");
+    fn a_blow_or_a_skill_under_way_keeps_its_player_where_it_stands() {
+        use common_bevy::{components::{activation::Activation, entity_type::{decorator::Decorator, EntityType}, Attribute}, message::AbilityType};
+        let walks = |ability: AbilityType, talent: i8, dashes: bool| {
+            let mut app = App::new();
+            app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
+            app.add_message::<Do>();
+            app.init_resource::<InputQueues>().init_resource::<Held>().init_resource::<common_bevy::settings::Settings>().init_resource::<common_bevy::tuning::Tuning>();
+            app.init_resource::<combat::RunTime>().init_resource::<Time>();
+            let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
+            for (q, r) in (-9..=9).flat_map(|q| (-9..=9).map(move |r| (q, r))) {
+                map.insert(qrz::Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator::default()));
+            }
+            app.insert_resource(map);
+            app.add_systems(Update, apply);
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs(1));
+            let began = Moment::from_millis(600);
+            let activation = Activation { ability, target: None, began, length: Duration::from_secs(1) };
+            let at = Position::at_tile(qrz::Qrz::Z);
+            let ent = app.world_mut().spawn((
+                Heading::default(), Turn::default(), at, AirTime::default(), Activating(Some(activation)),
+                Endurance { state: 100.0, max: 100.0 }, ActorAttributes::in_one(Attribute::Talent, talent),
+            )).id();
+            app.world_mut().resource_mut::<InputQueues>().extend_one((ent, common_bevy::resources::InputQueue {
+                queue: [common_bevy::resources::Queued::next(Event::Input { ent, key_bits: KeyBits::default(), dt: 0, seq: 1 })].into(), ..default() }));
+            let keys = KeyBits::from(KB_FORWARD | if dashes { KB_DASH } else { 0 });
+            for dt in [0, 100] {
+                app.world_mut().write_message(Do { event: Event::Input { ent, key_bits: keys, dt, seq: 2 } });
+                app.update();
+            }
+            let to = app.world().get::<Position>(ent).unwrap();
+            (to.tile, to.offset) != (at.tile, at.offset)
+        };
+        assert!(!walks(AbilityType::Overpower, 0, false));
+        assert!(walks(AbilityType::Overpower, 4, false), "but of a build that moves through one");
+        assert!(!walks(AbilityType::Cleave, 0, false) && walks(AbilityType::Cleave, 4, false));
+        assert!(walks(AbilityType::Parry, 0, false));
+        assert!(walks(AbilityType::Overpower, 0, true), "a dash breaks out");
     }
 
     /// The dead walk, turn and jump nowhere, whatever they press, and one
@@ -591,7 +603,7 @@ mod tests {
             let mut app = App::new();
             app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
             app.add_message::<Do>();
-            app.init_resource::<InputQueues>().init_resource::<Held>().init_resource::<common_bevy::settings::Settings>();
+            app.init_resource::<InputQueues>().init_resource::<Held>().init_resource::<common_bevy::settings::Settings>().init_resource::<common_bevy::tuning::Tuning>();
             let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
             for (q, r) in (-9..=9).flat_map(|q| (-9..=9).map(move |r| (q, r))) {
                 map.insert(qrz::Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
@@ -639,7 +651,7 @@ mod tests {
             app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
             app.add_message::<Do>();
             app.init_resource::<InputQueues>();
-            app.insert_resource(settings);
+            app.insert_resource(settings).init_resource::<common_bevy::tuning::Tuning>();
             app.init_resource::<Held>();
             let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
             for (q, r) in (-8..=8).flat_map(|q| (-8..=8).map(move |r| (q, r))) {
@@ -674,7 +686,7 @@ mod tests {
             app.add_plugins(common_bevy::plugins::nntree::NNTreePlugin);
             app.add_message::<Do>();
             app.init_resource::<InputQueues>();
-            app.insert_resource(settings);
+            app.insert_resource(settings).init_resource::<common_bevy::tuning::Tuning>();
             app.init_resource::<Held>();
             let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));
             map.insert(qrz::Qrz::default(), EntityType::Decorator(Decorator::default()));
@@ -705,21 +717,24 @@ mod tests {
     }
 
     /// A blow that lands ends the sprint of whoever it lands on and of who
-    /// struck it; one a dash broke off, or a wound's tick, ends none.
+    /// struck it, but for a build that sprints through its own; one a dash
+    /// broke off, or a wound's tick, ends none.
     #[test]
     fn a_blow_that_lands_ends_a_sprint() {
-        let sprints = |outcome: Outcome, dot: bool| {
+        let sprints = |outcome: Outcome, dot: bool, steps: i8| {
             let mut app = App::new();
             app.add_message::<Do>();
+            app.init_resource::<common_bevy::tuning::Tuning>();
             app.add_systems(Update, break_sprint);
-            let [ent, target, other] = std::array::from_fn(|_| app.world_mut().spawn(Turn { sprint_ms: 100, ..default() }).id());
+            let [ent, target, other] = std::array::from_fn(|_| app.world_mut().spawn((Turn { sprint_ms: 100, ..default() }, ActorAttributes::in_one(common_bevy::components::Attribute::Talent, steps))).id());
             app.world_mut().write_message(Do { event: Event::Resolved { ent, ability: common_bevy::message::AbilityType::Cut, target: Some(target), damage: 1.0, outcome, dot } });
             app.update();
             [ent, target, other].map(|ent| app.world().get::<Turn>(ent).unwrap().sprint_ms > 0)
         };
-        assert_eq!(sprints(Outcome::Landed, false), [false, false, true]);
-        assert_eq!(sprints(Outcome::Cancelled, false), [true; 3]);
-        assert_eq!(sprints(Outcome::Landed, true), [true; 3]);
+        assert_eq!(sprints(Outcome::Landed, false, 0), [false, false, true]);
+        assert_eq!(sprints(Outcome::Landed, false, 4), [true, false, true]);
+        assert_eq!(sprints(Outcome::Cancelled, false, 0), [true; 3]);
+        assert_eq!(sprints(Outcome::Landed, true, 0), [true; 3]);
     }
 
     #[test]
@@ -729,7 +744,7 @@ mod tests {
         app.add_message::<Do>();
         app.init_resource::<InputQueues>();
         app.init_resource::<combat::RunTime>();
-        app.init_resource::<common_bevy::settings::Settings>();
+        app.init_resource::<common_bevy::settings::Settings>().init_resource::<common_bevy::tuning::Tuning>();
         app.init_resource::<Held>();
         app.init_resource::<Time>();
         app.insert_resource(Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE)));
@@ -765,7 +780,7 @@ mod tests {
         app.add_message::<Do>();
         app.init_resource::<InputQueues>();
         app.init_resource::<combat::RunTime>();
-        app.init_resource::<common_bevy::settings::Settings>();
+        app.init_resource::<common_bevy::settings::Settings>().init_resource::<common_bevy::tuning::Tuning>();
         app.init_resource::<Held>();
         app.init_resource::<Time>();
         let map = Map::new(qrz::Map::new(common::grid::HEX_RADIUS, common::grid::RISE));

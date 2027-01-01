@@ -276,7 +276,7 @@ impl StandsItem<'_, '_> {
             endurance: self.endurance.map_or(f32::INFINITY, |endurance| attrs.funds(tuning, endurance.state, health)),
         };
         let foe = if self.controlled {
-            target.map(|target| (self.loc.distance(target), targeting::faces_within(self.heading, self.loc, target, attrs.strike_arc(tuning))))
+            target.map(|target| (self.loc.distance(target), targeting::faces(self.heading, self.loc, target)))
         } else {
             Some((0, true))
         };
@@ -559,21 +559,6 @@ mod tests {
         let spent = (Endurance { state: 0.0, max: 100.0 }, Health { state: 1_000.0, max: 1_000.0 });
         assert_eq!(shown(AbilityType::Frenzy, Some(AHEAD), |actor| { actor.insert((spent, exerts)); }), AbilityState(Ok(())));
         assert_eq!(shown(AbilityType::Frenzy, Some(AHEAD), |actor| { actor.insert(spent); }), refused(AbilityFailReason::NoEndurance));
-    }
-
-    #[test]
-    fn a_wider_strike_arc_lights_a_target_the_cone_leaves_out() {
-        use common_bevy::components::Attribute;
-        let tuning = Tuning::DEFAULT;
-        let flows = ActorAttributes::in_one(Attribute::Talent, ActorAttributes::STEPS as i8);
-        let from = Loc::from_qrz(0, 0, 0);
-        let wide = flows.strike_arc(&tuning);
-        let beside = (1..=5u32).flat_map(|ring| from.ring(ring)).map(Loc::new)
-            .find(|at| !targeting::faces(Some(&Heading::NORTH), &from, at) && targeting::faces_within(Some(&Heading::NORTH), &from, at, wide))
-            .expect("a tile the wider arc takes in and the cone leaves out");
-        let far = AttackRange(5);
-        assert_eq!(shown(AbilityType::Frenzy, Some((beside.q, beside.r)), |actor| { actor.insert(far); }), refused(AbilityFailReason::NotFacing));
-        assert_eq!(shown(AbilityType::Frenzy, Some((beside.q, beside.r)), |actor| { actor.insert((far, flows)); }), AbilityState(Ok(())));
     }
 
     #[test]

@@ -341,7 +341,7 @@ pub fn update_activation_bars(
             Some(actor) => actors.get(actor).ok().filter(|(.., viewed)| !viewed && watched == Some(actor)),
         };
         // The player's own blows are its hands' to tell, not a bar's
-        let activation = of.and_then(|(_, activating, ..)| activating.0).filter(|activation| shows.0.is_some() || !activation.ability.mobile());
+        let activation = of.and_then(|(_, activating, ..)| activating.0).filter(|activation| shows.0.is_some() || activation.ability.pooled());
         let next = match of {
             Some((actor, ..)) => showing.next(
                 activation.map(|activation| activation.ability),

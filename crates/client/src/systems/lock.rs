@@ -14,7 +14,7 @@ use common_bevy::{
     components::{behaviour::Side, heading::{Heading, SLOT_DEGREES}, position::Position, resources::{CombatState, Health}, status::Status, target::Target, Actor, Air, AirTime, Loc},
     plugins::nntree::NNTree,
     resources::{map::Map, InputQueues},
-    systems::{bodies::{Held, Lain}, targeting::{is_in_facing_cone, FACING_ARC, TARGET_RADIUS}},
+    systems::{bodies::Lain, targeting::{is_in_facing_cone, FACING_ARC, TARGET_RADIUS}},
 };
 use qrz::Convert;
 
@@ -94,8 +94,7 @@ fn beside(others: impl Iterator<Item = (Entity, f32, i32)>, from: f32, side: f32
 /// Works the lock's key, and lets the lock go where it no longer holds: a
 /// foe out of range is lost; one that fell passes it to the nearest foe in the
 /// fight, if one is in sight. A body that steps before the foe locked takes
-/// nothing of it: the lock is the player's to change, though it goes to none
-/// that a body hides.
+/// nothing of it: the lock is the player's to change.
 /// It holds on foot alone: a horse and a glider go the way they face, and come
 /// round to it as they can. The dead hold none.
 #[allow(clippy::too_many_arguments)]
@@ -103,7 +102,6 @@ pub fn update(
     mut keys: Keys,
     player: Query<(Entity, &Loc, &Heading, &Target, &Side, Option<&Status>, &AirTime), (With<Actor>, Without<crate::components::DeathMarker>)>,
     foes: Query<(Lain, &Side, &Health, Option<&CombatState>)>,
-    held: Res<Held>,
     nntree: Res<NNTree>,
     facing: Facing,
     mut kept: ResMut<Lock>,
@@ -140,7 +138,7 @@ pub fn update(
                     .filter(|nn| nn.ent != me && nn.ent != foe && is_in_facing_cone(heading, here, nn.loc))
                     .filter_map(|nn| {
                         let at = stands(nn.ent)?;
-                        let off = sighted(nn.ent, at).filter(|_| held.hider(here, at, side, nn.ent).is_none())?;
+                        let off = sighted(nn.ent, at)?;
                         Some((nn.ent, off, here.flat_distance(&at)))
                     });
                 beside(others, facing.off(foe).unwrap_or(0.0), way as f32).or(lock)
@@ -171,12 +169,12 @@ mod tests {
     }
 
     /// The lock stays on the foe chosen while another stands before it. With a
-    /// side held the key changes it to the one in sight there and never to one
-    /// a body hides, stays where there is none, and alone lets it go.
+    /// side held the key changes it to the next in sight there, whoever stands
+    /// before that one, stays where there is none, and alone lets it go.
     #[test]
     fn a_body_that_steps_between_takes_no_lock() {
         use bevy::ecs::system::RunSystemOnce;
-        use common_bevy::{components::entity_type::{decorator::Decorator, EntityType}, plugins::nntree::NearestNeighbor, systems::bodies::{hold, Shut}};
+        use common_bevy::{components::entity_type::{decorator::Decorator, EntityType}, plugins::nntree::NearestNeighbor, systems::bodies::Shut};
         let mut world = World::new();
         let map = Map::new(qrz::Map::new(1.0, 0.8));
         let at = |q: i32, r: i32| Loc::new(qrz::Qrz { q, r, z: 1 });
@@ -185,7 +183,6 @@ mod tests {
         }
         world.insert_resource(map);
         world.init_resource::<NNTree>();
-        world.init_resource::<Held>();
         world.init_resource::<Lock>();
         world.init_resource::<InputQueues>();
         world.init_resource::<ButtonInput<KeyCode>>();
@@ -197,14 +194,11 @@ mod tests {
             world.entity_mut(ent).insert(NearestNeighbor::new(ent, at(q, r)));
             ent
         };
-        let (me, before, chosen) = (stands(0, 0, Side::PLAYERS), stands(1, 0, Side::WILD), stands(3, 0, Side::WILD));
-        // Both to the left, the nearer of them by its bearing hidden
-        let (left, hidden) = (stands(2, -1, Side::WILD), stands(5, -2, Side::WILD));
+        let (me, _, chosen) = (stands(0, 0, Side::PLAYERS), stands(1, 0, Side::WILD), stands(3, 0, Side::WILD));
+        // Both to the left, the nearer of them by its bearing behind another
+        let (left, next) = (stands(2, -1, Side::WILD), stands(5, -2, Side::WILD));
         world.entity_mut(me).insert((Actor, Heading::from_hex(qrz::Qrz { q: 1, r: 0, z: 0 }), Target::default(), AirTime::default()));
         world.insert_resource(Lock { foe: Some(chosen), faces: None });
-        world.run_system_once(hold).unwrap();
-        assert_eq!(world.resource::<Held>().hider(at(0, 0), at(3, 0), Side::PLAYERS, chosen), Some(before));
-        assert_eq!(world.resource::<Held>().hider(at(0, 0), at(5, -2), Side::PLAYERS, hidden), Some(before));
         world.run_system_once(update).unwrap();
         assert_eq!(world.resource::<Lock>().foe, Some(chosen));
 
@@ -216,7 +210,7 @@ mod tests {
             world.resource::<Lock>().foe
         };
         assert_eq!(presses(Some(KEYCODE_RIGHT)), Some(chosen), "none stands to the right");
-        assert_eq!(presses(Some(KEYCODE_LEFT)), Some(left));
+        assert_eq!([presses(Some(KEYCODE_LEFT)), presses(Some(KEYCODE_LEFT))], [Some(next), Some(left)]);
         assert_eq!(presses(None), None);
     }
 

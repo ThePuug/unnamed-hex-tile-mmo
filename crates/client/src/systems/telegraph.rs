@@ -1,6 +1,6 @@
 //! Ground telegraphs: while an actor activates a skill the gate checks a
 //! reach for, aimed at the viewed actor, the tiles it can land on are
-//! outlined on the ground, the striker's reach inside its own strike arc. In each a
+//! outlined on the ground, the striker's reach inside its facing cone. In each a
 //! second outline grows from the tile's middle and meets the first as the
 //! skill lands. The viewed actor's own tile is spoked while the skill would
 //! land on it, so standing in one reads apart from standing beside one.
@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use qrz::Qrz;
 
 use common_bevy::{
-    components::{activation::Activating, behaviour::Side, heading::Heading, resources::Health, ActorAttributes, AttackRange, Loc},
+    components::{activation::Activating, behaviour::Side, heading::Heading, resources::Health, AttackRange, Loc},
     resources::map::Map,
     systems::{bodies::Lain, targeting::{self, Ground}},
     tuning::Tuning,
@@ -38,24 +38,22 @@ const STOOD_IN: Color = Color::srgb(1.0, 0.95, 0.45);
 /// skill lands
 const FAINT: f32 = 0.35;
 
-/// Whether a skill reaching `within` lands, from `from` facing `heading`
-/// and striking `arc` degrees either side of it
-/// (`ActorAttributes::strike_arc`), on one standing at `at`: the reach and
-/// the arc the server judges it by as its activation ends
-/// (`combat::abilities`).
-pub fn lands(within: &RangeInclusive<i32>, from: Loc, heading: Option<&Heading>, arc: f32, at: Loc) -> bool {
-    within.contains(&from.distance(&at)) && targeting::faces_within(heading, &from, &at, arc)
+/// Whether a skill reaching `within` lands, from `from` facing `heading`, on
+/// one standing at `at`: the reach and the arc the server judges it by as its
+/// activation ends (`combat::abilities`).
+pub fn lands(within: &RangeInclusive<i32>, from: Loc, heading: Option<&Heading>, at: Loc) -> bool {
+    within.contains(&from.distance(&at)) && targeting::faces(heading, &from, &at)
 }
 
 /// The tiles a skill reaching `within` can land on from `from` facing
-/// `heading` and striking within `arc`, each as `ground` has it at its
+/// `heading`, each as `ground` has it at its
 /// column (None where there is no tile): the striker's own first, then
 /// ring by ring outward.
-pub fn covered(within: &RangeInclusive<i32>, from: Loc, heading: Option<&Heading>, arc: f32, ground: impl Fn(i32, i32) -> Option<Qrz>) -> Vec<Qrz> {
+pub fn covered(within: &RangeInclusive<i32>, from: Loc, heading: Option<&Heading>, ground: impl Fn(i32, i32) -> Option<Qrz>) -> Vec<Qrz> {
     let rings = (1..=(*within.end()).max(0) as u32)
         .flat_map(|radius| from.ring(radius))
         .filter_map(|at| ground(at.q, at.r));
-    std::iter::once(*from).chain(rings).filter(|tile| lands(within, from, heading, arc, Loc::new(*tile))).collect()
+    std::iter::once(*from).chain(rings).filter(|tile| lands(within, from, heading, Loc::new(*tile))).collect()
 }
 
 /// The tiles `under`, a burst's ground, lies on, each as `ground` has it at its
@@ -75,7 +73,7 @@ fn tiles_of(under: Ground, ground: impl Fn(i32, i32) -> Option<Qrz>) -> Vec<Qrz>
 pub fn update(
     mut gizmos: Gizmos<TargetGizmos>,
     viewed: Query<(Entity, &Loc, &Health, Option<&Side>), With<Viewed>>,
-    strikers: Query<(&Activating, Lain, Option<&Heading>, Option<&AttackRange>, Option<&ActorAttributes>, Option<&Side>)>,
+    strikers: Query<(&Activating, Lain, Option<&Heading>, Option<&AttackRange>, Option<&Side>)>,
     tuning: Res<Tuning>,
     map: Res<Map>,
     origin: Res<RenderOrigin>,
@@ -127,16 +125,15 @@ pub fn update(
         mark(tile, stands, progress);
     }
 
-    for (activating, body, heading, own_reach, attrs, _) in &strikers {
+    for (activating, body, heading, own_reach, _) in &strikers {
         let from = body.front();
         let Some(activation) = activating.0.filter(|activation| activation.target == Some(aimed_at)) else { continue };
         let reach = activation.ability.reach(&tuning, own_reach.copied().unwrap_or_default().0);
         let Some(within) = reach else { continue };
-        let arc = attrs.copied().unwrap_or_default().strike_arc(&tuning);
         let progress = activation.progress(now);
-        let inside = lands(&within, from, heading, arc, *stood);
+        let inside = lands(&within, from, heading, *stood);
 
-        let mut tiles = covered(&within, from, heading, arc, met);
+        let mut tiles = covered(&within, from, heading, met);
         // The tile stood on is drawn once, spoked, after the rest
         tiles.retain(|tile| !inside || (tile.q, tile.r) != (stood.q, stood.r));
         let stood_on = inside.then(|| met(stood.q, stood.r)).flatten();
@@ -150,7 +147,7 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common_bevy::{components::{heading::HEADING_SLOTS, Attribute}, message::AbilityType, systems::targeting::FACING_ARC};
+    use common_bevy::{components::heading::HEADING_SLOTS, message::AbilityType};
 
     fn flat(q: i32, r: i32) -> Option<Qrz> {
         Some(Qrz { q, r, z: 0 })
@@ -168,20 +165,17 @@ mod tests {
     #[test]
     fn a_telegraph_covers_exactly_the_tiles_the_gates_reach_and_arc_admit() {
         let from = Loc::new(Qrz { q: 3, r: -7, z: 0 });
-        let wide = ActorAttributes::in_one(Attribute::Talent, ActorAttributes::STEPS as i8).strike_arc(&Tuning::default());
         for own in 1..=4 {
             let within = reach_of(AbilityType::Overpower, own);
             for slot in 0..HEADING_SLOTS {
                 let heading = Heading::from_slot(slot);
-                for arc in [FACING_ARC, wide] {
-                    let drawn = covered(&within, from, Some(&heading), arc, flat);
-                    for tile in around(from, own as u32 + 2, flat) {
-                        let at = Loc::new(tile);
-                        let admitted = within.contains(&from.distance(&at)) && targeting::faces_within(Some(&heading), &from, &at, arc);
-                        assert_eq!(drawn.contains(&tile), admitted, "{tile:?} at reach {own}, heading {slot}, arc {arc}");
-                    }
-                    assert_eq!(drawn.len(), drawn.iter().collect::<std::collections::HashSet<_>>().len(), "each once");
+                let drawn = covered(&within, from, Some(&heading), flat);
+                for tile in around(from, own as u32 + 2, flat) {
+                    let at = Loc::new(tile);
+                    let admitted = within.contains(&from.distance(&at)) && targeting::faces(Some(&heading), &from, &at);
+                    assert_eq!(drawn.contains(&tile), admitted, "{tile:?} at reach {own}, heading {slot}");
                 }
+                assert_eq!(drawn.len(), drawn.iter().collect::<std::collections::HashSet<_>>().len(), "each once");
             }
         }
     }
@@ -211,16 +205,13 @@ mod tests {
     fn it_lies_ahead_of_the_striker_and_widens_with_its_reach() {
         let from = Loc::new(Qrz { q: 0, r: 0, z: 0 });
         let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
-        let near = covered(&reach_of(AbilityType::Frenzy, 1), from, Some(&heading), FACING_ARC, flat);
-        let far = covered(&reach_of(AbilityType::Frenzy, 3), from, Some(&heading), FACING_ARC, flat);
+        let near = covered(&reach_of(AbilityType::Frenzy, 1), from, Some(&heading), flat);
+        let far = covered(&reach_of(AbilityType::Frenzy, 3), from, Some(&heading), flat);
         assert!(near.contains(&Qrz { q: 1, r: 0, z: 0 }), "the tile dead ahead");
         assert!(near.contains(&*from), "and its own, where another may stand");
         assert!(!far.contains(&Qrz { q: -1, r: 0, z: 0 }), "never the one behind");
         assert!(near.iter().all(|tile| far.contains(tile)) && far.len() > near.len());
-        assert_eq!(covered(&reach_of(AbilityType::Frenzy, 1), from, None, FACING_ARC, flat).len(), 7, "one with no heading faces every way");
-        let wide = ActorAttributes::in_one(Attribute::Talent, ActorAttributes::STEPS as i8).strike_arc(&Tuning::default());
-        let wider = covered(&reach_of(AbilityType::Frenzy, 3), from, Some(&heading), wide, flat);
-        assert!(far.iter().all(|tile| wider.contains(tile)) && wider.len() > far.len(), "a wider arc takes in more, and all the cone did");
+        assert_eq!(covered(&reach_of(AbilityType::Frenzy, 1), from, None, flat).len(), 7, "one with no heading faces every way");
     }
 
     #[test]
@@ -229,16 +220,16 @@ mod tests {
         let heading = Heading::from_hex(Qrz { q: 1, r: 0, z: 0 });
         let within = reach_of(AbilityType::Frenzy, 1);
         let cliff = |q, r| Some(Qrz { q, r, z: if (q, r) == (1, 0) { 4 } else { 0 } });
-        assert!(!covered(&within, from, Some(&heading), FACING_ARC, cliff).iter().any(|tile| (tile.q, tile.r) == (1, 0)));
+        assert!(!covered(&within, from, Some(&heading), cliff).iter().any(|tile| (tile.q, tile.r) == (1, 0)));
         let gap = |q, r| ((q, r) != (1, 0)).then_some(Qrz { q, r, z: 0 });
-        assert!(!covered(&within, from, Some(&heading), FACING_ARC, gap).iter().any(|tile| (tile.q, tile.r) == (1, 0)));
+        assert!(!covered(&within, from, Some(&heading), gap).iter().any(|tile| (tile.q, tile.r) == (1, 0)));
     }
 
     #[test]
     fn a_yank_reaches_past_a_strike() {
         let from = Loc::new(Qrz { q: 0, r: 0, z: 0 });
-        let strike = covered(&reach_of(AbilityType::Overpower, 1), from, None, FACING_ARC, flat);
-        let yank = covered(&reach_of(AbilityType::Yank, 1), from, None, FACING_ARC, flat);
+        let strike = covered(&reach_of(AbilityType::Overpower, 1), from, None, flat);
+        let yank = covered(&reach_of(AbilityType::Yank, 1), from, None, flat);
         assert!(yank.len() > strike.len());
     }
 }

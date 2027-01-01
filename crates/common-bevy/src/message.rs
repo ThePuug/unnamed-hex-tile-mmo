@@ -504,7 +504,7 @@ pub enum AbilityType {
     /// A blow, the third and last, struck close behind a Backcut: the
     /// heaviest and the widest
     Cleave,
-    /// A blow of a wild dog's: a bite at what it faces
+    /// A blow of a wild dog's: a bite at whoever is before it
     Bite,
     /// A blow of a wild dog's: bites to every side of its front, before it
     /// springs clear
@@ -517,7 +517,7 @@ pub enum AbilityType {
     /// A burst of a salamander's: its tail swung round behind it, from one
     /// flank to the other ([`AbilityType::bursts`])
     Swipe,
-    /// A blow of a creature that bears arms: a cut across what it faces
+    /// A blow of a creature that bears arms: a cut across whoever is before it
     Slash,
     /// A blow struck from behind a raised guard: while it winds up nothing
     /// struck at its user from ahead lands
@@ -532,10 +532,11 @@ pub enum AbilityType {
     Nick,
     /// A blow after which its user springs clear and hides
     Fade,
-    /// One heavy blow at what it faces
+    /// One heavy blow at whoever is before it
     Smash,
     /// A press at the moment a blow lands: it stops every blow from ahead
-    /// for a moment, and leaves its user open for one where it stops none
+    /// for a moment, on its user and on its side beside it, and leaves its user
+    /// open for one where it stops none
     Parry,
 }
 
@@ -678,16 +679,9 @@ impl AbilityType {
         self.approach().is_some()
     }
 
-    /// Whether its user goes on as it will while it is under way: a step
-    /// cancels neither a blow nor a parry
-    pub fn mobile(self) -> bool {
-        self.kind() == SkillKind::Blow || self == AbilityType::Parry
-    }
-
-    /// Whether, of the blows, it is a burst: it lands on the ground and not
-    /// from its striker's body, so it goes past every body in the way, nothing
-    /// up on whom it lands on stops it, and what answers it is to be off that
-    /// ground, which is marked while it winds up
+    /// Whether, of the blows, it is a burst: it comes out of the ground and
+    /// not from its striker's body, so nothing stops it and what answers it is
+    /// to be off that ground, which is marked while it winds up
     pub fn bursts(self) -> bool {
         matches!(self, AbilityType::Swipe | AbilityType::Slam)
     }

@@ -293,7 +293,7 @@ mod tests {
             components::{entity_type::{actor::{ActorImpl, Approach, Origin, Resilience}, decorator::Decorator}, keybits::*, position::Position, Air, Turn},
             message::Event,
             resources::{Piece, Queued},
-            systems::{bodies::Shut, movement::{hangs, MOVEMENT_SPEED}},
+            systems::{bodies::Shut, movement::hangs},
         };
         use qrz::Qrz;
         use std::collections::VecDeque;
@@ -307,7 +307,7 @@ mod tests {
         let typ = EntityType::Actor(ActorImpl::new(Origin::Evolved, Approach::Direct, Resilience::Vital, ActorIdentity::Player(default())));
         let riding = Status { mounted: Some(common::mount::Kind::Horse), ..default() };
         let run = |queue: &VecDeque<Queued>, (position, turn, air): (Position, Turn, Air)| {
-            let (out, _) = crate::systems::movement::replayed(queue, position, turn, air, MOVEMENT_SPEED, Some(&typ), i32::MAX, &map, &settings);
+            let (out, _) = crate::systems::movement::replayed(queue, position, turn, air, default(), Some(&typ), i32::MAX, &map, &settings);
             (out.position, Turn { heading: out.heading, since_step_ms: out.since_step_ms, trunk: out.trunk, sprint_ms: out.sprint_ms, carry: out.carry }, out.airtime)
         };
         let (mut hung, mut bent) = (0, 0);

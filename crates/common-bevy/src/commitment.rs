@@ -19,13 +19,14 @@ use crate::{
 pub enum Commitment {
     /// Vitality's: at an empty pool, health pays for skills
     Exertion,
-    /// Knowledge's: skills are stronger the more skill load is recharging
+    /// Knowledge's: what it lands is stronger the more skill load is recharging
     Orchestration,
     /// Power's: the longer a skill winds up, the stronger it is
     Momentum,
     /// Technique's: a skill is queued behind the one under way
     Cadence,
-    /// Talent's: skills are activated on the move
+    /// Talent's: it moves through its own blows and skills, and a sprint goes on
+    /// through those and its parries
     Flow,
     /// Resolve's: part of a heavy hit becomes a wound its own hits wear away
     Grit,
@@ -118,15 +119,6 @@ impl ActorAttributes {
         Rungs::at(self.tier(commitment.attribute()))
     }
 
-    /// The half-angle either side of its heading it strikes within, in
-    /// degrees: the facing cone every actor has
-    /// (`targeting::FACING_ARC`), wider by Flow's core a heading step at a
-    /// time. Targeting keeps the cone.
-    pub fn strike_arc(&self, tuning: &Tuning) -> f32 {
-        let steps = rung(tuning.flow_arc, tuning.flow_arc_step, self.rungs(Commitment::Flow).core).round();
-        crate::systems::targeting::FACING_ARC + steps * crate::components::heading::SLOT_DEGREES
-    }
-
     /// Health one point of endurance costs it past an empty pool, by
     /// Exertion's core; None without it, where a skill it cannot pay for
     /// is refused
@@ -146,10 +138,11 @@ impl ActorAttributes {
         }
     }
 
-    /// Whether a step of its own leaves the skill it is activating
-    /// standing: Flow's core
-    pub fn moves_through(&self) -> bool {
-        self.rungs(Commitment::Flow).core > 0
+    /// The share of its pace it keeps through its own blows and skills, a
+    /// sprint's as well, by Flow's core; none without it, and one keeps it where
+    /// it stands (`Activation::roots`) and ends its sprint, as a parry does
+    pub fn pace_kept(&self, tuning: &Tuning) -> f32 {
+        rung(tuning.flow_kept, tuning.flow_kept_step, self.rungs(Commitment::Flow).core).clamp(0.0, 1.0)
     }
 
     /// How long before the activation it has under way ends it may queue
@@ -217,11 +210,11 @@ mod tests {
     }
 
     #[test]
-    fn flow_widens_the_strike_arc_and_nothing_else_does() {
+    fn flow_alone_keeps_its_pace_through_a_blow_and_more_of_it_the_deeper_its_core() {
         let tuning = Tuning::DEFAULT;
-        let plain = ActorAttributes::default().strike_arc(&tuning);
-        assert_eq!(plain, crate::systems::targeting::FACING_ARC);
-        assert!(ActorAttributes::in_one(Attribute::Talent, 4).strike_arc(&tuning) > plain);
-        assert_eq!(ActorAttributes::in_one(Attribute::Power, 25).strike_arc(&tuning), plain);
+        assert_eq!(ActorAttributes::default().pace_kept(&tuning), 0.0);
+        assert_eq!(ActorAttributes::in_one(Attribute::Power, 25).pace_kept(&tuning), 0.0);
+        let kept = [4, 6, 8].map(|steps| ActorAttributes::in_one(Attribute::Talent, steps).pace_kept(&tuning));
+        assert!(kept[0] > 0.0 && kept.is_sorted_by(|a, b| a < b), "{kept:?}");
     }
 }

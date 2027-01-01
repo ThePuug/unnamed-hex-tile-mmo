@@ -472,6 +472,7 @@ mod tests {
         world.init_resource::<RenderOrigin>();
         world.init_resource::<InputQueues>();
         world.init_resource::<Settings>();
+        world.init_resource::<common_bevy::tuning::Tuning>();
         let rig = world.spawn_empty().id();
         let actor = world.spawn((Status { mounted: Some(Kind::Skis), ..default() }, player(), Animates(rig), Rig(Handle::default()))).id();
         for _ in 0..2 {
@@ -538,7 +539,7 @@ mod tests {
             for (q, r) in (-3..=3).flat_map(|q| (-3..=3).map(move |r| (q, r))) {
                 map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
             }
-            app.insert_resource(map).init_resource::<InputQueues>().init_resource::<Settings>();
+            app.insert_resource(map).init_resource::<InputQueues>().init_resource::<Settings>().init_resource::<common_bevy::tuning::Tuning>();
             let world = app.world_mut();
 
             let riding = Status { mounted: Some(Kind::Horse), ..default() };

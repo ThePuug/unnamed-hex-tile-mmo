@@ -5,18 +5,19 @@
 //!   last ([`Abilities::pay`]); a skill so paid for is stronger; a strike
 //!   so paid for drags the foes round its target's hex onto it
 //!   ([`Abilities::gather`]).
-//! - **Orchestration**: a skill is stronger for the load of its user's
-//!   other skills recharging; that load counts a while after a skill comes
-//!   ready.
+//! - **Orchestration**: what its user lands is stronger for the load of its
+//!   other skills recharging, and for a parry that stopped a blow; a load
+//!   counts a while longer; a parry takes more of a guard by it
+//!   ([`super::blow`]).
 //! - **Momentum**: a skill is stronger the longer it winds up; its user
 //!   holds it past its length ([`Abilities::stretch`]); an interruption
 //!   during the hold releases it (`Abilities::interrupt`).
 //! - **Cadence**: a skill is queued behind the one under way
 //!   ([`Abilities::queue`]) and activates faster; each queued skill in an
 //!   unbroken chain is stronger than the last.
-//! - **Flow**: a step leaves an activation standing ([`Abilities::step`])
-//!   and the strike arc is wider; a skill activated on the move is
-//!   stronger; its user moves faster while activating
+//! - **Flow**: a sprint goes on through its user's own blows and parries
+//!   (`ActorAttributes::pace_kept`, the physics'); what it lands at a sprint
+//!   is stronger; its user moves faster while activating
 //!   ([`Abilities::quicken`]).
 //! - **Grit**: part of every blow is held back in one wound, in equal
 //!   shares on its coming ticks, and each hit its holder lands forgives
@@ -45,10 +46,6 @@ use common_bevy::{
 use super::{Abilities, Cast};
 use crate::landing::{self, Wound};
 
-/// How lately its user must have stepped for a skill with no activation
-/// to count as used on the move
-const ON_THE_MOVE: Duration = Duration::from_millis(300);
-
 impl Abilities<'_, '_> {
     /// How much of its own numbers `cast` lands with, as its user's
     /// commitments make it: the product of what each adds. `activation` is
@@ -70,14 +67,13 @@ impl Abilities<'_, '_> {
 
         let orchestration = attrs.rungs(Commitment::Orchestration);
         if orchestration.core > 0 {
-            let load = self.load_recharging(cast.ent, attrs, cast.ability);
+            let load = self.load_counting(cast.ent, attrs, cast.ability);
             strength *= 1.0 + rung(tuning.orchestration_load, tuning.orchestration_load_step, orchestration.core) * load;
         }
 
         let flow = attrs.rungs(Commitment::Flow);
-        let moving = effort.moved || effort.stepped.is_some_and(|stepped| activation.is_none() && now.since(stepped) <= ON_THE_MOVE);
-        if flow.facet > 0 && moving {
-            strength *= 1.0 + rung(tuning.flow_moving, tuning.flow_moving_step, flow.facet);
+        if flow.facet > 0 && self.turns.get(cast.ent).is_ok_and(|turn| turn.sprint_ms > 0) {
+            strength *= 1.0 + rung(tuning.flow_sprinting, tuning.flow_sprinting_step, flow.facet);
         }
 
         let cadence = attrs.rungs(Commitment::Cadence);
@@ -93,17 +89,22 @@ impl Abilities<'_, '_> {
         strength
     }
 
-    /// The load of `ent`'s skills recharging now, all but `except`: each
-    /// skill on its bar whose recharge runs, or ran out no longer ago
-    /// than Orchestration's facet keeps it counting
-    fn load_recharging(&self, ent: Entity, attrs: &ActorAttributes, except: AbilityType) -> f32 {
+    /// The load `ent` has counting now, but for `except`'s: each skill on its
+    /// bar whose recharge runs, and a parry that stopped a blow
+    /// `Tuning::parry_load_secs` ago at the most, both as much longer as
+    /// Orchestration's facet keeps them
+    pub(super) fn load_counting(&self, ent: Entity, attrs: &ActorAttributes, except: AbilityType) -> f32 {
         let tuning = *self.tuning;
+        let now = self.game_now();
         let linger = rung(tuning.orchestration_linger, tuning.orchestration_linger_step, attrs.rungs(Commitment::Orchestration).facet).max(0.0);
         let (Ok(bar), Ok((_, _, recharges))) = (self.loadouts.get(ent), self.skills.get(ent)) else { return 0.0 };
-        recharges.counting(self.game_now(), Duration::from_secs_f32(linger))
+        let recharging: f32 = recharges.counting(now, Duration::from_secs_f32(linger))
             .filter(|ability| *ability != except && bar.holds(*ability))
             .map(|ability| tuning.load(ability))
-            .sum()
+            .sum();
+        let parried = self.efforts.get(ent).ok().and_then(|effort| effort.parried);
+        let counts = parried.is_some_and(|parried| now.since(parried).as_secs_f32() <= tuning.parry_load_secs + linger);
+        recharging + if counts { tuning.parry_load } else { 0.0 }
     }
 
     /// Takes `cost` from `ent` and tells its clients: from its pool, and
@@ -166,8 +167,8 @@ impl Abilities<'_, '_> {
         true
     }
 
-    /// `ent` abandons the skill it is activating, by asking for it again
-    /// or by a step: cancelled once it has settled
+    /// `ent` abandons the skill it is activating, by asking for it again:
+    /// cancelled once it has settled
     /// (`Activation::settled`), its price paid and its recharge begun. One
     /// held past its length lands instead: past there it is no longer
     /// its user's to take back.
@@ -229,7 +230,7 @@ impl Abilities<'_, '_> {
     pub(super) fn queue(&mut self, ent: Entity, ability: AbilityType, target: Option<Entity>) {
         let Ok(mut effort) = self.efforts.get_mut(ent) else { return };
         // A blow asked for again is the same swing kept up
-        let again = !ability.mobile() && effort.queued.is_some_and(|(queued, _)| queued == ability);
+        let again = ability.pooled() && effort.queued.is_some_and(|(queued, _)| queued == ability);
         effort.queued = (!again).then_some((ability, target));
         let queued = effort.queued.map(|(queued, _)| queued);
         self.tell_queued(ent, queued);
@@ -244,36 +245,6 @@ impl Abilities<'_, '_> {
     pub(super) fn break_run(&mut self, ent: Entity) {
         if let Ok(mut effort) = self.efforts.get_mut(ent) {
             effort.run = 0;
-        }
-    }
-
-    /// `ent` stepped of its own (`crate::Stepped`): what it had queued is
-    /// let go and its chain ends; the skill it is activating is abandoned
-    /// ([`Abilities::abandon`]), or, for a build that moves through its
-    /// activations, counted as used on the move. A blow and a parry are
-    /// made on the move, and a step does nothing to them.
-    pub fn step(&mut self, ent: Entity) {
-        if self.activation_of(ent).is_some_and(|activation| activation.ability.mobile()) {
-            return;
-        }
-        let now = self.game_now();
-        let settled = self.activation_of(ent).is_none_or(|activation| activation.settled(now));
-        if !settled {
-            return;
-        }
-        let through = self.actors.get(ent).is_ok_and(|(_, attrs, ..)| attrs.moves_through());
-        let mut unqueued = false;
-        if let Ok(mut effort) = self.efforts.get_mut(ent) {
-            effort.stepped = Some(now);
-            effort.run = 0;
-            unqueued = effort.queued.take().is_some();
-            effort.moved |= through;
-        }
-        if unqueued {
-            self.tell_queued(ent, None);
-        }
-        if !through {
-            self.abandon(ent);
         }
     }
 

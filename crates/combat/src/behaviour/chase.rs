@@ -34,13 +34,17 @@ const HOME: i32 = 2;
 ///
 /// It steps by where it perceives its target to stand, as late as its
 /// [`Sight`] sees it, and stands while it has yet to see it; one without a
-/// `Sight` sees it at once.
+/// `Sight` sees it at once. Only the turn of a blow under way is by where its
+/// target is.
 ///
 /// It strikes from its assigned hex where it has one (`AssignedHex`), else
 /// from wherever its target is within its `AttackRange`. A step that gives
 /// ground it takes backing away, facing its target; keeping to its tile, it
-/// stands and faces it. Winding up a blow, it holds its ground and its
-/// heading until that lands: a foe that steps out of it has answered it.
+/// stands and faces it. Winding up a blow it holds its ground, and is turned
+/// to its target wherever that goes until `Tuning::set_secs` before the blow
+/// lands; from then on it holds its heading too, and a foe that is off the
+/// blow's ground by the end has answered it. One longer than a tile turns to
+/// no one where it stands, and holds its heading from the first.
 ///
 /// Where the straight way to its target is shut it takes the shortest it
 /// can climb ([`Trail`], [`Climb::BOUND`]): up a ledge no player tops, over
@@ -211,8 +215,9 @@ pub fn chase(
         false => at,
     };
     let step = |(npc, &chase, loc, mut body, attrs, mut target, member, assigned, own_side, status, (bar, sight, range, mut trail, mut rolls), (activating, mut turns)): QueryItem<'_, '_, Chasing>, commands: &mut Commands| {
-        // Held, or winding up a blow: it neither walks nor turns
-        let committed = activating.is_some_and(|activating| activating.0.is_some());
+        // Held, or winding up a blow: it does not walk
+        let winds = activating.and_then(|activating| activating.0);
+        let committed = winds.is_some();
         let stands = Status::holds(status) || committed;
         // A blow under way was brought to bear, whether or not a tick of this
         // came between
@@ -258,6 +263,13 @@ pub fn chase(
         }
         trail.onto = None;
 
+        // Until its blow is set it is square to its foe, where that is and not
+        // where it last saw it, or whoever kept going round it would be off the
+        // blow's ground without a thought for it
+        let turns_with = winds.filter(|blow| !Status::holds(status) && came.is_empty() && now + lasting(tuning.set_secs) < blow.ends());
+        if let Some((at, ..)) = turns_with.and(target.entity).and_then(|foe| q_target.get(foe).ok()) {
+            body.turn_to(loc, **at, pace, dt_ms, &map, &settings);
+        }
         if stands || body.unlaid() {
             return;
         }

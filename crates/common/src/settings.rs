@@ -265,7 +265,7 @@ settings! {
     },
     /// How fast a player steps to a side of what it faces, against its run.
     SidePace = Row {
-        id: 49, subject: Subject::Travel, advanced: true, hot: true, name: "Sidestep Speed", unit: Unit::Percent, default: 45, range: (10, 100),
+        id: 49, subject: Subject::Travel, advanced: true, hot: true, name: "Sidestep Speed", unit: Unit::Percent, default: 60, range: (10, 100),
         says: "How fast a player goes sideways, facing ahead, against its run",
     },
     /// How fast one that backs away turns, as a share of the turn it has
@@ -294,7 +294,7 @@ settings! {
     /// How fast the sprint a dash runs on into carries a player, whichever
     /// way it goes, as a share of its pace that way.
     SprintPace = Row {
-        id: 56, subject: Subject::Travel, advanced: false, hot: true, name: "Sprint Speed", unit: Unit::Percent, default: 140, range: (100, 300),
+        id: 56, subject: Subject::Travel, advanced: false, hot: true, name: "Sprint Speed", unit: Unit::Percent, default: 125, range: (100, 300),
         says: "How fast a player goes on from a dash, against its run",
     },
     /// How far the top of a wall is to walk to from its foot, at the least,

@@ -28,10 +28,13 @@ pub const KB_SIDE_RIGHT: u16 = 1 << 6;
 /// A press of the dash key, which acts once as the jump's does
 /// (`movement::dash`): a dash the way the input's other keys travel.
 pub const KB_DASH: u16 = 1 << 7;
-/// What its player does with another key, a blow or a parry, ends the sprint
-/// it is at (`movement::MovementInput::eases`). Its client says so with the
-/// keys, as both sides then stop sprinting at one moment of its input.
+/// Its player has a blow or a skill under way, through which it goes at what
+/// pace its build keeps (`movement::MovementInput::keeps`). Its client says so
+/// with the keys, as both sides then go slower at one moment of its input.
 pub const KB_EASE: u16 = 1 << 8;
+/// Its player's sprint ends: it parries, but for a build that sprints through
+/// its own doings, or a blow has landed on it.
+pub const KB_HALT: u16 = 1 << 9;
 
 #[derive(Clone, Component, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyBits {
@@ -81,6 +84,19 @@ impl KeyBits {
     /// is run, on both sides, as each piece may find it freed.
     pub fn faced(&self, heading: Heading, turn_pace: f32) -> Heading {
         self.faces.filter(|_| turn_pace > 0.0).unwrap_or(heading)
+    }
+
+    /// The share of its pace it goes at under this input
+    /// (`movement::MovementInput::keeps`), for a build that keeps `kept` of it
+    /// through its own blows (`ActorAttributes::pace_kept`).
+    pub fn keeps(&self, kept: f32) -> f32 {
+        if self.is_pressed(KB_EASE) { kept } else { 1.0 }
+    }
+
+    /// Whether this input ends its sprint (`movement::MovementInput::halts`),
+    /// for that build.
+    pub fn halts(&self, kept: f32) -> bool {
+        self.is_pressed(KB_HALT) || self.keeps(kept) <= 0.0
     }
 
     /// Whether two inputs would drive the same movement.

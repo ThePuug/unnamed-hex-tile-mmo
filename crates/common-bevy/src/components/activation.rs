@@ -21,16 +21,26 @@ pub struct Activation {
     pub length: Duration,
 }
 
-/// How long a skill's user settles as it begins. A player's client holds
-/// its walk keys released that long from the press, and the server takes
-/// no step inside it for a cancel: the walk under way at the press is
-/// still arriving then, and nothing sent after the client's hold reaches
-/// the server sooner than this after the skill began.
+/// How long one settles as it begins what it stands still for: a skill, or a
+/// gather or a build, which a step breaks off. A player's client holds its walk
+/// keys released that long from the press, and the server asks nothing of a step
+/// inside it: the walk under way at the press is still arriving then, and nothing
+/// sent after the client's hold reaches the server sooner than this after it
+/// began.
 pub const SETTLE: Duration = Duration::from_millis(150);
 
 impl Activation {
-    /// Whether its user has settled at `now`: a step from here on is one
-    /// it chose to take, and cancels it
+    /// Whether it keeps its player where it stands until it lands: each blow of
+    /// a swing, and a skill, but of a build that keeps `kept` of its pace
+    /// through its own (`ActorAttributes::pace_kept`). Its player turns as
+    /// ever, goes on through the rest behind a blow, and a dash breaks out. A
+    /// parry is made on the move.
+    pub fn roots(&self, kept: f32) -> bool {
+        kept <= 0.0 && self.ability != AbilityType::Parry
+    }
+
+    /// Whether its user has settled at `now`: asked for again from here on it
+    /// is abandoned
     pub fn settled(&self, now: Moment) -> bool {
         now.since(self.began) >= SETTLE
     }
@@ -78,15 +88,24 @@ impl Activating {
 /// broken off starts from the first ([`Cycle::restart`]). The server keeps
 /// every actor's, and a client its own player's.
 #[derive(Clone, Component, Copy, Debug, Default, PartialEq)]
-pub struct Cycle(Option<(u8, Moment)>);
+pub struct Cycle(Option<Struck>);
+
+/// The last blow struck of a cycle
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Struck {
+    place: u8,
+    lands: Moment,
+    /// The share of its rest it is rested from (`damage::rests`)
+    rests: f32,
+}
 
 impl Cycle {
     /// The next of `blows` and its place among them, at `now`: the one
     /// behind the last struck, or the first where none was, or where that
     /// landed longer than `lapses` ago
     pub fn next(&self, blows: &[AbilityType], now: Moment, lapses: Option<Duration>) -> Option<(u8, AbilityType)> {
-        let last = self.0.filter(|&(_, landed)| lapses.is_none_or(|lapses| now.since(landed) <= lapses));
-        let place = last.map_or(0, |(place, _)| (place as usize + 1) % blows.len().max(1));
+        let last = self.0.filter(|last| lapses.is_none_or(|lapses| now.since(last.lands) <= lapses));
+        let place = last.map_or(0, |last| (last.place as usize + 1) % blows.len().max(1));
         blows.get(place).map(|&blow| (place as u8, blow))
     }
 
@@ -98,24 +117,25 @@ impl Cycle {
     /// The moment its user may strike the next of `blows`: once the last has
     /// landed and it has rested behind it (`Tuning::blow`)
     pub fn rested(&self, blows: &[AbilityType], tuning: &crate::tuning::Tuning) -> Moment {
-        self.0.map_or(Moment::ZERO, |(place, landed)| landed + rest(blows, place, tuning))
+        self.0.map_or(Moment::ZERO, |last| last.lands + rest(blows, last.place, last.rests, tuning))
     }
 
     /// Whether it has struck the last of `blows` and still rests behind it at
     /// `now`: the opening its foe waits for
     pub fn winded(&self, blows: &[AbilityType], now: Moment, tuning: &crate::tuning::Tuning) -> bool {
-        self.0.is_some_and(|(place, _)| place as usize + 1 == blows.len()) && now < self.rested(blows, tuning)
+        self.0.is_some_and(|last| last.place as usize + 1 == blows.len()) && now < self.rested(blows, tuning)
     }
 
-    /// Strikes the blow at `place`, which lands at `lands`
-    pub fn strike(&mut self, place: u8, lands: Moment) {
-        self.0 = Some((place, lands));
+    /// Strikes the blow at `place`, which lands at `lands` and is rested from
+    /// for `rests` of its rest
+    pub fn strike(&mut self, place: u8, lands: Moment, rests: f32) {
+        self.0 = Some(Struck { place, lands, rests });
     }
 
     /// Passes over the blow at `place` of `blows`, unstruck: there is nothing
     /// to rest from, and the next may come at `now`
     pub fn pass(&mut self, place: u8, blows: &[AbilityType], now: Moment, tuning: &crate::tuning::Tuning) {
-        self.0 = Some((place, now - rest(blows, place, tuning)));
+        self.0 = Some(Struck { place, lands: now - rest(blows, place, 1.0, tuning), rests: 1.0 });
     }
 
     /// Breaks the cycle off: the next is the first
@@ -124,9 +144,10 @@ impl Cycle {
     }
 }
 
-/// How long the blow at `place` of `blows` is rested from
-fn rest(blows: &[AbilityType], place: u8, tuning: &crate::tuning::Tuning) -> Duration {
-    lasting(blows.get(place as usize).and_then(|&blow| tuning.blow(blow)).map_or(0.0, |blow| blow.rest))
+/// How long the blow at `place` of `blows` is rested from, at `share` of its
+/// rest
+fn rest(blows: &[AbilityType], place: u8, share: f32, tuning: &crate::tuning::Tuning) -> Duration {
+    lasting(blows.get(place as usize).and_then(|&blow| tuning.blow(blow)).map_or(0.0, |blow| blow.rest * share))
 }
 
 /// One skill's recharge: the moment it began, on the game clock, and how
@@ -179,8 +200,8 @@ impl Recharges {
 }
 
 /// What the skill an actor has under way has had put into it, and the
-/// skill queued behind it: the server's alone. Everything but `run` is of
-/// the one activation and starts over with the next.
+/// skill queued behind it: the server's alone. Everything but `run` and
+/// `parried` is of the one activation and starts over with the next.
 #[derive(Clone, Component, Copy, Debug, Default, PartialEq)]
 pub struct Effort {
     /// The share of its cost its user paid in health, 0 to 1 (Exertion)
@@ -188,8 +209,6 @@ pub struct Effort {
     /// How many queued skills ran unbroken before it, itself counted where
     /// it was queued (Cadence)
     pub chain: u8,
-    /// Whether its user has stepped since it began (Flow)
-    pub moved: bool,
     /// Whether its user still holds its key: at its natural end it runs
     /// on to the hold's limit (Momentum)
     pub held: bool,
@@ -202,17 +221,18 @@ pub struct Effort {
     pub setback: Duration,
     /// The skill queued behind it, and whom on (Cadence)
     pub queued: Option<(AbilityType, Option<Entity>)>,
-    /// Queued skills begun in a row with no step or interruption between
+    /// Queued skills begun in a row with no interruption between
     pub run: u8,
-    /// When its user last stepped of its own, on the game clock
-    pub stepped: Option<Moment>,
+    /// When a parry of its user's last stopped a blow, on the game clock: a
+    /// load for a while (Orchestration)
+    pub parried: Option<Moment>,
 }
 
 impl Effort {
     /// As a new activation of `natural` length finds it: nothing put in
-    /// yet, the queue empty, the run and the last step as they stood
+    /// yet, the queue empty, the run and the last parry as they stood
     pub fn begun(&self, natural: Duration) -> Self {
-        Self { natural, run: self.run, stepped: self.stepped, ..Self::default() }
+        Self { natural, run: self.run, parried: self.parried, ..Self::default() }
     }
 
     /// How long `activation` has been held past its natural end at `now`,
@@ -237,7 +257,7 @@ mod tests {
         for _ in 0..9 {
             let (place, blow) = cycle.next(&pattern, now, None).unwrap();
             assert!(now >= cycle.rested(&pattern, &tuning));
-            cycle.strike(place, now);
+            cycle.strike(place, now, 1.0);
             struck.push(blow);
             assert!(now < cycle.rested(&pattern, &tuning), "it rests behind {blow:?}");
             assert_eq!(cycle.winded(&pattern, now, &tuning), blow == Rush, "and stands winded behind the last alone");
@@ -248,7 +268,7 @@ mod tests {
         cycle.pass(3, &pattern, now, &tuning);
         assert_eq!((cycle.next(&pattern, now, None), cycle.winded(&pattern, now, &tuning)), (Some((0, Bite)), false), "past the last unstruck it is not winded");
         assert!(now >= cycle.rested(&pattern, &tuning), "nor rests");
-        cycle.strike(2, now);
+        cycle.strike(2, now, 1.0);
         cycle.restart();
         assert_eq!(cycle.next(&pattern, now, None), Some((0, Bite)));
         assert_eq!(cycle.next(&[], now, None), None, "one with no blows has no next");
@@ -263,10 +283,22 @@ mod tests {
         let mut cycle = Cycle::default();
         for (place, blow) in AbilityType::SWING.into_iter().enumerate() {
             assert_eq!(cycle.swing(soon, &tuning), (place as u8, blow));
-            cycle.strike(place as u8, at);
+            cycle.strike(place as u8, at, 1.0);
             assert_eq!(cycle.swing(late, &tuning), (0, AbilityType::Cut));
         }
         assert_eq!(cycle.swing(soon, &tuning), (0, AbilityType::Cut), "and again behind the last");
+    }
+
+    #[test]
+    fn a_blow_is_rested_from_by_its_share_and_one_passed_over_not_at_all() {
+        let tuning = crate::tuning::Tuning::DEFAULT;
+        let at = Moment::from_millis(5_000);
+        let rested = |rests: f32| {
+            let mut cycle = Cycle::default();
+            cycle.strike(0, at, rests);
+            cycle.rested(&[AbilityType::Bite], &tuning)
+        };
+        assert!(at < rested(0.5) && rested(0.5) < rested(1.0) && rested(1.0) < rested(1.5));
     }
 
     #[test]
@@ -279,6 +311,29 @@ mod tests {
         assert!(recharges.is_ready(AbilityType::Overpower, at(2_000)), "and no other skill with it");
         assert!(recharges.left(AbilityType::Frenzy, at(3_000)) < recharges.left(AbilityType::Frenzy, at(2_000)), "it counts down");
         assert!(recharges.is_ready(AbilityType::Frenzy, at(4_000)));
+    }
+
+    #[test]
+    fn a_blow_and_a_skill_root_their_player_but_for_one_that_moves_through_them_and_a_parry_no_one() {
+        let under_way = |ability| Activation { ability, target: None, began: Moment::ZERO, length: Duration::from_secs(1) };
+        for ability in [AbilityType::Overpower, AbilityType::Cut, AbilityType::Cleave] {
+            assert!(under_way(ability).roots(0.0) && !under_way(ability).roots(0.6), "{ability:?}");
+        }
+        assert!(!under_way(AbilityType::Parry).roots(0.0));
+    }
+
+    /// However long it is kept up, a swing lets its player go between its blows,
+    /// one that rests as little as a build can among them.
+    #[test]
+    fn a_swing_kept_up_has_a_gap_behind_each_of_its_blows() {
+        let tuning = crate::tuning::Tuning::DEFAULT;
+        let quickest = crate::systems::combat::damage::rests(&tuning, 1.0);
+        let at = Moment::from_millis(5_000);
+        for place in 0..AbilityType::SWING.len() {
+            let mut cycle = Cycle::default();
+            cycle.strike(place as u8, at, quickest);
+            assert!(cycle.rested(&AbilityType::SWING, &tuning) > at, "{:?}", AbilityType::SWING[place]);
+        }
     }
 
     #[test]

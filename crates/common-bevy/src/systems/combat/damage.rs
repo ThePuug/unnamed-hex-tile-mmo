@@ -30,6 +30,14 @@ pub fn contest(tuning: &Tuning, attack: f32, defence: f32, gap: i32) -> f32 {
     (attack - defence + tuning.contest_level * gap as f32).clamp(-1.0, 1.0)
 }
 
+/// The share of its rest a blow is rested from, where Intuition against Study
+/// went `edge` its striker's way: less for one that won, more for one that
+/// lost. A player's swing names no foe, so its edge is its own Intuition, which
+/// its client knows too and rests by the same.
+pub fn rests(tuning: &Tuning, edge: f32) -> f32 {
+    1.0 - tuning.rest_band.clamp(0.0, 0.9) * edge.clamp(-1.0, 1.0)
+}
+
 /// Where a damage roll falls once a contest has leaned it: `draw`, from
 /// -1 to 1, drawn evenly, and `edge` the contest's. With the whole edge
 /// every roll is the top of the range, against it the bottom, and with

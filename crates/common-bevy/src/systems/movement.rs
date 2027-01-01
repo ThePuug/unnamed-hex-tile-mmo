@@ -722,10 +722,12 @@ pub struct MovementInput {
     /// ([`SPRINT_LAPSE_MS`]), and it is whole again while it goes on, on the
     /// ground or through a jump, at `Setting::SprintPace` of its pace
     pub sprint_ms: u16,
-    /// Whether it does what no one sprints through, a blow or a parry
-    /// (`KB_EASE`) or its horse's running: a sprint ends, and a dash runs on
-    /// into none
-    pub eases: bool,
+    /// The share of its pace by its keys that it keeps through what it does, a
+    /// blow or a skill (`KeyBits::keeps`): whole while it does none
+    pub keeps: f32,
+    /// Whether it is at what no one sprints through, or riding
+    /// (`KeyBits::halts`): a sprint ends, and a dash runs on into none
+    pub halts: bool,
     /// The momentum of what it rides ([`common::mount`]), which carries it on
     /// whatever way it holds: ahead pushes, back brakes. None where it goes at
     /// its pace by its keys alone
@@ -2179,7 +2181,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         let dashing = matches!(walker.air, Air::Dashing { .. });
         sprint_ms = match input.course {
             _ if dashing => SPRINT_LAPSE_MS,
-            _ if gliding || input.eases => 0,
+            _ if gliding || input.halts => 0,
             Some(_) if sprint_ms > 0 => SPRINT_LAPSE_MS,
             _ => sprint_ms,
         };
@@ -2303,7 +2305,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         };
         let course = input.course.unwrap_or(Course::AHEAD);
         let sprint = if sprint_ms > 0 { input.settings.share(Setting::SprintPace) } else { 1.0 };
-        let (dir, pace) = carried.unwrap_or_else(|| (course.along(heading), input.pace * course_pace(course, &input.settings) * sprint));
+        let (dir, pace) = carried.unwrap_or_else(|| (course.along(heading), input.pace * course_pace(course, &input.settings) * sprint * input.keeps));
         let onward = dir == heading;
         let kept = match walker.air {
             Air::Crouching { pace, .. } if input.momentum.is_none() => pace as f32 / 100.0,
@@ -2549,7 +2551,8 @@ mod tests {
             draft: f32::INFINITY,
             shut: Shut::NONE,
             sprint_ms: 0,
-            eases: false,
+            keeps: 1.0,
+            halts: false,
             momentum: None,
             carry: Carry::default(),
             afoot: None,
@@ -2971,8 +2974,13 @@ mod tests {
             let sprinting = on(MovementInput { course, ..dashing(course) }, time);
             let running = MovementInput { sprint_ms: 0, ..sprinting };
             assert!(went(sprinting) > went(running), "{course:?}");
-            assert_eq!(calculate_movement(MovementInput { eases: true, ..sprinting }, 200, &map).sprint_ms, 0, "a blow ends it");
-            assert_eq!(went(MovementInput { eases: true, ..sprinting }), went(running), "at once");
+            let halted = MovementInput { halts: true, ..sprinting };
+            assert_eq!(calculate_movement(halted, 200, &map).sprint_ms, 0, "a blow ends it");
+            assert_eq!(went(halted), went(running), "at once");
+            let slowed = |input: MovementInput| MovementInput { keeps: 0.5, ..input };
+            assert_eq!(calculate_movement(slowed(sprinting), 200, &map).sprint_ms, SPRINT_LAPSE_MS, "but not of a build that moves through one");
+            assert!(went(slowed(running)) < went(slowed(sprinting)) && went(slowed(sprinting)) < went(sprinting), "which goes slower the while");
+            assert_eq!(went(MovementInput { keeps: 0.0, ..running }), 0.0, "and no other goes at all");
             let stopped = |ms: i16| MovementInput { course, ..on(MovementInput { course: None, ..sprinting }, ms) };
             assert!(went(stopped(SPRINT_LAPSE_MS as i16 - 1)) > went(running), "fingers change arrows");
             assert_eq!(calculate_movement(stopped(SPRINT_LAPSE_MS as i16), 200, &map).sprint_ms, 0, "and it stops");
@@ -2980,7 +2988,7 @@ mod tests {
             assert!(up(sprinting) > up(running), "a jump carries it");
             assert_eq!(calculate_movement(MovementInput { airtime: Air::Gliding, ..sprinting }, 1, &map).sprint_ms, 0, "and a glide does not");
         }
-        assert_eq!(calculate_movement(MovementInput { eases: true, ..dashing(Some(Course::AHEAD)) }, time + 1, &map).sprint_ms, 0, "a blow at its end leaves it none");
+        assert_eq!(calculate_movement(MovementInput { halts: true, ..dashing(Some(Course::AHEAD)) }, time + 1, &map).sprint_ms, 0, "a blow at its end leaves it none");
     }
 
     /// What is left of a sprint does not depend on how its time is split,
@@ -4372,7 +4380,7 @@ mod tests {
             }
         }
         let east = Heading::from_degrees(90.0);
-        (map, MovementInput { course, collides: true, eases: true, momentum: Status { mounted: Some(mount::Kind::Skis), ..default() }.momentum(&Settings::default()), movement_speed: MOVEMENT_SPEED, position: Position::at_tile(Qrz { q: 1, r: 0, z: 0 }), ..walking(east, false) })
+        (map, MovementInput { course, collides: true, halts: true, momentum: Status { mounted: Some(mount::Kind::Skis), ..default() }.momentum(&Settings::default()), movement_speed: MOVEMENT_SPEED, position: Position::at_tile(Qrz { q: 1, r: 0, z: 0 }), ..walking(east, false) })
     }
 
     /// `input` run for `ms`, `slice` at a time.

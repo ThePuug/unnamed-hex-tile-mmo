@@ -11,7 +11,7 @@ use crate::{self as combat, behaviour, targeting};
 /// fights by the rules players meet. Movement, behaviour (`BehaviourPlugin`)
 /// and the removal of the dead (`actor::cleanup_despawned`) are the
 /// installer's, since the live server orders removal after the network send.
-/// A player's own step is the installer's to tell (`combat::Stepped`).
+/// A player's own dash is the installer's to tell (`combat::Dashed`).
 pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
@@ -32,7 +32,6 @@ impl Plugin for CombatPlugin {
         app.register_required_components::<common_bevy::components::ActorAttributes, common_bevy::systems::bodies::Shut>();
         app.init_resource::<common_bevy::systems::bodies::Held>();
 
-        app.add_observer(combat::abilities::stepped);
         app.add_observer(combat::abilities::dashed);
 
         // Before anything steps, targets or strikes this frame

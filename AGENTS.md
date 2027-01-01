@@ -236,8 +236,8 @@ Violations panic.
 **INV-003 — An attack resolves once, where both then stand.** Every strike
 and blow lands through `combat::abilities::Abilities::attack` as
 its activation ends, a dive as it lands, which on the server is at once:
-reach, arc (`Abilities::lands`, a blow's sweep `abilities::blow`), the body
-in the way, block, parry and interrupt are judged then and nowhere
+reach, arc (`Abilities::lands`, a blow's sweep `abilities::blow`), block,
+parry and interrupt are judged then and nowhere
 else, and nothing of a skill with an activation lands at its cast. A second path that
 applies damage skips the block and the miss.
 
@@ -377,8 +377,13 @@ from each queued input to the next, and from piece to piece, since a
 bouncer throws a rider off part of the way through one (**Bouncers**).
 A dash runs on into a sprint (`Turn::sprint_ms`), which the physics keeps
 while the walk has a way to go and for `SPRINT_LAPSE_MS` without, and ends at
-a glide or an input that eases (`KB_EASE`), a blow's or a parry's, which the
-client says with its keys. It goes with the turn, confirmed with each input,
+a glide, and as its player is struck, strikes or parries, but for a build of
+Flow's, which goes on through its own doings (`KB_HALT`). Through a blow or a
+skill of its own (`KB_EASE`) a player goes at the share of its pace its build
+keeps (`ActorAttributes::pace_kept`), none for any but Flow's: the client says
+both with its keys, and both sides make the same of them (`KeyBits::keeps`,
+`KeyBits::halts`). It goes with the turn,
+confirmed with each input,
 and is no status: the server's word of a status comes late, and one of a
 sprint that has ended would end the one begun since. A blow that lands ends it
 on the server (`input::break_sprint`).
@@ -519,8 +524,9 @@ the ground: level from edge to edge, its `Loc` and the tile behind it
 **Bodies.** Where a body lies is one read, `bodies::Lain`: its `Loc`, and of
 one longer than a tile the tiles behind it. Whether it is in the way, in
 reach, struck or targeted is asked of those, and a read of its `Loc` alone
-knows only its front. In a fight a body shuts them all to the other side: to their
-feet, their targeting and their blows (`common_bevy::systems::bodies`).
+knows only its front. In a fight a body shuts them all to the other side's
+feet (`common_bevy::systems::bodies`), and to nothing else of theirs: it takes
+no hit for another, and hides none from being targeted.
 Whose it is shut by is read once a frame into `Held`, on the server and the
 client, and by nothing else; feet take it as `MovementInput::shut`, beside
 the ground and never read from the tree inside the physics. The client keeps
@@ -530,13 +536,21 @@ there again as it is replayed. The two sides see a foe step at different
 times, so a player against a moving foe may be put right by a `Confirm`: that,
 and a blow that ends its sprint, are corrections that are no fault. Floors are compared and never levels: on a
 slope a body's level is the one its feet round to. A creature's foe is
-whichever body stands before the one it chases (`chase::chase`), so nothing
+whichever body stands before the one it chases (`bodies::hider`, which
+`chase::chase` alone asks), so nothing
 keeps a list of threat.
 
 **Blows.** A blow names no target: it lands on every foe in its sweep
-(`AbilityType::sweep`) that no body hides, and a step breaks off none
-(`AbilityType::mobile`). A burst (`AbilityType::bursts`) is hidden by no body
-and stopped by no block, so its ground is marked (`client::systems::telegraph`)
+(`AbilityType::sweep`). A player's blows and its skills keep it where it stands
+until they land, but for a build of Flow's (`Activation::roots`): the client
+sends no way to go meanwhile, and the server heeds none but within `SETTLE` of
+either end, where the two have it a little apart. Behind each blow of a swing it
+rests, and goes as it will, or one kept up would hold it for good. A tile is in
+a sweep whole or not at all, by its middle. Who a parry saves is asked of a
+blow once, for everyone it lands on (`blow::parriers`), since one saves its
+user's side round it and a guard is drained once by it. A burst
+(`AbilityType::bursts`) is
+stopped by no block, so its ground is marked (`client::systems::telegraph`)
 by the rule it lands by: what any blow covers, and from where, is
 `targeting::Ground`'s to say, on the server and the client. An actor strikes its blows in a cycle
 (`activation::Cycle`), a player's swing and a creature's own alike, and
@@ -545,7 +559,10 @@ nothing else, and nothing in it weighs a blow or a step: it goes by the
 shortest way to where it strikes from (`chase::chase`). A new creature is a
 cycle, and what is new in one is a blow. A creature's goes on past a blow it lost or could not bring to bear
 (`Cycle::pass`), and only a player's starts over. It strikes when its foe is on
-the blow's ground, and a burst when anyone is (`behaviour::catches`).
+the blow's ground, and a burst when anyone is (`behaviour::catches`), and is
+turned to that foe as it winds up until `Tuning::set_secs` before it lands
+(`chase::chase`): by where the foe is and not by where it has seen it
+(`perception::Sight`), which is late.
 Its cycle is its kind's (`ActorIdentity::cycle`), its own or its
 archetype's. What a blow does beside striking, a spring clear, a step round
 its foe, a slow, a guard up through its wind-up, is the blow's
@@ -555,7 +572,9 @@ The client
 starts its own player's blows and parry itself (`input::strike`), as an
 `Activate` it tells itself from the moment of the press: the server's of the
 same moment then starts nothing over (`combat::Heard`), so both must work the
-moment out alike, in whole milliseconds (`moment::lasting`).
+moment out alike, in whole milliseconds (`moment::lasting`). So what a swing is
+rested from goes by nothing its client does not know: its player's own
+attributes (`damage::rests`), and no foe's.
 
 **The clock's lead.** A client's clock runs ahead of the server's
 (`Server::lead`) by the trip there and a margin its pings hold, and the

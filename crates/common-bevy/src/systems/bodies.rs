@@ -1,12 +1,13 @@
 //! Where a body lies ([`Lain`]), and what one in a fight shuts to the other
-//! side: every tile it lies on, to their feet, their targeting and their blows. A friend goes and strikes past it as if
-//! it were not there. So a line of bodies is a wall to its foes, and what
-//! stands behind it is out of their reach until the line has a gap.
+//! side's feet: every tile it lies on. A friend goes past it as if
+//! it were not there. So a line of bodies is a wall to its foes until it has a
+//! gap. It takes no hit for what stands behind it, and hides none of that.
 //!
 //! A body shuts its tiles ([`holds`]) while it lives, is in combat and is not
-//! under a glider. To feet the tile is closed by [`Shut`], which the physics
-//! takes with its input as it takes the ground from the `Map`; to targeting
-//! and to a blow by [`Held::hider`].
+//! under a glider: by [`Shut`], which the physics
+//! takes with its input as it takes the ground from the `Map`. A creature that
+//! chases one goes for whichever body stands before that one
+//! ([`Held::hider`]).
 
 use std::collections::HashMap;
 
@@ -188,9 +189,9 @@ impl Held {
         Shut::of(at, (0..=ABOUT).flat_map(|radius| at.ring(radius)).filter(shuts))
     }
 
-    /// The body that hides `whose`, or the part of it at `to`, from one of
-    /// `side` at `from`: the nearest on the line between them. None where the
-    /// line is clear, as it is of `whose` own body.
+    /// The body that stands before `whose`, or before the part of it at `to`, to
+    /// one of `side` at `from`: the nearest on the line between them. None where
+    /// the line is clear, as it is of `whose` own body.
     pub fn hider(&self, from: Loc, to: Loc, side: Side, whose: Entity) -> Option<Entity> {
         if self.0.is_empty() {
             return None;
@@ -206,7 +207,7 @@ fn meets(z: i32, loc: Loc, map: &Map) -> bool {
     map.stood(Qrz { z, ..*loc }) == map.stood(*loc)
 }
 
-/// The body that hides what stands at `to` from an eye at `from`, by whose
+/// The body that stands before what is at `to`, to an eye at `from`, by whose
 /// body shuts each column as `held` has it: the first the straight line
 /// between them runs over and not over the head of. Along the edge two
 /// tiles share it runs between their bodies, and is shut only by both.

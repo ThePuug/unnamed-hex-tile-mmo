@@ -78,6 +78,8 @@ pub struct Tuning {
     /// Intuition against Study: share of a skill's recharge the contest
     /// takes off with it wholly its user's, and adds wholly its target's
     pub recharge_band: f32,
+    /// The same of the rest behind a blow (`damage::rests`)
+    pub rest_band: f32,
 
     // --- Every blow ---
     /// Share of an attack's damage its roll lands either side of it; where
@@ -433,12 +435,21 @@ pub struct Tuning {
     /// comes ready
     pub orchestration_linger: f32,
     pub orchestration_linger_step: f32,
-    /// Flow's core: heading steps wider each side its strike arc is
-    pub flow_arc: f32,
-    pub flow_arc_step: f32,
-    /// Flow's facet: share stronger a skill activated on the move is
-    pub flow_moving: f32,
-    pub flow_moving_step: f32,
+    /// Orchestration's capstone: share more of a guard its parry takes for
+    /// each point of load counting
+    pub orchestration_guard: f32,
+    pub orchestration_guard_step: f32,
+    /// The load a parry that stopped a blow counts as, and for how many
+    /// seconds
+    pub parry_load: f32,
+    pub parry_load_secs: f32,
+    /// Flow's core: share of its pace, a sprint's as well, that it keeps
+    /// through its own blows and skills
+    pub flow_kept: f32,
+    pub flow_kept_step: f32,
+    /// Flow's facet: share stronger what it lands at a sprint is
+    pub flow_sprinting: f32,
+    pub flow_sprinting_step: f32,
     /// Flow's capstone: share faster it moves while activating a skill
     pub flow_pace: f32,
     pub flow_pace_step: f32,
@@ -473,6 +484,9 @@ pub struct Tuning {
     pub nick: Blow,
     pub fade: Blow,
     pub smash: Blow,
+    /// Seconds before a creature's blow lands from which it turns with its foe
+    /// no more: what is left to be off the blow's ground in
+    pub set_secs: f32,
     /// Seconds behind a blow of a player's swing within which the next follows
     /// it, and past which the swing starts over
     pub chain_secs: f32,
@@ -495,6 +509,8 @@ pub struct Tuning {
     pub parry_secs: f32,
     /// Seconds past those its user is left open where it stopped nothing
     pub parry_open_secs: f32,
+    /// Tiles round itself within which a parry stops a blow for its user's side
+    pub parry_tiles: f32,
     /// Points a parry takes of the guard of the striker it stopped
     pub parry_guard: f32,
     /// The guard a creature holds whole
@@ -527,6 +543,7 @@ impl Tuning {
         contest_level: 0.04,
         impact_setback: 0.6,
         recharge_band: 0.3,
+        rest_band: 0.5,
         damage_spread: 0.2,
         drag_pace: 8.0,
         block_secs: 2.0,
@@ -757,10 +774,14 @@ impl Tuning {
         orchestration_load_step: 0.01,
         orchestration_linger: 2.0,
         orchestration_linger_step: 2.0,
-        flow_arc: 1.0,
-        flow_arc_step: 1.0,
-        flow_moving: 0.15,
-        flow_moving_step: 0.075,
+        orchestration_guard: 0.05,
+        orchestration_guard_step: 0.025,
+        parry_load: 5.0,
+        parry_load_secs: 6.0,
+        flow_kept: 0.4,
+        flow_kept_step: 0.2,
+        flow_sprinting: 0.15,
+        flow_sprinting_step: 0.075,
         flow_pace: 0.2,
         flow_pace_step: 0.15,
         cadence_haste: 0.15,
@@ -770,22 +791,23 @@ impl Tuning {
         cadence_link: 0.1,
         cadence_chain: 0.2,
         cadence_chain_step: 0.1,
-        cut: Blow { activation: 0.35, rest: 0.0, damage: 0.9, reach: 2.0, half: 60.0 },
-        backcut: Blow { activation: 0.35, rest: 0.0, damage: 0.9, reach: 2.0, half: 60.0 },
-        cleave: Blow { activation: 0.6, rest: 0.4, damage: 2.0, reach: 2.0, half: 90.0 },
-        bite: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 1.0, half: 30.0 },
-        flurry: Blow { activation: 1.3, rest: 1.0, damage: 3.5, reach: 1.0, half: 100.0 },
+        cut: Blow { activation: 0.35, rest: 0.2, damage: 1.3, reach: 2.0, half: 60.0 },
+        backcut: Blow { activation: 0.35, rest: 0.2, damage: 1.3, reach: 2.0, half: 60.0 },
+        cleave: Blow { activation: 0.7, rest: 0.7, damage: 3.0, reach: 2.0, half: 90.0 },
+        bite: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 2.0, half: 60.0 },
+        flurry: Blow { activation: 1.3, rest: 1.0, damage: 3.5, reach: 2.0, half: 100.0 },
         rush: Blow { activation: 1.2, rest: 2.5, damage: 4.5, reach: 4.0, half: 15.0 },
         snap: Blow { activation: 1.0, rest: 1.0, damage: 4.0, reach: 1.0, half: 45.0 },
         swipe: Blow { activation: 1.6, rest: 2.0, damage: 5.0, reach: 1.9, half: 95.0 },
-        slash: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 1.0, half: 60.0 },
-        riposte: Blow { activation: 1.4, rest: 2.2, damage: 4.5, reach: 1.0, half: 60.0 },
+        slash: Blow { activation: 0.9, rest: 0.6, damage: 2.5, reach: 2.0, half: 60.0 },
+        riposte: Blow { activation: 1.4, rest: 2.2, damage: 4.5, reach: 2.0, half: 60.0 },
         slam: Blow { activation: 1.5, rest: 0.8, damage: 4.0, reach: 2.0, half: 60.0 },
-        slip: Blow { activation: 0.9, rest: 0.5, damage: 2.0, reach: 1.0, half: 60.0 },
-        nick: Blow { activation: 0.8, rest: 0.8, damage: 2.0, reach: 1.0, half: 60.0 },
-        fade: Blow { activation: 1.0, rest: 1.5, damage: 2.5, reach: 1.0, half: 75.0 },
-        smash: Blow { activation: 1.3, rest: 2.4, damage: 5.0, reach: 1.0, half: 45.0 },
-        chain_secs: 0.5,
+        slip: Blow { activation: 0.9, rest: 0.5, damage: 2.0, reach: 2.0, half: 60.0 },
+        nick: Blow { activation: 0.8, rest: 0.8, damage: 2.0, reach: 2.0, half: 60.0 },
+        fade: Blow { activation: 1.0, rest: 1.5, damage: 2.5, reach: 2.0, half: 60.0 },
+        smash: Blow { activation: 1.3, rest: 2.4, damage: 5.0, reach: 2.0, half: 60.0 },
+        set_secs: 0.5,
+        chain_secs: 0.7,
         seek_secs: 4.0,
         spring_clear: 3.0,
         slip_steps: 2.0,
@@ -795,6 +817,7 @@ impl Tuning {
         parry_cost: 10.0,
         parry_secs: 0.4,
         parry_open_secs: 0.4,
+        parry_tiles: 1.0,
         parry_guard: 40.0,
         guard_pool: 100.0,
         guard_regen: 0.1,

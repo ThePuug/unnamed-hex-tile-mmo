@@ -11,7 +11,10 @@ use bevy::prelude::*;
 use common_bevy::{
     components::activation::{Activating, Activation, Cycle, Recharge, Recharges},
     message::{AbilityType, Do, Event as GameEvent, Outcome},
+    components::{ActorAttributes, Attribute},
     moment::Moment,
+    systems::combat::damage::rests,
+    tuning::Tuning,
 };
 
 /// The activation last heard of each entity. The server tells one again,
@@ -30,6 +33,12 @@ impl Heard {
     }
 }
 
+/// The share of its rest a player with `attrs` rests from a blow of its swing,
+/// as the server has it: a swing names no foe, so by its Intuition alone.
+pub fn swing_rests(attrs: Option<&ActorAttributes>, tuning: &Tuning) -> f32 {
+    rests(tuning, attrs.copied().unwrap_or_default().share(Attribute::Talent))
+}
+
 /// Takes each skill begun, ended and recharging as the server tells it. A
 /// skill that takes hold at once has no activation to hold. An activation
 /// ends on the word of how it resolved, or as its time runs out here,
@@ -39,10 +48,11 @@ pub fn track(
     mut reader: MessageReader<Do>,
     mut activating: Query<&mut Activating>,
     mut recharges: Query<&mut Recharges>,
-    mut cycles: Query<&mut Cycle>,
+    mut cycles: Query<(&mut Cycle, Option<&ActorAttributes>)>,
     mut heard: Local<Heard>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
+    tuning: Res<Tuning>,
 ) {
     for message in reader.read() {
         match message.event {
@@ -52,12 +62,12 @@ pub fn track(
                 }
                 // What the server has the player strike is what its next follows
                 let place = AbilityType::SWING.iter().position(|&blow| blow == activation.ability);
-                if let Some((place, mut cycle)) = place.zip(cycles.get_mut(ent).ok()) {
-                    cycle.strike(place as u8, activation.ends());
+                if let Some((place, (mut cycle, attrs))) = place.zip(cycles.get_mut(ent).ok()) {
+                    cycle.strike(place as u8, activation.ends(), swing_rests(attrs, &tuning));
                 }
             }
             GameEvent::Resolved { ent, ability, outcome, dot: false, .. } => {
-                if let Some(mut cycle) = cycles.get_mut(ent).ok().filter(|_| matches!(outcome, Outcome::Interrupted | Outcome::Cancelled)) {
+                if let Some((mut cycle, _)) = cycles.get_mut(ent).ok().filter(|_| matches!(outcome, Outcome::Interrupted | Outcome::Cancelled)) {
                     cycle.restart();
                 }
                 if let Ok(mut activating) = activating.get_mut(ent) {
@@ -92,7 +102,7 @@ mod tests {
     fn app() -> (App, Entity) {
         let mut app = App::new();
         app.add_message::<Do>();
-        app.init_resource::<Time>();
+        app.init_resource::<Time>().init_resource::<Tuning>();
         let mut server = crate::resources::Server::default();
         server.sync(Moment::from_millis(10_000), 0);
         app.insert_resource(server);

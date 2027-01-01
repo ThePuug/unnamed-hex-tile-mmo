@@ -13,6 +13,7 @@ use crate::components::{Displacing, Lies, RemoteMotion, Told};
 use crate::resources::RenderOrigin;
 use common_bevy::{
     components::{
+        activation::Activating,
         behind::Behind,
         entity_type::{actor::ActorIdentity, EntityType},
         status::Status,
@@ -27,6 +28,7 @@ use common_bevy::{
     settings::Settings,
     systems::bodies::Shut,
     systems::movement::{advance, calculate_movement, dash, press, shaken_off, support_y_from, Afoot, MovementInput, MovementOutput, MOVEMENT_SPEED, SERVER_TICK_MS, SPRINT_LAPSE_MS, TURN_REPEAT_MS},
+    tuning::Tuning,
 };
 
 /// How far the server moved the local player off its prediction since the
@@ -35,6 +37,28 @@ use common_bevy::{
 #[derive(Resource, Default)]
 pub struct Corrections {
     pub furthest: f32,
+}
+
+/// What a build gives its player's walk.
+#[derive(Clone, Copy, Debug)]
+pub struct Gait {
+    pub speed: f32,
+    /// The share of its speed it keeps through its own blows
+    /// (`ActorAttributes::pace_kept`)
+    pub kept: f32,
+}
+
+impl Default for Gait {
+    /// Of no build
+    fn default() -> Self {
+        Gait { speed: MOVEMENT_SPEED, kept: 0.0 }
+    }
+}
+
+impl Gait {
+    pub fn of(attrs: Option<&ActorAttributes>, tuning: &Tuning) -> Self {
+        attrs.map_or(Gait::default(), |attrs| Gait { speed: attrs.movement_speed(), kept: attrs.pace_kept(tuning) })
+    }
 }
 
 /// Interpolation span in fixed ticks. One tick completes inside a single
@@ -79,7 +103,7 @@ pub fn predict_local_player(
     mut query: Query<(&Position, &Turn, &mut Heading, &mut Lies, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&EntityType>), Without<Displacing>>,
     map: Res<Map>,
     mut buffers: ResMut<InputQueues>,
-    settings: Res<Settings>,
+    (settings, tuning): (Res<Settings>, Res<Tuning>),
     snow: Snow,
 ) {
     let tick = fixed_time.timestep().as_secs_f32();
@@ -87,9 +111,7 @@ pub fn predict_local_player(
     for (ent, buffer) in buffers.iter_mut() {
         assert!(!buffer.queue.is_empty(), "Queue invariant violation: entity {ent} has empty queue");
         let Ok((position, turn, mut heading, mut lies, mut airtime, mut visual, attrs, typ)) = query.get_mut(ent) else { continue; };
-        let movement_speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-
-        let (out, _) = replayed(&buffer.queue, *position, *turn, airtime.state, movement_speed, typ, snow.level(position), &map, &settings);
+        let (out, _) = replayed(&buffer.queue, *position, *turn, airtime.state, Gait::of(attrs, &tuning), typ, snow.level(position), &map, &settings);
         if *heading != out.heading { *heading = out.heading; }
         lies.0 = Some(out.trunk);
         airtime.step = out.airtime;
@@ -110,7 +132,7 @@ pub(crate) fn replayed(
     position: Position,
     turn: Turn,
     air: Air,
-    movement_speed: f32,
+    gait: Gait,
     typ: Option<&EntityType>,
     snow: i32,
     map: &Map,
@@ -121,7 +143,7 @@ pub(crate) fn replayed(
     let end = queue.iter().rev().fold(start, |at, queued| {
         status = queued.under.unwrap_or(status);
         let turn = Turn { heading: at.heading, since_step_ms: at.since_step_ms, trunk: at.trunk, sprint_ms: at.sprint_ms, carry: at.carry };
-        replay(queued, at.position, turn, at.airtime, movement_speed, &mut status, typ, snow, map, settings)
+        replay(queued, at.position, turn, at.airtime, gait, &mut status, typ, snow, map, settings)
     });
     (end, status)
 }
@@ -136,6 +158,7 @@ pub struct Predicted<'w, 's> {
     buffers: Res<'w, InputQueues>,
     map: Res<'w, Map>,
     settings: Res<'w, Settings>,
+    tuning: Res<'w, Tuning>,
     snow: Snow<'w>,
 }
 
@@ -145,8 +168,7 @@ impl Predicted<'_, '_> {
     fn played(&self) -> Option<(Entity, MovementOutput, Status)> {
         let (ent, position, turn, airtime, attrs, typ) = self.player.single().ok()?;
         let buffer = self.buffers.get(&ent)?;
-        let speed = attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed());
-        let (end, status) = replayed(&buffer.queue, *position, *turn, airtime.state, speed, typ, self.snow.level(position), &self.map, &self.settings);
+        let (end, status) = replayed(&buffer.queue, *position, *turn, airtime.state, Gait::of(attrs, &self.tuning), typ, self.snow.level(position), &self.map, &self.settings);
         Some((ent, end, status))
     }
 
@@ -174,7 +196,7 @@ pub fn replay(
     position: Position,
     turn: Turn,
     mut air: Air,
-    movement_speed: f32,
+    gait: Gait,
     status: &mut Status,
     typ: Option<&EntityType>,
     snow: i32,
@@ -201,7 +223,7 @@ pub fn replay(
             turn: key_bits.turn(),
             since_step_ms: at.since_step_ms,
             airtime: at.airtime,
-            movement_speed,
+            movement_speed: gait.speed,
             pace: status.pace(settings),
             turn_pace: turns,
             collides: true,
@@ -210,7 +232,8 @@ pub fn replay(
             draft: ActorIdentity::draft_of(typ, Some(&*status)),
             shut,
             sprint_ms: at.sprint_ms,
-            eases: key_bits.is_pressed(KB_EASE) || status.mounted.is_some(),
+            keeps: key_bits.keeps(gait.kept),
+            halts: key_bits.halts(gait.kept) || status.mounted.is_some(),
             momentum: status.momentum(settings),
             carry: at.carry,
             afoot: Afoot::of(typ, Some(&*status), settings),
@@ -235,15 +258,15 @@ pub fn simulate_remote(
     time: Res<Time>,
     fixed_time: Res<Time<Fixed>>,
     origin: Res<RenderOrigin>,
-    mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Lies, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>, Option<&Shut>), Without<Displacing>>,
+    mut query: Query<(Entity, &mut RemoteMotion, &Heading, &mut Lies, &mut Position, &mut AirTime, &mut VisualPosition, Option<&ActorAttributes>, Option<&Status>, Option<&EntityType>, Option<&Shut>, Option<&Activating>), Without<Displacing>>,
     buffers: Res<InputQueues>,
     map: Res<Map>,
-    settings: Res<Settings>,
+    (settings, tuning): (Res<Settings>, Res<Tuning>),
 ) {
     let delta_us = time.delta().as_micros() as u32;
     let tick = fixed_time.timestep().as_secs_f32();
 
-    for (ent, mut motion, heading, mut lies, mut position, mut airtime, mut visual, attrs, status, typ, shut) in &mut query {
+    for (ent, mut motion, heading, mut lies, mut position, mut airtime, mut visual, attrs, status, typ, shut, activating) in &mut query {
         if buffers.get(&ent).is_some() { continue; }
         // Only a player's pill goes round what stands in a tile.
         let identity = match typ {
@@ -252,6 +275,11 @@ pub fn simulate_remote(
         };
         let player = matches!(identity, Some(common_bevy::components::entity_type::actor::ActorIdentity::Player(_)));
         let pace = Status::pace_of(status, &settings);
+        let gait = Gait::of(attrs, &tuning);
+        // That it goes is the server's to say, and how fast through a blow its
+        // build's
+        let acts = activating.and_then(|activating| activating.0).is_some_and(|activation| activation.roots(0.0));
+        let keeps = if player && acts && gait.kept > 0.0 { gait.kept } else { 1.0 };
         motion.residual_us += delta_us;
         let dt = (motion.residual_us / 1000) as u16;
         motion.residual_us %= 1000;
@@ -264,7 +292,7 @@ pub fn simulate_remote(
                 turn: 0,
                 since_step_ms: TURN_REPEAT_MS,
                 airtime: airtime.state,
-                movement_speed: attrs.map_or(MOVEMENT_SPEED, |a| a.movement_speed()),
+                movement_speed: gait.speed,
                 pace: identity.map_or(pace, |identity| identity.pace(pace)),
                 turn_pace: Status::turn_pace_of(status, &settings),
                 collides: player,
@@ -273,7 +301,8 @@ pub fn simulate_remote(
                 draft: ActorIdentity::draft_of(typ, status),
                 shut: shut.copied().unwrap_or_default(),
                 sprint_ms: if motion.sprints { SPRINT_LAPSE_MS } else { 0 },
-                eases: false,
+                keeps,
+                halts: false,
                 momentum: status.and_then(|status| status.momentum(&settings)),
                 carry: motion.carry,
                 afoot: Afoot::of(typ, status, &settings),
@@ -515,7 +544,7 @@ mod tests {
             map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
         }
         let start = Position::at_tile(Qrz { q: 0, r: 0, z: 1 });
-        let run = |queue: Vec<Queued>| replayed(&queue.into(), start, Turn::default(), Air::Grounded, MOVEMENT_SPEED, None, i32::MAX, &map, &Settings::default()).0.position;
+        let run = |queue: Vec<Queued>| replayed(&queue.into(), start, Turn::default(), Air::Grounded, Gait::default(), None, i32::MAX, &map, &Settings::default()).0.position;
         let walked = Queued { under: Some(Status::default()), ..Queued::next(input(0, KB_FORWARD, 900)) };
         let mut stunned = Status::default();
         stunned.hold(1.0);
@@ -557,7 +586,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_message::<Do>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-        app.init_resource::<RenderOrigin>().init_resource::<InputQueues>().init_resource::<Settings>();
+        app.init_resource::<RenderOrigin>().init_resource::<InputQueues>().init_resource::<Settings>().init_resource::<Tuning>();
         let map = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
         for (q, r) in (-20..=20).flat_map(|q| (-20..=20).map(move |r| (q, r))) {
             map.insert(Qrz { q, r, z: 0 }, EntityType::Decorator(Decorator { cover: common::Cover::NONE, is_solid: false }));
@@ -647,7 +676,8 @@ mod tests {
             sprint_ms: 0,
             momentum: None,
             carry: default(),
-            eases: false,
+            keeps: 1.0,
+            halts: false,
             afoot: None,
             settings: Settings::default(),
         }
@@ -668,7 +698,7 @@ mod tests {
         let run = |keys: &[u16], status: Option<&Status>| {
             let mut queue: std::collections::VecDeque<Queued> = keys.iter().enumerate().rev().map(|(seq, &key_bits)| Queued::next(input(seq, key_bits, 120))).collect();
             queue.back_mut().unwrap().under = status.copied();
-            replayed(&queue, aloft, Turn::default(), Air::Falling(100), MOVEMENT_SPEED, None, i32::MAX, &map, &Settings::default())
+            replayed(&queue, aloft, Turn::default(), Air::Falling(100), Gait::default(), None, i32::MAX, &map, &Settings::default())
         };
         let riding = Status { mounted: Some(common::mount::Kind::Horse), ..default() };
 

@@ -613,12 +613,13 @@ pub fn tiles(whole: f32) -> usize {
 
 /// How near an actor comes to its foe to strike, in hex tiles: 2, so a
 /// player's lands on a target a step away as well as one beside it, and
-/// [`AttackRange::CREATURE`] for a wild creature.
+/// [`AttackRange::CREATURE`] for a wild creature, which stops for a blow that
+/// reaches further.
 #[derive(Clone, Component, Copy, Debug)]
 pub struct AttackRange(pub i32);
 
 impl AttackRange {
-    /// A wild creature strikes from beside its foe
+    /// A wild creature comes up to beside its foe
     pub const CREATURE: Self = Self(1);
 }
 

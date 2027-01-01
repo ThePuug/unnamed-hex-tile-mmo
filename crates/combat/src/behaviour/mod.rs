@@ -399,6 +399,19 @@ impl BodyItem<'_, '_> {
         self.steer_within(self.on_foot(start, next, map), goal, Walk::Backward, movement_speed, pace, dt, map, settings);
     }
 
+    /// Turns it to the tile `to` at once, standing where it is, as one locked
+    /// on a foe is turned (`KeyBits::faced`): one that cannot turn at all, its
+    /// `pace` none, stays as it is. Its hind legs come round in the `dt`
+    /// milliseconds as they can.
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn_to(&mut self, loc: &Loc, to: Qrz, pace: f32, dt: i16, map: &Map, settings: &Settings) {
+        let Some(goal) = Heading::between(**loc, to).filter(|_| pace > 0.0) else { return };
+        if self.turn.heading != goal {
+            (self.turn.heading, *self.heading) = (goal, goal);
+        }
+        self.steer(goal, Walk::Still, 0.0, pace, dt, map, settings);
+    }
+
     /// Turns it `dt` milliseconds toward the tile `to` at its `pace`,
     /// standing where it is: one longer than a tile no further off the line
     /// of its body than its [`NECK`] turns.

@@ -1,13 +1,14 @@
-//! A blow: it names no target and lands on every foe in its sweep, but for
-//! those a body hides from its user. What answers it is where its foe stands
-//! as it lands, and the parry. A burst (`AbilityType::bursts`) lands on whoever
-//! is on its ground, hidden or not, and only leaving it answers it.
+//! A blow: it names no target and lands on every foe in its sweep, whoever
+//! stands before another. What answers it is where its foe stands as it lands,
+//! and a parry, its foe's own or a friend's beside that one ([`parriers`]). A
+//! burst (`AbilityType::bursts`) only leaving its ground answers.
 
 use common_bevy::{
+    commitment::{rung, Commitment},
     components::{behaviour::Side, status::{Block, Stance, Timed}, tiles, Loc},
     message::{AbilityType, Outcome, Sweep},
     resources::map::Map,
-    systems::targeting::Ground,
+    systems::targeting::{flanked, Ground},
 };
 use bevy::{math::Vec3Swizzles, prelude::*};
 use qrz::{Convert, Qrz};
@@ -21,9 +22,9 @@ const RUSH_MS: u16 = 60;
 /// Milliseconds a spring clear, or a step round a foe, takes over each tile
 const SPRING_MS: u16 = 90;
 
-/// Lands `cast`'s blow on every foe its sweep covers and no body hides, each
-/// an attack of its own, harder by its user's Force and strength
-/// (`Cast::strength`). What else the blow does comes behind that: a Slam slows
+/// Lands `cast`'s blow on every foe its sweep covers, each an attack of its
+/// own, harder by its user's Force and strength (`Cast::strength`), but for
+/// those a parry saves. What else the blow does comes behind that: a Slam slows
 /// whom it landed on, a Rush carries its user to the last free tile before the
 /// first it struck, or its whole reach, a Flurry and a Nick carry it clear, a
 /// Slip round its foe, and a Fade clear and out of sight.
@@ -32,8 +33,10 @@ pub fn strike(abilities: &mut Abilities, cast: &Cast) {
     let (Some(sweep), Some(side)) = (cast.ability.sweep(&tuning), cast.side) else { return };
     let struck = struck(abilities, cast, side);
     let damage = cast.attrs.base_potency(&tuning) * cast.attrs.force(&tuning) * cast.strength * tuning.damage(cast.ability);
-    for &(foe, _) in &struck {
-        let outcome = abilities.attack(cast, foe, Blow { damage, ..Blow::default() });
+    let parriers = parriers(abilities, cast, side, &struck);
+    for &(foe, at) in &struck {
+        let parried = parriers.iter().any(|&(_, by)| saves(by, at, &tuning));
+        let outcome = abilities.attack(cast, foe, Blow { damage, parried, ..Blow::default() });
         if cast.ability == AbilityType::Slam && outcome == Outcome::Landed {
             abilities.slow(foe, tuning.slam_slow, tuning.slam_slow_secs * cast.attrs.grasp(&tuning));
         }
@@ -41,6 +44,7 @@ pub fn strike(abilities: &mut Abilities, cast: &Cast) {
     if struck.is_empty() {
         abilities.told(cast.ent, cast.ability, None, 0.0, Outcome::Missed);
     }
+    parried(abilities, cast.ent, &parriers);
     if !abilities.lives(cast.ent) {
         return;
     }
@@ -104,14 +108,12 @@ fn struck(abilities: &Abilities, cast: &Cast, side: Side) -> Vec<(Entity, Loc)> 
     let body: Vec<Loc> = abilities.lain.get(cast.ent).map_or(vec![cast.loc], |body| body.tiles().collect());
     let Some(ground) = Ground::of(cast.ability, body.into_iter(), cast.heading.as_ref(), &abilities.tuning) else { return Vec::new() };
     let from = ground.from();
-    let lands = |whose: Entity, at: Loc| ground.covers(at)
-        && (cast.ability.bursts() || abilities.hider(from, at, side, whose).is_none());
     let met = |other: Entity| -> Option<Loc> {
         if let Ok((_, &at, _)) = abilities.runes.get(other) {
-            return lands(other, at).then_some(at);
+            return ground.covers(at).then_some(at);
         }
         let body = abilities.lain.get(other).ok().filter(|_| abilities.lives(other))?;
-        let on = body.tiles().filter(|&at| lands(other, at)).min_by_key(|at| from.flat_distance(at));
+        let on = body.tiles().filter(|&at| ground.covers(at)).min_by_key(|at| from.flat_distance(at));
         on
     };
     let mut struck: Vec<(Entity, Loc)> = abilities.nntree.within_tiles(from, ground.within() as i64 + 3)
@@ -136,9 +138,42 @@ fn rush(abilities: &mut Abilities, cast: &Cast, sweep: Sweep, side: Side, met: O
     carry(abilities, cast, side, sweep.reach.round() as usize, RUSH_MS, None, |map, at, leash| toward(map, at, to, 1, leash));
 }
 
+/// Whether a parry up at `by` stops a blow that lands at `at`: on its user, or
+/// on one of its side beside it
+fn saves(by: Loc, at: Loc, tuning: &common_bevy::tuning::Tuning) -> bool {
+    by.distance(&at) <= tiles(tuning.parry_tiles) as i32
+}
+
+/// Everyone whose parry stops `cast`'s blow on someone of `struck`, and where
+/// each stands: one of their side with a parry up, the blow's striker ahead of
+/// it. No burst is stopped, and no rune is anyone to save.
+fn parriers(abilities: &Abilities, cast: &Cast, side: Side, struck: &[(Entity, Loc)]) -> Vec<(Entity, Loc)> {
+    if cast.ability.bursts() {
+        return Vec::new();
+    }
+    let tuning = &*abilities.tuning;
+    let parries = |ent: Entity| -> Option<Loc> {
+        let (&at, _, heading, theirs, ..) = abilities.actors.get(ent).ok()?;
+        let up = abilities.statuses.get(ent).ok()?.blocking().is_some_and(|block| block.ability == AbilityType::Parry);
+        let ahead = || !flanked(heading, &at, &cast.loc);
+        (up && theirs.is_some_and(|&theirs| side.is_hostile_to(theirs)) && abilities.lives(ent) && ahead()).then_some(at)
+    };
+    let mut parriers: Vec<(Entity, Loc)> = Vec::new();
+    for &(_, at) in struck.iter().filter(|&&(ent, _)| !abilities.runes.contains(ent)) {
+        // The first level of height between is free, which the tree counts
+        for near in abilities.nntree.within_tiles(at, tiles(tuning.parry_tiles) as i64 + 1) {
+            if parriers.iter().all(|&(ent, _)| ent != near.ent) {
+                parriers.extend(parries(near.ent).filter(|&by| saves(by, at, tuning)).map(|by| (near.ent, by)));
+            }
+        }
+    }
+    parriers.sort_by_key(|&(ent, _)| ent);
+    parriers
+}
+
 /// A parry goes up as it is pressed, for `Tuning::parry_secs`, and stops
-/// every blow that lands from ahead of its user meanwhile
-/// (`Abilities::attack`). It is under way for `Tuning::parry_open_secs`
+/// every blow from ahead that lands on its user or a friend beside it meanwhile
+/// ([`parriers`]). It is under way for `Tuning::parry_open_secs`
 /// more, when its user can do nothing else, unless it stops one, which ends
 /// it ([`parried`]).
 pub fn raise(abilities: &mut Abilities, ent: Entity) {
@@ -155,13 +190,25 @@ pub fn guard(abilities: &mut Abilities, ent: Entity, length: std::time::Duration
     landing::update(ent, &mut abilities.statuses, &mut abilities.writer, |status| status.block = Some(block));
 }
 
-/// `ent`'s parry stopped a blow of `striker`'s: that one's guard is drained
-/// by it, and `ent` is free to act, its parry still up for whatever lands
-/// with that blow.
-pub fn parried(abilities: &mut Abilities, ent: Entity, striker: Entity) {
-    let guard = abilities.tuning.parry_guard;
-    abilities.free(ent, AbilityType::Parry, striker);
-    abilities.unguard(striker, guard);
+/// The parries of `parriers` stopped one blow of `striker`'s: each of them is
+/// free to act, its parry still up for whatever else lands, and has it count as
+/// a load (`Abilities::load_counting`). The striker's guard is drained once,
+/// by the parry that takes the most of it, which Orchestration's capstone has
+/// take more for the load its user has counting.
+fn parried(abilities: &mut Abilities, striker: Entity, parriers: &[(Entity, Loc)]) {
+    let (tuning, now) = (*abilities.tuning, abilities.game_now());
+    let mut drains = 0.0f32;
+    for &(ent, _) in parriers {
+        abilities.free(ent, AbilityType::Parry, striker);
+        if let Ok(mut effort) = abilities.efforts.get_mut(ent) {
+            effort.parried = Some(now);
+        }
+        let Ok((_, &attrs, ..)) = abilities.actors.get(ent) else { continue };
+        let more = rung(tuning.orchestration_guard, tuning.orchestration_guard_step, attrs.rungs(Commitment::Orchestration).capstone);
+        let load = if more > 0.0 { abilities.load_counting(ent, &attrs, AbilityType::Parry) } else { 0.0 };
+        drains = drains.max(tuning.parry_guard * (1.0 + more * load));
+    }
+    abilities.unguard(striker, drains);
 }
 
 #[cfg(test)]
@@ -488,6 +535,42 @@ mod tests {
         }
     }
 
+    /// A creature winding up a blow is turned to its foe wherever that goes,
+    /// until the blow is set; from then on it holds its heading.
+    #[test]
+    fn a_creature_turns_with_its_foe_until_its_blow_is_set() {
+        use common_bevy::components::activation::Activating;
+        let set = Tuning::DEFAULT.set_secs;
+        for kind in EnemyArchetype::ALL {
+            let (mut app, one, _) = staged(kind, (-6, 0), |_, _| 0);
+            let (mut turned, mut held) = (0, 0);
+            let mut was: Option<(Heading, f32)> = None;
+            for step in 0..(20.0 / STEP.as_secs_f32()) as usize {
+                // Round and round where the fight began, faster than any creature turns by itself
+                let round = Qrz { q: 0, r: 0, z: 1 }.ring(2);
+                if step % 12 == 0 {
+                    let at = round[step / 12 % round.len()];
+                    *app.world_mut().get_mut::<Position>(one).unwrap() = Position::at_tile(at);
+                }
+                app.update();
+                app.world_mut().get_mut::<Health>(one).unwrap().state = 1000.0;
+                let now = app.world().resource::<crate::RunTime>().now(app.world().resource::<Time>());
+                let mut foes = app.world_mut().query_filtered::<(&Heading, &Activating), With<crate::behaviour::Bar>>();
+                let Some((&heading, left)) = foes.iter(app.world()).next().map(|(heading, winds)| (heading, winds.0.map(|blow| blow.left(now).as_secs_f32()))) else { continue };
+                if let (Some((before, _)), Some(left)) = (was, left) {
+                    if left > set {
+                        turned += (before != heading) as u32;
+                    } else if left < set - 2.0 * STEP.as_secs_f32() {
+                        assert_eq!(before, heading, "{kind:?} turned with {left} to run");
+                        held += 1;
+                    }
+                }
+                was = left.map(|left| (heading, left));
+            }
+            assert!(turned > 3 && held > 50, "{kind:?} turned {turned} times as it wound up, and held its heading for {held} steps");
+        }
+    }
+
     fn strikes_its_cycle(kind: EnemyArchetype) {
         use AbilityType::Rush;
         let tuning = Tuning::DEFAULT;
@@ -503,7 +586,8 @@ mod tests {
             }
             if let Some(&(.., next)) = began.get(i + 1) {
                 let blow = tuning.blow(blow).unwrap();
-                assert!(next.since(at).as_secs_f32() >= blow.activation + blow.rest - 0.05);
+                let least = common_bevy::systems::combat::damage::rests(&tuning, 1.0);
+                assert!(next.since(at).as_secs_f32() >= blow.activation + blow.rest * least - 0.05);
             }
         }
     }

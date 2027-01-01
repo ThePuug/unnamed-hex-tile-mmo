@@ -12,7 +12,7 @@ use common_bevy::{
         Actor, Loc,
     },
     plugins::nntree::NNTree,
-    systems::{bodies::Held, targeting::update_targets_impl},
+    systems::targeting::update_targets_impl,
 };
 
 use crate::{components::DeathMarker, systems::lock::Lock};
@@ -25,7 +25,6 @@ pub fn update_targets(
     mut query: Query<(Entity, &Loc, &Heading, &mut Target, Has<Actor>)>,
     sides: Query<&Side, Without<DeathMarker>>,
     nntree: Res<NNTree>,
-    held: Res<Held>,
     lock: Res<Lock>,
 ) {
     for (ent, loc, heading, mut target, player) in &mut query {
@@ -41,7 +40,6 @@ pub fn update_targets(
             &nntree,
             |e| sides.get(e).ok().copied(),
             Side::is_hostile_to,
-            |whose, at| sides.get(ent).is_ok_and(|&side| held.hider(*loc, at, side, whose).is_some()),
         );
     }
 }
@@ -63,8 +61,6 @@ pub fn update_ally_targets(
             &nntree,
             |e| sides.get(e).ok().copied(),
             |own, side| side == own,
-            // No body hides one of its own side from another
-            |_, _| false,
         );
     }
 }

@@ -51,19 +51,9 @@ impl RunTime {
     }
 }
 
-/// `ent` stepped of its own (`abilities::stepped`): the skill it was
-/// activating, if any, is cancelled once it has settled, unless its build
-/// moves through its activations; the skill it had queued is let go and
-/// its chain of queued skills ends. Whatever walks a player by its input
-/// triggers it, and a turn never does. The server's own; it never crosses
-/// the wire.
-#[derive(Event, Debug, Clone, Copy)]
-pub struct Stepped {
-    pub ent: Entity,
-}
-
-/// `ent` dashed: the skill it had under way is broken off. The server's own,
-/// as [`Stepped`] is.
+/// `ent` dashed: the skill it had under way is broken off. Whatever moves a
+/// player by its input triggers it. The server's own; it never crosses the
+/// wire.
 #[derive(Event, Debug, Clone, Copy)]
 pub struct Dashed {
     pub ent: Entity,
