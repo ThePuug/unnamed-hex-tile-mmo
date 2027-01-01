@@ -366,8 +366,9 @@ impl Abilities<'_, '_> {
             (true, run) => run.saturating_add(1),
             (false, _) => 0,
         };
-        // A queued skill's key is not down, so it is never held
-        let held = !queued && !length.is_zero() && cast.attrs.hold_limit(&tuning) > 1.0 && self.loadouts.contains(ent);
+        // A queued skill's key is not down, and a swing's stays down for the
+        // blows behind it, so neither is ever held
+        let held = !queued && !ability.mobile() && !length.is_zero() && cast.attrs.hold_limit(&tuning) > 1.0 && self.loadouts.contains(ent);
         let effort = Effort { paid, chain: if queued { run } else { 0 }, held, run, ..self.efforts.get(ent).map_or_else(|_| Effort::default(), |effort| effort.begun(length)) };
         if let Ok(mut own) = self.efforts.get_mut(ent) {
             *own = effort;
@@ -1814,6 +1815,23 @@ mod tests {
         assert_eq!(outcome, Outcome::Landed);
         let unheld = dealt(all_in(Attribute::Power, 11), AbilityType::Overpower, |_| {});
         assert!(damage > unheld, "the stronger for the time held");
+    }
+
+    /// The key of a swing is down for as long as it is kept up, and a parry's
+    /// says nothing of it: neither is a hold, whatever its user's build.
+    #[test]
+    fn no_swing_and_no_parry_is_held() {
+        for ability in [AbilityType::Cut, AbilityType::Parry] {
+            let mut app = level_ground();
+            let (caster, _) = peers(&mut app);
+            built(&mut app, caster, all_in(Attribute::Power, 25));
+            player(&mut app, caster, &[]);
+            ask(&mut app, caster, ability, None);
+            let natural = activating(&app, caster).expect("under way");
+            let said = finish(&mut app, caster);
+            assert_eq!(activating(&app, caster), None, "{ability:?} is over at its own length, {natural:?}");
+            assert!(outcome(&said, caster, ability).is_some(), "{said:?}");
+        }
     }
 
     #[test]
