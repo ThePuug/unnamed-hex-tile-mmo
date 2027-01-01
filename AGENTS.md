@@ -1369,9 +1369,17 @@ the tiles' is inside it.
 
 **Hubs.** A hub is the ground it claims, its zones and what stands in
 it: `common_bevy::plan` is the one rule for all three, and for the wall,
-the tightest outline round the claim (`qrz::outline`). It is planned for
-a number of residents and claims ground out to the wall that number
-takes (`plan::wall_for`); a zone is a centre, a tile lying in the zone
+the tightest outline round the claim (`qrz::outline`). Its ground is
+what is walked to from its hearth inside that outline and over none of
+its stakes, and what that goes all the way round (`plan::Laid`), so
+whoever is in it walks to every tile of its wall, and where it stops at
+a cliff nothing wild gets over (`plan::Cliff::Sheer`, higher than
+`movement::Climb::most`) no stakes stand. Only its cliffs say where it
+stops, never a tree, which is felled: they are kept with it, or a server
+that starts again draws its ground over them. It is planned for a number
+of residents and claims ground out to the wall that number takes
+(`plan::wall_for`), cliff counted with stakes (`plan::Hub::wall`); a
+zone is a centre, a tile lying in the zone
 whose centre is nearest; a building stands in its own zone, apart from
 every other (`plan::SPACE`). `common_bevy::hubs::Hubs` holds every hub
 by those rules. Nothing changes a hub but a plan: each asking method of
@@ -1384,11 +1392,14 @@ tile faced, on no hub's ground, and a hub taken in keeps none of its
 own. A second rule for where a thing of a hub stands, a lattice or a
 yard, puts it off the one the planners place by. The rules plan round
 the ground: nothing on a tile the hub was told is barred, a tree, a
-boulder, water, and nothing on both of two tiles with a cliff between
-(`plan::Hub::grounded`). What the ground bars is the world's to say,
-and the server says it again before anything is planned
-(`settlers::survey`, `Hubs::survey`); a path that plans without it
-plans a home through a tree.
+boulder, water, nothing on both of two tiles with a cliff between
+(`plan::Hub::grounded`), and nothing nearer a cliff its ground stops at
+than a wall is to what it is drawn round (`plan::Laid::clear`). What the
+ground bars is the world's to say, and the server says it before a hearth
+is laid (`Hubs::told`) and again before anything is planned
+(`settlers::survey`, `Hubs::survey`), its levels from the world where the
+map holds none; a path that plans without it plans a home through a tree
+and a wall over a cliff.
 
 **Buildings on more tiles than one.** A home is upgraded through
 `building::Fixture::{Pavilion, House, Tenement}`, each on the

@@ -38,7 +38,7 @@ use crate::systems::{
     economy::{Cause, Holder, Moved},
     gathering::{Clock, Ground, Hands, Piles, Spilled, Task, Working},
     haul::{totals, Depots},
-    settlers::{camp_of, carry, parked, survey, what_of, Camps, Settling},
+    settlers::{camp_of, carry, levels, parked, survey, what_of, Camps, Settling},
 };
 
 /// Whose a construct is: the player's who built it, or its hub's,
@@ -114,7 +114,8 @@ enum Refusal {
     Occupied,
     /// A den stands on the ground a founding hearth would hold.
     Den,
-    /// A hub holds the ground a hearth's camp would, or would touch it.
+    /// A hub holds the ground a hearth's camp would, or would touch it, or
+    /// cliffs leave a camp too little of it.
     Held,
     /// No construct stands there to take down.
     Nothing,
@@ -161,7 +162,7 @@ pub struct Site<'w, 's> {
     pub(crate) nntree: Res<'w, NNTree>,
     pub(crate) moved: MessageWriter<'w, Moved>,
     spilled: MessageWriter<'w, Spilled>,
-    islands: Res<'w, Islands>,
+    pub(crate) islands: Res<'w, Islands>,
     clock: Clock<'w>,
 }
 
@@ -172,6 +173,15 @@ fn stood(islands: &Islands, tile: (i32, i32)) -> Qrz {
 }
 
 impl Site<'_, '_> {
+    /// Tells the hubs how the ground lies that a camp round a hearth on `tile`
+    /// would take, where that is what `job` lays.
+    fn told(&mut self, tile: (i32, i32), job: Job) {
+        if matches!(job, Job::Build(Construct { kind: Kind::Hearth, .. })) {
+            let levels = levels(self, tile, plan::CAMPED);
+            self.hubs.told(levels);
+        }
+    }
+
     /// The hub a player standing at `loc` raises a fixture for when it
     /// names `tile`: the one that holds that tile, or else its own ground.
     fn raised_for(&self, loc: Qrz, tile: (i32, i32)) -> Option<HubId> {
@@ -298,6 +308,7 @@ pub fn try_build(
             (Job::Raise(fixture), Some(tile)) => site.snapped(**loc, tile, fixture).unwrap_or(tile),
             _ => faced(**loc, *heading),
         };
+        site.told((q, r), job);
         // Provided, the bag is given what the job takes and it lacks, once the job is one it may do
         let given = if crate::systems::settlers::provided(&settings) { lacking(&held, job) } else { Vec::new() };
         let mut with = held.clone();
@@ -409,6 +420,7 @@ pub fn finish_building(
         if let (Job::Raise(_), Some(id)) = (job, site.hubs.holding(tile)) {
             survey(&mut site, id, 0);
         }
+        site.told(tile, job);
         let cover = match site.planned(who, **loc, tile, job, &bag) {
             Ok(cover) if matches!(job, Job::Raise(_)) || faced(**loc, *heading) == tile => cover,
             refused => {

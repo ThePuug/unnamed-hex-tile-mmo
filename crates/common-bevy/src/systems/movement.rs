@@ -118,6 +118,13 @@ impl Climb {
         }
     }
 
+    /// The most levels apart anything wild steps: by a jump, or clinging to
+    /// the face as the longest body does that so goes. What is higher stops
+    /// every one of them, up and down.
+    pub fn most() -> i32 {
+        common::body::frames().map(|frame| Climb::BOUND.by(Some(&frame), 0.0).levels).fold(Climb::BOUND.levels, i32::max)
+    }
+
     /// This round the bodies that shut tiles to it, as `shut` has them
     pub fn round(self, shut: Shut) -> Climb {
         Climb { shut, ..self }

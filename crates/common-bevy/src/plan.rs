@@ -5,7 +5,9 @@
 //!
 //! A hub is planned for a number of residents and claims ground out to
 //! the wall that number takes ([`wall_for`]); its wall is the tightest
-//! outline round that claim, [`PAST`] tiles out. A zone is a centre: a
+//! outline round that claim, [`PAST`] tiles out. Its ground is what is
+//! walked to from its hearth inside that outline, so it stops at a cliff,
+//! and there the cliff is its wall ([`Laid`]). A zone is a centre: a
 //! tile lies in the zone whose centre is nearest, and a thing is built in
 //! its own zone as near that centre as it fits. Every building starts on
 //! one tile and is upgraded through the footprints of [`SIZES`], and no
@@ -277,14 +279,46 @@ pub struct Hub {
     /// (`Hubs::survey`); the rules only plan round them.
     pub barred: BTreeSet<Tile>,
     /// Each pair of tiles side by side with a cliff between them, the
-    /// lesser first: nothing is planned on both of a pair.
-    pub cliffs: BTreeSet<(Tile, Tile)>,
+    /// lesser first ([`cliffs`]): nothing is planned on both of a pair, and
+    /// its ground stops there where no way round is inside its wall.
+    pub cliffs: BTreeMap<(Tile, Tile), Cliff>,
     /// Its paths: each tile of one, with the next tile toward the hearth
     /// ([`Hub::pathed`]).
     pub paths: BTreeMap<Tile, Tile>,
     /// The way in through its wall, as what holds the hub last placed it
     /// (`Hubs::way`): where the path out of it ends.
     pub gate: Option<Tile>,
+}
+
+/// A cliff between two tiles side by side: a step no walker takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Cliff {
+    /// Something wild gets over it, up, down or across: a hub that stops at
+    /// it drives stakes along it.
+    Climbed,
+    /// Nothing wild does: it is wall of itself.
+    Sheer,
+}
+
+/// The cliffs between `tiles`, each at the level `level` says, by the pair
+/// of tiles either side, the lesser first: sheer where they stand more than
+/// `most` levels apart, which is what anything wild climbs. None beside a
+/// tile it says nothing of.
+pub fn cliffs(tiles: impl IntoIterator<Item = Tile>, level: impl Fn(Tile) -> Option<i32>, most: i32) -> BTreeMap<(Tile, Tile), Cliff> {
+    let mut all = BTreeMap::new();
+    for tile in tiles {
+        let Some(here) = level(tile) else { continue };
+        // Each pair once, from one side of it
+        for (q, r) in [(1, 0), (0, 1), (-1, 1)] {
+            let other = (tile.0 + q, tile.1 + r);
+            let Some(there) = level(other).filter(|&there| !common::grid::walked(here, there)) else { continue };
+            // A gap a tile wide is leapt: what lies straight on past the lower of the two stands about as high as the higher
+            let (high, low, past) = if here > there { (here, there, (other.0 + q, other.1 + r)) } else { (there, here, (tile.0 - q, tile.1 - r)) };
+            let leapt = level(past).is_some_and(|past| !common::grid::walked(past, low) && past > low && (past - high).abs() <= most);
+            all.insert((tile.min(other), tile.max(other)), if leapt || high - low <= most { Cliff::Climbed } else { Cliff::Sheer });
+        }
+    }
+    all
 }
 
 /// A way a building lies: the tiles it stands on, sorted, and the tile
@@ -329,15 +363,19 @@ impl Outcome {
 pub struct Lie {
     /// Every tile inside the wall and of it, in `q` then `r` order.
     pub ground: Vec<Tile>,
-    /// The tiles of that ground with a neighbour outside it.
+    /// The tiles of that ground with a neighbour off it.
+    pub rim: Vec<Tile>,
+    /// Those of the rim that stakes or the way in stand on: all of it but
+    /// where nothing but a sheer cliff parts it from what lies off it.
     pub wall: Vec<Tile>,
     /// The tile of the wall the fewest steps from the hearth over ground
     /// that is walked, the least tile where several are as near: nothing
-    /// stands on it or bars it, and no step of it crosses a cliff. None
-    /// where no such walk reaches the wall.
+    /// stands on it or bars it, no step of it crosses a cliff, and one
+    /// walks on from it out of the hub. None where no such walk reaches
+    /// the wall.
     pub gate: Option<Tile>,
     /// The tiles a thing may be built on: those inside the claim's own
-    /// outline.
+    /// outline that are clear of every cliff its ground stops at.
     pub buildable: BTreeSet<Tile>,
 }
 
@@ -432,6 +470,15 @@ fn tile_at((x, y): Point) -> Tile {
     (q as i32, r as i32)
 }
 
+/// The steps from a tile to every tile no further from it than [`PAST`].
+fn within() -> &'static [Tile] {
+    static WITHIN: OnceLock<Vec<Tile>> = OnceLock::new();
+    WITHIN.get_or_init(|| {
+        let reach = PAST.ceil() as i32 + 1;
+        (-reach..=reach).flat_map(|q| (-reach..=reach).map(move |r| (q, r))).filter(|&step| apart(flat(step), (0.0, 0.0)) <= PAST + EPS).collect()
+    })
+}
+
 /// The steps from a tile to every tile nearer it than [`SPACE`].
 fn close() -> &'static [Tile] {
     static CLOSE: OnceLock<Vec<Tile>> = OnceLock::new();
@@ -441,29 +488,35 @@ fn close() -> &'static [Tile] {
     })
 }
 
-/// What each tile of a hub's ground is to a walk from its hearth, the
-/// tiles looked up by their place in the box round the ground.
+/// What a tile is to the ground of a hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    /// Outside its outline.
+    Off,
+    /// Inside that, and cut off from the ground by a cliff.
+    Cut,
+    /// Walked to.
+    Walked,
+    /// Not walked to, and gone all the way round.
+    Round,
+}
+
+/// What each tile of a box round an outline is, looked up by its place there.
 struct Field {
     low: Tile,
     wide: i32,
-    tiles: Vec<u32>,
+    tiles: Vec<At>,
 }
 
 impl Field {
-    /// Off the ground, on it, and built on: any other is how many steps
-    /// the walk took to the tile.
-    const OFF: u32 = u32::MAX;
-    const ON: u32 = u32::MAX - 1;
-    const BUILT: u32 = u32::MAX - 2;
-
-    /// `ground` in `q` then `r` order, every tile of it on.
-    fn of(ground: &[Tile]) -> Field {
-        let low = (ground.first().map_or(0, |tile| tile.0), ground.iter().map(|tile| tile.1).min().unwrap_or(0));
-        let high = (ground.last().map_or(0, |tile| tile.0), ground.iter().map(|tile| tile.1).max().unwrap_or(0));
+    /// `inside` in `q` then `r` order, every tile of it `at`.
+    fn of(inside: &[Tile], at: At) -> Field {
+        let low = (inside.first().map_or(0, |tile| tile.0), inside.iter().map(|tile| tile.1).min().unwrap_or(0));
+        let high = (inside.last().map_or(0, |tile| tile.0), inside.iter().map(|tile| tile.1).max().unwrap_or(0));
         let wide = high.1 - low.1 + 1;
-        let mut field = Field { low, wide, tiles: vec![Field::OFF; ((high.0 - low.0 + 1) * wide) as usize] };
-        for &tile in ground {
-            field.set(tile, Field::ON);
+        let mut field = Field { low, wide, tiles: vec![At::Off; ((high.0 - low.0 + 1) * wide) as usize] };
+        for &tile in inside {
+            field.set(tile, at);
         }
         field
     }
@@ -473,24 +526,46 @@ impl Field {
         (a >= 0 && b >= 0 && b < self.wide).then(|| (a * self.wide + b) as usize).filter(|&at| at < self.tiles.len())
     }
 
-    fn at(&self, tile: Tile) -> u32 {
-        self.place(tile).map_or(Field::OFF, |at| self.tiles[at])
+    fn at(&self, tile: Tile) -> At {
+        self.place(tile).map_or(At::Off, |at| self.tiles[at])
     }
 
-    fn set(&mut self, tile: Tile, to: u32) {
+    /// Whether `tile` is none of the ground.
+    fn off(&self, tile: Tile) -> bool {
+        matches!(self.at(tile), At::Off | At::Cut)
+    }
+
+    fn set(&mut self, tile: Tile, to: At) {
         if let Some(at) = self.place(tile) {
             self.tiles[at] = to;
         }
     }
 }
 
-/// The ground an outline [`PAST`] round `claim` holds, the tiles of it
-/// with a neighbour outside it, and that ground as a field.
-fn walled(claim: &[Tile]) -> (Vec<Tile>, Vec<Tile>, Field) {
-    let ground = enclosed(claim, PAST);
-    let field = Field::of(&ground);
-    let wall = ground.iter().copied().filter(|&(q, r)| NEAR.iter().any(|&(a, b)| field.at((q + a, r + b)) == Field::OFF)).collect();
-    (ground, wall, field)
+/// The ground inside an outline: what is walked to from a hub's hearth and
+/// not over its stakes, and what that goes all the way round. So whoever is
+/// in the hub walks to every tile of its wall, and a cliff with its ground on
+/// both sides, or all about it, is inside the hub and no edge of it.
+struct Laid {
+    /// In `q` then `r` order, as `rim` and `wall` are: [`Lie`] has them.
+    ground: Vec<Tile>,
+    rim: Vec<Tile>,
+    wall: Vec<Tile>,
+    field: Field,
+}
+
+impl Laid {
+    /// Whether one walks to `tile` from the hearth.
+    fn walked(&self, tile: Tile) -> bool {
+        self.field.at(tile) == At::Walked
+    }
+
+    /// Whether a thing may stand on `tile`: one walks to it, and no cliff
+    /// the ground stops at is nearer it than a wall is to what it is drawn
+    /// round.
+    fn clear(&self, (q, r): Tile) -> bool {
+        self.walked((q, r)) && within().iter().all(|&(a, b)| self.field.at((q + a, r + b)) != At::Cut)
+    }
 }
 
 /// Of `zones`, each with its centre, in the order of [`Zone::ALL`], the
@@ -573,7 +648,127 @@ impl Hub {
     /// Whether a walker steps between two tiles side by side: no cliff
     /// lies between them.
     fn stepped(&self, a: Tile, b: Tile) -> bool {
-        !self.cliffs.contains(&(a.min(b), a.max(b)))
+        !self.cliffs.contains_key(&(a.min(b), a.max(b)))
+    }
+
+    /// The tile its ground is walked from: its hearth, or a home lived in
+    /// where a hub that parted has yet to lay one.
+    fn root(&self) -> Option<Tile> {
+        self.hearth().or_else(|| self.items.iter().find(|item| item.lived() > 0).map(|item| item.tiles[0]))
+    }
+
+    /// The ground an outline `past` tiles round `claim` holds, walked from
+    /// `root`; all of it where that is none.
+    fn laid(&self, root: Option<Tile>, claim: &[Tile], past: f64) -> Laid {
+        let inside = enclosed(claim, past);
+        let mut field = Field::of(&inside, At::Walked);
+        let beside = |(q, r): Tile| NEAR.map(|(a, b)| (q + a, r + b));
+        // The cliff each way from each tile, by its place in the field
+        let mut sides: Vec<[Option<Cliff>; 6]> = vec![[None; 6]; if self.cliffs.is_empty() { 0 } else { field.tiles.len() }];
+        for (&(a, b), &cliff) in self.cliffs.range(((field.low.0 - 1, i32::MIN), (i32::MIN, i32::MIN))..) {
+            let way = NEAR.iter().position(|&(q, r)| (a.0 + q, a.1 + r) == b).expect("a cliff lies between two tiles side by side");
+            for (tile, way) in [(a, way), (b, (way + 3) % 6)] {
+                if let Some(at) = field.place(tile) {
+                    sides[at][way] = Some(cliff);
+                }
+            }
+        }
+        let about = |field: &Field, tile: Tile| std::iter::zip(beside(tile), field.place(tile).and_then(|at| sides.get(at)).copied().unwrap_or_default());
+        // Whether stakes stand on a tile of the ground: something wild comes onto it from off the ground
+        let staked = |field: &Field, tile: Tile| about(field, tile).any(|(near, cliff)| cliff != Some(Cliff::Sheer) && field.off(near));
+        // Ground cut off is wall to what is left, whose stakes may cut off more
+        let mut many = inside.len();
+        while let Some(root) = root.filter(|_| !self.cliffs.is_empty()) {
+            let mut next = Field::of(&inside, At::Round);
+            next.set(root, At::Walked);
+            let (mut open, mut walked) = (vec![root], 1);
+            while let Some(tile) = open.pop() {
+                for (near, cliff) in about(&field, tile) {
+                    if cliff.is_some() || next.at(near) != At::Round || field.at(near) != At::Walked {
+                        continue;
+                    }
+                    next.set(near, At::Walked);
+                    walked += 1;
+                    // Nothing walks on over the stakes that stand on a tile
+                    if !staked(&field, near) {
+                        open.push(near);
+                    }
+                }
+            }
+            // What the edge of the outline is come to from without walking over the ground is cut off, and the rest gone round
+            open.extend(inside.iter().copied().filter(|&tile| beside(tile).into_iter().any(|near| next.at(near) == At::Off)));
+            while let Some(tile) = open.pop() {
+                if next.at(tile) == At::Round {
+                    next.set(tile, At::Cut);
+                    open.extend(beside(tile));
+                }
+            }
+            field = next;
+            if walked == many {
+                break;
+            }
+            many = walked;
+        }
+        let ground: Vec<Tile> = inside.into_iter().filter(|&tile| !field.off(tile)).collect();
+        let rim: Vec<Tile> = ground.iter().copied().filter(|&tile| beside(tile).into_iter().any(|near| field.off(near))).collect();
+        let wall = rim.iter().copied().filter(|&tile| staked(&field, tile)).collect();
+        Laid { ground, rim, wall, field }
+    }
+
+    /// Its own ground.
+    fn lays(&self) -> Laid {
+        self.laid(self.root(), &self.claim().into_iter().collect::<Vec<_>>(), PAST)
+    }
+
+    /// Those of `more` that things may stand on once it claims them: the
+    /// most of them that, all claimed together, are each clear
+    /// ([`Laid::clear`]). Ground past a cliff is among them once the way
+    /// round is inside the outline they make.
+    fn joined(&self, mut more: Vec<Tile>) -> Vec<Tile> {
+        let claim: Vec<Tile> = self.claim().into_iter().collect();
+        while !self.cliffs.is_empty() {
+            let laid = self.laid(self.root(), &[&claim[..], &more].concat(), PAST);
+            let many = more.len();
+            more.retain(|&tile| laid.clear(tile));
+            if more.len() == many {
+                break;
+            }
+        }
+        more
+    }
+
+    /// What it claims once it claims `more`: what of that is joined
+    /// ([`Hub::joined`]), and where its wall would then stand a few tiles
+    /// short of a cliff, the ground as near that as a thing may stand, so the
+    /// cliff is its wall and no stakes stand before it.
+    fn claims(&self, more: Vec<Tile>) -> Vec<Tile> {
+        let mut all = self.joined(more);
+        if self.cliffs.is_empty() {
+            return all;
+        }
+        let held: Vec<Tile> = self.claim().into_iter().chain(all.iter().copied()).collect();
+        let laid = self.laid(self.root(), &held, 2.0 * PAST);
+        let brink = |&(q, r): &Tile| laid.clear((q, r)) && NEAR.iter().any(|&(a, b)| within().iter().any(|&(c, d)| laid.field.at((q + a + c, r + b + d)) == At::Cut));
+        all.extend(enclosed(&held, PAST).into_iter().filter(brink).filter(|tile| !held.contains(tile)));
+        self.joined(all)
+    }
+
+    /// Whether one walks to every thing in it from its hearth.
+    pub fn whole(&self) -> bool {
+        let laid = self.lays();
+        self.items.iter().all(|item| item.tiles.iter().all(|&tile| laid.walked(tile)))
+    }
+
+    /// The tiles within six of `land` that a thing moved off the claim may
+    /// go to: those it would be clear on, were the wall drawn as far out.
+    fn past(&self, land: &BTreeSet<Tile>) -> BTreeSet<Tile> {
+        const OUT: i32 = 6;
+        let mut wide: BTreeSet<Tile> = land.iter().flat_map(|&(q, r)| (-OUT..=OUT).flat_map(move |a| (-OUT..=OUT).map(move |b| (q + a, r + b)))).collect();
+        if !self.cliffs.is_empty() {
+            let laid = self.laid(self.root(), &self.claim().into_iter().collect::<Vec<_>>(), PAST + OUT as f64);
+            wide.retain(|&tile| laid.clear(tile));
+        }
+        wide
     }
 
     /// Whether the ground takes a thing on `tiles`: none of them barred,
@@ -634,42 +829,63 @@ impl Hub {
 
     /// How its claim lies on the ground.
     pub fn lies(&self) -> Lie {
-        let (ground, wall, gate) = self.walk();
-        Lie { ground, wall, gate, buildable: self.buildable() }
+        let (laid, gate) = self.walk();
+        Lie { ground: laid.ground, rim: laid.rim, wall: laid.wall, gate, buildable: self.buildable() }
     }
 
-    /// The tiles a thing may be built on: those inside its claim's own
-    /// outline.
+    /// The tiles a thing may be built on, as [`Lie`] has them.
     fn buildable(&self) -> BTreeSet<Tile> {
-        enclosed(&self.claim().into_iter().collect::<Vec<_>>(), 0.0).into_iter().collect()
+        let laid = self.lays();
+        enclosed(&self.claim().into_iter().collect::<Vec<_>>(), 0.0).into_iter().filter(|&tile| laid.clear(tile)).collect()
     }
 
-    /// How long its wall is.
-    fn wall(&self) -> usize {
+    /// How long its wall is: as long as its outline, whether stakes stand
+    /// along it or a cliff does.
+    pub fn wall(&self) -> usize {
         edge(&self.claim().into_iter().collect::<Vec<_>>(), PAST)
     }
 
-    /// Its ground, its wall and the way in, as [`Lie`] has them.
-    fn walk(&self) -> (Vec<Tile>, Vec<Tile>, Option<Tile>) {
-        let (ground, wall, mut field) = walled(&self.claim().into_iter().collect::<Vec<_>>());
-        for &tile in self.items.iter().flat_map(|item| &item.tiles).chain(&self.barred) {
-            field.set(tile, Field::BUILT);
-        }
-        if let Some(hearth) = self.hearth() {
-            let mut open = VecDeque::from([(hearth, 0u32)]);
-            field.set(hearth, 0);
-            while let Some(((q, r), steps)) = open.pop_front() {
-                for (a, b) in NEAR {
-                    let beside = (q + a, r + b);
-                    if field.at(beside) == Field::ON && self.stepped((q, r), beside) {
-                        field.set(beside, steps + 1);
-                        open.push_back((beside, steps + 1));
-                    }
+    /// Its ground, and the way in through its wall, as [`Lie`] has them.
+    fn walk(&self) -> (Laid, Option<Tile>) {
+        let laid = self.lays();
+        let gate = self.gated(&laid, |_| 0);
+        (laid, gate)
+    }
+
+    /// The tile of its wall that is its way in ([`Lie::gate`]): of those as
+    /// near the hearth, the one `by` says least of.
+    pub fn way_in<K: Ord>(&self, by: impl Fn(Tile) -> K) -> Option<Tile> {
+        self.gated(&self.lays(), by)
+    }
+
+    fn gated<K: Ord>(&self, laid: &Laid, by: impl Fn(Tile) -> K) -> Option<Tile> {
+        let hearth = self.hearth()?;
+        let shut: HashSet<Tile> = self.items.iter().flat_map(|item| item.tiles.iter().copied()).chain(self.barred.iter().copied()).collect();
+        let wall: HashSet<Tile> = laid.wall.iter().copied().collect();
+        let beside = |(q, r): Tile| NEAR.map(|(a, b)| (q + a, r + b));
+        let leaves = |tile: Tile| beside(tile).into_iter().any(|out| laid.field.off(out) && self.stepped(tile, out));
+        let mut steps = HashMap::from([(hearth, 0u32)]);
+        let mut open = VecDeque::from([hearth]);
+        while let Some(tile) = open.pop_front() {
+            for near in beside(tile) {
+                if steps.contains_key(&near) || !laid.walked(near) || shut.contains(&near) || !self.stepped(tile, near) {
+                    continue;
+                }
+                steps.insert(near, steps[&tile] + 1);
+                // The rest of the wall is stakes, and no way goes on over them
+                if !wall.contains(&near) {
+                    open.push_back(near);
                 }
             }
         }
-        let gate = wall.iter().copied().filter(|&tile| field.at(tile) < Field::BUILT).min_by_key(|&tile| (field.at(tile), tile));
-        (ground, wall, gate)
+        laid.wall.iter().copied().filter(|&tile| leaves(tile)).filter_map(|tile| Some((*steps.get(&tile)?, by(tile), tile))).min().map(|(.., tile)| tile)
+    }
+
+    /// Its cliffs with a tile of either side inside its outline: all that say
+    /// where its ground stops.
+    pub fn bounds(&self) -> BTreeMap<(Tile, Tile), Cliff> {
+        let inside = enclosed(&self.claim().into_iter().collect::<Vec<_>>(), PAST);
+        self.cliffs.iter().filter(|((a, b), _)| [a, b].into_iter().any(|tile| inside.binary_search(tile).is_ok())).map(|(&pair, &cliff)| (pair, cliff)).collect()
     }
 
     /// Settles it once it has changed: its logistics zone on its hearth
@@ -698,9 +914,10 @@ impl Hub {
         self
     }
 
-    /// The place to raise a one-tile thing of `kind` next, in its zone:
-    /// beside the most homes lived in, then where it lengthens the wall
-    /// least, then nearest its zone's centre.
+    /// The place to raise a one-tile thing of `kind` next, in its zone and
+    /// clear of every cliff its ground stops at: beside the most homes lived
+    /// in, then where it lengthens the wall least, then nearest its zone's
+    /// centre.
     fn beside(&self, kind: Kind) -> Option<Tile> {
         let zone = kind.what.zone();
         let centre = flat(*self.zones.get(&zone)?);
@@ -708,7 +925,7 @@ impl Hub {
         let tiles: Vec<Tile> = all.iter().copied().collect();
         let (hull, stood) = (corners(&tiles), self.stood());
         let mut seen: HashSet<Tile> = HashSet::new();
-        let mut best: Option<(usize, f64, f64, Tile)> = None;
+        let mut places: Vec<(usize, f64, f64, Tile)> = Vec::new();
         for &(cq, cr) in &tiles {
             for a in -4..=4 {
                 for b in -4..=4 {
@@ -718,17 +935,12 @@ impl Hub {
                     }
                     let lived = self.items.iter().filter(|item| item.kind.houses() > 0 && item.lived() > 0 && gap(&[tile], &item.tiles) < SPACE + EPS).count();
                     let longer = if all.contains(&tile) { 0.0 } else { longer(&hull, &[flat(tile)]) };
-                    let far = apart(flat(tile), centre);
-                    let better = best.is_none_or(|(most, least, near, at)| {
-                        lived > most || lived == most && (longer < least - 1e-9 || (longer - least).abs() <= 1e-9 && (far < near - 1e-9 || (far - near).abs() <= 1e-9 && tile < at))
-                    });
-                    if better {
-                        best = Some((lived, longer, far, tile));
-                    }
+                    places.push((lived, longer, apart(flat(tile), centre), tile));
                 }
             }
         }
-        best.map(|(.., tile)| tile)
+        places.sort_by_key(|&(lived, longer, far, tile)| (Reverse(lived), millionths(longer), millionths(far), tile));
+        places.into_iter().map(|(.., tile)| tile).find(|&tile| !self.joined(vec![tile]).is_empty())
     }
 
     /// Whether a footprint lying as `seat` has a path beside it anywhere
@@ -756,10 +968,19 @@ impl Hub {
 
     /// Whether the change from `was` to it cuts a way off: the walk from
     /// the hearth to the wall, or the path to a building's front, where
-    /// `was` had the way or did not have the building.
+    /// `was` had the way or did not have the building; or stands a building
+    /// too near a cliff its ground stops at ([`Laid::clear`]), where `was`
+    /// did not.
     fn cuts(&self, was: &Hub) -> bool {
-        let shut = |hub: &Hub| hub.walk().2.is_none();
-        let off = |hub: &Hub| hub.items.iter().filter_map(|item| item.front).filter(|front| !hub.paths.contains_key(front)).collect::<HashSet<Tile>>();
+        let shut = |hub: &Hub| hub.walk().1.is_none();
+        let off = |hub: &Hub| {
+            let mut off: HashSet<Tile> = hub.items.iter().filter_map(|item| item.front).filter(|front| !hub.paths.contains_key(front)).collect();
+            if !hub.cliffs.is_empty() {
+                let laid = hub.lays();
+                off.extend(hub.items.iter().flat_map(|item| item.tiles.iter().copied()).filter(|&tile| !laid.clear(tile)));
+            }
+            off
+        };
         !off(self).is_subset(&off(was)) || shut(self) && !shut(was)
     }
 
@@ -850,10 +1071,10 @@ impl Hub {
     pub fn pathed(mut self) -> Hub {
         let was = std::mem::take(&mut self.paths);
         let Some(root) = self.hearth() else { return self };
-        let (ground, wall, _) = walled(&self.claim().into_iter().collect::<Vec<_>>());
+        let laid = self.lays();
         let built: HashSet<Tile> = self.items.iter().flat_map(|item| item.tiles.iter().copied()).collect();
-        let wall: HashSet<Tile> = wall.into_iter().filter(|tile| Some(*tile) != self.gate).collect();
-        let walked: HashSet<Tile> = ground.into_iter().filter(|tile| !built.contains(tile) && !wall.contains(tile) && !self.barred.contains(tile)).collect();
+        let wall: HashSet<Tile> = laid.wall.iter().copied().filter(|tile| Some(*tile) != self.gate).collect();
+        let walked: HashSet<Tile> = laid.ground.iter().copied().filter(|tile| laid.walked(*tile) && !built.contains(tile) && !wall.contains(tile) && !self.barred.contains(tile)).collect();
         let beside = |(q, r): Tile| NEAR.map(|(a, b)| (q + a, r + b));
         // The tiles beside a building: the hearth is none, and paths meet at it
         let shy: HashSet<Tile> = self.items.iter().filter(|item| item.kind.building()).flat_map(|item| round(&item.tiles)).collect();
@@ -931,18 +1152,70 @@ impl Hub {
     }
 
     /// The ground it may build on: inside its claim's outline, and what
-    /// it has left open.
+    /// it has left open, clear of every cliff its ground stops at.
     fn land(&self) -> BTreeSet<Tile> {
+        let laid = self.lays();
         let mut land = self.buildable();
-        land.extend(self.open.iter().copied());
+        land.extend(self.open.iter().copied().filter(|&tile| laid.clear(tile)));
         land
+    }
+
+    /// The tiles walked from `from` to `to` over its ground, both among
+    /// them, by the fewest steps and over no tile of its wall. None where no
+    /// such walk joins them.
+    fn way(&self, from: Tile, to: Tile) -> Option<Vec<Tile>> {
+        let laid = self.lays();
+        let mut by: HashMap<Tile, Tile> = HashMap::from([(from, from)]);
+        let mut open = VecDeque::from([from]);
+        while let Some(at) = open.pop_front() {
+            if at == to {
+                let mut way = vec![to];
+                while way[way.len() - 1] != from {
+                    way.push(by[&way[way.len() - 1]]);
+                }
+                return Some(way);
+            }
+            for near in NEAR.map(|(a, b)| (at.0 + a, at.1 + b)) {
+                if laid.walked(near) && !laid.wall.contains(&near) && self.stepped(at, near) && !by.contains_key(&near) {
+                    by.insert(near, at);
+                    open.push_back(near);
+                }
+            }
+        }
+        None
+    }
+
+    /// `homes` and `root`, with the way from `root` over its ground to each
+    /// of them a cliff would part from it inside the outline of them all: the
+    /// least a hub that keeps them claims.
+    fn led(&self, root: Tile, homes: &[Tile]) -> Vec<Tile> {
+        let mut all = [homes, &[root]].concat();
+        for &home in homes {
+            if !self.cliffs.is_empty() && !self.laid(Some(root), &all, PAST).walked(home) {
+                all.extend(self.way(root, home).unwrap_or_default());
+            }
+        }
+        all
     }
 }
 
 /// A camp: the hearth on `tile`, and ground claimed for four things round
-/// it, left open until they are raised.
+/// it, left open until they are raised, on ground with no cliff.
 pub fn camp(tile: Tile) -> Hub {
-    let mut hub = Hub { wants: CAMP, zones: BTreeMap::from([(Zone::Logistics, tile), (Zone::Residential, tile)]), items: Vec::new(), open: BTreeSet::new(), next: 1, barred: BTreeSet::new(), cliffs: BTreeSet::new(), paths: BTreeMap::new(), gate: None };
+    camp_on(tile, BTreeMap::new())
+}
+
+/// How many things a camp has ground for.
+pub const CAMPS: usize = 4;
+
+/// How far from its hearth the ground a camp is laid on is asked after, in
+/// tiles: four things, each a few tiles from the last, and the wall past them.
+pub const CAMPED: i32 = 20;
+
+/// A camp on ground with `cliffs`. Where they leave no room for all four
+/// things it claims ground for as many as there is, fewer than [`CAMPS`].
+pub fn camp_on(tile: Tile, cliffs: BTreeMap<(Tile, Tile), Cliff>) -> Hub {
+    let mut hub = Hub { wants: CAMP, zones: BTreeMap::from([(Zone::Logistics, tile), (Zone::Residential, tile)]), items: Vec::new(), open: BTreeSet::new(), next: 1, barred: BTreeSet::new(), cliffs, paths: BTreeMap::new(), gate: None };
     hub.push(Kind::HEARTH, vec![tile], None);
     for what in [What::Post, What::Home, What::Home, What::Wagon] {
         if let Some(at) = hub.beside(Kind::first(what)) {
@@ -954,6 +1227,10 @@ pub fn camp(tile: Tile) -> Hub {
         hub.pull(id);
     }
     hub.next = 2;
+    if hub.open.len() == CAMPS {
+        let brought = hub.claims(Vec::new());
+        hub.open.extend(brought);
+    }
     hub.peopled().pathed()
 }
 
@@ -1080,8 +1357,9 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
     }
     let land = hub0.buildable();
     // The ground inside the wall, claimed or not
-    let (ground, wall, _) = hub0.walk();
-    let inner: BTreeSet<Tile> = ground.into_iter().filter(|tile| !wall.contains(tile)).collect();
+    let laid = hub0.lays();
+    let wall: HashSet<Tile> = laid.wall.iter().copied().collect();
+    let inner: BTreeSet<Tile> = laid.ground.iter().copied().filter(|tile| !wall.contains(tile) && laid.clear(*tile)).collect();
     let kept = |tiles: &[Tile]| from.tiles.iter().filter(|tile| tiles.contains(tile)).count();
     // Every way the larger footprint lies over the thing's own tiles, that the ground takes
     let each: Vec<Seat> = lying(to, &from.tiles).into_iter().filter(|seat| hub0.grounded(&seat.tiles) && hub0.opens(seat)).collect();
@@ -1133,7 +1411,7 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
             let mut spot = None;
             loop {
                 let mut all = land.clone();
-                all.extend(hub.open.iter().copied());
+                all.extend(hub.open.iter().copied().filter(|&tile| laid.clear(tile)));
                 if let Some((to, past, down)) = hub.seated(item.kind, was, &all, Some(&inner), &[other], &|_, _| true) {
                     wrecked += down.len();
                     razed.extend(down);
@@ -1153,7 +1431,7 @@ pub fn upgrade(hub0: &Hub, id: u32) -> Option<Outcome> {
             }
             if spot.is_none() {
                 // No room on the claim: the nearest place past it, and the wall goes out
-                let wide: BTreeSet<Tile> = land.iter().flat_map(|&(q, r)| (-6..=6).flat_map(move |a| (-6..=6).map(move |b| (q + a, r + b)))).collect();
+                let wide = hub0.past(&land);
                 spot = hub.placed(item.kind, was, &hub.cell(item.kind, &wide), &[other]).or_else(|| hub.placed(item.kind, was, &wide, &[other])).map(|(to, _)| to);
                 out = true;
             }
@@ -1248,8 +1526,8 @@ pub fn downgrade(hub: &Hub, id: u32) -> Option<Outcome> {
 /// its wall. The logistics zone starts on the hearth, as the residential
 /// does, and is moved as any other.
 pub fn zone(hub: &Hub, zone: Zone, tile: Tile) -> Option<Outcome> {
-    let lie = hub.lies();
-    if hub.wants < zone.from() || lie.ground.binary_search(&tile).is_err() || lie.wall.contains(&tile) {
+    let laid = hub.lays();
+    if hub.wants < zone.from() || !laid.walked(tile) || laid.wall.contains(&tile) {
         return None;
     }
     let mut hub = hub.clone();
@@ -1269,8 +1547,8 @@ fn lapsed(mut hub: Hub) -> Hub {
 /// until it is inside.
 fn drawn_in(mut hub: Hub) -> Hub {
     let Some(hearth) = hub.hearth() else { return hub };
-    let lie = hub.lies();
-    let inside = |tile: &Tile| lie.ground.binary_search(tile).is_ok() && !lie.wall.contains(tile);
+    let laid = hub.lays();
+    let inside = |tile: &Tile| laid.walked(*tile) && !laid.wall.contains(tile);
     let to = flat(hearth);
     for centre in hub.zones.values_mut() {
         let from = flat(*centre);
@@ -1300,16 +1578,17 @@ impl Part {
 
 /// `hub` drawn in until its wall is no longer than `allowed`, planned for
 /// `wants` after. Every home someone lives in is kept. Its hearth stays
-/// where it stands while the wall round it and those homes is one
-/// allowed; past that it stays if it stands among the homes, and is laid
+/// where it stands while the wall round it, those homes and the way to each
+/// is one allowed; past that it stays if it stands among the homes, and is laid
 /// again beside them if not. Then what it claims is weighed a part at a
 /// time: a home it lacks room without first, then what stands by the
 /// order its zones come in, then open ground, each the part that
 /// lengthens the wall least and of those the nearest its people. A part
 /// the wall cannot hold is given up and the next tried. A home given up is
-/// raised again inside the wall where it fits. A hub is never less than
-/// its hearth and room for its people: only there is its wall left longer
-/// than allowed.
+/// raised again inside the wall where it fits. What a cliff then parts from
+/// the hearth is given up. A hub is never less than its hearth, room for its
+/// people and the ways to them: only there is its wall left longer than
+/// allowed.
 fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
     let mut parts: Vec<Part> = hub.items.iter().cloned().map(Part::Thing).chain(hub.open.iter().copied().map(Part::Open)).collect();
     let mut next = hub.next;
@@ -1330,10 +1609,11 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
     let mut kept: Vec<usize> = (0..parts.len()).filter(|&k| matches!(&parts[k], Part::Thing(item) if item.kind.houses() > 0 && item.lived() > 0)).collect();
     let heart = (0..parts.len()).find(|&k| matches!(&parts[k], Part::Thing(item) if item.kind.what == What::Hearth));
     let about = middle(&of(&parts, if kept.is_empty() { heart.as_slice() } else { &kept }));
-    let wide: BTreeSet<Tile> = land.iter().flat_map(|&(q, r)| (-6..=6).flat_map(move |a| (-6..=6).map(move |b| (q + a, r + b)))).collect();
+    let wide = hub.past(&land);
     let mut moved: Vec<Moved> = Vec::new();
     let mut built: Vec<u32> = Vec::new();
-    let whole = edge(&of(&parts, &[&kept[..], heart.as_slice()].concat()), PAST) <= allowed;
+    let homes = of(&parts, &kept);
+    let whole = heart.is_some_and(|heart| edge(&hub.led(parts[heart].tiles()[0], &homes), PAST) <= allowed);
     let among = heart.is_some_and(|heart| {
         let now = hub_of(&parts, &kept, next);
         (kept.is_empty() || girth(&of(&parts, &[&kept[..], &[heart]].concat())) - girth(&of(&parts, &kept)) <= 1e-9) && now.fits(&parts[heart].tiles(), &[])
@@ -1368,6 +1648,9 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
             }
         }
     }
+    // The ways to its homes round the cliffs between, claimed with them
+    let hearth = kept.iter().find_map(|&k| match &parts[k] { Part::Thing(item) if item.kind.what == What::Hearth => Some(item.tiles[0]), _ => None });
+    let ways = hearth.filter(|_| !hub.cliffs.is_empty()).map_or(Vec::new(), |hearth| hub.led(hearth, &homes));
     let need = 2 * hub.players().max(1);
     // What no longer fits beside what was moved comes down; the rest stood together and still do
     let now = hub_of(&parts, &kept, next);
@@ -1377,7 +1660,7 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
         Part::Open(tile) => !stood.contains_key(tile),
     };
     let (mut rest, mut gone): (Vec<usize>, Vec<usize>) = (0..parts.len()).filter(|k| !kept.contains(k)).partition(fits);
-    let mut held = of(&parts, &kept);
+    let mut held = [of(&parts, &kept), ways.clone()].concat();
     while !rest.is_empty() {
         let hull = corners(&held);
         // Its corners alone say what is drawn round it
@@ -1418,6 +1701,8 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
         rest = weighed.map(|(.., k)| k).collect();
     }
     let mut out = lapsed(Hub { wants, ..hub_of(&parts, &kept, next) });
+    let taken = out.stood();
+    out.open.extend(ways.into_iter().filter(|tile| !taken.contains_key(tile)));
     // A home the wall could not hold is raised again inside it, the largest first
     let mut razed: Vec<u32> = Vec::new();
     let mut homes: Vec<Item> = gone.iter().filter_map(|&k| match &parts[k] { Part::Thing(item) if item.kind.houses() > 0 => Some(item.clone()), _ => None }).collect();
@@ -1438,25 +1723,38 @@ fn fitted(hub: &Hub, allowed: usize, wants: u32) -> Outcome {
         out.items.push(home);
     }
     razed.extend(gone.iter().filter_map(|&k| match &parts[k] { Part::Thing(item) if !back.contains(&item.id) => Some(item.id), _ => None }));
+    let mut out = out.peopled();
+    // What the wall drawn in leaves past a cliff
+    if !out.cliffs.is_empty() {
+        let laid = out.lays();
+        let parted: Vec<u32> = out.items.iter().filter(|item| item.lived() == 0 && item.kind.what != What::Hearth && !item.tiles.iter().all(|&tile| laid.walked(tile))).map(|item| item.id).collect();
+        for id in parted {
+            out.pull(id);
+            razed.push(id);
+        }
+    }
     Outcome { hub: drawn_in(out.peopled()).pathed(), built, moved, razed }
 }
 
-/// Whether the grounds of two hubs touch.
+/// Whether the grounds of two hubs touch: one walks from the one onto the
+/// other. Two either side of a cliff do not.
 pub fn touch(a: &Hub, b: &Hub) -> bool {
-    let other: HashSet<Tile> = b.lies().ground.into_iter().collect();
-    a.lies().ground.into_iter().any(|(q, r)| other.contains(&(q, r)) || NEAR.iter().any(|&(x, y)| other.contains(&(q + x, r + y))))
+    let (ours, theirs) = (a.lays(), b.lays());
+    let onto = |tile: Tile| NEAR.iter().map(|&(q, r)| (tile.0 + q, tile.1 + r)).any(|near| theirs.walked(near) && a.stepped(tile, near) && b.stepped(tile, near));
+    ours.ground.iter().any(|&tile| ours.walked(tile) && (theirs.walked(tile) || onto(tile)))
 }
 
 /// What `hub` becomes once its residents defend every wall, an outcome to
-/// each hub left. Where even the wall round its players' homes alone is
-/// more than they defend, it parts in two between the two of those homes
+/// each hub left. Where even the wall round its players' homes and the ways
+/// between them is more than they defend, it parts in two between the two of those homes
 /// furthest apart, each thing and each open tile going with the nearer,
 /// and each part is drawn in on its own. Parts whose grounds would touch
-/// are no parts, nor is one with no ground for a hearth.
+/// are no parts, nor is one with no ground for a hearth, or with a home in it
+/// its hearth has no way to but through the other.
 fn parted(hub: &Hub, deep: u32) -> Vec<Outcome> {
     let homes: Vec<&Item> = hub.items.iter().filter(|item| item.players > 0).collect();
-    let alone = Hub { wants: hub.wants, zones: BTreeMap::new(), items: homes.iter().map(|&item| item.clone()).collect(), open: BTreeSet::new(), next: hub.next, barred: hub.barred.clone(), cliffs: hub.cliffs.clone(), paths: BTreeMap::new(), gate: None };
-    if homes.len() > 1 && deep < 6 && alone.wall() > defended(hub) {
+    let tiles: Vec<Tile> = homes.iter().flat_map(|item| item.tiles.iter().copied()).collect();
+    if homes.len() > 1 && deep < 6 && edge(&hub.led(tiles[0], &tiles), PAST) > defended(hub) {
         let mut far: Option<(f64, Point, Point)> = None;
         for a in &homes {
             for b in &homes {
@@ -1480,7 +1778,7 @@ fn parted(hub: &Hub, deep: u32) -> Vec<Outcome> {
                 gate: hub.gate,
             };
             let parts: Vec<Outcome> = [parted(&side(true), deep + 1), parted(&side(false), deep + 1)].concat();
-            let founded = parts.iter().all(|part| part.hub.hearth().is_some());
+            let founded = parts.iter().all(|part| part.hub.hearth().is_some() && (part.hub.cliffs.is_empty() || part.hub.whole()));
             if founded && !(0..parts.len()).any(|i| (i + 1..parts.len()).any(|j| touch(&parts[i].hub, &parts[j].hub))) {
                 return parts;
             }
@@ -1499,7 +1797,8 @@ pub fn shrink(hub: &Hub) -> Option<Vec<Outcome>> {
 /// `hub` planned for `want` residents. Planned for more, it claims ground
 /// and nothing else: a little at a time, each piece the free ground
 /// nearest any zone's centre, for as long as its wall is no longer than
-/// `want` are planned, so its zones' centres are where it swells. Nothing
+/// `want` are planned, so its zones' centres are where it swells. Ground past
+/// a cliff is claimed once the way round is inside that wall. Nothing
 /// is built and nothing standing changes. Planned for fewer, it is drawn
 /// in to that wall as [`shrink`] draws it; none where more live in it.
 /// None for more than [`MOST`].
@@ -1533,6 +1832,11 @@ pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
         }
     }
     sites.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // What is not clear with all of it claimed is clear with none of it
+    if !hub.cliffs.is_empty() {
+        let laid = hub.laid(hub.root(), &hub.claim().into_iter().chain(sites.iter().map(|(_, tile)| *tile)).collect::<Vec<_>>(), PAST);
+        sites.retain(|(_, tile)| laid.clear(*tile));
+    }
     // A piece of ground stands as far from the next as a home would
     let mut stood = hub.stood();
     let mut marks: Vec<Tile> = Vec::new();
@@ -1546,7 +1850,7 @@ pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
     let claim: Vec<Tile> = hub.claim().into_iter().collect();
     let around = |many: usize| {
         let mut all = claim.clone();
-        all.extend(marks[..many].iter().filter(|tile| claim.binary_search(tile).is_err()));
+        all.extend(hub.claims(marks[..many].to_vec()).into_iter().filter(|tile| claim.binary_search(tile).is_err()));
         edge(&all, PAST)
     };
     let (mut held, mut over) = (0, marks.len() + 1);
@@ -1559,7 +1863,11 @@ pub fn plan(hub: &Hub, want: u32) -> Option<Outcome> {
         }
     }
     marks.truncate(held);
-    hub.open.extend(marks);
+    if held > 0 {
+        let built = hub.stood();
+        let marks = hub.claims(marks);
+        hub.open.extend(marks.into_iter().filter(|tile| !built.contains_key(tile)));
+    }
     Some(Outcome { hub: hub.peopled().pathed(), built: Vec::new(), moved: Vec::new(), razed: Vec::new() })
 }
 
@@ -1575,6 +1883,17 @@ mod tests {
     fn sound(hub: &Hub) {
         let lie = hub.lies();
         let mut stood: HashSet<Tile> = HashSet::new();
+        // Whoever is in it walks to every tile of its wall, round what stands and over no stakes
+        let wall: HashSet<Tile> = lie.wall.iter().copied().collect();
+        let (mut walked, mut open) = (HashSet::from([hub.hearth().unwrap()]), vec![hub.hearth().unwrap()]);
+        while let Some(at) = open.pop() {
+            for near in NEAR.map(|(q, r)| (at.0 + q, at.1 + r)) {
+                if lie.ground.binary_search(&near).is_ok() && hub.stepped(at, near) && walked.insert(near) && !wall.contains(&near) {
+                    open.push(near);
+                }
+            }
+        }
+        assert!(wall.is_subset(&walked), "every tile of the wall is walked to");
         for item in &hub.items {
             assert_eq!(item.tiles.len(), item.kind.size(), "{:?} stands on its footprint", item.kind);
             assert!(item.lived() <= item.kind.houses(), "{:?} houses no more than it has room for", item.kind);
@@ -1860,8 +2179,139 @@ mod tests {
         assert!(upgrade(&homed, home.id).is_some());
         let at = home.tiles[0];
         let about: Vec<Tile> = (-3..=3).flat_map(|q| (-3..=3).map(move |r| (at.0 + q, at.1 + r))).collect();
-        let cliffs = about.iter().flat_map(|&a| NEAR.iter().map(move |&(q, r)| (a, (a.0 + q, a.1 + r)))).filter(|(a, b)| a < b).collect();
+        let cliffs = about.iter().flat_map(|&a| NEAR.iter().map(move |&(q, r)| (a, (a.0 + q, a.1 + r)))).filter(|(a, b)| a < b).map(|pair| (pair, Cliff::Climbed)).collect();
         assert_eq!(upgrade(&Hub { cliffs, ..homed.clone() }, home.id), None, "no footprint lies either side of a cliff");
+    }
+
+    /// What is climbed in these tests.
+    const MOST: i32 = 4;
+
+    /// The ground within 90 tiles, each tile at the level `level` says.
+    fn ground(level: impl Fn(Tile) -> i32) -> BTreeMap<(Tile, Tile), Cliff> {
+        cliffs((-90..=90).flat_map(|q| (-90..=90).map(move |r| (q, r))), |tile| Some(level(tile)), MOST)
+    }
+
+    /// A camp on `cliffs`, planned for `want`, its way in and its paths
+    /// placed.
+    fn planned(cliffs: &BTreeMap<(Tile, Tile), Cliff>, want: u32) -> Hub {
+        let hub = camp_on((0, 0), cliffs.clone());
+        let hub = if want > CAMP { done(plan(&hub, want)) } else { hub };
+        Hub { gate: hub.lies().gate, ..hub }.pathed()
+    }
+
+    /// A cliff is sheer where it is higher than anything climbs, and not where
+    /// it is the side of a gap a tile wide whose far side stands about as
+    /// high, however deep.
+    #[test]
+    fn a_cliff_is_sheer_where_nothing_wild_gets_over_it() {
+        let between = |levels: [i32; 4], a: i32| {
+            let all = cliffs((0..4).map(|q| (q, 0)), |(q, r)| (r == 0).then(|| levels.get(q as usize).copied()).flatten(), MOST);
+            all.get(&((a, 0), (a + 1, 0))).copied()
+        };
+        assert_eq!([1, 2, MOST, MOST + 1, 40].map(|up| between([0, 0, up, up], 1)), [None, Some(Cliff::Climbed), Some(Cliff::Climbed), Some(Cliff::Sheer), Some(Cliff::Sheer)]);
+        assert_eq!([between([20, 20, 0, 20], 1), between([20, 0, 20, 20], 1)], [Some(Cliff::Climbed); 2], "a gap a tile wide is leapt from either side");
+        assert_eq!(between([20, 20, 0, 0], 1), Some(Cliff::Sheer), "one two wide is not");
+        assert_eq!(between([20, 20, 0, 10], 1), Some(Cliff::Sheer), "nor is one to ground far lower");
+    }
+
+    /// A hub at the foot of a cliff that runs on without end, or at its top,
+    /// holds no ground past it. Nothing stands nearer the cliff than a wall,
+    /// and stakes stand along it only where something wild gets over it.
+    #[test]
+    fn a_hub_stops_at_a_cliff() {
+        let (side, high) = (5, MOST + 1);
+        for (up, sheer) in [(high, true), (-high, true), (high - 1, false), (1 - high, false)] {
+            let hub = planned(&ground(|(q, _)| if q > side { up } else { 0 }), 40);
+            sound(&hub);
+            let lie = hub.lies();
+            assert!(lie.ground.iter().all(|&(q, _)| q <= side), "{up}: its ground stops at the cliff");
+            assert!(lie.rim.iter().any(|&(q, _)| q == side), "{up}: and comes to it");
+            let along: Vec<Tile> = lie.rim.iter().copied().filter(|&(q, r)| q == side && lie.rim.contains(&(q, r - 1)) && lie.rim.contains(&(q, r + 1))).collect();
+            assert!(along.len() > 4 && along.iter().all(|tile| lie.wall.contains(tile) != sheer), "{up}: stakes stand along it where it is climbed alone");
+            let near = hub.claim().into_iter().chain(lie.buildable).map(|tile| (-90..=90).map(|r| apart(flat(tile), flat((side + 1, r)))).fold(f64::INFINITY, f64::min)).fold(f64::INFINITY, f64::min);
+            assert!(near > PAST, "{up}: nothing stands nearer the cliff than {near:.2}");
+            assert!(hub.wall() <= wall_for(40) && hub.wall() + 6 >= wall_for(40), "{up}: it is planned as long a wall, cliff and stakes together");
+            let homes = housed(hub);
+            sound(&homes);
+            assert!(homes.items.iter().all(|item| item.tiles.iter().all(|&(q, _)| q <= side)));
+        }
+    }
+
+    /// A cliff a walk goes round stops a small hub, and is inside a larger
+    /// one: the hub holds the ground above and below it, no stakes stand
+    /// along it, what is built stands close by it, and nothing across it.
+    #[test]
+    fn a_hub_grows_above_and_below_a_cliff_it_goes_round() {
+        let cliff = ground(|(q, r)| if q > 4 && (-9..=9).contains(&(r + q / 2)) { 9.min((q - 4) * 9).max(0) } else if q > 4 { (q - 4).min(9) } else { 0 });
+        let foot = |hub: &Hub| hub.lies().ground.iter().any(|&(q, r)| q == 5 && r == -2);
+        let (small, large) = (planned(&cliff, CAMP), planned(&cliff, 200));
+        for hub in [&small, &large] {
+            sound(hub);
+        }
+        assert!(!foot(&small) && foot(&large), "the way round is inside the larger one's wall alone");
+        let lie = large.lies();
+        let beside = |&(q, r): &Tile| (q == 4 || q == 5) && (r + q / 2).abs() < 4;
+        assert!(!lie.rim.iter().any(|tile| beside(tile)), "the cliff is no edge of it");
+        assert!(lie.buildable.iter().any(|tile| beside(tile)), "and what is built comes up to it");
+        let mut hub = large;
+        for _ in 0..60 {
+            hub = done(raise(&hub, What::Home));
+        }
+        sound(&hub);
+        for id in homes(&hub).into_iter().step_by(7) {
+            hub = upgrade(&hub, id).map_or(hub, |up| up.hub);
+        }
+        sound(&hub);
+        for item in &hub.items {
+            assert!(item.tiles.iter().all(|&a| item.tiles.iter().all(|&b| hub.stepped(a, b))), "{:?} stands on one side of it", item.kind);
+        }
+    }
+
+    /// A crag the ground goes all the way round is inside the hub though
+    /// nothing walks up it: it is no edge, and nothing is claimed or built
+    /// on it.
+    #[test]
+    fn a_crag_a_hub_goes_round_is_inside_it() {
+        let crag = |(q, r): Tile| qrz::hex_distance((q, r), (8, -4)) <= 1;
+        let hub = planned(&ground(|tile| if crag(tile) { 20 } else { 0 }), 40);
+        sound(&hub);
+        let lie = hub.lies();
+        assert_eq!(lie.rim, lie.wall);
+        assert!(lie.ground.iter().filter(|tile| crag(**tile)).count() == 7 && !lie.rim.iter().any(|&tile| qrz::hex_distance(tile, (8, -4)) <= 2));
+        assert!(!hub.claim().into_iter().any(crag) && !lie.buildable.iter().any(|&tile| crag(tile)));
+        assert!(lie.buildable.iter().any(|&tile| qrz::hex_distance(tile, (8, -4)) == 2), "what is built comes up to it");
+    }
+
+    /// Two hubs either side of a cliff do not touch, and two as near on open
+    /// ground do.
+    #[test]
+    fn hubs_either_side_of_a_cliff_stay_apart() {
+        let cliff = ground(|(q, _)| if q > 5 { 9 } else { 0 });
+        let hubs = |cliffs: &BTreeMap<(Tile, Tile), Cliff>| [(0, 0), (9, 0)].map(|tile| camp_on(tile, cliffs.clone()));
+        let [below, above] = hubs(&cliff);
+        assert!(!touch(&below, &above) && !touch(&above, &below));
+        let [one, other] = hubs(&BTreeMap::new());
+        assert!(touch(&one, &other) && touch(&other, &one));
+    }
+
+    /// Drawn in, a hub keeps every home someone lives in with the way to it
+    /// round a cliff, and gives up what else is left past one.
+    #[test]
+    fn a_hub_drawn_in_keeps_the_way_to_its_homes() {
+        let cliff = ground(|(q, r)| if q > 4 && (-9..=9).contains(&(r + q / 2)) { 9.min((q - 4) * 9).max(0) } else if q > 4 { (q - 4).min(9) } else { 0 });
+        let mut hub = done(raise(&planned(&cliff, 200), What::Post));
+        for at in [(8, -4), (8, 0), (0, 4), (0, -4)] {
+            let tile = site(&hub, What::Home, at, |_| true).unwrap();
+            hub = done(raise_at(&hub, What::Home, tile));
+        }
+        let far = hub.items.iter().find(|item| item.kind.what == What::Home && item.tiles[0].0 > 4 && item.settlers == 0).expect("a home above the cliff").id;
+        hub = done(lodge(&hub, far, false));
+        let parts = shrink(&hub).expect("a wall too long is drawn in");
+        assert_eq!(parts.iter().map(|part| part.hub.players()).sum::<u32>(), 1);
+        for part in &parts {
+            sound(&part.hub);
+            assert!(part.hub.whole());
+        }
     }
 
     /// Nothing is raised on the one tile a walk from the hearth goes out

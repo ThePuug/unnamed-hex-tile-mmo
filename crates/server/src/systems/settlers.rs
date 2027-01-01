@@ -1860,39 +1860,33 @@ fn lacking(site: &Site, camps: &Camps, key: (i32, i32), plan: &Plan) -> Needs {
 /// a plan for more would claim.
 const SURVEYED: i32 = 12;
 
+/// The level of the open ground of each tile within `reach` of `centre`, as
+/// the world has it where the map does not hold it, so no cliff of a hub's is
+/// missed for no one standing by it.
+pub(crate) fn levels(site: &Site, centre: (i32, i32), reach: i32) -> Vec<((i32, i32), i32)> {
+    let within = (-reach..=reach).flat_map(|q| ((-reach).max(-q - reach)..=reach.min(-q + reach)).map(move |r| (centre.0 + q, centre.1 + r)));
+    within.map(|tile| (tile, site.ground.lies(tile.0, tile.1).map_or_else(|| site.islands.ground_at(tile.0, tile.1).z, |(z, _)| z))).collect()
+}
+
 /// Tells hub `id` how its ground lies, out to [`SURVEYED`] past it and at
 /// least `out` tiles from its hearth
 /// (`Hubs::survey`): nothing is planned on a tile that holds a tree, a
-/// stump, a boulder, reeds, a bouncer, a player's blockade or water, nor on both of
-/// two tiles side by side whose levels a walker does not step between,
-/// and its wall's way in is placed by the level of each tile looked at.
-/// A tile the map does not hold yet is none of them. Looked at anew before
-/// anything is planned, since trees are felled and blockades built.
+/// stump, a boulder, reeds, a bouncer, a player's blockade or water, and its
+/// ground stops at the cliffs the level of each tile makes. A tile the map
+/// does not hold yet has nothing on it. Looked at anew before anything is
+/// planned, since trees are felled and blockades built.
 pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId, out: i32) {
     use common::cover::Content;
-    use std::collections::BTreeSet;
     let (Some(hearth), Some(ground)) = (site.hubs.hearth(id), site.hubs.ground(id)) else { return };
     let reach = ground.tiles.iter().map(|&tile| qrz::hex_distance(tile, hearth)).max().unwrap_or(0).max(out) + SURVEYED;
-    let (mut barred, mut cliffs, mut levels) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    for q in -reach..=reach {
-        for r in (-reach).max(-q - reach)..=reach.min(-q + reach) {
-            let tile = (hearth.0 + q, hearth.1 + r);
-            let Some((z, cover)) = site.ground.lies(tile.0, tile.1) else { continue };
-            levels.push((tile, z));
-            let grown = (0..common::TILE_SLOTS as usize).any(|k| matches!(cover.content(k), Content::Pine | Content::Deciduous | Content::PineStump | Content::DeciduousStump | Content::Boulder | Content::Reed));
-            let blocked = building::standing(cover).is_some_and(|construct| construct.kind == Kind::Blockade);
-            if grown || blocked || cover.bouncer().is_some() || site.ground.map().water_at(tile.0, tile.1).is_some() {
-                barred.insert(tile);
-            }
-            // Each pair once, from its lesser tile's side
-            for (dq, dr) in [(1, 0), (0, 1), (-1, 1)] {
-                let other = (tile.0 + dq, tile.1 + dr);
-                if site.ground.lies(other.0, other.1).is_some_and(|(level, _)| !common::grid::walked(level, z)) {
-                    cliffs.insert((tile.min(other), tile.max(other)));
-                }
-            }
-        }
-    }
+    let levels = levels(site, hearth, reach);
+    let bars = |&(q, r): &(i32, i32)| {
+        let Some(cover) = site.ground.cover(q, r) else { return false };
+        let grown = (0..common::TILE_SLOTS as usize).any(|k| matches!(cover.content(k), Content::Pine | Content::Deciduous | Content::PineStump | Content::DeciduousStump | Content::Boulder | Content::Reed));
+        let blocked = building::standing(cover).is_some_and(|construct| construct.kind == Kind::Blockade);
+        grown || blocked || cover.bouncer().is_some() || site.ground.map().water_at(q, r).is_some()
+    };
+    let barred = levels.iter().map(|&(tile, _)| tile).filter(bars).collect();
     // A building that stands with no front opens the way its cover is turned
     let opens = |tile: (i32, i32)| {
         let held = building::holder(|at| site.ground.cover(at.0, at.1).unwrap_or(common::Cover::NONE), tile);
@@ -1901,7 +1895,7 @@ pub(crate) fn survey(site: &mut Site, id: common_bevy::hubs::HubId, out: i32) {
         Some((tile, fixture.opens(held, building::turn(cover))))
     };
     let fronts: Vec<_> = site.hubs.frontless(id).into_iter().filter_map(opens).collect();
-    site.hubs.survey(id, barred, cliffs, levels, fronts);
+    site.hubs.survey(id, barred, levels, fronts);
 }
 
 /// A player with the plan of its hub open: the hub as it was last sent

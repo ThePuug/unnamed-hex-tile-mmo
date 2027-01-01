@@ -45,9 +45,9 @@ use qrz::{
     Qrz,
 };
 
-use crate::plan::{self, Item, Kind, Tile, What, Zone};
+use crate::plan::{self, Cliff, Item, Kind, Tile, What, Zone};
 use crate::settings::{Setting, Settings};
-use crate::systems::When;
+use crate::systems::{movement::Climb, When};
 
 /// How far round its point the haven's guard keeps the ground, in tiles.
 pub const HAVEN_GROUND: f32 = 76.0;
@@ -70,12 +70,23 @@ pub const LATE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HubId(pub i32, pub i32);
 
-/// The ground a hub holds, and its wall: each tile of that ground with a
-/// neighbour outside it. Both in `q` then `r` order.
+/// The ground a hub holds, each tile of it with a neighbour off it, and its
+/// wall, those of them that stakes or the way in stand on ([`plan::Lie`]).
+/// All in `q` then `r` order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ground {
     pub tiles: Vec<Tile>,
+    pub rim: Vec<Tile>,
     pub wall: Vec<Tile>,
+    /// How long its wall is, stakes and cliff together ([`plan::Hub::wall`]).
+    pub long: usize,
+}
+
+impl Ground {
+    fn of(hub: &plan::Hub) -> Ground {
+        let lie = hub.lies();
+        Ground { tiles: lie.ground, rim: lie.rim, wall: lie.wall, long: hub.wall() }
+    }
 }
 
 /// A hub as it is held: the ground it makes, the way in through its
@@ -158,6 +169,10 @@ pub struct Kept {
     pub gate: Option<Tile>,
     #[serde(default)]
     pub paths: Vec<(Tile, Tile)>,
+    /// The cliffs on its ground and about it, which say where that stops:
+    /// the two tiles of each, and whether nothing wild gets over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cliffs: Vec<(Tile, Tile, bool)>,
     pub took: Vec<Tile>,
     /// When the country began to give way to it, in the calendar's
     /// milliseconds.
@@ -186,6 +201,7 @@ impl Kept {
             walled,
             gate: None,
             paths: hub.paths.iter().map(|(&tile, &next)| (tile, next)).collect(),
+            cliffs: hub.bounds().into_iter().map(|((a, b), cliff)| (a, b, cliff == Cliff::Sheer)).collect(),
             took: took.iter().map(|id| (id.0, id.1)).collect(),
             since: None,
         }
@@ -225,7 +241,7 @@ impl Kept {
             next: self.next,
             // The ground is looked at anew before anything is planned (`Hubs::survey`)
             barred: Default::default(),
-            cliffs: Default::default(),
+            cliffs: self.cliffs.iter().map(|&(a, b, sheer)| ((a, b), if sheer { Cliff::Sheer } else { Cliff::Climbed })).collect(),
             paths: self.paths.iter().copied().collect(),
             gate: self.gate,
         };
@@ -311,14 +327,31 @@ pub struct Hubs {
     /// The settings in force, as last heeded ([`Hubs::heed`]).
     settings: Settings,
     changed: bool,
-    /// How high each tile lies, in levels, as a survey last said
-    /// ([`Hubs::survey`]): what a wall's way in is placed by.
+    /// How high each tile lies, in levels, as last told ([`Hubs::told`]):
+    /// where the cliffs are, and what a wall's way in is placed by.
     levels: HashMap<Tile, i32>,
 }
 
 /// The tiles between two tiles of the flat grid.
 fn distance(a: Tile, b: Tile) -> f32 {
     Qrz { q: a.0, r: a.1, z: 0 }.flat_distance(&Qrz { q: b.0, r: b.1, z: 0 }) as f32
+}
+
+/// `hub` with `other` taken into it, or none where their grounds do not
+/// touch or no walk would join them inside one wall.
+fn joined(hub: &plan::Hub, other: &plan::Hub) -> Option<plan::Hub> {
+    if !plan::touch(hub, other) {
+        return None;
+    }
+    let mut hub = hub.clone();
+    for item in &other.items {
+        let kind = if item.kind.what == What::Hearth { Kind::first(What::Home) } else { item.kind };
+        hub.items.push(Item { id: hub.next, kind, tiles: item.tiles.clone(), players: 0, settlers: 0, front: item.front });
+        hub.next += 1;
+    }
+    hub.open.extend(other.open.iter().copied());
+    hub.cliffs.extend(other.cliffs.iter().map(|(&pair, &cliff)| (pair, cliff)));
+    (hub.cliffs.is_empty() || hub.whole()).then_some(hub)
 }
 
 /// The way out of `ground` from `tile` of its wall, as a place in
@@ -338,25 +371,6 @@ fn outward(ground: &Ground, tile: Tile) -> usize {
     (0..ways.len()).max_by(|&a, &b| along(&ways[a]).total_cmp(&along(&ways[b])).then(b.cmp(&a))).unwrap_or(0)
 }
 
-/// How many steps the shortest walk over `ground` from the tile `from`
-/// takes to each tile it reaches: a walk that crosses nothing of `built`
-/// and takes only steps `walked` allows, from one tile to the next.
-fn reach(ground: &Ground, built: &HashSet<Tile>, from: Tile, walked: impl Fn(Tile, Tile) -> bool) -> HashMap<Tile, u32> {
-    let mut steps = HashMap::from([(from, 0u32)]);
-    let mut open = std::collections::VecDeque::from([from]);
-    while let Some(tile) = open.pop_front() {
-        for d in qrz::DIRECTIONS.iter() {
-            let next = (tile.0 + d.q, tile.1 + d.r);
-            if steps.contains_key(&next) || built.contains(&next) || ground.tiles.binary_search(&next).is_err() || !walked(tile, next) {
-                continue;
-            }
-            steps.insert(next, steps[&tile] + 1);
-            open.push_back(next);
-        }
-    }
-    steps
-}
-
 impl Hubs {
     /// The hubs of a world whose haven is the tile `haven`: none, with
     /// nothing built.
@@ -367,35 +381,35 @@ impl Hubs {
     /// `after` as it is held: its way in placed as the ground lies, and
     /// its paths settled to it.
     fn hold(&self, after: &After) -> Held {
-        let lie = after.hub.lies();
-        let ground = Ground { tiles: lie.ground, wall: lie.wall };
-        let gate = self.way(after.id, &after.hub, &ground);
+        let gate = self.way(after.id, &after.hub);
         let hub = plan::Hub { gate, ..after.hub.clone() }.pathed();
-        Held { gate, ground, hub, hired: after.hired.clone(), walled: after.walled, took: after.took.clone(), since: None, given: 0.0 }
+        Held { gate, ground: Ground::of(&hub), hub, hired: after.hired.clone(), walled: after.walled, took: after.took.clone(), since: None, given: 0.0 }
     }
 
-    /// The way in through the wall of `ground`, hub `id`'s, the one tile
-    /// of it no stakes stand on. It is the tile of the wall the shortest walk from the hearth
-    /// reaches, a walk that crosses nothing standing and nothing barred,
-    /// climbs or drops no more than a level a step and can go on out of
-    /// the hub the same; of
-    /// those as near, the one on the gentlest ground, which differs least
-    /// in height from the tiles round it; of those as gentle, one drawn by
-    /// the hub and the tile. Where no walk reaches the wall, the ground is
-    /// taken as flat. The ground lies as it was last surveyed
-    /// ([`Hubs::survey`]), and a tile no survey told of is stepped on from
-    /// any other.
-    fn way(&self, id: HubId, hub: &plan::Hub, ground: &Ground) -> Option<Tile> {
-        let hearth = hub.hearth()?;
-        let built: HashSet<Tile> = hub.items.iter().flat_map(|item| item.tiles.iter().copied()).chain(hub.barred.iter().copied()).collect();
+    /// The way in through the wall of `hub`, hub `id`'s, the one tile of it
+    /// no stakes stand on ([`plan::Hub::way_in`]): of those the shortest
+    /// walk from the hearth reaches, the one on the gentlest ground, which
+    /// differs least in height from the tiles round it; of those as gentle,
+    /// one drawn by the hub and the tile. The ground lies as it was last told
+    /// ([`Hubs::told`]).
+    fn way(&self, id: HubId, hub: &plan::Hub) -> Option<Tile> {
         let level = |tile: Tile| self.levels.get(&tile).copied();
-        let walked = |a: Tile, b: Tile| level(a).zip(level(b)).is_none_or(|(a, b)| common::grid::walked(a, b));
         let steep = |(q, r): Tile| level((q, r)).map_or(0, |here| qrz::DIRECTIONS.iter().filter_map(|d| level((q + d.q, r + d.r))).map(|there| (there - here).abs()).max().unwrap_or(0));
-        let leaves = |tile: Tile| qrz::DIRECTIONS.iter().map(|d| (tile.0 + d.q, tile.1 + d.r)).any(|out| ground.tiles.binary_search(&out).is_err() && walked(tile, out));
-        let near = |steps: &HashMap<Tile, u32>, open: &dyn Fn(Tile) -> bool| {
-            ground.wall.iter().copied().filter(|&tile| open(tile)).filter_map(|tile| Some((steps.get(&tile)?, steep(tile), drawn(id, tile), tile))).min().map(|(.., tile)| tile)
-        };
-        near(&reach(ground, &built, hearth, walked), &leaves).or_else(|| near(&reach(ground, &built, hearth, |_, _| true), &|_| true))
+        hub.way_in(|tile| (steep(tile), drawn(id, tile)))
+    }
+
+    /// The ground lies so: each tile at its level. Said of the ground about a
+    /// hearth before that is laid ([`Hubs::founds`]), and of a hub's own as it
+    /// is surveyed.
+    pub fn told(&mut self, levels: impl IntoIterator<Item = (Tile, i32)>) {
+        self.levels.extend(levels);
+    }
+
+    /// The camp a hearth laid on `tile` would found, on the ground as it was
+    /// told.
+    fn camp(&self, tile: Tile) -> plan::Hub {
+        let about = (-plan::CAMPED..=plan::CAMPED).flat_map(|q| (-plan::CAMPED..=plan::CAMPED).map(move |r| (tile.0 + q, tile.1 + r)));
+        plan::camp_on(tile, plan::cliffs(about, |tile| self.levels.get(&tile).copied(), Climb::most()))
     }
 
     /// The hub known by `tile`: founded on it, or a hub that took in the
@@ -405,9 +419,10 @@ impl Hubs {
         self.hubs.iter().find(|(id, held)| **id == known || held.took.contains(&known)).map(|(&id, _)| id)
     }
 
-    /// The hub whose ground holds `tile`.
+    /// The hub whose ground holds `tile`: of a hub on a crag and the one that
+    /// goes all the way round that, the one on it.
     pub fn holding(&self, tile: Tile) -> Option<HubId> {
-        self.hubs.iter().filter(|(_, held)| held.ground.tiles.binary_search(&tile).is_ok()).map(|(&id, _)| id).min()
+        self.hubs.iter().filter(|(_, held)| held.ground.tiles.binary_search(&tile).is_ok()).map(|(&id, held)| (held.ground.tiles.len(), id)).min().map(|(_, id)| id)
     }
 
     /// Hub `id` as its planners see it.
@@ -529,7 +544,7 @@ impl Hubs {
 
     /// Whether hub `id`'s residents defend the whole of its wall.
     pub fn defends(&self, id: HubId) -> bool {
-        self.counted(id).zip(self.ground(id)).is_some_and(|(hub, ground)| ground.wall.len() <= plan::defended(&hub))
+        self.counted(id).zip(self.ground(id)).is_some_and(|(hub, ground)| ground.long <= plan::defended(&hub))
     }
 
     /// How many stakes of wall hub `id`'s residents defend between them.
@@ -568,11 +583,12 @@ impl Hubs {
         true
     }
 
-    /// Whether a hearth may be laid on `tile`: no hub is known by it, and
-    /// the camp round it would touch no hub's ground.
+    /// Whether a hearth may be laid on `tile`: no hub is known by it or holds
+    /// it, the ground there has room for the four things of a camp, and that
+    /// camp would touch no hub's ground.
     pub fn founds(&self, tile: Tile) -> bool {
-        let camp = plan::camp(tile);
-        self.of_hearth(tile).is_none() && self.hubs.values().all(|held| !plan::touch(&held.hub, &camp))
+        let camp = self.camp(tile);
+        self.of_hearth(tile).is_none() && self.holding(tile).is_none() && camp.open.len() >= plan::CAMPS && self.hubs.values().all(|held| !plan::touch(&held.hub, &camp))
     }
 
     /// A hearth was laid on `tile`, which took one ([`Hubs::founds`]): the
@@ -580,7 +596,7 @@ impl Hubs {
     pub fn founded(&mut self, tile: Tile) -> HubId {
         let id = HubId(tile.0, tile.1);
         if self.of_hearth(tile).is_none() {
-            let held = self.hold(&After { id, hub: plan::camp(tile), hired: BTreeSet::new(), walled: false, took: Vec::new() });
+            let held = self.hold(&After { id, hub: self.camp(tile), hired: BTreeSet::new(), walled: false, took: Vec::new() });
             self.hubs.insert(id, held);
             self.changed = true;
         }
@@ -749,27 +765,21 @@ impl Hubs {
     /// Hub `id` with `hub` in place of what it is, as a plan leaves it.
     fn after(&self, id: HubId, hub: plan::Hub) -> Option<After> {
         let held = self.hubs.get(&id)?;
-        Some(After { id, hub, hired: held.hired.iter().copied().filter(|zone| *zone == Zone::Logistics || held.hub.wants.max(1) >= 1).collect(), walled: held.walled, took: held.took.clone() })
+        Some(After { id, hub, hired: held.hired.clone(), walled: held.walled, took: held.took.clone() })
     }
 
     /// The plan that leaves hub `id` as `outcome` does, taking in every
-    /// hub its ground then touches: the hub taken in is no more, what
-    /// stood in it stands in this one, its hearth a home from then, and
-    /// its planners work for this one.
+    /// hub its ground then touches, where one then walks to all of both from
+    /// the hearth: the hub taken in is no more, what stood in it stands in
+    /// this one, its hearth a home from then, and its planners work for this
+    /// one.
     fn planned_as(&self, id: HubId, outcome: plan::Outcome) -> Option<Plan> {
         let homes = self.rehomed(id, std::slice::from_ref(&outcome));
         let mut after = self.after(id, outcome.hub)?;
         let mut taken: Vec<HubId> = Vec::new();
-        loop {
-            let near = self.ordered().into_iter().find(|other| *other != id && !taken.contains(other) && plan::touch(&after.hub, &self.hubs[other].hub));
-            let Some(other) = near else { break };
+        while let Some((other, hub)) = self.ordered().into_iter().filter(|other| *other != id && !taken.contains(other)).find_map(|other| Some((other, joined(&after.hub, &self.hubs[&other].hub)?))) {
             let theirs = &self.hubs[&other];
-            for item in &theirs.hub.items {
-                let kind = if item.kind.what == What::Hearth { Kind::first(What::Home) } else { item.kind };
-                after.hub.items.push(Item { id: after.hub.next, kind, tiles: item.tiles.clone(), players: 0, settlers: 0, front: item.front });
-                after.hub.next += 1;
-            }
-            after.hub.open.extend(theirs.hub.open.iter().copied());
+            after.hub = hub;
             after.hired.extend(theirs.hired.iter().copied());
             after.walled |= theirs.walled;
             after.took.push(other);
@@ -799,33 +809,40 @@ impl Hubs {
         self.planned_as(id, plan::raise_at(self.hub(id)?, what, tile)?)
     }
 
-    /// Tells hub `id` how its ground lies: the tiles nothing is planned
-    /// on, each pair of tiles side by side with a cliff between them, the
-    /// lesser first, and how high each tile looked at lies, in levels. Its
-    /// planners plan round the first two from then, and a wall's way in is
-    /// placed by the last. `fronts` says where each building that stands
-    /// with no front opens, by the first of its tiles, as it is turned on
-    /// the ground; one that does not stand yet takes the front nearest
-    /// the hearth, and the hub's paths come to both. A way in that is
-    /// barred now is placed again. Past that it is no
-    /// plan and changes nothing that stands; the ground is the world's to
-    /// say, and is said again before anything is planned.
-    pub fn survey(&mut self, id: HubId, barred: BTreeSet<Tile>, cliffs: BTreeSet<(Tile, Tile)>, levels: impl IntoIterator<Item = (Tile, i32)>, fronts: impl IntoIterator<Item = (Tile, Tile)>) {
+    /// Tells hub `id` how its ground lies: the tiles nothing is planned on,
+    /// and how high each tile of it and about it lies, in levels, which says
+    /// where its cliffs are. Its planners plan round both from then, and its
+    /// ground stops at the cliffs. `fronts` says where each building that
+    /// stands with no front opens, by the first of its tiles, as it is turned
+    /// on the ground; one that does not stand yet takes the front nearest the
+    /// hearth, and the hub's paths come to both. A way in that is barred now,
+    /// or no tile of the wall, is placed again. Past that it is no plan and
+    /// changes nothing that stands; the ground is the world's to say, and is
+    /// said again before anything is planned.
+    pub fn survey(&mut self, id: HubId, barred: BTreeSet<Tile>, levels: impl IntoIterator<Item = (Tile, i32)>, fronts: impl IntoIterator<Item = (Tile, Tile)>) {
         let Some(held) = self.hubs.get_mut(&id) else { return };
-        (held.hub.barred, held.hub.cliffs) = (barred, cliffs);
-        self.levels.extend(levels);
+        let levels: Vec<(Tile, i32)> = levels.into_iter().collect();
+        self.levels.extend(levels.iter().copied());
+        held.hub.barred = barred;
+        let cliffs = plan::cliffs(levels.into_iter().map(|(tile, _)| tile), |tile| self.levels.get(&tile).copied(), Climb::most());
+        if cliffs != held.hub.cliffs {
+            held.hub.cliffs = cliffs;
+            let ground = Ground::of(&held.hub);
+            self.changed |= ground != held.ground;
+            held.ground = ground;
+        }
         for (first, front) in fronts {
             if let Some(item) = held.hub.items.iter_mut().find(|item| item.front.is_none() && item.kind.building() && item.tiles.contains(&first)) {
                 item.front = Some(front);
             }
         }
         let ends = held.gate.into_iter().chain(held.hub.items.iter().filter_map(|item| item.front));
-        let barred = held.gate.is_none_or(|gate| held.hub.barred.contains(&gate));
-        if !barred && held.hub.items.iter().all(|item| !item.kind.building() || item.front.is_some()) && ends.into_iter().all(|end| held.hub.paths.contains_key(&end)) {
+        let shut = held.gate.is_none_or(|gate| held.hub.barred.contains(&gate) || held.ground.wall.binary_search(&gate).is_err());
+        if !shut && held.hub.items.iter().all(|item| !item.kind.building() || item.front.is_some()) && ends.into_iter().all(|end| held.hub.paths.contains_key(&end)) {
             return;
         }
         let was = held.hub.clone();
-        let gate = if barred { self.way(id, &was, &self.hubs[&id].ground) } else { was.gate };
+        let gate = if shut { self.way(id, &was) } else { was.gate };
         let hub = plan::Hub { gate, ..was.clone() }.fronted().pathed();
         self.changed |= hub != was;
         if let Some(held) = self.hubs.get_mut(&id) {
@@ -1015,13 +1032,13 @@ impl Hubs {
         if ground.tiles.binary_search(&tile).is_ok() {
             return Some(0.0);
         }
-        ground.wall.iter().map(|&at| distance(at, tile)).min_by(f32::total_cmp)
+        ground.rim.iter().map(|&at| distance(at, tile)).min_by(f32::total_cmp)
     }
 
     /// How far past its quiet ground hub `id`'s influence carries, in
     /// tiles.
     pub fn reach(&self, id: HubId) -> f32 {
-        self.ground(id).map_or(0.0, |ground| self.settings.share(Setting::InfluenceReach) * ground.wall.len() as f32)
+        self.ground(id).map_or(0.0, |ground| self.settings.share(Setting::InfluenceReach) * ground.long as f32)
     }
 
     /// Hub `id`'s influence over its ground, 0 to 1: the square root of
@@ -1377,6 +1394,37 @@ mod tests {
         assert_eq!((converted.of_hearth((301, 2)), converted.of_hearth((320, 0)), converted.hearth(id)), (Some(id), Some(id), Some((301, 2))));
     }
 
+    /// A hearth laid by a cliff founds a hub that stops at it, one on a ledge
+    /// with no room for a camp founds none, and one over the cliff from a hub
+    /// founds another, which no plan joins to the first. What is kept of them
+    /// has them stop where they did, with no survey made.
+    #[test]
+    fn a_hub_stops_at_a_cliff_it_was_told_of() {
+        let level = |(q, _): Tile| match q {
+            ..=305 => 0,
+            306..=340 => 9,
+            341..=343 => 18,
+            _ => 27,
+        };
+        let mut hubs = Hubs::new((0, 0));
+        hubs.told((260..=380).flat_map(|q| (-50..=50).map(move |r| ((q, r), level((q, r))))));
+        assert!(hubs.founds((300, 0)) && !hubs.founds((342, 0)));
+        let below = hubs.founded((300, 0));
+        assert!(hubs.ground(below).unwrap().tiles.iter().all(|&(q, _)| q <= 305));
+        assert!(hubs.founds((311, 0)), "over the cliff it is no hub's ground");
+        let above = hubs.founded((311, 0));
+        let grown = { let plan = hubs.planned(below, 30); carried(&mut hubs, plan) };
+        assert!(grown.taken.is_empty() && hubs.ground(below).unwrap().tiles.iter().all(|&(q, _)| q <= 305));
+        let held = hubs.ground(below).unwrap();
+        assert!(held.wall.len() < held.rim.len() && held.long == hubs.hub(below).unwrap().wall());
+        assert_eq!((hubs.holding((305, 0)), hubs.holding((306, 0))), (Some(below), Some(above)));
+        let mut again = Hubs::new((0, 0));
+        again.recall(hubs.kept(), Vec::new());
+        for id in [below, above] {
+            assert_eq!((again.ground(id), again.way_in(id)), (hubs.ground(id), hubs.way_in(id)));
+        }
+    }
+
     /// A wall's way in is the tile of it nearest the hearth that leaves
     /// the hub, and of those as near the one on the gentlest ground.
     #[test]
@@ -1387,16 +1435,17 @@ mod tests {
         let gate = on_flat.way_in(id).expect("a camp has a way in");
         assert!(on_flat.ground(id).unwrap().wall.contains(&gate));
         assert!(on_flat.paths(id).any(|(tile, _)| tile == gate), "a path comes to the way in");
-        // The same camp surveyed with that tile on a crag: the way in a plan leaves is elsewhere
+        // The same camp surveyed with the ground beside that tile a level up: of the tiles as near, the way in a plan leaves is a gentler one
         let ground = on_flat.ground(id).unwrap().tiles.clone();
-        on_flat.survey(id, BTreeSet::new(), BTreeSet::new(), ground.into_iter().map(|tile| (tile, if tile == gate { 9 } else { 0 })), []);
+        let about = qrz::DIRECTIONS.iter().map(|d| (gate.0 + d.q, gate.1 + d.r)).find(|tile| ground.binary_search(tile).is_err()).expect("the way in leaves the hub");
+        on_flat.survey(id, BTreeSet::new(), ground.into_iter().chain([about]).map(|tile| (tile, if tile == about { 1 } else { 0 })), []);
         let plan = on_flat.planned(id, plan::CAMP);
         carried(&mut on_flat, plan);
         assert!(on_flat.ground(id).unwrap().wall.contains(&gate), "the wall stands where it did");
         assert_ne!(on_flat.way_in(id), Some(gate));
         // A tree grown on it, the way in is placed again as the ground is next looked at
         let way = on_flat.way_in(id).unwrap();
-        on_flat.survey(id, BTreeSet::from([way]), BTreeSet::new(), [], []);
+        on_flat.survey(id, BTreeSet::from([way]), [], []);
         let other = on_flat.way_in(id).expect("the rest of the wall is open");
         assert!(other != way && on_flat.paths(id).any(|(tile, _)| tile == other), "a path comes to it there");
         // Kept and laid again with no survey, its way in is where it was

@@ -75,6 +75,11 @@ impl Frame {
     }
 }
 
+/// Every body on four legs, as [`frame`] has it.
+pub fn frames() -> impl Iterator<Item = Frame> {
+    FRAMES.iter().filter_map(|(stem, _)| frame(stem))
+}
+
 /// How the body `stem` is laid out, or None for one that is not on four
 /// legs.
 pub fn frame(stem: &str) -> Option<Frame> {
