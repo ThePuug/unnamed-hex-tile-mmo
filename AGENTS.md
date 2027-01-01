@@ -1027,7 +1027,8 @@ prepass knows nothing of it. A solid body drawn see-through for a while, a
 lurker (`systems::ghost`), is no gel and gets no edge.
 
 **Clips.** An actor's GLB names its animations â€” `_tee`, `idle`, `walk`,
-`jog`, `run`, `back`, `swim`, `tread`, `jump`, the jumps taken at a run,
+`jog`, `run`, `back`, `sidle` and `shuffle`, a step to its left and the quick
+one, `swim`, `tread`, `jump`, the jumps taken at a run,
 `hurdle` on four legs and `hurdle_left` and `hurdle_right` off a person's
 one foot or the other, `attack` and `heavy`, the simple blow and the heavy
 one, which every body that fights has, `counter`, `chop`, `mine`, `pickup`,
@@ -1042,15 +1043,18 @@ for a Leap, whichever way it goes, and for a blow that springs its user clear â€
 `Gltf::named_animations` when the scene is ready, so a new clip is a new
 name and an actor lacking one has no node for it: a Frenzy or a heavy blow it
 lacks plays its `attack` (`Clip::stand_in`). A clip that lands a blow declares
-its `strike`, the moment it meets what it hits, and `animator::play_abilities` plays the wind-up
+its `strike`, the moment it meets what it hits, and is wound up
 against the activation so the strike falls as it ends; a clip declaring
 none plays as authored. A player's swing is one clip to a class of weapon,
 `swing_sword`, `swing_axe`, `swing_mace`, or `swing_fist` for a bare hand, which declares
-its `blows`, the `strike` of each and the `freeze` it is held at behind it, and
-is no one-shot: `client::systems::swing` lays it over whatever the body is at,
-from `spine1` up over a gait, by masks in the graph, and the legs with it only
-where the body stands. It holds at a freeze for as long as the next blow may
-follow (`Tuning::chain_secs`) and then gives way. Its pose is worked out from
+its `blows`, the `strike` of each and the `freeze` it is held at behind it. It
+holds at a freeze for as long as the next blow may
+follow (`Tuning::chain_secs`) and then gives way. All a body does, a swing or a
+one-shot, `client::systems::swing` lays over whatever it is at, which goes on
+under it: of a body that swings, from `spine1` up by masks in the graph, and the
+legs with it only where it stands or is carried by what it does; of any other,
+whole, and it lets go of a blow that has landed to go on. Nothing but that plays
+one, or a gait under it stops. Its pose is worked out from
 the clock each frame and never played, so it is the same on every client; what
 is added to it that is kept from frame to frame parts them. The actor holds its `Gltf` root (`animator::Rig`) from spawn or the names are gone by then. A
 jump clip never rises: the armature node's `animgen` extras declare
@@ -1073,6 +1077,12 @@ flight slower by the time that saves, so a cycle lasts as authored while
 the physics carries the actor on through the air. A gait with no flight spins its
 feet to match the ground. Moving back against its facing, an actor plays
 its `back` gait forward where it has one, else its gait ahead reversed.
+Squarely to a side it steps with its chest ahead, `sidle` or `shuffle` by its
+pace, played backward to its right, and on any course between that and ahead or
+back its body is turned under it until its gait goes that way (`Clips::leans`),
+as a body with no such step is to the side itself. On its own two feet its chest
+is turned back by as much (`client::systems::waist`), so what it does goes by its
+heading whatever its legs are at.
 
 **The fallen.** One that dies is gone from the server at once, a player
 kept waiting for its respawn, and what is left of it is the client's: a

@@ -1,17 +1,16 @@
 //! Which of an actor's clips plays: the walk, the jog or the run while it
-//! moves, whichever its pace keeps the feet on the ground at, the idle while it
-//! stands, the swim and the tread for each afloat, a one-shot over either as the server says it began a skill
-//! or swung, held until the one-shot ends, and the jump in three parts
-//! while the physics carries the actor through the air. A one-shot that
-//! declares its strike is played against the server's clock, so the blow
-//! is drawn as the activation ends (`Swing`).
+//! moves, the sidle or the shuffle to a side, whichever its pace keeps the feet
+//! on the ground at, the idle while it stands, the swim and the tread for each
+//! afloat, and the jump in three parts while the physics carries the actor
+//! through the air. Over any of them lies what it does, a skill or a swing, from
+//! when the server says it began it (`systems::swing`).
 
 use std::{ collections::HashMap, time::Duration };
 
 use bevy::{ animation::ActiveAnimation, gltf::GltfNode, prelude::* };
 use serde::Deserialize;
 
-use crate::{components::*, systems::swing::{Combos, Swings}};
+use crate::{components::*, systems::swing::{wind_up, Combos, Swings}};
 use common_bevy::{
     components::{ entity_type::{ actor::ActorIdentity, EntityType }, equipment::{ Equipment, Slot }, heading::{ Course, Heading }, keybits::KeyBits, position::{ Position, VisualPosition }, status::Status, * },
     message::{ AbilityType, Do, Event, Outcome },
@@ -33,6 +32,11 @@ pub enum Clip {
     Jog,
     Run,
     Back,
+    /// A step to its left with its chest square ahead, a foot always down, and
+    /// the quick one; played backward, to its right. Only the peoples' bodies
+    /// have them.
+    Sidle,
+    Shuffle,
     /// Afloat and moving: a cycle that declares the water it covers.
     Swim,
     /// Afloat and still.
@@ -80,8 +84,8 @@ pub enum Clip {
 }
 
 impl Clip {
-    pub const ALL: [Clip; 33] = [
-        Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim, Clip::Tread,
+    pub const ALL: [Clip; 35] = [
+        Clip::Tee, Clip::Idle, Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Sidle, Clip::Shuffle, Clip::Swim, Clip::Tread,
         Clip::Turn, Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight, Clip::Attack, Clip::Counter,
         Clip::Frenzy, Clip::Parry, Clip::Disengage, Clip::Heavy, Clip::Slam,
         Clip::Chop, Clip::Mine, Clip::Pickup, Clip::Work, Clip::Sleep, Clip::Grazing, Clip::Mounted, Clip::Glide,
@@ -89,8 +93,9 @@ impl Clip {
         Clip::Death,
     ];
 
-    /// The one-shots an ability plays, each held until it ends.
-    const ONE_SHOTS: [Clip; 7] = [Clip::Attack, Clip::Heavy, Clip::Slam, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
+    /// The one-shots an ability plays, each laid over the body by
+    /// `systems::swing`.
+    pub const ONE_SHOTS: [Clip; 7] = [Clip::Attack, Clip::Heavy, Clip::Slam, Clip::Counter, Clip::Frenzy, Clip::Parry, Clip::Disengage];
 
     /// The jumps, each a whole one with moments of its own.
     const JUMPS: [Clip; 4] = [Clip::Jump, Clip::Hurdle, Clip::HurdleLeft, Clip::HurdleRight];
@@ -98,9 +103,12 @@ impl Clip {
     /// The cycles that cover ground ahead, slowest first.
     const GAITS: [Clip; 3] = [Clip::Walk, Clip::Jog, Clip::Run];
 
+    /// The cycles that cover ground to a side, slowest first.
+    const SIDEWAYS: [Clip; 2] = [Clip::Sidle, Clip::Shuffle];
+
     /// Every cycle that declares the ground it covers: the gaits ahead, the
-    /// one moving back against the facing, and the swim.
-    const STRIDED: [Clip; 5] = [Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Swim];
+    /// one moving back against the facing, those to a side, and the swim.
+    const STRIDED: [Clip; 7] = [Clip::Walk, Clip::Jog, Clip::Run, Clip::Back, Clip::Sidle, Clip::Shuffle, Clip::Swim];
 
     /// The animation's name in the asset.
     pub fn name(self) -> &'static str {
@@ -111,6 +119,8 @@ impl Clip {
             Clip::Jog => "jog",
             Clip::Run => "run",
             Clip::Back => "back",
+            Clip::Sidle => "sidle",
+            Clip::Shuffle => "shuffle",
             Clip::Swim => "swim",
             Clip::Tread => "tread",
             Clip::Turn => "turn",
@@ -194,7 +204,7 @@ impl Clip {
     /// What an actor whose asset lacks this one-shot plays instead: a
     /// Frenzy and a heavy blow fall back to the attack, a slam to the heavy blow.
     /// A Leap has none, drawn by its displacement alone.
-    fn stand_in(self) -> Option<Clip> {
+    pub fn stand_in(self) -> Option<Clip> {
         match self {
             Clip::Frenzy | Clip::Heavy => Some(Clip::Attack),
             Clip::Slam => Some(Clip::Heavy),
@@ -301,40 +311,17 @@ impl Stride {
     }
 }
 
-/// The slowest and the fastest a clip's wind-up plays against its authored
-/// rate. An activation longer than the slowest fills starts the clip late;
-/// one shorter than the fastest fills starts it part-way in.
-const SLOWEST: f32 = 0.5;
-const FASTEST: f32 = 2.0;
-
-/// How a clip that strikes `strike` seconds in is played against an
-/// activation, so the strike falls as the activation ends: its wind-up at
-/// `rate`, the clip's time a function of the time the activation has left
-/// alone, so a client that hears of it late draws the same pose.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Swing {
-    strike: f32,
-    rate: f32,
-}
-
-impl Swing {
-    /// The swing for an activation `length` seconds long: the rate that
-    /// fills it with the wind-up, held within the band.
-    fn new(strike: f32, length: f32) -> Swing {
-        let rate = if length > 0.0 { (strike / length).clamp(SLOWEST, FASTEST) } else { FASTEST };
-        Swing { strike, rate }
-    }
-
-    /// Where the clip stands with `left` seconds of the activation to
-    /// run, None while it has yet to start.
-    fn at(&self, left: f32) -> Option<f32> {
-        let seconds = self.strike - left * self.rate;
-        (seconds >= 0.0).then_some(seconds)
-    }
-}
-
 /// The slowest a turn on the spot is stepped, against its authored rate.
 const SLOWEST_STEP: f32 = 0.25;
+
+/// Bearings a body is turned toward the side it goes to by a gait ahead.
+const LEAN: i32 = 3;
+
+/// Whether an actor goes on its own two feet, or would: it rides nothing and
+/// does not glide, and is not `afloat`.
+pub fn afoot(status: Option<&Status>, air: Option<&AirTime>, afloat: bool) -> bool {
+    !afloat && status.is_none_or(|status| status.mounted.is_none()) && air.is_none_or(|air| air.step != Air::Gliding)
+}
 
 /// How much nearer its authored pace the other gait must play before an
 /// actor changes to it, as a ratio, so a pace between the two holds one.
@@ -350,7 +337,6 @@ pub struct Clips {
     jumps: HashMap<Clip, Moments>,
     strides: HashMap<Clip, Stride>,
     freezes: HashMap<Clip, f32>,
-    strikes: HashMap<Clip, f32>,
     /// How fast [`Clip::Turn`] turns the body as authored, in radians a
     /// second
     turns: Option<f32>,
@@ -358,12 +344,12 @@ pub struct Clips {
 
 impl Clips {
     /// Builds an actor's graph from the animations its GLB names, one node
-    /// per clip it holds and those of its swings, and reads what its armature
-    /// node declares.
+    /// per clip it holds and those of what is laid over them, and reads what its
+    /// armature node declares.
     pub fn from_gltf(gltf: &Gltf, nodes: &Assets<GltfNode>) -> (AnimationGraph, Clips, Combos) {
         let mut graph = AnimationGraph::new();
         let mut clips = Clips::default();
-        for clip in Clip::ALL {
+        for clip in Clip::ALL.into_iter().filter(|clip| !Clip::ONE_SHOTS.contains(clip)) {
             if let Some(handle) = gltf.named_animations.get(clip.name()) {
                 clips.nodes.insert(clip, graph.add_clip(handle.clone(), 1.0, graph.root));
             }
@@ -377,7 +363,8 @@ impl Clips {
         clips.declare(&declared, size);
         let combos = Combos::from_gltf(gltf, nodes, &mut graph, |name| {
             let declared = declared.animgen.get(name)?;
-            Some((declared.blows.clone()?, declared.seconds?))
+            let one = declared.strike.map(|strike| Landing { strike, freeze: None });
+            Some((declared.blows.clone().unwrap_or(Vec::from_iter(one)), declared.seconds?))
         });
         (graph, clips, combos)
     }
@@ -394,9 +381,6 @@ impl Clips {
             let Some(d) = declared.animgen.get(clip.name()) else { continue };
             if let Some(freeze) = d.freeze {
                 clips.freezes.insert(clip, freeze);
-            }
-            if let Some(strike) = d.strike {
-                clips.strikes.insert(clip, strike);
             }
         }
         clips.turns = declared.animgen.get(Clip::Turn.name()).and_then(|d| Some(d.turns?.to_radians() / d.seconds?)).filter(|&pace| pace > 0.0);
@@ -420,12 +404,6 @@ impl Clips {
         self.nodes.get(&clip).copied()
     }
 
-    /// The node an ability's `clip` plays at, the clip itself where the
-    /// asset has it and its stand-in where not, with the clip it is.
-    fn playing(&self, clip: Clip) -> Option<(Clip, AnimationNodeIndex)> {
-        std::iter::successors(Some(clip), |clip| clip.stand_in()).find_map(|clip| Some((clip, self.node(clip)?)))
-    }
-
     /// Whether `node` plays `clip`.
     pub fn is(&self, node: AnimationNodeIndex, clip: Clip) -> bool {
         self.node(clip) == Some(node)
@@ -434,11 +412,6 @@ impl Clips {
     /// The moment `clip` is held at, where it declares one.
     fn freeze(&self, clip: Clip) -> Option<f32> {
         self.freezes.get(&clip).copied()
-    }
-
-    /// The moment `clip`'s blow meets what it hits, where it declares one.
-    fn strike(&self, clip: Clip) -> Option<f32> {
-        self.strikes.get(&clip).copied()
     }
 
     /// The jump one plays, and its moments, where the asset has one and
@@ -490,18 +463,40 @@ impl Clips {
     }
 
     /// The gait an actor covering ground at `speed` plays under `scale`,
-    /// and its rate: of the gaits with a declared stride, the one whose
-    /// rate lies nearest its authored pace, `current` held until another
-    /// is nearer by [`GAIT_SWITCH`]. With none declared, the walk as
-    /// authored.
+    /// and its rate, the nearest of those ahead ([`Clips::nearest`]): with none
+    /// declared, the walk as authored.
     fn gait(&self, speed: f32, scale: f32, current: Option<AnimationNodeIndex>) -> Option<(AnimationNodeIndex, f32)> {
+        self.nearest(&Clip::GAITS, speed, scale, current).or_else(|| Some((self.node(Clip::Walk)?, 1.0)))
+    }
+
+    /// Of `gaits` with a declared stride, the one whose rate at `speed` under
+    /// `scale` lies nearest its authored pace, and that rate, `current` held
+    /// until another is nearer by [`GAIT_SWITCH`].
+    fn nearest(&self, gaits: &[Clip], speed: f32, scale: f32, current: Option<AnimationNodeIndex>) -> Option<(AnimationNodeIndex, f32)> {
         // How far a rate lies from the authored pace, the current gait's
         // taken as nearer by the switch margin.
         let cost = |node, rate: f32| rate.ln().abs() - if Some(node) == current { GAIT_SWITCH.ln() } else { 0.0 };
-        Clip::GAITS.iter()
+        gaits.iter()
             .filter_map(|clip| Some((self.node(*clip)?, self.strides.get(clip)?.rate(speed, scale))))
             .min_by(|a, b| cost(a.0, a.1).total_cmp(&cost(b.0, b.1)))
-            .or_else(|| Some((self.node(Clip::Walk)?, 1.0)))
+    }
+
+    /// Whether it goes along `course` by a gait to a side: squarely to one, on
+    /// its own two feet, where its asset has one.
+    fn sidles(&self, course: Course, afoot: bool) -> bool {
+        afoot && course.squarely_aside() && Clip::SIDEWAYS.iter().any(|clip| self.strides.contains_key(clip))
+    }
+
+    /// How many bearings to its right a body going along `course` is turned under
+    /// its chest, so that its gait covers the ground it goes over: toward the
+    /// side it goes to ahead, the other giving ground, and none where it has a
+    /// gait to a side.
+    pub fn leans(&self, course: Course, afoot: bool) -> i32 {
+        match course.side() as i32 * LEAN {
+            _ if self.sidles(course, afoot) => 0,
+            lean if course.aback() => -lean,
+            lean => lean,
+        }
     }
 }
 
@@ -531,8 +526,8 @@ impl Jumping {
         match air {
             Air::Crouching { left, .. } => {
                 let left = left as f32 / 1000.0;
-                let swing = Swing::new(moments.leave, left);
-                anim.set_seek_time(swing.at(left).unwrap_or(0.0)).set_speed(swing.rate);
+                let rate = wind_up(moments.leave, left);
+                anim.set_seek_time((moments.leave - left * rate).max(0.0)).set_speed(rate);
                 Jumping(Phase::Crouching)
             }
             Air::Rising(_) => {
@@ -594,70 +589,27 @@ impl Jumping {
 /// How long a jump blends in: over before its push, or it is launched half
 /// in the gait it came from.
 const LAUNCH: Duration = Duration::from_millis(40);
-/// How long a one-shot blends in and the gaits and idle blend between.
+/// How long a fall, a glide and a death blend in, and then the gaits and the
+/// idle.
 const BLEND: Duration = Duration::from_millis(120);
+const SETTLE: Duration = Duration::from_millis(300);
 /// How long a blow that springs its user clear waits to see the slide
 /// begin: the two are told together and taken by different systems.
 const SPRING_WAIT: Duration = Duration::from_millis(250);
-const SETTLE: Duration = Duration::from_millis(300);
 
-/// A skill's swing under way: the clip winding up to the moment its
-/// activation ends.
-struct WindUp {
-    ability: AbilityType,
-    ends: Moment,
-    node: AnimationNodeIndex,
-    swing: Swing,
-    /// Whether the clip has begun: an activation longer than its wind-up
-    /// fills at the slowest rate starts it late.
-    started: bool,
-}
-
-impl WindUp {
-    /// Draws the clip where it stands with `left` seconds of the
-    /// activation to run. Returns whether the wind-up is over: the blow
-    /// landed and the follow-through playing as authored, or the body
-    /// taken by something else.
-    fn advance(&mut self, left: f32, player: &mut AnimationPlayer, transitions: &mut AnimationTransitions) -> bool {
-        if self.started && transitions.get_main_animation() != Some(self.node) {
-            return true;
-        }
-        let Some(seconds) = self.swing.at(left) else { return false };
-        if !self.started {
-            transitions.play(player, self.node, BLEND);
-            self.started = true;
-        }
-        let Some(anim) = player.animation_mut(self.node) else { return true };
-        let landed = left <= 0.0;
-        anim.set_seek_time(seconds).set_speed(if landed { 1.0 } else { self.swing.rate });
-        landed
-    }
-}
-
-/// Every wind-up under way, by the actor swinging.
-#[derive(Default)]
-pub struct WindUps(HashMap<Entity, WindUp>);
-
-/// Plays an ability's one-shot against its activation, where the actor's
-/// graph has that clip or its stand-in. A clip that declares its strike winds
-/// up so the strike falls as the activation ends (`Swing`), and blends
-/// back to the idle at once where the activation is interrupted or
-/// cancelled. A clip declaring none plays from its start as authored, and a
-/// parry's from its strike, up from its press. An activation told again
-/// starts nothing (`Heard`). A blow that springs its user clear
-/// ([`Clip::clear`]) plays that clip as the slide begins, and none where
-/// the ground gave it no slide. A blow of a player's swing is that of what it
-/// has in hand ([`Swings`]), laid over whatever its body is at. The dead swing
-/// nothing.
-#[allow(clippy::too_many_arguments)]
+/// Lays what each actor does over what its body is at ([`Swings`]), by the clip
+/// its ability plays ([`Clip::of`]) or its swing with what it has in hand. One
+/// stopped, interrupted or cancelled, gives way at once. An activation told
+/// again starts nothing (`Heard`). A blow that springs its user clear
+/// ([`Clip::clear`]) plays that clip as the slide begins, and none where the
+/// ground gave it no slide. The dead do nothing.
 pub fn play_abilities(
     mut reader: MessageReader<Do>,
-    actors: Query<(&Animates, Has<Displacing>, Option<&Equipment>), Without<DeathMarker>>,
-    mut q_anim: Query<(&mut AnimationPlayer, &mut AnimationTransitions, &Clips, &Combos)>,
+    actors: Query<(&Animates, Has<Displacing>, Option<&Equipment>, Has<DeathMarker>)>,
+    mut q_anim: Query<(&mut AnimationPlayer, &AnimationTransitions, &Clips, &Combos)>,
     mut swings: Local<HashMap<Entity, Swings>>,
     tuning: Res<common_bevy::tuning::Tuning>,
     mut heard: Local<crate::systems::combat::Heard>,
-    mut winding: Local<WindUps>,
     mut springing: Local<HashMap<Entity, (Clip, Moment)>>,
     server: Res<crate::resources::Server>,
     time: Res<Time>,
@@ -666,90 +618,46 @@ pub fn play_abilities(
     let now = server.now(time.elapsed().as_millis());
     let chain = lasting(tuning.chain_secs);
     for message in reader.read() {
-        let (ent, activation) = match message.event {
-            Event::Activate { ent, activation } if heard.fresh(ent, &activation) => (ent, activation),
+        match message.event {
+            Event::Activate { ent, activation } if heard.fresh(ent, &activation) => {
+                let Ok((animates, _, worn, false)) = actors.get(ent) else { continue };
+                let Ok((.., combos)) = q_anim.get(animates.0) else { continue };
+                let held = worn.and_then(|worn| worn.worn(Slot::MainHand)).map(|item| item.piece.set().kind);
+                swings.entry(ent).or_insert_with(|| Swings::on(animates.0)).begin(combos, &activation, held, chain);
+            }
             Event::Resolved { ent, ability, outcome: Outcome::Interrupted | Outcome::Cancelled, .. } => {
-                if let Some(swung) = swings.get_mut(&ent).filter(|_| AbilityType::SWING.contains(&ability)) {
-                    swung.let_go(now);
+                if let Some(swung) = swings.get_mut(&ent) {
+                    swung.stopped(ability, now);
                 }
-                if winding.0.get(&ent).is_some_and(|wound| wound.ability == ability) {
-                    let wound = winding.0.remove(&ent).expect("found above");
-                    let Ok((animates, ..)) = actors.get(ent) else { continue };
-                    let Ok((mut player, mut transitions, clips, _)) = q_anim.get_mut(animates.0) else { continue };
-                    if let Some(idle) = clips.node(Clip::Idle).filter(|_| wound.started && transitions.get_main_animation() == Some(wound.node)) {
-                        transitions.play(&mut player, idle, BLEND).set_speed(1.).repeat();
-                    }
-                }
-                continue;
             }
             Event::Resolved { ent, ability, outcome: Outcome::Landed | Outcome::Blocked | Outcome::Missed, dot: false, .. } => {
                 if let Some(clip) = Clip::clear(ability) {
                     springing.insert(ent, (clip, seen + SPRING_WAIT));
                 }
-                continue;
             }
-            _ => continue,
-        };
-        let ability = activation.ability;
-        let Ok((animates, _, worn)) = actors.get(ent) else { continue };
-        let Ok((mut player, mut transitions, clips, combos)) = q_anim.get_mut(animates.0) else { continue };
-        let held = worn.and_then(|worn| worn.worn(Slot::MainHand)).map(|item| item.piece.set().kind);
-        let swung = swings.entry(ent).or_insert_with(|| Swings::on(animates.0));
-        if swung.begin(combos, &activation, held, chain) {
-            // What it was at besides is over, and its legs are its own again
-            winding.0.remove(&ent);
-            let busy = transitions.get_main_animation().is_some_and(|node| Clip::ONE_SHOTS.iter().any(|&clip| clips.is(node, clip)));
-            if let Some(idle) = clips.node(Clip::Idle).filter(|_| busy) {
-                transitions.play(&mut player, idle, BLEND).set_speed(1.).repeat();
-            }
-            continue;
-        }
-        let Some(clip) = Clip::of(ability) else { continue };
-        swung.let_go(now);
-        let Some((clip, node)) = clips.playing(clip) else { continue };
-        match clips.strike(clip) {
-            // A parry is up from its press, so its sweep is shown then
-            strike if ability == AbilityType::Parry => {
-                let anim = transitions.play(&mut player, node, BLEND).set_speed(1.0);
-                if let Some(strike) = strike {
-                    anim.set_seek_time(strike);
-                }
-            }
-            Some(strike) => {
-                let swing = Swing::new(strike, activation.length.as_secs_f32());
-                winding.0.insert(ent, WindUp { ability, ends: activation.ends(), node, swing, started: false });
-            }
-            None => {
-                transitions.play(&mut player, node, BLEND).set_speed(1.0);
-            }
+            _ => {}
         }
     }
-
-    swings.retain(|&ent, swung| {
-        let Ok((mut player, transitions, clips, combos)) = q_anim.get_mut(swung.player) else { return false };
-        if actors.get(ent).is_err() {
-            swung.stop(combos, &mut player);
-            return false;
-        }
-        let stands = transitions.get_main_animation().is_some_and(|node| clips.is(node, Clip::Idle));
-        swung.lay(combos, &mut player, now, chain, stands, time.delta())
-    });
-    winding.0.retain(|&ent, wound| {
-        let Ok((animates, ..)) = actors.get(ent) else { return false };
-        let Ok((mut player, mut transitions, ..)) = q_anim.get_mut(animates.0) else { return false };
-        !wound.advance(now.until(wound.ends).as_secs_f32(), &mut player, &mut transitions)
-    });
     springing.retain(|&ent, &mut (clip, until)| {
-        let Ok((animates, sliding, _)) = actors.get(ent) else { return false };
+        let Ok((animates, sliding, _, false)) = actors.get(ent) else { return false };
         if !sliding {
             return seen < until;
         }
-        if let Ok((mut player, mut transitions, clips, _)) = q_anim.get_mut(animates.0) {
-            if let Some(node) = clips.node(clip) {
-                transitions.play(&mut player, node, BLEND).set_speed(1.0);
-            }
+        if let Ok((.., combos)) = q_anim.get(animates.0) {
+            swings.entry(ent).or_insert_with(|| Swings::on(animates.0)).play(combos, clip, now);
         }
         false
+    });
+    swings.retain(|&ent, swung| {
+        let Ok((mut player, transitions, clips, combos)) = q_anim.get_mut(swung.player) else { return false };
+        let Ok((_, carried, _, fallen)) = actors.get(ent) else { return false };
+        if fallen {
+            swung.let_go(now);
+        }
+        // Carried by what it does, as by a leap, it takes no step of its own,
+        // and one that only turns is going nowhere
+        let stands = carried || transitions.get_main_animation().is_some_and(|node| [Clip::Idle, Clip::Turn].iter().any(|&clip| clips.is(node, clip)));
+        swung.lay(combos, &mut player, now, chain, stands, time.delta())
     });
 }
 
@@ -809,8 +717,8 @@ pub fn update(
         // one longer than a tile clings to is ground it covers too.
         let covers = if long { travel.length() } else { travel.xz().length() };
         let ground_speed = if vis_pos.duration > 0.0 { covers / vis_pos.duration } else { 0.0 };
-        // Moving against the facing plays the gait in reverse.
-        // To a side it goes ahead, its body turned that way (`actor::update`).
+        // Moving against the facing plays the gait in reverse. Between ahead
+        // or back and a side its body is turned under its chest (`Clips::leans`).
         let backs = match motion.and_then(|motion| motion.course) {
             Some(course) if long => course.aback(),
             _ => travel.xz().dot(heading.to_world_dir()) < -0.2 * travel.xz().length(),
@@ -846,7 +754,7 @@ pub fn update(
         // The jump: started as the actor crouches for it, held at its
         // freeze while the physics carries the actor, let reach for the
         // ground as the fall ends, and played out once the ground comes.
-        // Anything else playing over it — an ability — ends it.
+        // Anything else played in its place ends it.
         let airborne = airtime.step.airborne();
         let blend = if matches!(airtime.step, Air::Crouching { .. } | Air::Rising(_)) { LAUNCH } else { BLEND };
         // Under a glider it hangs from the bar for as long as it glides,
@@ -908,13 +816,6 @@ pub fn update(
             _ => {}
         }
 
-        // An ability's one-shot holds the actor until it ends.
-        if let Some(node) = main {
-            let one_shot = Clip::ONE_SHOTS.iter().any(|&clip| clips.is(node, clip));
-            if one_shot && player.animation(node).is_some_and(|a| !a.is_finished()) {
-                continue;
-            }
-        }
         // At work, the actor loops its work's clip; stooped to its pile and
         // standing, it plays the pickup to its freeze and holds there by
         // speed. Either where its asset has the clip.
@@ -935,16 +836,18 @@ pub fn update(
         // An actor with no jump keeps its gait in the air.
         if is_moving || (airborne && stood.is_none()) {
             let current = main.filter(|&node| clips.is_gait(node));
-            // Afloat it swims, where its asset has a swim; moving back, an
-            // actor with a gait for it plays that forward, and one without
-            // plays its gait ahead, or its swim, in reverse.
-            let swim = if afloat { clips.swim(ground_speed, transform.scale.y) } else { None };
-            let back = if direction < 0.0 && swim.is_none() { clips.back(ground_speed, transform.scale.y) } else { None };
-            let (gait, rate, direction) = match swim.or(back).or_else(|| clips.gait(ground_speed, transform.scale.y, current)) {
-                Some((node, rate)) if back.is_some() => (node, rate, 1.0),
-                Some((node, rate)) => (node, rate, direction),
-                None => continue,
-            };
+            // Afloat it swims, where its asset has a swim; squarely to a side it
+            // steps that way, where it has a step for it, to its right its step
+            // to the left in reverse; moving back, an actor with a gait for it
+            // plays that forward, and one without plays its gait ahead, or its
+            // swim, in reverse.
+            let scale = transform.scale.y;
+            let swim = if afloat { clips.swim(ground_speed, scale) } else { None };
+            let side = course.filter(|&course| clips.sidles(course, afoot(status, Some(&airtime), afloat)));
+            let aside = side.and_then(|side| Some((clips.nearest(&Clip::SIDEWAYS, ground_speed, scale, current)?, -f32::from(side.side()))));
+            let back = if direction < 0.0 && swim.is_none() { clips.back(ground_speed, scale).map(|gait| (gait, 1.0)) } else { None };
+            let Some(((gait, rate), direction)) = aside.or(back)
+                .or_else(|| Some((swim.or_else(|| clips.gait(ground_speed, scale, current))?, direction))) else { continue };
             if main != Some(gait) {
                 // The gaits all land the same foot at the start of their
                 // cycle, so a change carries the cycle's phase across.
@@ -956,13 +859,10 @@ pub fn update(
                     anim.set_seek_time(phase * stride.seconds);
                 }
             } else if let Some(anim) = player.animation_mut(gait) {
-                // Forward, a lofted gait keeps its footfall and slows its
-                // flights to cover the rest (`Stride::lope`).
-                let speed = match clips.stride_of(gait) {
-                    Some(stride) if direction > 0.0 => stride.lope(rate, anim.seek_time().rem_euclid(stride.seconds)),
-                    _ => rate * direction,
-                };
-                anim.set_speed(speed);
+                // A lofted gait keeps its footfall and slows its flights to
+                // cover the rest (`Stride::lope`).
+                let rate = clips.stride_of(gait).map_or(rate, |stride| stride.lope(rate, anim.seek_time().rem_euclid(stride.seconds)));
+                anim.set_speed(rate * direction);
             }
         } else if let Some((node, rate)) = trunks.get(mount.map_or(entity, |mount| mount.horse())).ok()
             .filter(|_| !afloat).and_then(|trunk| clips.turn(trunk.pace()))
@@ -1019,18 +919,6 @@ mod tests {
             real += dt;
         }
         (real, grounded)
-    }
-
-    /// How long before the activation's end the clip starts, and where in
-    /// it, stepping the time left down from `length`.
-    fn start(swing: &Swing, length: f32) -> (f32, f32) {
-        let mut left = length;
-        loop {
-            if let Some(seconds) = swing.at(left) {
-                return (left, seconds);
-            }
-            left -= 0.001;
-        }
     }
 
     /// One that comes down running is in its gait at once, and so is one
@@ -1103,51 +991,43 @@ mod tests {
         assert!(has(&[]).jump(None).is_none());
     }
 
+    /// To a side a body with a step for it goes square ahead, its body turned
+    /// under it for no more than what lies between; one without is turned
+    /// toward its gait ahead, and so is one that swims or rides.
     #[test]
-    fn inside_the_band_the_wind_up_fills_the_activation_and_strikes_at_its_end() {
-        let strike = 0.6;
-        for length in [0.3, 0.45, 0.6, 0.9, 1.2] {
-            let swing = Swing::new(strike, length);
-            let (left, seconds) = start(&swing, length);
-            assert!(length - left < 0.01 && seconds < 0.01, "a {length}s activation starts its clip {left}s out, {seconds}s in");
-            assert_eq!(swing.at(0.0), Some(strike), "a {length}s activation ends off its strike");
-            let mut last = -1.0;
-            for step in (0..10).rev() {
-                let seconds = swing.at(length * step as f32 / 10.0).expect("under way");
-                assert!(seconds >= last, "the clip ran back");
-                last = seconds;
+    fn a_body_is_turned_only_where_it_has_no_step_that_way() {
+        let stepped = |sideways: bool| {
+            let mut clips = Clips::holding(&[Clip::Run, Clip::Sidle, Clip::Shuffle]);
+            let pace = |length| Stride { length, ..lofted() };
+            clips.strides.insert(Clip::Run, pace(7.5));
+            if sideways {
+                clips.strides.extend([(Clip::Sidle, pace(1.44)), (Clip::Shuffle, pace(4.08))]);
             }
+            clips
+        };
+        let (person, horse) = (stepped(true), stepped(false));
+        for (ahead, right, square, turned) in [(1, 0, 0, 0), (1, 1, 3, 3), (0, 1, 0, 3), (0, -1, 0, -3), (-1, 1, -3, -3), (-1, -1, 3, 3), (-1, 0, 0, 0)] {
+            let course = Course::of(ahead, right).unwrap();
+            assert_eq!((person.leans(course, true), person.leans(course, false), horse.leans(course, true)), (square, turned, turned), "{ahead} {right}");
         }
-        assert!(Swing::new(strike, 0.4).rate > Swing::new(strike, 0.8).rate, "a shorter activation winds up no faster than a longer");
+        let plays = |speed: f32, current| Clip::SIDEWAYS.into_iter().find(|&clip| person.is(person.nearest(&Clip::SIDEWAYS, speed, 1.0, current).unwrap().0, clip));
+        assert_eq!([0.9, 1.8, 3.6, 4.5, 5.6].map(|speed| plays(speed, None).unwrap()), [Clip::Sidle, Clip::Sidle, Clip::Shuffle, Clip::Shuffle, Clip::Shuffle]);
+        assert!(horse.nearest(&Clip::SIDEWAYS, 3.0, 1.0, None).is_none());
     }
 
+    /// Every people's file has both, and says how far each goes: the quick one
+    /// off the ground between, the slow one never.
     #[test]
-    fn a_long_activation_starts_its_clip_late_and_never_crawls() {
-        let strike = 0.6;
-        let slowest = Swing::new(strike, strike / SLOWEST);
-        for length in [1.5, 3.0, 10.0] {
-            let swing = Swing::new(strike, length);
-            assert_eq!(swing.rate, slowest.rate, "a {length}s activation crawls");
-            assert_eq!(swing.at(length), None, "a {length}s activation starts at once");
-            let (left, seconds) = start(&swing, length);
-            assert!(seconds < 0.01 && (left - start(&slowest, strike / SLOWEST).0).abs() < 0.01, "it starts {left}s out, {seconds}s in");
-            assert_eq!(swing.at(0.0), Some(strike));
+    fn every_people_steps_to_a_side() {
+        for people in common::look::PEOPLES {
+            let file = file_of(people.body);
+            let declared = Clip::SIDEWAYS.map(|clip| {
+                let said = file["nodes"].as_array().unwrap().iter().find_map(|node| node.pointer(&format!("/extras/animgen/{}", clip.name()))).unwrap_or_else(|| panic!("{} has no {clip:?}", people.body));
+                let (stride, seconds) = (said["stride"].as_f64().unwrap(), said["seconds"].as_f64().unwrap());
+                (stride / seconds, said["flights"].as_array().is_some_and(|flights| !flights.is_empty()))
+            });
+            assert!(declared[0].0 < declared[1].0 && !declared[0].1 && declared[1].1, "{}: {declared:?}", people.body);
         }
-    }
-
-    #[test]
-    fn a_short_activation_starts_its_clip_part_way_in_and_never_blurs() {
-        let strike = 0.6;
-        let mut last = 0.0;
-        for length in [0.25, 0.1, 0.0] {
-            let swing = Swing::new(strike, length);
-            assert_eq!(swing.rate, Swing::new(strike, strike / FASTEST).rate, "a {length}s activation blurs");
-            let seconds = swing.at(length).expect("it starts at once");
-            assert!(seconds > last && seconds <= strike, "a {length}s activation starts {seconds}s in");
-            last = seconds;
-            assert_eq!(swing.at(0.0), Some(strike));
-        }
-        assert_eq!(last, strike, "an activation with no length shows the strike");
     }
 
     #[test]
@@ -1233,18 +1113,6 @@ mod tests {
         let springs: Vec<AbilityType> = AbilityType::ALL.into_iter().filter(|&ability| Clip::clear(ability).is_some()).collect();
         assert!(springs.contains(&AbilityType::Graze) && springs.contains(&AbilityType::Nick), "{springs:?}");
         assert!(springs.iter().all(|&ability| Clip::of(ability) == Some(Clip::Attack)), "{springs:?}");
-    }
-
-    #[test]
-    fn a_clip_declares_its_strike_or_plays_as_authored() {
-        let declared: Extras = serde_json::from_str(
-            r#"{"animgen":{"attack":{"stride":0.0,"seconds":1.25,"strike":0.55},"counter":{"stride":0.0,"seconds":1.5}}}"#,
-        ).expect("the extras parse");
-        let mut clips = Clips::default();
-        clips.declare(&declared, 1.0);
-        assert_eq!(clips.strike(Clip::Attack), Some(0.55));
-        assert_eq!(clips.strike(Clip::Counter), None);
-        assert_eq!(clips.strike(Clip::Frenzy), None);
     }
 
     #[test]

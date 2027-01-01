@@ -206,6 +206,11 @@ impl Course {
         self.0.unsigned_abs() > Self::QUARTER as u8
     }
 
+    /// Whether it goes to a side and neither ahead nor back
+    pub fn squarely_aside(self) -> bool {
+        self.0.unsigned_abs() == Self::QUARTER as u8
+    }
+
     /// The side it goes to: -1 left, 1 right, 0 for neither
     pub fn side(self) -> i8 {
         if self == Course::BACK { 0 } else { self.0.signum() }

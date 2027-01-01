@@ -61,6 +61,7 @@ pub mod spine;
 pub mod trunk;
 pub mod typing;
 pub mod ui;
+pub mod waist;
 pub mod warn;
 pub mod world;
 

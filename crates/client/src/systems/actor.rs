@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::{gltf::GltfNode, prelude::*, world_serialization::WorldInstanceReady};
 use common::body::NOSE;
 
-use crate::{components::*, systems::{following_turn, animator::{Clip, Clips, Rig}}};
+use crate::{components::*, systems::{following_turn, animator::{afoot, Clip, Clips, Rig}, mount::Mount}};
 use common_bevy::{
     components::{
         behind::Behind,
@@ -18,7 +18,7 @@ use common_bevy::{
     moment::Moment,
     plugins::nntree::NearestNeighbor,
     resources::map::Map,
-    systems::movement::{room, support_y_from},
+    systems::movement::{room, support_y_from, swimming},
 };
 
 /// Plays an actor's scene once it is spawned: every clip its GLB holds, each
@@ -37,7 +37,8 @@ pub(crate) fn ready(
     let entity = trigger.entity;
     for child in q_child.iter_descendants(entity) {
         if let Ok(mut player) = q_player.get_mut(child) {
-            commands.entity(entity).insert(Animates(child));
+            // Another body's joints are others
+            commands.entity(entity).insert(Animates(child)).remove::<crate::systems::waist::Waist>();
 
             let (&typ, rig) = query.get(entity).expect("couldn't get entity type");
             // The scene came from the file the rig holds, which names its
@@ -100,11 +101,34 @@ pub fn eased(turn_pace: f32, dt: f32) -> f32 {
     1.0 - (-following_turn(FACING_EASE, turn_pace) * dt).exp()
 }
 
-/// Bearings a body stepping to a side is drawn turned toward it.
-const SIDEWAYS: i32 = 3;
+/// How an actor is drawn turned, each eased: the way it faces, and how far its
+/// body is turned to its right under that for its gait to go the way it does
+/// (`Clips::leans`), and its chest back on its own two feet
+/// (`systems::waist`), in radians.
+#[derive(Clone, Copy, Component, Default)]
+pub struct Poise {
+    facing: Quat,
+    lean: f32,
+    pub chest: f32,
+}
 
-/// Places each actor where it is drawn, turned toward its heading — or,
-/// sliding round a target, toward the way it goes, so it runs round rather
+impl Poise {
+    /// Goes on for `dt` seconds toward facing `heading`, its body turned by
+    /// `leans` bearings and, `afoot`, its chest back by as much, and says how it
+    /// is then drawn.
+    pub fn turned(&mut self, heading: Heading, leans: i32, afoot: bool, turn_pace: f32, dt: f32) -> Quat {
+        self.facing = face(self.facing, heading, turn_pace, dt);
+        let wanted = leans as f32 * std::f32::consts::TAU / HEADING_SLOTS as f32;
+        for (turn, wanted) in [(&mut self.lean, wanted), (&mut self.chest, if afoot { wanted } else { 0.0 })] {
+            let left = wanted - *turn;
+            *turn = if left.abs() < FACING_SNAP { wanted } else { *turn + left * eased(turn_pace, dt) };
+        }
+        if self.lean == 0.0 { self.facing } else { self.facing * Quat::from_rotation_y(-self.lean) }
+    }
+}
+
+/// Places each actor where it is drawn, turned toward its heading ([`Poise`]) —
+/// or, sliding round a target, toward the way it goes, so it runs round rather
 /// than sideways; the heading takes the turn back as the slide ends. It is
 /// drawn off its place where that is nearer rock than it is wide
 /// ([`Clear`]), its middle, its nose and its rear all clear of it; not at
@@ -116,13 +140,15 @@ pub fn update(
     mut query: Query<(
         &Heading, &mut Transform, &VisualPosition, Option<&Displacing>, Option<&Status>, Option<&EntityType>, Option<&KeyBits>, Option<&RemoteMotion>,
         (Option<&mut Clear>, Option<&Lies>, Option<&AirTime>, Has<crate::systems::gathering::Gathering>, Has<Behind>, Option<&DeathMarker>, Has<Viewed>),
+        (&mut Poise, Option<&Animates>, Option<&Mount>),
     ), With<Loc>>,
+    clips: Query<&Clips>,
     (map, origin): (Res<Map>, Res<crate::resources::RenderOrigin>),
     time: Res<Time>,
     sea: crate::plugins::water::Sea,
     settings: Res<common_bevy::settings::Settings>,
 ) {
-    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion, (clear, lies, air, works, long, fallen, viewed)) in &mut query {
+    for (&heading, mut transform0, vis, displacing, status, typ, keys, motion, (clear, lies, air, works, long, fallen, viewed), (mut poise, animates, mount)) in &mut query {
         // The visual, not the position: the same value the camera reads,
         // whichever runs first. Afloat on the sea it rides the swell, as
         // the camera does.
@@ -157,12 +183,13 @@ pub fn update(
 
         let circling = displacing.filter(|d| d.around.is_some())
             .and_then(|_| Heading::toward(vis.from, vis.to));
-        // Stepping to a side it turns its body that way under it, and giving
-        // ground to a side the other, so its gait covers the ground it goes
-        // over. Its heading, which its targeting reads, is as it was.
-        let course = keys.and_then(KeyBits::course).or(motion.and_then(|motion| motion.course));
-        let leans = course.map_or(0, |course| course.side() as i32 * if course.aback() { -SIDEWAYS } else { SIDEWAYS });
-        let turned = face(transform0.rotation, circling.unwrap_or(heading.turned(leans)), Status::turn_pace_of(status, &settings), time.delta_secs());
+        // Its heading, which its targeting reads, is as it was, however its
+        // body is turned to go.
+        let course = keys.and_then(KeyBits::course).or(motion.and_then(|motion| motion.course)).filter(|_| circling.is_none());
+        let afoot = afoot(status, air, swimming(Position::new(origin.tile(), place), ActorIdentity::draft_of(typ, status), &map));
+        let gaits = mount.and_then(Mount::driven).or(animates.map(|animates| animates.0)).and_then(|body| clips.get(body).ok());
+        let leans = gaits.zip(course).map_or(0, |(gaits, course)| gaits.leans(course, afoot));
+        let turned = poise.turned(circling.unwrap_or(heading), leans, afoot, Status::turn_pace_of(status, &settings), time.delta_secs());
         // Written only when it moves: the same value written again marks
         // the whole rig changed and the skin is re-extracted for nothing.
         if transform0.translation != final_pos || transform0.rotation != turned {
@@ -232,8 +259,7 @@ pub fn do_spawn(
                         NearestNeighbor::new(ent, loc),
                         Heading::default(),
                         Turn::default(),
-                        crate::components::Lies::default(),
-                        crate::components::Clear::default(),
+                        (crate::components::Lies::default(), crate::components::Clear::default(), Poise::default()),
                         KeyBits::default(),
                         Visibility::default(),
                         Position::at_tile(qrz),
