@@ -944,7 +944,9 @@ a room stands on the land over it.
 many levels up it throws, and `common::throw` is the one arc the world lays
 it by and the physics flies: a fall from before its top (`movement::thrown`).
 Only a player is thrown (`MovementInput::collides`), a walk ends the sub-step
-where it comes onto one, and on the way up nothing is landed on. No one rides
+where it comes onto one, and on the way up nothing is landed on. One that holds
+no way drifts to its middle as it goes up and comes down (`Walker::drawn`), so it
+is thrown again until it moves. No one rides
 on the way up: the physics has a rider afoot from the moment it is thrown
 (`MovementInput::afoot`), and the server and the replay each take it off its
 horse as that piece ends, by its air (`Air::thrown`), which lasts longer than

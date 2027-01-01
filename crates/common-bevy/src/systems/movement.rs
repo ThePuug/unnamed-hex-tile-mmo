@@ -487,6 +487,11 @@ pub fn thrown(levels: u8) -> Air {
 /// a player whose feet come over it is thrown.
 pub const BOUNCER_RADIUS: f32 = 0.75;
 
+/// How fast one in the air with no way held drifts to the middle of a bouncer,
+/// against its run ([`Walker::drawn`]): from the next tile it is there before the
+/// top of a throw as high as the world lays them.
+const DRIFTS: f32 = 0.25;
+
 /// How long a jump rises that climbs `height`, in milliseconds.
 pub fn rise_time(height: f32) -> f32 {
     (2.0 * height.max(0.0) / JUMP_PULL).sqrt()
@@ -1101,6 +1106,23 @@ impl Walker<'_> {
     fn bounced(&self, at: Vec2, here: Qrz, floor: Option<Qrz>) -> Option<Air> {
         let levels = self.bouncer(floor).filter(|_| self.on_foot())?;
         (self.sprung(here).distance(at) <= BOUNCER_RADIUS + ROUNDS).then(|| thrown(levels))
+    }
+
+    /// Where a bouncer draws one that falls, or is thrown, at `at` over `floor`:
+    /// to the middle of the one it is over, so it comes down on it again, and on
+    /// its way up to that of one in the next tile too, which it was thrown off a
+    /// little aside from. None from over ground that stands higher than the
+    /// bouncer, which is what it was thrown to reach.
+    fn drawn(&self, at: Vec2, here: Qrz, floor: Option<Qrz>) -> Option<Vec2> {
+        let Air::Falling(age) = self.air else { return None };
+        let to = |floor: Option<Qrz>| self.bouncer(floor).and(floor).map(|floor| self.sprung(floor));
+        to(floor).or_else(|| {
+            let beside = qrz::DIRECTIONS.iter().filter(|_| age < 0).filter_map(|&way| {
+                let stood = self.map.stood(Qrz { z: here.z, ..here + way });
+                to(stood.filter(|stood| floor.is_none_or(|floor| floor.z <= stood.z)))
+            });
+            beside.min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
+        })
     }
 
     /// The tile `here` as it is asked of a column by one on its way up from
@@ -2289,6 +2311,15 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
         };
         let (mut dir, mut speed) = (dir.to_world_dir(), input.movement_speed * pace * kept);
         let ahead = heading.to_world_dir();
+        // With no way held it drifts to the middle of a bouncer under it
+        let drawn = if input.course.is_none() && carried.is_none() { walker.drawn(from, here, floor) } else { None };
+        let drifts = drawn.map(|middle| middle - from).filter(|way| way.length() > ROUNDS);
+        if let Some(way) = drifts {
+            let pace = input.movement_speed * DRIFTS;
+            let ms = (way.length() / pace).floor().max(1.0);
+            dt = dt.min(ms.min(dt as f32) as i16);
+            (dir, speed) = (way.normalize(), pace.min(way.length()));
+        }
         let mut backs = false;
         walker.lead = None;
         if let Some(frame) = frame {
@@ -2318,7 +2349,7 @@ pub fn calculate_movement(mut input: MovementInput, mut dt0: i16, map: &Map) -> 
                 }
             }
         }
-        let step = |dt: i16| match (input.course.is_some() || carried.is_some() || backs) && speed > 0.0 {
+        let step = |dt: i16| match (input.course.is_some() || carried.is_some() || drifts.is_some() || backs) && speed > 0.0 {
             true => walker.walk(from, dir, speed, dt, walker.topping(here), floor),
             false => {
                 let under = walker.footing(from, here, floor, walker.y).0;
@@ -5029,6 +5060,52 @@ mod tests {
             }
         }
         map
+    }
+
+    /// One that lets go of its keys as a bouncer throws it drifts to the middle of
+    /// that, and is thrown again and again unhurt until it moves, however its
+    /// time is sliced; it is not drawn back off a wall it was thrown up, nor onto
+    /// a bouncer it only hops beside.
+    #[test]
+    fn a_player_that_holds_no_way_stays_on_its_bouncer() {
+        let map = sprung(25, 20);
+        let off = |input: &MovementInput| (map.convert(input.position.tile).xz() + input.position.offset.xz()).length();
+        for (q, r) in [(0, 1), (1, 0), (-1, 1)] {
+            let way = Heading::from_hex(Qrz { q: -q, r: -r, z: 0 });
+            let onto = MovementInput { position: Position::at_tile(Qrz { q, r, z: 1 }), ..walking(way, true) };
+            for held in [200, 300, 450] {
+                let thrown = carried_on(onto, held, 5, &map, |_| {});
+                assert!(thrown.airtime.thrown(), "{held} ms on it is {:?}", thrown.airtime);
+                let mut ends = Vec::new();
+                for slice in [5, 50, 125] {
+                    let (mut input, mut throws, mut rose) = (MovementInput { course: None, ..thrown }, 0, true);
+                    for _ in 0..12_000 / slice {
+                        let out = advance(input, slice, &map);
+                        assert_eq!(out.fell_ms, 0, "it came down off it, from {held} ms of running");
+                        throws += (out.airtime.thrown() && !rose) as u32;
+                        rose = out.airtime.thrown();
+                        input = MovementInput { airtime: out.airtime, ..carried(input, &out) };
+                    }
+                    assert!(off(&input) < 0.01 && throws >= 3, "thrown {throws} times more it is {} off", off(&input));
+                    ends.push((input.airtime, throws as i32));
+                }
+                let age = |air: &Air| if let Air::Falling(age) = air { *age as i32 } else { i32::MAX };
+                // Each landing lies on a whole millisecond, and may round to either side
+                assert!(ends.iter().all(|(end, throws)| (age(end) - age(&ends[0].0)).abs() <= throws + 1), "{ends:?}");
+            }
+        }
+        // Over the wall it was thrown at, with the bouncer's own tile the next
+        let wall = Map::new(qrz::Map::new(HEX_RADIUS, RISE));
+        for (q, r) in (-4..=4).flat_map(|q| (-4..=4).map(move |r| (q, r))) {
+            let cover = if (q, r) == (0, 0) { common::Cover::NONE.with_bouncer(25) } else { common::Cover::NONE };
+            wall.insert(Qrz { q, r, z: if r < 0 { 20 } else { 0 } }, EntityType::Decorator(Decorator { cover, is_solid: false }));
+        }
+        let over = MovementInput { position: Position::at_tile(Qrz { q: 0, r: -1, z: 24 }), airtime: Air::Falling(-200), ..walking(Heading::NORTH, false) };
+        let down = carried_on(over, 3000, 5, &wall, |_| {});
+        assert_eq!((down.airtime, down.position.tile), (Air::Grounded, Qrz { q: 0, r: -1, z: 21 }));
+        let hops = MovementInput { position: Position::at_tile(Qrz { q: 0, r: 1, z: 1 }), airtime: Air::Rising(JUMP_DURATION_MS), ..walking(Heading::NORTH, false) };
+        let down = carried_on(hops, 2000, 5, &map, |_| {});
+        assert_eq!((down.airtime, down.position.tile), (Air::Grounded, Qrz { q: 0, r: 1, z: 1 }));
     }
 
     /// A player that runs onto a bouncer goes up as many levels as it
