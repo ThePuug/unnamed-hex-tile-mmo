@@ -320,6 +320,10 @@ pub fn key_code(name: &str) -> Option<KeyCode> {
         "NumpadDivide" => KeyCode::NumpadDivide,
         "NumpadDecimal" => KeyCode::NumpadDecimal,
         "ShiftLeft" => KeyCode::ShiftLeft,
+        "ShiftRight" => KeyCode::ShiftRight,
+        "Space" => KeyCode::Space,
+        "KeyQ" => KeyCode::KeyQ,
+        "KeyV" => KeyCode::KeyV,
         _ => return None,
     })
 }
