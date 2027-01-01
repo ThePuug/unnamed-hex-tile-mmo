@@ -8,8 +8,9 @@
 //! again, so most are common and give none, each quality is so many times as rare
 //! as the one below, and no list says what is where. The first is of the attribute
 //! that creature builds, and any further one is any. What it looks like is the
-//! land's: a continent has its own style of everything, and an island its
-//! own make of that.
+//! land's: a continent has its own style of everything, mostly found in that
+//! style's common cut and now and then in the one the island has for its own, so
+//! a whole dress of one is long in the finding. The colouring is any.
 
 use bevy::prelude::*;
 use common::{
@@ -21,7 +22,7 @@ use common_bevy::{
     archetype::EnemyArchetype,
     components::{
         entity_type::{actor::ActorIdentity, EntityType},
-        equipment::{Item, Lot, Piece},
+        equipment::{make, Item, Lot, Piece},
         position::Position,
         ActorAttributes, Attribute, Loc,
     },
@@ -91,8 +92,8 @@ fn gives(attribute: Attribute, finer: f32, mut draw: impl FnMut() -> f32) -> Giv
     gives
 }
 
-/// The styles and the make of a place: which set of each sort its continent
-/// has, and the seed its island makes everything in.
+/// The looks of a place: which set of each kind its continent has, and the cut
+/// its island has for its own.
 #[derive(Clone, Copy)]
 struct Fashion {
     continent: (i32, i32),
@@ -113,9 +114,14 @@ impl Fashion {
         sets[((draw * sets.len() as f64) as usize).min(sets.len() - 1)].name
     }
 
-    /// The seed everything of the island is made in.
-    fn seed(&self) -> u8 {
-        (common::cover::roll(self.island.0, self.island.1, 0) * 256.0) as u8
+    /// The cut of `piece` the island has for its own: any but the common one,
+    /// where it comes in another.
+    fn cut(&self, piece: Piece) -> u8 {
+        let others = piece.cuts() - 1;
+        if others == 0 {
+            return 0;
+        }
+        1 + ((common::cover::roll(self.island.0, self.island.1, 0) * others as f64) as u8).min(others - 1)
     }
 
     /// Everything that goes in `slot`, a piece to each sort that does.
@@ -131,13 +137,17 @@ impl Fashion {
 }
 
 /// A piece of `fashion` and `level` giving `gives`, for a slot drawn first, so
-/// each comes as often as another, and then of what the place has for it.
-fn found(fashion: &Fashion, level: u8, gives: Gives, mut draw: impl FnMut() -> f32) -> Item {
+/// each comes as often as another, and then of what the place has for it: in the
+/// island's own cut by the chance `own` and in the common one otherwise, and in
+/// any colouring.
+fn found(fashion: &Fashion, level: u8, gives: Gives, own: f32, mut draw: impl FnMut() -> f32) -> Item {
+    let islands = draw() < own;
     let mut pick = |of: usize| ((draw() * of as f32) as usize).min(of - 1);
     let slot = Slot::ALL[pick(Slot::ALL.len())];
     let there = fashion.pieces(slot);
     let piece = there[pick(there.len())];
-    Item { level, gives, ..Item::of(piece, fashion.seed()) }
+    let colouring = pick(piece.set().colourings.len()) as u8;
+    Item { level, gives, ..Item::of(piece, make(if islands { fashion.cut(piece) } else { 0 }, colouring)) }
 }
 
 /// Lays what each NPC that died leaves, where it stood, as a drop is laid
@@ -170,7 +180,7 @@ pub fn leave_loot(
         let mut left: Vec<(Lot, Option<Entity>)> = hide.into_iter().map(|stack| (stack.into(), None)).collect();
         let fighters: Vec<Entity> = fought.map_or(Vec::new(), |fought| fought.by(runtime.now(&time)).collect());
         if let (Some(attribute), Some(attrs), false) = (builds(kind), attrs, fighters.is_empty()) {
-            let finer = looters.settings.share(Setting::LootFine);
+            let (finer, own) = (looters.settings.share(Setting::LootFine), looters.settings.share(Setting::LootCut));
             let level = attrs.total_level().min(u8::MAX as u32) as u8;
             let many = pieces(kind, &looters.settings, dice.roll(("equipment", ent)).share());
             let mut rolled = 0;
@@ -182,7 +192,7 @@ pub fn leave_loot(
             let fashion = (many > 0).then(|| Fashion::of(&islands, **loc)).flatten();
             for fashion in std::iter::repeat_n(fashion, many).flatten() {
                 let gives = gives(attribute, finer, &mut draw);
-                let item = found(&fashion, level, gives, &mut draw);
+                let item = found(&fashion, level, gives, own, &mut draw);
                 let keeper = fighters[((draw() * fighters.len() as f32) as usize).min(fighters.len() - 1)];
                 left.push((item.into(), Some(keeper)));
             }
@@ -260,23 +270,36 @@ mod tests {
         assert_eq!(gives(Attribute::Power, 1.0, &mut draw).quality(), MOST);
     }
 
-    /// Wherever it is, something is found for every slot, each as often as
-    /// another, and all of it is of one make.
+    /// Wherever it is, something is found for every slot, in one style to a kind and
+    /// every colouring: in the cut the island has for its own as often as is asked,
+    /// and in the common one otherwise.
     #[test]
     fn a_place_has_something_for_every_slot() {
         for place in 0..40 {
             let fashion = Fashion { continent: (place, -place / 3), island: (2 * place, 5 - place) };
             let mut draw = shares(place as u64);
             let mut slots = HashMap::<Slot, usize>::new();
-            let found: Vec<Item> = (0..2_000).map(|_| found(&fashion, 9, Gives::NONE, &mut draw)).collect();
+            let found: Vec<Item> = (0..4_000).map(|_| found(&fashion, 9, Gives::NONE, 0.25, &mut draw)).collect();
             for item in &found {
                 *slots.entry(item.piece.slot()).or_default() += 1;
-                assert!(item.seed == fashion.seed() && item.level == 9 && item.piece.fits("player"));
+                assert!(item.level == 9 && item.piece.fits("player"));
             }
+            let own: Vec<usize> = found.iter().map(|item| item.shape()).filter(|&cut| cut != 0).collect();
+            assert!(own.iter().all(|&cut| cut == own[0]), "one cut is the island's");
+            assert!((own.len() as f32 / found.len() as f32 - 0.25).abs() < 0.04, "{} of {}", own.len(), found.len());
+            assert_eq!(found.iter().map(|item| item.colouring()).collect::<HashSet<_>>().len(), 8);
             assert!(Slot::ALL.into_iter().all(|slot| fashion.pieces(slot).iter().all(|piece| piece.slots().contains(&slot)) && slots.contains_key(&slot)), "{slots:?}");
             let sets: HashSet<&str> = found.iter().map(|item| item.piece.set().name).collect();
             assert!(sets.len() <= 8, "a style to each of three weights, three weapons and two guards: {sets:?}");
         }
+    }
+
+    /// Every cut but the common one is some island's own.
+    #[test]
+    fn two_islands_cut_apart() {
+        let vest = Piece::named("ranger-vest");
+        let cuts: HashSet<u8> = (0..60).map(|q| Fashion { continent: (0, 0), island: (q, 3 - q) }.cut(vest)).collect();
+        assert_eq!(cuts, (1..vest.cuts()).collect());
     }
 
     #[test]

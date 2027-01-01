@@ -58,6 +58,12 @@ impl Piece {
         &kit::SETS[self.declared().set]
     }
 
+    /// How many cuts it comes in, the common one the first
+    /// ([`Item::shape`]).
+    pub fn cuts(self) -> u8 {
+        self.declared().shapes
+    }
+
     /// The slot a piece is worn in.
     pub fn slot(self) -> Slot {
         self.slots()[0]
@@ -115,12 +121,21 @@ impl Piece {
     }
 }
 
-/// One make of a piece: the piece, and the seed it is made in, two
-/// halves of a byte: the cut in the high four bits ([`Item::shape`]) and
-/// the set's colouring in the low four ([`Item::colouring`]), so every
-/// cut comes in every colouring. Each half reads the same across a set,
-/// so the pieces of one seed match. A half past what there is wraps, and
-/// is drawn as a further one once the assets have it.
+/// The seed of a make in `cut` and `colouring`, each counting round at what a
+/// seed can say of it. Every seed made is made by this.
+pub fn make(cut: u8, colouring: u8) -> u8 {
+    (cut & 0b11) << 6 | colouring & 0b111
+}
+
+/// One make of a piece: the piece, and the seed it is made in, a byte
+/// ([`make`]): the cut in the high two bits ([`Item::shape`]), the first of
+/// them the common one, and the set's colouring in the low three
+/// ([`Item::colouring`]), so every cut comes in every colouring. Each reads
+/// the same across a set, so the pieces of one seed match, and one past what
+/// there is wraps, and is drawn as a further one once the assets have it.
+/// The three bits between are for the skin a cut wears. Unbuilt: there is one
+/// skin, and every seed has nought there, or what is owned would change its
+/// look as more came.
 /// What it gives whoever wears it is of a `level` and a few stats
 /// (`crate::gear`); one giving none is plain.
 /// Two items alike in all of it are the same thing, but for a piece each of
@@ -148,12 +163,12 @@ impl Item {
 
     /// Which of the piece's shapes it is cut in: a scene of its glTF.
     pub fn shape(self) -> usize {
-        (self.seed >> 4) as usize % self.piece.declared().shapes as usize
+        (self.seed >> 6) as usize % self.piece.cuts() as usize
     }
 
     /// Which of its set's colourings it is made in.
     pub fn colouring(self) -> usize {
-        (self.seed & 0xF) as usize % self.piece.set().colourings.len()
+        (self.seed & 0b111) as usize % self.piece.set().colourings.len()
     }
 }
 
@@ -554,7 +569,7 @@ mod tests {
         let settings = Settings::default();
         let worn = Equipment::default();
         let mut bag = Inventory::default();
-        let pieces: Vec<Item> = Piece::all().flat_map(|piece| (0..piece.set().colourings.len() as u8).map(move |seed| Item::of(piece, seed))).collect();
+        let pieces: Vec<Item> = Piece::all().flat_map(|piece| (0..piece.set().colourings.len() as u8).map(move |colouring| Item::of(piece, make(0, colouring)))).collect();
         bag.items = pieces.into_iter().cycle().take(BAG_STACKS - 1).collect();
         bag.add(of(common::Material::Softwood, 1));
         assert_eq!(bag.stacks(&worn), BAG_STACKS);
@@ -572,6 +587,18 @@ mod tests {
             assert!(makes.iter().all(|&(cut, colouring)| cut < cuts && colouring < colourings), "{}", piece.name());
             assert_eq!(makes.len(), cuts * colourings, "{}", piece.name());
         }
+    }
+
+    /// What a make is asked for in is what its seed says, and no seed made says a
+    /// skin, whatever it is asked for.
+    #[test]
+    fn a_make_says_its_cut_and_its_colouring_and_no_skin() {
+        let vest = Piece::named("ranger-vest");
+        for (cut, colouring) in (0..vest.cuts()).flat_map(|cut| (0..8).map(move |colouring| (cut, colouring))) {
+            let item = Item::of(vest, make(cut, colouring));
+            assert_eq!((item.shape(), item.colouring()), (cut as usize, colouring as usize));
+        }
+        assert!((0..=u8::MAX).all(|any| make(any, any) & 0b0011_1000 == 0));
     }
 
 }

@@ -42,7 +42,7 @@ use common_bevy::{
     chunk::{calculate_visible_chunks, loc_to_chunk, ChunkId, CHUNK_RADIUS, CHUNK_SPACING},
     components::{
         behaviour::PlayerControlled,
-        equipment::{Equipment, Inventory, Item, Piece, Slot, BAG_STACKS},
+        equipment::{make, Equipment, Inventory, Item, Piece, Slot, BAG_STACKS},
         Loc,
     },
     message::{Do, Event, Try},
@@ -405,8 +405,8 @@ pub fn try_draw(
         if let Some(of) = of.filter(|_| copy) {
             charts.copy(of, number);
         }
-        // Both halves of the seed go up by one a map
-        let map = Item { instance: Some(number), ..Item::of(piece, number.wrapping_mul(0x11) as u8) };
+        // The cut and the colouring both go on by one a map
+        let map = Item { instance: Some(number), ..Item::of(piece, make(number as u8, number as u8)) };
         if short > 0 {
             let given = common::Stack { kind: cost.kind, count: short };
             bag.add(given);

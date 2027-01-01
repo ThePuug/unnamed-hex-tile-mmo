@@ -407,6 +407,12 @@ settings! {
         id: 77, subject: Subject::Loot, advanced: false, hot: true, name: "Another Stat", unit: Unit::Percent, default: 30, range: (0, 100),
         says: "How often a piece has a stat, and then one more, and so on",
     },
+    /// The chance a piece is in the cut its island has for its own, and not in
+    /// the common one.
+    LootCut = Row {
+        id: 80, subject: Subject::Loot, advanced: false, hot: true, name: "The Island's Cut", unit: Unit::Percent, default: 25, range: (0, 100),
+        says: "How often a piece is in its island's own cut, not the common one",
+    },
     /// How long what a creature left is kept for the player it fell to.
     LootKept = Row {
         id: 78, subject: Subject::Loot, advanced: true, hot: true, name: "Kept for its Player", unit: SECONDS, default: 60, range: (0, 3600),

@@ -119,6 +119,7 @@ fn painted(texels: &[u8], side: usize, colourings: &[Colouring]) -> Vec<Vec<u8>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common_bevy::components::equipment::make;
 
     /// A face in full light shows its own material's colour, one in none
     /// shows none, and an edge is as clear as it is empty.
@@ -148,7 +149,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin { file_path: crate::ASSETS.to_string_lossy().into_owned(), ..default() }, ImagePlugin::default(), IconPlugin));
         app.finish();
         app.cleanup();
-        let handles: Vec<Handle<Image>> = [0x00, 0x13, 0x27].map(|seed| app.world().resource::<AssetServer>().load(path(Item::of(Piece::named("acolyte-robe"), seed)))).into();
+        let handles: Vec<Handle<Image>> = [make(0, 0), make(1, 3), make(2, 7)].map(|seed| app.world().resource::<AssetServer>().load(path(Item::of(Piece::named("acolyte-robe"), seed)))).into();
         let begun = std::time::Instant::now();
         while !handles.iter().all(|handle| app.world().resource::<AssetServer>().is_loaded(handle)) {
             assert!(begun.elapsed().as_secs() < 30, "the icons never load");
@@ -168,7 +169,7 @@ mod tests {
     #[test]
     fn every_cut_of_every_item_has_a_blank() {
         for piece in Piece::all().filter(|piece| piece.set().kind.is_item()) {
-            let cuts: std::collections::BTreeSet<String> = (0..16).map(|cut| path(Item::of(piece, cut << 4))).collect();
+            let cuts: std::collections::BTreeSet<String> = (0..piece.cuts()).map(|cut| path(Item::of(piece, make(cut, 0)))).collect();
             for path in cuts {
                 let file = path.split('#').next().unwrap();
                 let bytes = std::fs::read(crate::ASSETS.join(file)).unwrap_or_else(|error| panic!("{file}: {error}"));

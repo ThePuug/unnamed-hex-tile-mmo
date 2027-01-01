@@ -1109,10 +1109,13 @@ rest. One read without it is another body's.
 **Worn pieces.** Which pieces and sets exist is the assets' to say:
 `common::kit::PIECES` and `SETS`, baked from `models/kit.json`, and
 `Piece` is a place in that table, never an enum the code keeps. An item
-is a piece, what it gives (**Gear**) and a seed, a byte in two halves: the cut in the high four
-bits, the colouring in the low four, each wrapping at what the piece and
-its set have, so every cut comes in every colouring. The halves are read
-through `Item::shape` and `Item::colouring` and nowhere else. The piece
+is a piece, what it gives (**Gear**) and a seed, a byte: the cut in the high two
+bits, the colouring in the low three, each wrapping at what the piece and
+its set have, so every cut comes in every colouring. The three between are
+for the skin a cut wears, of which there is one yet, and are nought in every
+seed made. A seed is made by `equipment::make` alone and read
+through `Item::shape` and `Item::colouring` and nowhere else. The first cut of
+a piece is its common one. The piece
 loads from `models/<piece>-<cut>.glb`, scene = its cut, `<cut>` the body
 it is cut for, the actor's own or the one its people is kin of
 (`actor::cut_name`), as a child of the actor, and is painted in its
@@ -1154,8 +1157,9 @@ from the other. Nothing goes on or off in a fight.
 **Loot.** What a creature leaves is drawn as it dies (`loot::leave_loot`), and
 nothing lists what is where: its level is the creature's, each stat it gives
 comes by one chance asked again, so most give none, the first of the attribute
-that creature builds, and its look is the land's (`loot::Fashion`), a style to a continent and a seed to an
-island. It is for one of the players who fought the creature (`landing::Fought`),
+that creature builds, and its look is the land's (`loot::Fashion`): a style to a
+continent, in the style's common cut, or now and then in the one its island has
+for its own, and in any colouring. It is for one of the players who fought the creature (`landing::Fought`),
 drawn evenly, and that one's alone for a while: a second way to share it, a
 piece to each, has a crowd bring more into play. A pile of anything keeps since
 when it has lain, by the calendar, and is gone in the end (`gathering::decay`).

@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use common::kit::{Kind, SETS};
 use common_bevy::{
     components::{
-        equipment::{Equipment, Inventory, Item, Piece, BAG_STACKS},
+        equipment::{make, Equipment, Inventory, Item, Piece, BAG_STACKS},
         loadout::Loadout,
         resources::{CombatState, Endurance, Health},
         ActorAttributes, Loc,
@@ -99,7 +99,7 @@ pub fn try_spawn_outfit(mut reader: MessageReader<Try>, mut spilled: MessageWrit
     for message in reader.read() {
         let Try { event: Event::SpawnOutfit { ent } } = message else { continue };
         let Ok(loc) = actors.get(*ent) else { continue };
-        let held = outfit([rand::random(), rand::random(), rand::random()], rand::random()).map(|item| (item.into(), Holder::World)).collect();
+        let held = outfit([rand::random(), rand::random(), rand::random()], make(rand::random(), rand::random())).map(|item| (item.into(), Holder::World)).collect();
         spilled.write(Spilled { at: **loc, held, cause: Cause::Grant });
     }
 }
@@ -155,7 +155,7 @@ mod tests {
     fn an_outfit_is_worn_whole_and_matches() {
         for pick in 0..SETS.len() as u32 {
             let mut worn = Equipment::default();
-            for item in outfit([pick; 3], 0x21) {
+            for item in outfit([pick; 3], make(2, 1)) {
                 assert_eq!(worn.wear(item), vec![], "{}", item.piece.name());
             }
             assert!(Slot::ALL.into_iter().all(|slot| worn.worn(slot).is_some()));

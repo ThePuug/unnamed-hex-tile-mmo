@@ -139,17 +139,17 @@ include!(concat!(env!("OUT_DIR"), "/kit.rs"));
 mod tests {
     use super::*;
 
-    /// A seed has four bits for the cut and four for the colouring, and
+    /// A seed has two bits for the cut and three for the colouring, and
     /// wraps at how many there are: none, or more than those say, and an
     /// item is drawn wrong or not at all.
     #[test]
     fn a_seed_can_say_every_cut_and_every_colouring() {
         assert!(!SETS.is_empty());
         for set in SETS {
-            assert!((1..=16).contains(&set.colourings.len()), "{}", set.name);
+            assert!((1..=8).contains(&set.colourings.len()), "{}", set.name);
         }
         for piece in PIECES {
-            assert!((1..=16).contains(&piece.shapes), "{}", piece.name);
+            assert!((1..=4).contains(&piece.shapes), "{}", piece.name);
         }
     }
 
