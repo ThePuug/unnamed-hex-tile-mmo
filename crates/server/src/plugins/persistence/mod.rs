@@ -59,7 +59,7 @@ use common_bevy::{
         heading::Heading,
         loadout::Loadout,
         status::Status,
-        Mounts,
+        Experience, Mounts,
         look::Look,
         name::CharacterName,
         ActorAttributes, Home, Lives, Loc,
@@ -256,7 +256,7 @@ struct Keeper {
 }
 
 /// A character in the world, and everything of it that is kept.
-type Playing = (&'static Character, &'static Look, &'static Equipment, &'static Inventory, &'static ActorAttributes, &'static Loadout, (&'static Status, &'static Mounts), &'static Loc, &'static Heading, Option<&'static Home>, Option<&'static Lives>);
+type Playing = (&'static Character, &'static Look, &'static Equipment, &'static Inventory, &'static ActorAttributes, &'static Loadout, (&'static Status, &'static Mounts, &'static Experience), &'static Loc, &'static Heading, Option<&'static Home>, Option<&'static Lives>);
 
 impl Keeper {
     fn new(store: Store) -> Self {
@@ -438,10 +438,10 @@ impl Keeper {
         let mut changed = std::mem::take(&mut self.changed);
         let mut states: Vec<(Identity, String)> = Vec::new();
         let none = Dormant::default();
-        for (&Character(identity), &look, equipment, inventory, attrs, loadout, (status, mounts), loc, heading, home, lives) in playing {
+        for (&Character(identity), &look, equipment, inventory, attrs, loadout, (status, mounts, &experience), loc, heading, home, lives) in playing {
             if changed.remove(&identity) || every {
                 let dormant = self.dormant.get(&identity).unwrap_or(&none);
-                states.push((identity, character::state(Some(look), equipment, inventory, attrs, loadout, status.second, mounts, **loc, *heading, home.map(|home| home.0), lives.map(|lives| lives.0), dormant)));
+                states.push((identity, character::state(Some(look), equipment, inventory, attrs, experience, loadout, status.second, mounts, **loc, *heading, home.map(|home| home.0), lives.map(|lives| lives.0), dormant)));
             }
         }
         // Those left are out of the world, as they left it
@@ -734,7 +734,7 @@ fn roll_back(mut reader: MessageReader<common_bevy::message::Try>, mut known: Re
 fn note(
     mut reader: MessageReader<TileChanged>,
     mut moved: MessageReader<Moved>,
-    bags: Query<&Character, Changed<Inventory>>,
+    (bags, risen): (Query<&Character, Changed<Inventory>>, Query<&Character, Changed<Experience>>),
     (mut dens, mut changes): (ResMut<Dens>, ResMut<WorldChanges>),
     mut camps: ResMut<Camps>,
     mut hubs: ResMut<Hubs>,
@@ -772,8 +772,9 @@ fn note(
         moved.count > 0
     }));
     keeper.due |= keeper.dirty.len() + keeper.changed.len() + keeper.moved.len() > before;
-    // A character that left and a den that changed are written before
-    // long, though no item moved
+    // A character that left or earned something and a den that changed are
+    // written before long, though no item moved
+    keeper.changed.extend(risen.iter().map(|character| character.0));
     let left = known.take_left();
     keeper.changed.extend(&left);
     keeper.leaving.extend(left);

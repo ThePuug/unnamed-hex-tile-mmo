@@ -1166,6 +1166,17 @@ drawn evenly, and that one's alone for a while: a second way to share it, a
 piece to each, has a crowd bring more into play. A pile of anything keeps since
 when it has lain, by the calendar, and is gone in the end (`gathering::decay`).
 
+**Levels.** What pays a player experience writes a `levels::Earned`, and
+`levels::raise` alone gives it: it knows the last level, tells the player what it
+earned and everyone who sees it that it rose, and the store keeps what `Experience`
+changed. A death pays by `landing::Fought`, as loot is given. How hard the country
+is, is `Hubs::wild`'s to say, and what stands in it goes by `dens::together` and
+`dens::each_at`, a herd's and a pack's alike: a number of its own for how far below
+the country some kind stands is stopped at level 1 by the haven, where a new player
+then meets several of its own level at once. The lower bound on what pays
+(`Setting::ExperienceBelow`) is at the least as far as the largest herd stands under
+its country.
+
 **Looks.** What a character may look like is the assets' to say:
 `common::look::PEOPLES`, baked from `actors/looks.json`, a people to a
 body. Peoples are kin: one rig, one set of clips and one cut of every

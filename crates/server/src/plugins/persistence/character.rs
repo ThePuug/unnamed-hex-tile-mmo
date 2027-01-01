@@ -7,7 +7,7 @@ use common_bevy::components::{
     heading::Heading,
     loadout::Loadout,
     look::Look,
-    ActorAttributes, Mounts,
+    ActorAttributes, Experience, Mounts,
 };
 use common_bevy::tuning::Tuning;
 use qrz::Qrz;
@@ -26,6 +26,10 @@ struct State {
     worn: Vec<Value>,
     stock: Vec<Value>,
     attrs: ActorAttributes,
+    /// Its experience toward its next level; none in a row kept before any was
+    /// earned.
+    #[serde(default)]
+    experience: Experience,
     loadout: Value,
     /// Its second mount; none in a row kept before there was a choice.
     #[serde(default)]
@@ -62,7 +66,7 @@ pub struct Dormant {
 /// A character looking as `look`, standing at `at` facing `heading`, returning to `home`,
 /// living at `lives` and holding `dormant` besides, as the store keeps it.
 #[allow(clippy::too_many_arguments)]
-pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, loadout: &Loadout, second: Kind, mounts: &Mounts, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
+pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, attrs: &ActorAttributes, experience: Experience, loadout: &Loadout, second: Kind, mounts: &Mounts, at: Qrz, heading: Heading, home: Option<Qrz>, lives: Option<Qrz>, dormant: &Dormant) -> String {
     let state = State {
         look: match &dormant.look {
             Some((read, kept)) if *read == look => Some(kept.clone()),
@@ -73,6 +77,7 @@ pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, a
         stock: inventory.stock.iter().copied().map(stored::stack).chain(dormant.stock.iter().cloned()).collect(),
         // What it wears gives it that again as it enters
         attrs: attrs.geared(&Tuning::DEFAULT, None),
+        experience,
         loadout: stored::loadout(loadout),
         second: Some(second.id()),
         mounts: Some(mounts.0.iter().map(|kind| kind.id()).collect()),
@@ -86,7 +91,7 @@ pub fn state(look: Option<Look>, equipment: &Equipment, inventory: &Inventory, a
 
 /// `kept`, holding `dormant` besides, as the store keeps it.
 pub fn kept(kept: &Kept, dormant: &Dormant) -> String {
-    state(kept.look, &kept.equipment, &kept.inventory, &kept.attrs, &kept.loadout, kept.second, &kept.mounts, kept.at, kept.heading, kept.home, kept.lives, dormant)
+    state(kept.look, &kept.equipment, &kept.inventory, &kept.attrs, kept.experience, &kept.loadout, kept.second, &kept.mounts, kept.at, kept.heading, kept.home, kept.lives, dormant)
 }
 
 /// The character `state` keeps, and what of it this build cannot play. It
@@ -107,6 +112,7 @@ pub fn recalled(state: Value) -> Result<(Kept, Dormant), serde_json::Error> {
         equipment,
         inventory: Inventory { items, stock },
         attrs: state.attrs,
+        experience: state.experience,
         loadout: stored::bar(&state.loadout),
         mounts: state.mounts.map_or_else(Mounts::default, |ids| Mounts(ids.into_iter().filter_map(Kind::of).collect())),
         second: state.second.and_then(Kind::of).filter(|kind| kind.is_second()).unwrap_or_default(),
@@ -125,7 +131,8 @@ mod tests {
 
     #[test]
     fn a_character_is_recalled_as_it_was_kept() {
-        let mut was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 });
+        let mut was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 }, 3);
+        was.experience = Experience(1_250);
         was.inventory.add(Stack { kind: common::Stackable::Material(common::Material::Softwood), count: 5 });
         // It owns two pieces and wears one of them
         let piece = |seed| common_bevy::components::equipment::Item::of(common_bevy::components::equipment::Piece::named("sentinel-cuirass"), seed);
@@ -138,19 +145,20 @@ mod tests {
         assert_eq!(dormant, Dormant::default());
         assert_eq!(kept(&back, &dormant), text);
         assert_eq!((back.equipment, &back.inventory, back.at, back.second, &back.mounts), (was.equipment, &was.inventory, was.at, was.second, &was.mounts));
+        assert_eq!((back.attrs.total_level(), back.experience), (3, was.experience));
         let mut before: Value = serde_json::from_str(&text).unwrap();
-        for since in ["second", "mounts"] {
+        for since in ["second", "mounts", "experience"] {
             before.as_object_mut().unwrap().remove(since);
         }
         let before = recalled(before).unwrap().0;
-        assert_eq!((before.second, before.mounts), (Kind::Glider, Mounts::default()), "one kept before has what every character begins with");
+        assert_eq!((before.second, before.mounts, before.experience), (Kind::Glider, Mounts::default(), Experience::default()), "one kept before has what every character begins with");
     }
 
     /// A character kept before looks were is whole, with one to choose,
     /// and a look chosen comes back as it was.
     #[test]
     fn a_look_is_none_until_chosen_and_then_kept() {
-        let was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 });
+        let was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 }, 1);
         let text = kept(&was, &Dormant::default());
         assert!(!text.contains("look"), "as one kept before looks were");
         let (mut back, dormant) = recalled(serde_json::from_str(&text).unwrap()).unwrap();
@@ -167,7 +175,7 @@ mod tests {
     /// build can and stays kept as it was, until its player chooses.
     #[test]
     fn a_look_of_another_build_is_kept_until_another_is_chosen() {
-        let mut was = Kept::fresh(Qrz::default());
+        let mut was = Kept::fresh(Qrz::default(), 1);
         was.look = Some(Look::drawn(3));
         let mut state: Value = serde_json::from_str(&kept(&was, &Dormant::default())).unwrap();
         state["look"]["face"] = serde_json::json!(250);
@@ -185,7 +193,7 @@ mod tests {
     /// the store, and the rest of the character comes back.
     #[test]
     fn what_this_build_cannot_play_is_kept_and_written_back() {
-        let was = Kept::fresh(Qrz::default());
+        let was = Kept::fresh(Qrz::default(), 1);
         let mut state: Value = serde_json::from_str(&kept(&was, &Dormant::default())).unwrap();
         let gone = serde_json::json!({"piece": 4_000_000, "seed": 0});
         let coin = serde_json::json!({"coin": 1, "count": 30});

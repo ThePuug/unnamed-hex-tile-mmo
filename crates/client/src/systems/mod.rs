@@ -31,6 +31,7 @@ pub mod hiding;
 pub mod scene;
 pub mod input;
 pub mod keycap;
+pub mod levels;
 pub mod slider;
 pub mod look;
 pub mod lock;

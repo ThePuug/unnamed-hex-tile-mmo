@@ -102,7 +102,8 @@ const TEND: Duration = Duration::from_secs(1);
 /// says which
 pub const GROUPS: (u8, u8) = (2, 4);
 
-/// How many creatures a group holds when whole
+/// How many creatures a group holds when whole, where the country is hard
+/// enough for so many ([`together`])
 pub const GROUP: u8 = 2;
 
 /// How far from its nest a group past the first stands, in tiles
@@ -113,8 +114,24 @@ pub const GROUP_REACH: i32 = 9;
 /// pulled one at a time
 pub const NOTICE: u32 = 7;
 
-/// How many levels below its nest's a den's pack stands
-pub const PACK_BELOW: u8 = 3;
+/// How many levels lower each of those that go together stands for every one
+/// past the first: what one more adds to a fight, the level takes away, so
+/// whatever a player meets asks about as much of it as one creature of the
+/// country's level does, and pays about as much.
+const FOR_EACH: u8 = 2;
+
+/// The level each of `many` creatures that go together is at where the country
+/// is at `country`.
+pub fn each_at(country: u8, many: u8) -> u8 {
+    country.saturating_sub(FOR_EACH * many.saturating_sub(1)).max(1)
+}
+
+/// The most that go together where the country is at `country`: as many as leaves
+/// each at level 1 or over. One more would be no lower than the rest, and by the
+/// haven a new player would meet several of its own level at once.
+pub fn together(country: u8) -> u8 {
+    1 + country.saturating_sub(1) / FOR_EACH
+}
 
 /// How many tiles a den's search for dry ground round its site may look at
 const SEARCH: usize = 400;
@@ -535,11 +552,13 @@ pub fn tend_dens(
                 let held = |group: Option<Entity>| group.filter(|&group| engagements.get(group).is_ok_and(|(_, members)| members.is_some()));
                 let mut out = den.out;
                 if let (Some(nest), Some(at)) = (out.nest, den.at) {
-                    let below = hubs.level((at.q, at.r)).saturating_sub(PACK_BELOW);
+                    let country = hubs.level((at.q, at.r));
+                    let whole = GROUP.min(together(country));
+                    let each = each_at(country, whole);
                     let living = |group: Option<Entity>| {
                         group.and_then(|group| engagements.get(group).ok()).map_or(0, |(_, members)| members.map_or(0, |members| members.all().filter(|&member| member != nest).count()))
                     };
-                    let short = (0..den.groups as usize).find(|&group| living(out.groups[group]) < GROUP as usize);
+                    let short = (0..den.groups as usize).find(|&group| living(out.groups[group]) < whole as usize);
                     out.refill = match (short, out.refill) {
                         (None, _) => None,
                         (Some(_), None) => Some(now),
@@ -548,10 +567,10 @@ pub fn tend_dens(
                             match held(out.groups[group]) {
                                 Some(held) => {
                                     let place = combat::engagement::places(map, post, living(Some(held)) + 1).pop().expect("a place to each");
-                                    combat::engagement::spawn_member(&tuning, held, place, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, &mut commands, &time);
+                                    combat::engagement::spawn_member(&tuning, held, place, ActorIdentity::Npc(den.archetype), Side::WILD, each, NOTICE, &mut commands, &time);
                                 }
                                 None => {
-                                    out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, 1, map, &mut commands, &time));
+                                    out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, each, NOTICE, 1, map, &mut commands, &time));
                                 }
                             }
                             None
@@ -567,7 +586,7 @@ pub fn tend_dens(
                     changed.push(site.tile);
                 }
                 let level = hubs.level((at.q, at.r));
-                let below = level.saturating_sub(PACK_BELOW);
+                let whole = GROUP.min(together(level));
                 info!("den of {} groups of {:?} at level {level} at ({}, {})", den.groups, den.archetype, at.q, at.r);
                 den.at = Some(at);
                 // One raised by some of its pack has them, and brings the rest
@@ -576,7 +595,7 @@ pub fn tend_dens(
                 for group in 0..den.groups as usize {
                     if held(out.groups[group]).is_none() && (group == 0 || !some) {
                         let post = post(map, site.tile, at, group, den.groups, quiet);
-                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, below, NOTICE, GROUP, map, &mut commands, &time));
+                        out.groups[group] = Some(combat::engagement::spawn_engagement(&tuning, post, ActorIdentity::Npc(den.archetype), Side::WILD, each_at(level, whole), NOTICE, whole, map, &mut commands, &time));
                     }
                 }
                 out.nest = Some(spawn_nest(&tuning, out.groups[0].expect("a den has a first group"), at, den.archetype, level, &mut commands, &time));
@@ -735,6 +754,21 @@ mod tests {
             out: Out { nest: Some(nest), groups: [Some(one), Some(two), None, None], refill: None },
         });
         (site, nest, [one, two])
+    }
+
+    /// Nothing stands under level 1, alone or with others, and where the country
+    /// is harder more go together and each is the lower for it.
+    #[test]
+    fn no_more_go_together_than_the_country_is_hard_enough_for() {
+        for country in 1..=60u8 {
+            let most = together(country);
+            assert!(most >= 1 && most >= together(country - 1).max(1));
+            assert_eq!(each_at(country, 1), country, "one alone is at the country's level");
+            for many in 2..=most {
+                assert!(each_at(country, many) >= 1 && each_at(country, many) < each_at(country, many - 1), "{many} at {country}");
+            }
+        }
+        assert_eq!((together(1), together(2)), (1, 1), "a player that begins meets one at a time");
     }
 
     #[test]

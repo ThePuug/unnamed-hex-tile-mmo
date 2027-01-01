@@ -193,6 +193,23 @@ impl Default for Mounts {
     }
 }
 
+/// The experience a player has toward its next level, in points: what its last
+/// level took is spent. Server authority, sent to its owner alone.
+#[derive(Clone, Component, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Experience(pub u32);
+
+impl Experience {
+    /// The level a player's rise ends at
+    pub const CAP: u32 = 30;
+
+    /// The points the level after `level` takes, by its square
+    /// (`Setting::LevelExperience`): what a kill pays grows with its level too, so
+    /// each level is so many kills more than the last. None at the last.
+    pub fn needed(level: u32, settings: &crate::settings::Settings) -> Option<u32> {
+        (level < Self::CAP).then(|| (level * level).max(1) * settings.get(common::settings::Setting::LevelExperience) as u32)
+    }
+}
+
 #[derive(Clone, Component, Copy, Default)]
 #[require(status::Status)]
 pub struct Actor;
@@ -476,6 +493,11 @@ impl ActorAttributes {
     /// The steps `pairs` put in
     pub fn invested(pairs: &[Pair; 3]) -> u32 {
         pairs.iter().map(|pair| pair.steps()).sum()
+    }
+
+    /// The steps an actor of `level` holds that `pairs` leaves unplaced
+    pub fn unplaced(pairs: &[Pair; 3], level: u32) -> u32 {
+        Self::held(level).saturating_sub(Self::invested(pairs))
     }
 
     /// Whether `pairs` is a draft an actor of `level` may hold: no more

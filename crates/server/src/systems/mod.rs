@@ -14,6 +14,7 @@ pub mod gathering;
 pub mod haul;
 pub mod herds;
 pub mod input;
+pub mod levels;
 pub mod loot;
 pub mod mount;
 pub mod places;

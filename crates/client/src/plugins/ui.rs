@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crate::plugins::shell::Stays;
-use crate::systems::{action_bar, aim, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, nameplate, pools, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
+use crate::systems::{action_bar, aim, bag_panel, character_panel, character_panel_respec, closeup, skills_panel, combat_ui, compass, drop_panel, equipment_panel, levels, nameplate, pools, shortcuts, status_marks, target_frame, target_indicator, text_box, ui};
 
 /// The game's UI: the panels, the HUD, the target rings and the combat
 /// feedback drawn over the world.
@@ -39,6 +39,9 @@ impl Plugin for UiPlugin {
         app.add_systems(Update, ui::scale_to_window);
         app.add_systems(Update, shortcuts::update);
         app.add_systems(Update, pools::update);
+        app.add_systems(Startup, levels::setup);
+        app.add_systems(Update, ((levels::do_experience, levels::update).chain(), levels::rise));
+        app.add_systems(PostUpdate, levels::shine.in_set(crate::systems::camera::Follows));
         app.add_systems(Update, (action_bar::do_queued, action_bar::sync_loadout, action_bar::update).chain());
         app.add_systems(Update, target_frame::update);
         app.add_systems(Update, (status_marks::mark, status_marks::update_rows).chain());

@@ -101,10 +101,10 @@ pub fn admit(mut admission: ResMut<Admission>, mut conn: ResMut<ServerNet>, mut 
     }
 }
 
-/// The first character of the player `identity`, standing at `at`, what it
-/// is made holding in the ledger.
-fn first(identity: common::network::Identity, at: Qrz, mut moved: impl FnMut(Moved)) -> Kept {
-    let fresh = Kept::fresh(at);
+/// The first character of the player `identity`, standing at `at`, at the level
+/// `settings` have one begin at, what it is made holding in the ledger.
+fn first(identity: common::network::Identity, at: Qrz, settings: &common_bevy::settings::Settings, mut moved: impl FnMut(Moved)) -> Kept {
+    let fresh = Kept::fresh(at, settings.get(common_bevy::settings::Setting::FirstLevel) as u32);
     for &item in &fresh.inventory.items {
         moved(Moved { what: Thing::Piece(item), count: 1, from: Holder::World, to: Holder::Character(identity), cause: Cause::Outfit });
     }
@@ -125,6 +125,7 @@ pub fn set_looks(
     mut admission: ResMut<Admission>,
     mut known: ResMut<Characters>,
     mut shown: ResMut<Shown>,
+    settings: Res<common_bevy::settings::Settings>,
     mut moved: MessageWriter<Moved>,
 ) {
     let Some(spawn_point) = spawn_point else { return };
@@ -146,7 +147,7 @@ pub fn set_looks(
                 }
             }
         }
-        known.set_look(identity, *look, || first(identity, spawn_point.0, |entry| { moved.write(entry); }));
+        known.set_look(identity, *look, || first(identity, spawn_point.0, &settings, |entry| { moved.write(entry); }));
         shown.0.remove(&client_id);
         false
     });
@@ -238,8 +239,8 @@ pub fn do_presence(
                 }
                 let (Some(spawn_point), true) = (spawn_point, known.knows(identity) && !looking) else { return wait() };
                 info!("Player {} entered the world", client_id);
-                let Kept { look, equipment, inventory: bag, attrs, loadout, second, mut mounts, at: qrz, heading, home, lives } = known.as_left(identity).cloned().unwrap_or_else(|| {
-                    first(identity, spawn_point.0, |entry| { commands.write_message(entry); })
+                let Kept { look, equipment, inventory: bag, attrs, experience, loadout, second, mut mounts, at: qrz, heading, home, lives } = known.as_left(identity).cloned().unwrap_or_else(|| {
+                    first(identity, spawn_point.0, &settings, |entry| { commands.write_message(entry); })
                 });
                 // An admin's has every mount. Unbuilt: how a player unlocks one
                 if admins.has(identity) {
@@ -274,6 +275,7 @@ pub fn do_presence(
                     (Character(identity), look, loadout, heading),
                     common_bevy::components::status::Status { second, ..default() },
                     mounts.clone(),
+                    experience,
                 ));
                 if let Some(name) = name {
                     commands.entity(ent).insert(name);
@@ -328,6 +330,7 @@ pub fn do_presence(
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::Inventory { ent, bag }});
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::SetLoadout { ent, loadout }});
                 conn.send(client_id, Channel::Ordered, &Do { event: Event::Mounts { ent, mounts }});
+                conn.send(client_id, Channel::Ordered, &Do { event: Event::Experience { ent, experience, earned: 0 }});
 
                 // Write Spawn to message bus so `do_stream` streams the ground round it
                 writer.write(Do { event: Event::Spawn { ent, typ, qrz, attrs: Some(attrs) } });
@@ -420,7 +423,7 @@ type Playing = (
     &'static Inventory,
     &'static ActorAttributes,
     &'static common_bevy::components::loadout::Loadout,
-    (&'static common_bevy::components::status::Status, &'static common_bevy::components::Mounts),
+    (&'static common_bevy::components::status::Status, &'static common_bevy::components::Mounts, &'static common_bevy::components::Experience),
     &'static Loc,
     &'static common_bevy::components::heading::Heading,
     Option<&'static common_bevy::components::Home>,
@@ -431,10 +434,10 @@ type Playing = (
 /// Keeps `ent` as it stands, where it is a character, for when its player
 /// next enters; one that lies dead, as it would have stood again.
 fn remember(ent: Entity, playing: &Query<Playing>, spawn_point: Option<&SpawnPoint>, map: &common_bevy::resources::map::Map, known: &mut Characters) {
-    let Ok((&Character(identity), look, equipment, inventory, attrs, loadout, (status, mounts), loc, heading, home, lives, dead)) = playing.get(ent) else { return };
+    let Ok((&Character(identity), look, equipment, inventory, attrs, loadout, (status, mounts, &experience), loc, heading, home, lives, dead)) = playing.get(ent) else { return };
     let at = spawn_point.filter(|_| dead).map_or(**loc, |spawn_point| common_bevy::systems::combat::resources::stands_again(spawn_point, home, Some(map)));
     let (home, lives) = (home.map(|home| home.0), lives.map(|lives| lives.0));
-    known.leave(identity, Kept { look: Some(*look), equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, loadout: *loadout, second: status.second, mounts: mounts.clone(), at, heading: *heading, home, lives });
+    known.leave(identity, Kept { look: Some(*look), equipment: *equipment, inventory: inventory.clone(), attrs: *attrs, experience, loadout: *loadout, second: status.second, mounts: mounts.clone(), at, heading: *heading, home, lives });
 }
 
 /// Takes `ent`, a lobby entry its client just left, out of the client's
@@ -645,6 +648,7 @@ fn route(event: &Event) -> Option<Route> {
         | Event::Confirm { ent, .. }
         | Event::SetLoadout { ent, .. }
         | Event::Mounts { ent, .. }
+        | Event::Experience { ent, .. }
         | Event::Inventory { ent, .. }
         | Event::Place { ent, .. }
         | Event::Home { ent, .. }

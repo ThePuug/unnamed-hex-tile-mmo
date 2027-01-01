@@ -63,7 +63,7 @@ use crate::{
     resources::{islands::Islands, Lobby},
     systems::{
         clouds::Sent,
-        dens::{sited, Dens, EngagementEnded, GROUP, NOTICE, PACK_BELOW, PLACE_RANGE},
+        dens::{self, each_at, sited, Dens, EngagementEnded, GROUP, NOTICE, PLACE_RANGE},
         gathering::{TileChanged, WorldChanges},
     },
 };
@@ -128,13 +128,15 @@ fn wandering(habitat: Habitat, rolls: [Roll; 2]) -> ActorIdentity {
     }
 }
 
-/// The fewest and the most of `kind` that wander together, and how many levels
-/// below the country's each is.
-fn together(kind: ActorIdentity) -> ((u8, u8), u8) {
-    match kind {
-        ActorIdentity::Animal(animal) => (animal.together(), animal.below()),
-        _ => ((2, 4), 4),
-    }
+/// How many of `kind` go together where the country is at `country`: as many as
+/// `roll` draws of its kind's numbers, and no more than it is hard enough for
+/// ([`dens::together`]).
+fn together(kind: ActorIdentity, country: u8, roll: Roll) -> u8 {
+    let (few, most) = match kind {
+        ActorIdentity::Animal(animal) => animal.together(),
+        _ => (2, 4),
+    };
+    (few + roll.pick((most - few + 1) as usize) as u8).min(dens::together(country))
 }
 
 /// A landing a herd can stand on.
@@ -503,8 +505,7 @@ pub fn tend_herds(
         let about: Arc<[Qrz]> = players.iter().copied().filter(|player| country.landings.iter().any(|landing| player.flat_distance(&Qrz { q: landing.at.0, r: landing.at.1, z: 0 }) <= PLACE_RANGE + FROM)).collect();
         let call = |herds: &mut Vec<Herd>, landing: &Landing, by: Moment, roll: &mut dyn FnMut() -> Roll| {
             let kind = wandering(landing.habitat, [roll(), roll()]);
-            let ((few, most), _) = together(kind);
-            herds.push(Herd::called(kind, few + roll().pick((most - few + 1) as usize) as u8, landing.tile, by));
+            herds.push(Herd::called(kind, together(kind, hubs.level(landing.at), roll()), landing.tile, by));
         };
 
         // Come upon, it has its few already, but none where it would be seen
@@ -537,7 +538,7 @@ pub fn tend_herds(
         for landing in &country.landings {
             let Some(archetype) = landing.dens.filter(|_| dens.wants_raising(landing.tile, when, &settings)) else { continue };
             if !herds.iter().any(|herd| herd.landing == Some(landing.tile)) {
-                herds.push(Herd { raises: true, ..Herd::called(ActorIdentity::Npc(archetype), GROUP, landing.tile, now) });
+                herds.push(Herd { raises: true, ..Herd::called(ActorIdentity::Npc(archetype), GROUP.min(dens::together(hubs.level(landing.at))), landing.tile, now) });
             }
         }
         let at_large = |herds: &[Herd]| herds.iter().filter(|herd| !herd.raises).count();
@@ -656,8 +657,7 @@ pub fn tend_herds(
             }
             if herd.out.is_none() && !matches!(herd.doing, Doing::Waits(_)) && near(herd.at) {
                 if let Some((floor, _)) = map.get_by_qr(herd.at.0, herd.at.1) {
-                    let below = if herd.raises { PACK_BELOW } else { together(herd.kind).1 };
-                    let level = hubs.level(herd.at).saturating_sub(below).max(1);
+                    let level = each_at(hubs.level(herd.at), herd.size);
                     let engagement = spawn_engagement(&tuning, floor + Qrz::Z, herd.kind, Side::WILD, level, NOTICE, 0, &map, &mut commands, &time);
                     let creatures: Vec<Entity> = places(&map, floor + Qrz::Z, herd.living as usize).into_iter().map(|place| spawn_member(&tuning, engagement, place, herd.kind, Side::WILD, level, NOTICE, &mut commands, &time)).collect();
                     roam(&creatures, true, &mut commands);

@@ -140,6 +140,10 @@ pub enum Event {
     /// Server → Client: the mounts the character has unlocked, sent to its
     /// owner only
     Mounts { ent: Entity, mounts: crate::components::Mounts },
+    /// Server → Client: the experience the character has toward its next level,
+    /// and how much it `earned` just now, nothing as it enters, sent to its
+    /// owner only
+    Experience { ent: Entity, experience: crate::components::Experience, earned: u32 },
     /// Server → Client: the bag, sent to its owner only
     Inventory { ent: Entity, bag: Inventory },
     /// Client → Server (Try): gather what stands in `slot` of the tile the
@@ -361,6 +365,7 @@ impl Event {
             | Event::Mount { ent, .. }
             | Event::Second { ent, .. }
             | Event::Mounts { ent, .. }
+            | Event::Experience { ent, .. }
             | Event::Inventory { ent, .. }
             | Event::Gather { ent, .. }
             | Event::CoverChanged { ent, .. }

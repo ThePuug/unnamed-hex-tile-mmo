@@ -3,12 +3,14 @@
 //! so a player finds them without being told. A sign is lit while what its
 //! key opens is open and dim while its key would do nothing here, never
 //! gone, so what a map or a hub allows is known before there is one. The
+//! character's is lit too while it holds a step of its build to place, and how
+//! many stands on it. The
 //! caps are where help says what each key does (`help::show`).
 
 use bevy::prelude::*;
 
 use common_bevy::{
-    components::{behaviour::PlayerControlled, equipment::Equipment, resources::Endurance, target::Target, Actor},
+    components::{behaviour::PlayerControlled, equipment::Equipment, resources::Endurance, target::Target, Actor, ActorAttributes},
     resources::InputQueues,
     settings::{Setting, Settings},
     tuning::Tuning,
@@ -24,6 +26,7 @@ use crate::{
         input::{KEYCODE_DASH, KEYCODE_PARRY, KEYCODE_SWING},
         lock::{Lock, KEYCODE_LOCK},
         keycap::{keycap, Cap},
+        levels,
         planning::{Planning, KEYCODE_PLAN},
         text_box::{FILL, MARGIN, PADDING},
     },
@@ -104,6 +107,11 @@ impl Shade {
 #[derive(Component)]
 pub struct Row;
 
+/// How many steps of its build the character holds and has yet to place, on the
+/// sign of the panel that places them; nothing where there is none.
+#[derive(Component)]
+pub struct Unplaced;
+
 pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>, assets: Res<AssetServer>) {
     let font: Handle<Font> = assets.load("fonts/IosevkaNerdFont-Regular.ttf");
     commands
@@ -130,6 +138,16 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
                         row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
                             entry.spawn((shortcut, Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(SIGN_PX), ..default() }, TextColor(PLAIN)));
                             keycap(entry, cap);
+                            if shortcut == Shortcut::Character {
+                                entry.spawn((
+                                    Unplaced,
+                                    Text::default(),
+                                    TextFont { font_size: FontSize::Px(13.0), ..default() },
+                                    TextColor(levels::GOLD),
+                                    TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK },
+                                    Node { position_type: PositionType::Absolute, top: Val::Px(-6.0), right: Val::Px(-6.0), ..default() },
+                                ));
+                            }
                         });
                     }
                 });
@@ -151,14 +169,20 @@ pub fn update(
     sheltered: Res<Sheltered>,
     lock: Res<Lock>,
     (tuning, settings, buffers): (Res<Tuning>, Res<Settings>, Res<InputQueues>),
-    player: Query<(Entity, Option<&Equipment>, Option<&Endurance>, Option<&Target>), (With<Actor>, With<PlayerControlled>)>,
+    player: Query<(Entity, Option<&Equipment>, Option<&Endurance>, Option<&Target>, Option<&ActorAttributes>), (With<Actor>, With<PlayerControlled>)>,
     mut row: Single<&mut Visibility, With<Row>>,
+    mut count: Single<&mut Text, With<Unplaced>>,
     mut signs: Query<(&Shortcut, &mut TextColor)>,
 ) {
     // A view has no character, and its keys act on nothing
     let player = player.single().ok().filter(|_| *stage.get() == Stage::Playing && !menu.open);
     row.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
-    let Some((ent, worn, endurance, target)) = player else { return };
+    let Some((ent, worn, endurance, target, attrs)) = player else { return };
+    let unplaced = attrs.map_or(0, |attrs| ActorAttributes::unplaced(&attrs.pairs(), attrs.total_level()));
+    let said = if unplaced > 0 { unplaced.to_string() } else { String::new() };
+    if count.0 != said {
+        count.0 = said;
+    }
     let sprints = buffers.get(&ent).is_some_and(|buffer| buffer.sprints);
     let pays = |cost: f32| endurance.is_some_and(|endurance| endurance.state >= cost);
     for (shortcut, mut colour) in &mut signs {
@@ -167,7 +191,7 @@ pub fn update(
             Shortcut::Parry => Shade::of(false, pays(tuning.parry_cost)),
             Shortcut::Dash => Shade::of(sprints, pays(settings.get(Setting::DashCost) as f32)),
             Shortcut::Lock => Shade::of(lock.foe.is_some(), target.is_some_and(|target| target.entity.is_some())),
-            Shortcut::Character => Shade::of(character.visible, true),
+            Shortcut::Character => Shade::of(character.visible || unplaced > 0, true),
             Shortcut::Build => Shade::of(build.open, true),
             Shortcut::Map => Shade::of(reading.open(), worn.and_then(in_hand).is_some()),
             Shortcut::Plan => Shade::of(planning.open(), sheltered.0),

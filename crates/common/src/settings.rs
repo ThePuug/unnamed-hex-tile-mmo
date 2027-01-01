@@ -28,7 +28,7 @@ pub enum Subject {
     /// What the islands are drawn by: a change is another world, under whatever was built
     /// on the last
     Islands,
-    /// What a player's character carries and recovers
+    /// What a player's character carries and recovers, and what its levels take
     Characters,
     Gathering,
     /// What creatures leave, and how long it lies
@@ -89,9 +89,9 @@ impl Unit {
 /// What is declared of a setting.
 struct Row {
     /// The number the store keeps it by: given once and never again, so a
-    /// rename or a new order keeps it. 3 and 7 are given, to rows a store
-    /// may still hold: the haste in whole times, and a level's length in
-    /// hours.
+    /// rename or a new order keeps it. 3, 7 and 31 are given, to rows a store
+    /// may still hold: the haste in whole times, a level's length in hours
+    /// and its breadth in tiles.
     id: i32,
     subject: Subject,
     /// Whether the console folds it away under its subject
@@ -351,6 +351,31 @@ settings! {
         id: 18, subject: Subject::Characters, advanced: false, hot: true, name: "Rest", unit: Unit::Of("health"), default: 5, range: (0, 1000),
         says: "How much health is regained each second out of combat",
     },
+    /// The experience the level after a player's own takes, for each time its level
+    /// is in its level's square (`common_bevy::components::Experience`): what sets
+    /// how long every level is.
+    LevelExperience = Row {
+        id: 81, subject: Subject::Characters, advanced: false, hot: true, name: "Experience a Level", unit: Unit::Of("points"), default: 250, range: (1, 100_000),
+        says: "How much experience the next level takes, times the level squared",
+    },
+    /// How many levels under a player's own a creature may be and its death still
+    /// pay that player experience. At the least that the largest herd of a
+    /// player's own country stands under it, or hunting there would pay nothing.
+    ExperienceBelow = Row {
+        id: 85, subject: Subject::Characters, advanced: false, hot: true, name: "Experience Below", unit: Unit::Of("levels"), default: 8, range: (0, 255),
+        says: "How far under a player's level a creature still gives experience",
+    },
+    /// How many levels over a player's own a creature may be and its death still
+    /// pay that player experience, so no one is carried up by another's fights.
+    ExperienceAbove = Row {
+        id: 86, subject: Subject::Characters, advanced: false, hot: true, name: "Experience Above", unit: Unit::Of("levels"), default: 5, range: (0, 255),
+        says: "How far over a player's level a creature still gives experience",
+    },
+    /// The level a player's character is made at.
+    FirstLevel = Row {
+        id: 82, subject: Subject::Characters, advanced: false, hot: true, name: "First Level", unit: Unit::Of("level"), default: 1, range: (1, 30),
+        says: "The level a new character begins at",
+    },
     /// How long a player lies dead before it stands again.
     RespawnWait = Row {
         id: 19, subject: Subject::Characters, advanced: false, hot: true, name: "Respawn", unit: SECONDS, default: 5, range: (0, 600),
@@ -489,11 +514,19 @@ settings! {
         id: 8, subject: Subject::Hubs, advanced: false, hot: true, name: "Minutes a Level", unit: MINUTES, default: 24 * 60, range: (1, 7 * 24 * 60),
         says: "How long the country takes to give way a level to a hub",
     },
-    /// Tiles from the haven each level of the country lies further out,
-    /// where no hub pushes it back.
-    LevelTiles = Row {
-        id: 31, subject: Subject::Hubs, advanced: true, hot: true, name: "Tiles a Level", unit: Unit::Of("tiles"), default: 400, range: (10, 10_000),
-        says: "How much further out each level of the country lies",
+    /// The level of the country where the haven's continent ends
+    /// (`common_bevy::hubs::HOME`), where no hub pushes it back.
+    HomeLevels = Row {
+        id: 83, subject: Subject::Hubs, advanced: false, hot: true, name: "Home Levels", unit: Unit::Of("levels"), default: 7, range: (1, 100),
+        says: "The country's level where the haven's continent ends",
+    },
+    /// The power of the distance from the haven the country's level grows by, in
+    /// hundredths: at 100 each level lies as far out as the last, and the lower it
+    /// is the more of them lie near the haven and the fewer on each continent
+    /// further out.
+    LevelBend = Row {
+        id: 84, subject: Subject::Hubs, advanced: true, hot: true, name: "Level Bend", unit: Unit::Percent, default: 60, range: (10, 100),
+        says: "How evenly levels lie: 100 is even, less puts more near the haven",
     },
     /// The players at home in a hub whose influence is whole over its
     /// ground. No hub is planned for more (`common_bevy::plan::MOST`).
@@ -671,7 +704,7 @@ mod tests {
             assert_eq!(setting as usize, place, "{setting:?} stands where a Settings holds it");
             assert_eq!(Setting::of(setting.id()), Some(setting));
         }
-        for given in [3, 7] {
+        for given in [3, 7, 31] {
             assert_eq!(Setting::of(given), None, "{given} was another setting's, and a store may still hold it");
         }
     }

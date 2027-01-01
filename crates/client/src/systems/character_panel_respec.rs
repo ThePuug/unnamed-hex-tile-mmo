@@ -106,16 +106,19 @@ pub fn handle_respec_confirmed(
     }
 }
 
-/// Shows the apply label while a respec is in hand.
+/// Shows the apply label while a respec is in hand, and while the character holds
+/// a step it has yet to put in.
 pub fn toggle_apply_label(
     state: Res<CharacterPanelState>,
+    player: Query<&ActorAttributes, With<Actor>>,
     mut label_query: Query<&mut Visibility, With<ApplyRespecLabel>>,
 ) {
     let Ok(mut vis) = label_query.single_mut() else {
         return;
     };
 
-    vis.set_if_neq(if state.has_pending_changes() { Visibility::Visible } else { Visibility::Hidden });
+    let left = player.single().is_ok_and(|attrs| ActorAttributes::unplaced(&attrs.pairs(), attrs.total_level()) > 0);
+    vis.set_if_neq(if left || state.has_pending_changes() { Visibility::Inherited } else { Visibility::Hidden });
 }
 
 #[cfg(test)]
@@ -123,7 +126,7 @@ mod tests {
     use super::*;
 
     const LEVEL: u32 = 6;
-    /// The level a new character starts at, with no step placed
+    /// One that holds a whole build, with no step placed
     const NEW: u32 = ActorAttributes::STEPS;
     const CHANGES: [Change; 6] = [
         Change::Axis(-1),

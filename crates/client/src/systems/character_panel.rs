@@ -573,7 +573,7 @@ pub fn setup(
                 .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.), ..default() })
                 .with_children(|row| {
                     hint_row(row, None, &[Hint::key(crate::cap!(KeyCode::NumpadDecimal), "next pair")]);
-                    // Hidden until a respec is in hand.
+                    // Hidden until a respec is in hand or a step is left to put in.
                     row.spawn((
                         ApplyRespecLabel,
                         Node {
@@ -902,15 +902,14 @@ pub fn update_apply_label(
         return;
     };
 
-    let Some(draft) = &state.pending_respec else {
-        return; // No pending changes
-    };
+    let own = attrs.pairs();
+    let draft = state.pending_respec.as_ref().unwrap_or(&own);
 
     let Ok((mut bg_color, children)) = label_query.single_mut() else {
         return;
     };
 
-    let unallocated = ActorAttributes::held(attrs.total_level()).saturating_sub(ActorAttributes::invested(draft));
+    let unallocated = ActorAttributes::unplaced(draft, attrs.total_level());
 
     for child in children.iter() {
         if let Ok(mut text) = text_query.get_mut(child) {

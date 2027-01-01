@@ -90,22 +90,13 @@ impl Animal {
         }
     }
 
-    /// The fewest and the most that go together.
+    /// The fewest and the most that go together, where the country is hard
+    /// enough for so many.
     pub const fn together(self) -> (u8, u8) {
         match self {
             Self::Pig | Self::Goat | Self::Rat => (3, 5),
             Self::Puma => (1, 2),
             Self::Salamander => (1, 1),
-        }
-    }
-
-    /// How many levels below the country's it is: the more go together, the
-    /// further, since a herd that strolls close is met close.
-    pub const fn below(self) -> u8 {
-        match self {
-            Self::Pig | Self::Goat | Self::Rat => 6,
-            Self::Puma => 2,
-            Self::Salamander => 0,
         }
     }
 }

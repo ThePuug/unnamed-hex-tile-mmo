@@ -177,6 +177,7 @@ fn main() {
         // What an NPC leaves is laid where it stood, which is read off it
         // before it is gone
         crate::systems::loot::leave_loot.before(combat::actor::cleanup_despawned),
+        (crate::systems::levels::pay, crate::systems::levels::raise).chain().before(combat::actor::cleanup_despawned),
     ));
 
 
@@ -242,6 +243,7 @@ fn main() {
     app.add_message::<crate::systems::gathering::TileChanged>();
     app.add_message::<crate::systems::gathering::Spilled>();
     app.add_message::<crate::systems::economy::Moved>();
+    app.add_message::<crate::systems::levels::Earned>();
 
     // The schedule runner's loop, and then the world freed a part at a
     // time, saying which part took the time

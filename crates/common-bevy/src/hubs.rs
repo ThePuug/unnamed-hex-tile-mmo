@@ -58,6 +58,10 @@ pub const HAVEN_GROUND: f32 = 76.0;
 /// sends reaches the wall.
 pub const QUIET: f32 = 60.0;
 
+/// How far from the haven its continent ends, in tiles: where the country is at
+/// `Setting::HomeLevels`.
+pub const HOME: f32 = 1180.0;
+
 /// How long after it was last in the world a player is still one of late.
 pub const LATE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -1031,11 +1035,11 @@ impl Hubs {
         self.outside(id, tile).is_some_and(|outside| outside < QUIET + self.reach(id))
     }
 
-    /// The level of the country at `tile` with no hub in the world: its
-    /// distance from the haven, a level each `Setting::LevelTiles`, with no
-    /// top.
+    /// The level of the country at `tile` with no hub in the world: it grows
+    /// with the distance from the haven, ever more slowly (`Setting::LevelBend`),
+    /// to `Setting::HomeLevels` at [`HOME`] and on with no top.
     pub fn wild(&self, tile: Tile) -> f32 {
-        distance(self.haven, tile) / self.settings.get(Setting::LevelTiles) as f32
+        self.settings.get(Setting::HomeLevels) as f32 * (distance(self.haven, tile) / HOME).powf(self.settings.share(Setting::LevelBend))
     }
 
     /// Ages every hub to the calendar's `now`, the country giving way a
@@ -1073,10 +1077,11 @@ impl Hubs {
         self.hubs.iter().filter_map(|(&id, held)| Some(held.given * felt(self.strength(id), self.outside(id, tile)?, self.reach(id)))).sum::<f32>().min(1.0)
     }
 
-    /// The level a nest's creatures are at on `tile`: the country's own
-    /// there, less the share of it the hubs have pushed back.
+    /// The level a nest stands at on `tile`, and the creatures there by it: the
+    /// country's own, less the share of it the hubs have pushed back, and never
+    /// under 1, where a player begins.
     pub fn level(&self, tile: Tile) -> u8 {
-        (self.wild(tile) * (1.0 - self.influence(tile))).clamp(0.0, u8::MAX as f32) as u8
+        (self.wild(tile) * (1.0 - self.influence(tile))).clamp(1.0, u8::MAX as f32) as u8
     }
 
     /// Whether no nest stands on `tile`: the haven's guard keeps it, a hub
@@ -1402,31 +1407,33 @@ mod tests {
         assert_eq!(again.paths(id).collect::<Vec<_>>(), on_flat.paths(id).collect::<Vec<_>>());
     }
 
-    /// The country is a level deeper each stretch from the haven with no
-    /// top, a hub pushes none of it back the day it is founded, and the
+    /// Each level lies further out than the last with no top, a hub pushes none of it back the day it is founded, and the
     /// country gives way to it a level a day until the ground round its
     /// wall is quiet. Its influence reaches further the longer its wall.
     #[test]
     fn the_country_gives_way_to_a_hub_a_level_a_day() {
         let day = std::time::Duration::from_secs(86_400);
         let mut hubs = Hubs::new((0, 0));
-        let level = Setting::LevelTiles.default();
-        let far = (level * 20, 0);
+        let at = |hubs: &Hubs, level: u8| (1..).step_by(10).map(|q| (q, 0)).find(|&tile| hubs.level(tile) == level).expect("the country has no top");
+        let out: Vec<i32> = [1, 7, 14, 20, 27, 200].map(|level| at(&hubs, level).0).to_vec();
+        assert!(out.windows(3).take(3).all(|far| far[2] - far[1] > far[1] - far[0]), "the further out, the further a level: {out:?}");
+        assert!((out[1] - HOME as i32).abs() <= 10, "the haven's continent ends at its level");
+        let far = at(&hubs, 20);
         let (beside, past) = ((far.0 + 30, far.1), (far.0 + 300, far.1));
-        assert_eq!((hubs.level((0, 0)), hubs.level(far), hubs.level((level * 200, 0))), (0, 20, 200));
+        assert_eq!((hubs.level((0, 0)), hubs.level(far)), (1, 20), "no country is under the level a player begins at");
         let id = hubs.founded(far);
         let founded = When(1_000);
         hubs.age(founded, day);
         assert_eq!((hubs.influence(beside), hubs.level(beside)), (0.0, 20), "the day it is founded, nothing has given way");
         assert!(hubs.quiet(far) && !hubs.quiet(beside), "its ground holds no nest; the ground round it does yet");
-        let levels: Vec<u8> = (0..=20u32).map(|days| {
+        let levels: Vec<u8> = (0..=21u32).map(|days| {
             hubs.age(founded + day * days, day);
             hubs.level(beside)
         }).collect();
         assert!(levels.windows(2).all(|pair| pair[1] <= pair[0] && pair[0] - pair[1] <= 1), "never faster than a level a day: {levels:?}");
-        assert_eq!(levels[20], 0);
+        assert_eq!(levels[21], 1);
         assert!(hubs.quiet(beside), "then the ground round its wall is quiet");
-        assert!(!hubs.quiet(past) && hubs.level(past) > 0, "and past it the country is only pushed back");
+        assert!(!hubs.quiet(past) && hubs.level(past) > 1, "and past it the country is only pushed back");
         let reach = hubs.reach(id);
         { let plan = hubs.planned(id, 40); carried(&mut hubs, plan) };
         assert!(hubs.reach(id) > reach);
@@ -1435,7 +1442,7 @@ mod tests {
         // Kept and laid again, it began when it did
         let mut again = Hubs::new((0, 0));
         again.recall(hubs.kept(), Vec::new());
-        again.age(founded + day * 20, day);
+        again.age(founded + day * 21, day);
         assert_eq!(again.given(id), 1.0);
     }
 }

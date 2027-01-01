@@ -59,6 +59,7 @@ fn get_message_type_name(message: &Do) -> &'static str {
         Event::Mount { .. } => "Mount",
         Event::Second { .. } => "Second",
         Event::Mounts { .. } => "Mounts",
+        Event::Experience { .. } => "Experience",
         Event::CoverChanged { .. } => "CoverChanged",
         Event::Decked { .. } => "Decked",
         Event::Bridge { .. } => "Bridge",
@@ -268,6 +269,7 @@ pub fn write_do(
                 | Event::RespecAttributes { .. }
                 | Event::SetLoadout { .. }
                 | Event::Mounts { .. }
+                | Event::Experience { .. }
                 | Event::Queued { .. }
                 | Event::Say { .. }
             ) } => {

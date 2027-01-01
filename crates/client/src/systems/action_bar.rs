@@ -50,12 +50,15 @@ const HEXAGON: f32 = 1.4;
 const SLOT_BORDER_PX: f32 = 3.;
 /// Room between the bar's slots
 const SLOT_GAP_PX: f32 = 6.;
+/// Room between the row and the line under it
+const LINE_GAP_PX: f32 = 5.;
 /// Width of the viewed actor's activation bar, in px
 const ACTIVATION_PX: f32 = 300.;
 
 /// Lays out what the viewed actor fights by, along the bottom of the
 /// screen: its action bar in one row, the pools' hexagon between its halves,
-/// each half empty until `sync_loadout` fills it; over the row its
+/// each half empty until `sync_loadout` fills it; under the row how far it has
+/// come to its next level (`levels::line`); over it its
 /// activation bar, and over that the marks of its status; and over the row's
 /// right end the mounts the player has with it.
 pub fn setup(
@@ -85,11 +88,14 @@ pub fn setup(
         status_marks::row(parent, status_marks::Of::Viewed, Node::default());
         combat_ui::activation_bar(parent.spawn_empty(), None, ACTIVATION_PX, Node::default());
         let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(SLOT_GAP_PX), ..default() };
-        parent.spawn(row.clone()).with_children(|bar| {
-            bar.spawn((row.clone(), AbilitySlots(0)));
-            pools::hexagon(bar, &mut materials, Val::Vh(HEXAGON * SLOT_VH));
-            bar.spawn((row, AbilitySlots(KEYS.len() / 2)));
-            crate::systems::mounts_panel::spawn_beside(bar, &assets);
+        parent.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(LINE_GAP_PX), ..default() }).with_children(|under| {
+            under.spawn(row.clone()).with_children(|bar| {
+                bar.spawn((row.clone(), AbilitySlots(0)));
+                pools::hexagon(bar, &mut materials, Val::Vh(HEXAGON * SLOT_VH));
+                bar.spawn((row, AbilitySlots(KEYS.len() / 2)));
+                crate::systems::mounts_panel::spawn_beside(bar, &assets);
+            });
+            crate::systems::levels::line(under);
         });
     });
 }

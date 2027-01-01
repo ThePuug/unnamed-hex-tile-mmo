@@ -14,7 +14,7 @@ use common_bevy::components::{
     loadout::Loadout,
     look::Look,
     name::CharacterName,
-    ActorAttributes,
+    ActorAttributes, Experience,
 };
 use qrz::Qrz;
 
@@ -25,8 +25,9 @@ pub struct Character(pub Identity);
 
 /// A character out of the world, as it left: how it looks, none where its
 /// player has yet to choose, what it owns and wears, its
-/// build and its bar, where it stood, where it stands at the hearth it
-/// returns to, if it has one, and at the home it lives in, if it has one.
+/// level and its experience toward the next, its build and its bar, where it
+/// stood, where it stands at the hearth it returns to, if it has one, and at
+/// the home it lives in, if it has one.
 /// Its health is not kept, and it enters whole.
 #[derive(Clone, Debug)]
 pub struct Kept {
@@ -34,6 +35,7 @@ pub struct Kept {
     pub equipment: Equipment,
     pub inventory: Inventory,
     pub attrs: ActorAttributes,
+    pub experience: Experience,
     pub loadout: Loadout,
     pub second: common::mount::Kind,
     pub mounts: common_bevy::components::Mounts,
@@ -44,16 +46,16 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// A player's first character, standing at `at`: nothing worn, an
-    /// empty bag, a whole build's steps to place and none placed, and the
-    /// bar such a build carries. Unbuilt: levels are not earned, so a
-    /// character is made holding every step.
-    pub fn fresh(at: Qrz) -> Self {
+    /// A player's first character, of `level`, standing at `at`: nothing worn,
+    /// an empty bag, a step to place for each level and none placed, and the bar
+    /// any build carries.
+    pub fn fresh(at: Qrz, level: u32) -> Self {
         Self {
             look: None,
             equipment: Equipment::default(),
             inventory: Inventory::default(),
-            attrs: ActorAttributes::default().at_level(ActorAttributes::STEPS),
+            attrs: ActorAttributes::default().at_level(level),
+            experience: Experience::default(),
             loadout: Loadout::default(),
             second: common::mount::Kind::default(),
             mounts: common_bevy::components::Mounts::default(),
@@ -239,7 +241,7 @@ mod tests {
         let mut characters = Characters::default();
         characters.recall(WHO, None, None);
         assert!(characters.knows(WHO) && characters.as_left(WHO).is_none());
-        let mut kept = Kept::fresh(Qrz { q: 3, r: -2, z: 5 });
+        let mut kept = Kept::fresh(Qrz { q: 3, r: -2, z: 5 }, 1);
         kept.inventory.add(common::Stack { kind: common::Stackable::Material(common::Material::Softwood), count: 4 });
         characters.leave(WHO, kept.clone());
         let back = characters.as_left(WHO).expect("it left");
@@ -257,10 +259,10 @@ mod tests {
     fn a_look_is_set_on_the_character_there_is() {
         let mut characters = Characters::default();
         let at = Qrz { q: 3, r: -2, z: 5 };
-        characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at));
+        characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at, 1));
         assert!(characters.take_left().is_empty(), "no one's until it is recalled");
         characters.recall(WHO, None, None);
-        characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at));
+        characters.set_look(WHO, Look::drawn(1), || Kept::fresh(at, 1));
         assert_eq!(characters.take_left(), vec![WHO], "kept past the server");
         let made = characters.as_left(WHO).expect("it was made").clone();
         assert_eq!((made.look, made.at), (Some(Look::drawn(1)), at));
