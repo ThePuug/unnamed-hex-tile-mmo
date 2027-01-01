@@ -1138,7 +1138,7 @@ nothing is worn: its pieces are drawn in the slots left empty
 more than the sets of kind `Hair`, `Beard`, `Tail` and `Marking` are
 (`Kind::is_item`).
 
-**Gear.** An item has a level and gives some stats (`gear::Gives`), and how
+**Gear.** An item has a level and gives some stats or none (`gear::Gives`), and how
 many is how good it is: two pieces of a level give as much of a stat as each
 other, to whoever wears them, so nothing else of a find varies. What is worn
 moves an absolute, a contest or one of the three no build gives, and never a
@@ -1152,9 +1152,9 @@ its rest, are asked of its attributes (`activation`, `rests`) and not of
 from the other. Nothing goes on or off in a fight.
 
 **Loot.** What a creature leaves is drawn as it dies (`loot::leave_loot`), and
-nothing lists what is where: its level is the creature's, its first stat of the
-attribute that creature builds, each further one by a chance asked again, and
-its look the land's (`loot::Fashion`), a style to a continent and a seed to an
+nothing lists what is where: its level is the creature's, each stat it gives
+comes by one chance asked again, so most give none, the first of the attribute
+that creature builds, and its look is the land's (`loot::Fashion`), a style to a continent and a seed to an
 island. It is for one of the players who fought the creature (`landing::Fought`),
 drawn evenly, and that one's alone for a while: a second way to share it, a
 piece to each, has a crowd bring more into play. A pile of anything keeps since

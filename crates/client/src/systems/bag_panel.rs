@@ -346,7 +346,7 @@ fn spawn_detail(pane: &mut ChildSpawnerCommands, asset_server: &AssetServer, sel
     .with_children(|holder| cell_contents(holder, asset_server, slot, 1.25));
     match slot {
         Lot::Piece(item) => {
-            line(pane, piece_title(item), 15.0, if item.gives.quality() > 0 { quality(item) } else { Color::srgb(0.9, 0.9, 0.9) });
+            line(pane, piece_title(item), 15.0, quality(item));
             for adds in adds {
                 line(pane, adds.clone(), 13.0, Color::srgb(0.85, 0.85, 0.85));
             }

@@ -393,19 +393,19 @@ settings! {
     },
     /// The chance a creature that a player fought leaves a piece of equipment.
     LootChance = Row {
-        id: 75, subject: Subject::Loot, advanced: false, hot: true, name: "Equipment", unit: Unit::Percent, default: 10, range: (0, 100),
+        id: 75, subject: Subject::Loot, advanced: false, hot: true, name: "Equipment", unit: Unit::Percent, default: 5, range: (0, 100),
         says: "How often a creature leaves a piece of equipment",
     },
     /// How many pieces a nest leaves, shared among those who broke it.
     NestLoot = Row {
-        id: 76, subject: Subject::Loot, advanced: false, hot: true, name: "Nest Equipment", unit: Unit::Of("pieces"), default: 2, range: (0, 20),
+        id: 76, subject: Subject::Loot, advanced: false, hot: true, name: "Nest Equipment", unit: Unit::Of("pieces"), default: 1, range: (0, 20),
         says: "How many pieces of equipment a broken nest leaves",
     },
-    /// The chance that a piece gives one stat more than it does, asked again
+    /// The chance that a piece gives a stat, and one more than it does, asked again
     /// for each it comes to give.
     LootFine = Row {
-        id: 77, subject: Subject::Loot, advanced: false, hot: true, name: "Another Stat", unit: Unit::Percent, default: 25, range: (0, 100),
-        says: "How often a piece has one stat more, asked again for each",
+        id: 77, subject: Subject::Loot, advanced: false, hot: true, name: "Another Stat", unit: Unit::Percent, default: 30, range: (0, 100),
+        says: "How often a piece has a stat, and then one more, and so on",
     },
     /// How long what a creature left is kept for the player it fell to.
     LootKept = Row {

@@ -1,4 +1,4 @@
-//! What is worn gives: a piece is of a level and gives a few stats, each as
+//! What is worn gives: a piece is of a level and gives a few stats or none, each as
 //! much as any other piece of its level does ([`Gives`]), so how many it gives
 //! is how good it is, and which is whom it suits. What a wearer has of each
 //! ([`Gear`]) goes by the level of each piece against its own ([`counts`]),
@@ -131,7 +131,7 @@ impl Stat {
 }
 
 /// The most stats one piece gives.
-pub const MOST: u32 = 5;
+pub const MOST: u32 = 4;
 
 /// Which stats a piece gives, each once.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

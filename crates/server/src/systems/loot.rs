@@ -3,11 +3,12 @@
 //! to take, and, of what a player fought, now and then a piece of equipment,
 //! kept a while for one of those who did.
 //!
-//! What a piece is, is drawn as it falls. Its level is its creature's. The first
-//! stat it gives is of the attribute that creature builds, and each further one
-//! is any, by a chance asked again for each, so a piece twice as good is always
-//! so many times as rare and no list says what is where. What it looks like is
-//! the land's: a continent has its own style of everything, and an island its
+//! What a piece is, is drawn as it falls. Its level is its creature's. Whether it
+//! gives a stat at all is a chance, and whether one more is the same chance asked
+//! again, so most are common and give none, each quality is so many times as rare
+//! as the one below, and no list says what is where. The first is of the attribute
+//! that creature builds, and any further one is any. What it looks like is the
+//! land's: a continent has its own style of everything, and an island its
 //! own make of that.
 
 use bevy::prelude::*;
@@ -74,17 +75,18 @@ fn builds(kind: ActorIdentity) -> Option<Attribute> {
     Some(archetype.profile().build)
 }
 
-/// What a piece off a creature that builds `attribute` gives: one of that
-/// attribute's stats, and while it comes up `finer`, a chance, one more of all
-/// there are. `draw` is a fresh share in `0..1` each time it is asked.
+/// What a piece off a creature that builds `attribute` gives: while it comes up
+/// `finer`, a chance, one stat more, the first of that attribute's own and the rest
+/// of all there are. `draw` is a fresh share in `0..1` each time it is asked.
 fn gives(attribute: Attribute, finer: f32, mut draw: impl FnMut() -> f32) -> Gives {
     let one_of = |gives: Gives, draw: f32, fits: &dyn Fn(Stat) -> bool| {
         let left: Vec<Stat> = Stat::ALL.into_iter().filter(|&stat| !gives.has(stat) && fits(stat)).collect();
         gives.with(left[((draw * left.len() as f32) as usize).min(left.len() - 1)])
     };
-    let mut gives = one_of(Gives::NONE, draw(), &|stat| stat.attribute() == Some(attribute));
+    let mut gives = Gives::NONE;
     while gives.quality() < MOST && draw() < finer {
-        gives = one_of(gives, draw(), &|_| true);
+        let first = gives == Gives::NONE;
+        gives = one_of(gives, draw(), &|stat| !first || stat.attribute() == Some(attribute));
     }
     gives
 }
@@ -238,23 +240,23 @@ mod tests {
         assert_eq!(pieces(ActorIdentity::Settler(default()), &settings, 0.0), 0);
     }
 
-    /// What a creature builds is what it leaves most, and each stat more is as
-    /// many times as rare as the one before.
+    /// Most pieces give nothing, each stat more is as many times as rare as the one
+    /// before, and what gives any gives one of what its creature builds.
     #[test]
     fn a_better_piece_is_so_many_times_as_rare() {
         let mut draw = shares(7);
         let mut by_quality = HashMap::<u32, usize>::new();
         for _ in 0..200_000 {
             let gives = gives(Attribute::Vitality, 0.25, &mut draw);
-            assert!(gives.stats().any(|stat| stat.attribute() == Some(Attribute::Vitality)));
+            assert!(gives == Gives::NONE || gives.stats().any(|stat| stat.attribute() == Some(Attribute::Vitality)));
             *by_quality.entry(gives.quality()).or_default() += 1;
         }
         let of = |quality: u32| by_quality[&quality] as f32;
-        assert!((1..=MOST).all(|quality| by_quality.contains_key(&quality)) && by_quality.len() == MOST as usize);
-        for quality in 1..MOST - 1 {
+        assert!((0..=MOST).all(|quality| by_quality.contains_key(&quality)) && by_quality.len() == MOST as usize + 1);
+        for quality in 0..MOST - 1 {
             assert!((of(quality + 1) / of(quality) - 0.25).abs() < 0.03, "{quality}: {by_quality:?}");
         }
-        assert_eq!(gives(Attribute::Power, 0.0, &mut draw).quality(), 1);
+        assert_eq!(gives(Attribute::Power, 0.0, &mut draw).quality(), 0);
         assert_eq!(gives(Attribute::Power, 1.0, &mut draw).quality(), MOST);
     }
 

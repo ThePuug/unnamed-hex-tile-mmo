@@ -42,8 +42,8 @@ pub(crate) fn icon(asset_server: &AssetServer, item: Item) -> Handle<Image> {
 
 /// How good each piece is, by how many stats it gives: what is round its icon
 /// wherever it is shown. The colours players know from other games, plain first.
-const QUALITIES: [Color; 6] = [
-    UNWORN, Color::srgb(0.78, 0.78, 0.78), Color::srgb(0.30, 0.80, 0.30), Color::srgb(0.25, 0.52, 1.0), Color::srgb(0.68, 0.35, 0.95), Color::srgb(1.0, 0.55, 0.10),
+const QUALITIES: [Color; 5] = [
+    Color::srgb(0.78, 0.78, 0.78), Color::srgb(0.30, 0.80, 0.30), Color::srgb(0.25, 0.52, 1.0), Color::srgb(0.68, 0.35, 0.95), Color::srgb(1.0, 0.55, 0.10),
 ];
 
 /// The colour of how good `item` is.
