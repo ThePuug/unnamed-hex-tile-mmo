@@ -22,8 +22,9 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
+    plugins::{lettering::GOLD, stone::{framed, Edge, Stone}},
     systems::{
-        action_bar::{icon_path, slot_frame, SlotIcon, SlotKeybind, KEYS, READY},
+        action_bar::{icon_path, slot_frame, SlotEdge, SlotIcon, SlotKeybind, KEYS},
         character_panel::{CharacterPanelState, PanelTab, TabContent},
         focus::Panel,
         gathering::ENTRY_KEYS,
@@ -37,11 +38,12 @@ const KEYCODE_NEXT_ROW: KeyCode = KeyCode::NumpadDecimal;
 /// The rows of skills, a kind each
 const ROWS: [SkillKind; 5] = [SkillKind::Strike, SkillKind::Defence, SkillKind::Stance, SkillKind::Wound, SkillKind::Rune];
 
-const PICKED: Color = Color::srgb(0.85, 0.65, 0.13);
+const PICKED: Color = GOLD;
 const PLAIN: Color = Color::srgb(0.85, 0.85, 0.85);
 const DIM: Color = Color::srgb(0.5, 0.5, 0.5);
 const REFUSED: Color = Color::srgb(0.9, 0.45, 0.35);
-const OFF_BAR: Color = Color::srgb(0.3, 0.3, 0.3);
+/// The stone of a skill that is not on the bar
+const OFF_BAR: Color = Color::srgb(0.3, 0.28, 0.24);
 /// The card: landscape, its icon the art beside its text
 const CARD_WIDTH: f32 = 440.0;
 const ART_PX: f32 = 112.0;
@@ -62,12 +64,13 @@ const ACTIVATION: Color = Color::srgb(0.90, 0.76, 0.20);
 const RECHARGE: Color = Color::srgb(0.45, 0.62, 0.85);
 const ON_COST: Color = Color::srgb(0.08, 0.08, 0.06);
 const RULES_FONT: f32 = 15.0;
-/// Side of the bar's slots in the tab, and the room between them
-const SLOT_PX: f32 = 80.0;
+/// Side of the picture in one of the bar's slots in the tab, and the room
+/// between them
+const SLOT_PX: f32 = 66.0;
 const SLOT_GAP_PX: f32 = 10.0;
-/// A row's slot, and the width of its tile: the slot over its name
-const POOL_PX: f32 = 64.0;
-const TILE_PX: f32 = POOL_PX + 20.0;
+/// That of a row's, and the width of its tile: the slot over its name
+const POOL_PX: f32 = 54.0;
+const TILE_PX: f32 = POOL_PX + 32.0;
 const NAME_FONT: f32 = 13.0;
 /// A name's room: two lines, whichever it takes, so no row shifts as
 /// another is shown
@@ -157,7 +160,7 @@ fn pool_tile(parent: &mut ChildSpawnerCommands, entry: PoolEntry, asset_server: 
     parent
         .spawn(Node { width: Val::Px(TILE_PX), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.), ..default() })
         .with_children(|tile| {
-            slot_frame(tile, crate::caps!(ENTRY_KEYS)[entry.column], Some(asset_server.load(icon_path(skill))), Val::Px(POOL_PX), true).insert(entry);
+            slot_frame(tile, crate::caps!(ENTRY_KEYS)[entry.column], Some(asset_server.load(icon_path(skill))), POOL_PX, true).insert(entry);
             tile.spawn((
                 entry,
                 Text::new(name(skill)),
@@ -287,7 +290,7 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
                     bar.spawn((
                         Node {
                             display: Display::Grid,
-                            grid_template_columns: RepeatedGridTrack::px(KEYS.len() / 2, SLOT_PX),
+                            grid_template_columns: RepeatedGridTrack::px(KEYS.len() / 2, framed(SLOT_PX).0),
                             column_gap: Val::Px(SLOT_GAP_PX),
                             row_gap: Val::Px(SLOT_GAP_PX),
                             ..default()
@@ -415,7 +418,7 @@ pub fn sync_bar(
     commands.entity(bar).despawn_related::<Children>();
     commands.entity(bar).with_children(|bar| {
         for (at, (key, skill)) in crate::caps!(KEYS).into_iter().zip(held.0).enumerate() {
-            slot_frame(bar, key, skill.map(|skill| asset_server.load(icon_path(skill))), Val::Px(SLOT_PX), false).insert(BarSlot(at));
+            slot_frame(bar, key, skill.map(|skill| asset_server.load(icon_path(skill))), SLOT_PX, false).insert(BarSlot(at));
         }
     });
 }
@@ -429,9 +432,10 @@ pub fn update(
     state: Res<CharacterPanelState>,
     tuning: Res<Tuning>,
     player: Query<(&Loadout, Option<&ActorAttributes>), With<Viewed>>,
-    mut slots: Query<(&BarSlot, &Children, &mut BorderColor), Without<PoolEntry>>,
-    mut entries: Query<(&PoolEntry, &Children, &mut BorderColor), Without<BarSlot>>,
+    slots: Query<(&BarSlot, &Children)>,
+    entries: Query<(&PoolEntry, &Children)>,
     mut names: Query<(&PoolEntry, &mut TextColor), With<Text>>,
+    mut edges: Query<&mut Stone, With<SlotEdge>>,
     mut icons: Query<&mut ImageNode, With<SlotIcon>>,
     mut digits: Query<&mut Visibility, With<SlotKeybind>>,
 ) {
@@ -440,12 +444,19 @@ pub fn update(
     }
     let Ok((held, attrs)) = player.single() else { return };
     let attrs = attrs.copied().unwrap_or_default();
-    for (slot, children, mut border) in &mut slots {
+    for (slot, children) in &slots {
         let skill = held.0[slot.0];
         let carried = skill.is_some_and(|skill| held.carries(skill, &tuning, &attrs));
-        let edge = if skill.is_some() && state.picked == skill { PICKED } else if carried { READY } else { OFF_BAR };
-        border.set_if_neq(BorderColor::all(edge));
+        let edge = match skill {
+            None => Edge::Empty,
+            _ if state.picked == skill => Edge::Of(PICKED),
+            _ if carried => Edge::Plain,
+            _ => Edge::Of(OFF_BAR),
+        };
         for &child in children {
+            if let Ok(mut stone) = edges.get_mut(child) {
+                stone.set_if_neq(Stone::Frame(edge));
+            }
             if let Ok(mut icon) = icons.get_mut(child) {
                 let tint = if carried { Color::WHITE } else { DIM };
                 if icon.color != tint {
@@ -454,12 +465,14 @@ pub fn update(
             }
         }
     }
-    for (entry, children, mut border) in &mut entries {
+    for (entry, children) in &entries {
         let skill = row(entry.row)[entry.column];
         let shown = entry.row == state.skill_row;
-        let edge = if state.picked == Some(skill) { PICKED } else if held.holds(skill) { READY } else { OFF_BAR };
-        border.set_if_neq(BorderColor::all(edge));
+        let edge = if state.picked == Some(skill) { Edge::Of(PICKED) } else if held.holds(skill) { Edge::Plain } else { Edge::Of(OFF_BAR) };
         for &child in children {
+            if let Ok(mut stone) = edges.get_mut(child) {
+                stone.set_if_neq(Stone::Frame(edge));
+            }
             if let Ok(mut icon) = icons.get_mut(child) {
                 let tint = if shown { Color::WHITE } else { DIM };
                 if icon.color != tint {

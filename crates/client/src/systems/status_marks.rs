@@ -11,7 +11,7 @@ use common_bevy::{
     message::AbilityType,
 };
 
-use crate::{components::Viewed, systems::{action_bar, target_frame::Lane}};
+use crate::{components::Viewed, plugins::lettering::{number, CREAM, INK}, systems::{action_bar, target_frame::Lane}};
 
 /// What a mark says of its actor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,8 +181,8 @@ pub struct MarkShade {
 }
 
 /// Height of a chip, and the side of one that holds an icon, in px
-pub const CHIP_PX: f32 = 20.;
-const GAP_PX: f32 = 2.;
+pub const CHIP_PX: f32 = 24.;
+const GAP_PX: f32 = 3.;
 const ROUND_PX: f32 = 6.;
 /// A bleed's bar and its count
 const BLOOD: Color = Color::srgb(0.85, 0.18, 0.16);
@@ -226,7 +226,7 @@ fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind
             ..node
         },
         BorderColor::all(colour),
-        BackgroundColor(Color::srgb(0.1, 0.1, 0.1)),
+        BackgroundColor(INK),
     ))
     .with_children(|parent| {
         match face {
@@ -241,14 +241,14 @@ fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind
             Face::Word(word) => {
                 parent.spawn((
                     Text::new(word),
-                    TextFont { font_size: FontSize::Px(10.0), ..default() },
-                    TextColor(Color::WHITE),
+                    number(14.0),
+                    TextColor(CREAM),
                 ));
             }
             Face::Count(count) => {
                 parent.spawn((
                     Text::new(count.to_string()),
-                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                    number(15.0),
                     TextColor(BLOOD),
                 ));
             }
@@ -262,7 +262,7 @@ fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind
                 left: Val::Px(0.),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
+            BackgroundColor(INK.with_alpha(0.7)),
             MarkShade { row, index },
         ));
     });

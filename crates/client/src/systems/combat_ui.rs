@@ -8,7 +8,8 @@ use common_bevy::{
 };
 
 use crate::{
-    components::{ActivationBar, ActivationFill, ActivationName, Viewed, WorldBar, WorldBarFill},
+    components::{ActivationBar, ActivationFill, ActivationName, Viewed, WorldBar},
+    plugins::{lettering::{number, Inked, CREAM}, stone::Stone},
     systems::{closeup::CloseupCamera, curve, skill_text, struck::{outcome_color, outcome_word}, target_frame::{Lane, LANES}},
 };
 
@@ -66,8 +67,8 @@ pub fn update_floating_text(
 }
 
 /// Width and height of a bar over an actor, in pixels
-const BAR_WIDTH: f32 = 50.0;
-const BAR_HEIGHT: f32 = 6.0;
+const BAR_WIDTH: f32 = 72.0;
+const BAR_HEIGHT: f32 = 10.0;
 /// How far over the top of an actor its bars stand, clear of a plain helm
 const CLEAR: f32 = 0.3;
 /// How far over the origin of what has no body, a rune, its bars stand
@@ -93,50 +94,36 @@ const FILL_SPEED: f32 = 5.0;
 
 /// How tall a guard's line is, and its colour while it holds and while its
 /// holder stands open
-const GUARD_HEIGHT: f32 = 3.0;
+const GUARD_HEIGHT: f32 = 7.0;
 const GUARD: Color = Color::srgb(0.55, 0.78, 0.95);
 const OPEN: Color = Color::srgb(1.0, 0.85, 0.2);
 
 /// Where a node sits while what it follows is off screen
 pub const OFF_SCREEN: f32 = -10000.0;
 
-const TRACK: Color = Color::srgb(0.2, 0.2, 0.2);
 /// The fill of a skill under way
-const ACTIVATION: Color = Color::srgb(0.90, 0.76, 0.20);
+const ACTIVATION: Color = Color::srgb_u8(0xf6, 0xd4, 0x4a);
 /// The room an activation bar's name has, centred on its bar, and the gap
 /// between the two
-const NAME_WIDTH: f32 = 140.0;
+const NAME_WIDTH: f32 = 180.0;
 const NAME_GAP: f32 = 2.0;
 
 /// Builds, for each lane, the health bar drawn over its target in the
 /// world. Hidden until the lane has a target, and moved onto it each frame.
 pub fn setup_health_bars(mut commands: Commands) {
     for lane in LANES {
-        let fill = match lane {
-            Lane::Hostile => Color::srgb(0.9, 0.1, 0.1),
-            Lane::Ally => Color::srgb(0.1, 0.9, 0.1),
-        };
-        let whole = Node {
-            position_type: PositionType::Absolute,
-            width: Val::Px(BAR_WIDTH),
-            height: Val::Px(BAR_HEIGHT),
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            ..default()
-        };
         commands.spawn((
-            Node { left: Val::Px(OFF_SCREEN), top: Val::Auto, ..whole.clone() },
+            Node { position_type: PositionType::Absolute, width: Val::Px(BAR_WIDTH), height: Val::Px(BAR_HEIGHT), left: Val::Px(OFF_SCREEN), ..default() },
             Visibility::Hidden,
             WorldBar { current_fill: 1.0 },
+            Stone::Rail { colour: lane.colour(), share: 1.0 },
             lane,
         ))
         .with_children(|parent| {
-            parent.spawn((whole.clone(), BackgroundColor(TRACK)));
-            parent.spawn((whole.clone(), BackgroundColor(fill), ZIndex(1), WorldBarFill));
             if matches!(lane, Lane::Hostile) {
                 // A creature's guard, a thin line along the foot of its health
-                let foot = Node { height: Val::Px(GUARD_HEIGHT), top: Val::Px(BAR_HEIGHT), ..whole.clone() };
-                parent.spawn((foot, BackgroundColor(GUARD), ZIndex(1), GuardFill));
+                let foot = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Px(GUARD_HEIGHT), top: Val::Px(BAR_HEIGHT - 1.0), ..default() };
+                parent.spawn((foot, Visibility::Hidden, Stone::Rail { colour: GUARD, share: 0.0 }, GuardFill));
             }
             // The target's stance, block and holds, standing on the bar
             crate::systems::status_marks::row(parent, crate::systems::status_marks::Of::Held(lane), Node {
@@ -158,7 +145,7 @@ pub struct GuardFill;
 /// stands open has the whole line in a colour of its own, running down as
 /// its guard is about to be whole again, and one with no guard has none.
 pub fn update_guard(
-    mut fills: Query<(&mut Node, &mut BackgroundColor), With<GuardFill>>,
+    mut lines: Query<(&mut Visibility, &mut Stone), With<GuardFill>>,
     guards: Query<&Guard>,
     viewed: Query<&Target, With<Viewed>>,
     tuning: Res<common_bevy::tuning::Tuning>,
@@ -169,20 +156,16 @@ pub fn update_guard(
         Some(guard) if guard.broken() => (guard.rest / tuning.guard_open_secs.max(f32::EPSILON), OPEN),
         Some(guard) => (guard.state / guard.max.max(f32::EPSILON), GUARD),
     };
-    let width = Val::Px(BAR_WIDTH * full.clamp(0.0, 1.0));
-    for (mut node, mut background) in &mut fills {
-        if node.width != width {
-            node.width = width;
-        }
-        background.set_if_neq(BackgroundColor(color));
+    for (mut visibility, mut stone) in &mut lines {
+        visibility.set_if_neq(if guard.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+        stone.set_if_neq(Stone::Rail { colour: color, share: full.clamp(0.0, 1.0) });
     }
 }
 
 /// Moves each lane's bar onto the target the viewed actor holds in it and
 /// eases its fill toward that target's health. Hidden with no target.
 pub fn update_world_bars(
-    mut bars: Query<(&Lane, &mut WorldBar, &Children, &mut Node, &mut Visibility)>,
-    mut fills: Query<&mut Node, (With<WorldBarFill>, Without<WorldBar>)>,
+    mut bars: Query<(&Lane, &mut WorldBar, &mut Stone, &mut Node, &mut Visibility)>,
     targets: Query<(&common_bevy::components::resources::Health, &Transform, Option<&EntityType>, Option<&Status>)>,
     camera_query: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
     viewed: Query<(&Target, Option<&AllyTarget>), With<Viewed>>,
@@ -196,7 +179,7 @@ pub fn update_world_bars(
         return;
     };
 
-    for (lane, mut bar, children, mut node, mut visibility) in &mut bars {
+    for (lane, mut bar, mut stone, mut node, mut visibility) in &mut bars {
         let Some((health, transform, typ, status)) = lane.held(target, ally).and_then(|ent| targets.get(ent).ok()) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
@@ -209,14 +192,7 @@ pub fn update_world_bars(
         // Over the target's head, centred on it
         let at = node_at(camera, camera_transform, &scale, over(transform, typ, status));
         stand(&mut node, at.map(|at| at - Vec2::X * (BAR_WIDTH / 2.0)));
-        let width = Val::Px(BAR_WIDTH * bar.current_fill);
-        for child in children.iter() {
-            if let Ok(mut fill) = fills.get_mut(child) {
-                if fill.width != width {
-                    fill.width = width;
-                }
-            }
-        }
+        stone.set_if_neq(Stone::Rail { colour: lane.colour(), share: bar.current_fill });
     }
 }
 
@@ -239,14 +215,13 @@ pub fn activation_bar(mut bar: EntityCommands, of: Option<Entity>, track: f32, a
         Showing::default(),
     ))
     .with_children(|parent| {
-        parent.spawn((Node { width: Val::Px(track), height: Val::Px(BAR_HEIGHT), ..default() }, BackgroundColor(TRACK)))
-            .with_children(|track| {
-                track.spawn((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(ACTIVATION), ActivationFill));
-            });
+        parent.spawn((Node { width: Val::Px(track), height: Val::Px(BAR_HEIGHT), ..default() }, Stone::Rail { colour: ACTIVATION, share: 0.0 }, ActivationFill));
         parent.spawn((
             Text::default(),
-            TextFont { font_size: FontSize::Px(11.0), ..default() },
-            TextColor(Color::WHITE),
+            number(if of.is_some() { 16.0 } else { 20.0 }),
+            TextLayout::no_wrap(),
+            TextColor(CREAM),
+            Inked,
             ActivationName,
         ));
     });
@@ -313,7 +288,7 @@ pub fn update_activation_bars(
     actors: Query<(Entity, &Activating, &Transform, Option<&EntityType>, Option<&Status>, Has<Viewed>)>,
     mut bars: Query<(Entity, &ActivationBar, &mut Showing, &mut Node, &mut Visibility)>,
     children: Query<&Children>,
-    mut fills: Query<(&mut Node, &mut BackgroundColor), (With<ActivationFill>, Without<ActivationBar>)>,
+    mut fills: Query<&mut Stone, With<ActivationFill>>,
     mut names: Query<(&mut Text, &mut TextColor), With<ActivationName>>,
     camera_query: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
     watching: Query<&Target, With<Viewed>>,
@@ -375,19 +350,15 @@ pub fn update_activation_bars(
         }
         visibility.set_if_neq(Visibility::Inherited);
         let verdict = matches!(next, Showing::Verdict(..));
-        let width = Val::Percent(full * 100.0);
         for part in children.iter_descendants(bar) {
-            if let Ok((mut fill, mut background)) = fills.get_mut(part) {
-                if fill.width != width {
-                    fill.width = width;
-                }
-                background.set_if_neq(BackgroundColor(color));
+            if let Ok(mut fill) = fills.get_mut(part) {
+                fill.set_if_neq(Stone::Rail { colour: color, share: full });
             }
             if let Ok((mut text, mut text_color)) = names.get_mut(part) {
                 if text.0 != label {
                     text.0 = label.clone();
                 }
-                text_color.set_if_neq(TextColor(if verdict { color } else { Color::WHITE }));
+                text_color.set_if_neq(TextColor(if verdict { color } else { CREAM }));
             }
         }
     }
@@ -463,8 +434,8 @@ mod tests {
         let mut words: Vec<String> = names.iter(app.world()).map(|(text, _)| text.0.clone()).collect();
         words.sort();
         assert_eq!(words, vec!["Blocked", "Interrupted"], "the verdict in the name's place");
-        let mut fills = app.world_mut().query::<(&Node, &BackgroundColor, &ActivationFill)>();
-        assert!(fills.iter(app.world()).all(|(fill, color, _)| fill.width == Val::Percent(100.0) && color.0 != ACTIVATION), "full, in the outcome's colour");
+        let mut fills = app.world_mut().query_filtered::<&Stone, With<ActivationFill>>();
+        assert!(fills.iter(app.world()).all(|fill| matches!(fill, Stone::Rail { colour, share: 1.0 } if *colour != ACTIVATION)), "full, in the outcome's colour");
 
         app.world_mut().resource_mut::<Time>().advance_by(VERDICT);
         app.update();

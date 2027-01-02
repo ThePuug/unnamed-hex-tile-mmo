@@ -1,19 +1,18 @@
-//! How the UI names a key wherever it names one: a cap with one key on it,
-//! the same width and height in every panel, hint and slot, labelled by
-//! [`label`] and carrying the keys it stands for ([`Names`]), so help can
-//! show what a key does beside it.
+//! How the UI names a key wherever it names one: a small cut stone with one
+//! key on it, the same in every panel, hint and slot, carrying the keys it
+//! stands for ([`Names`]), so help can show what a key does beside it.
 
 use bevy::prelude::*;
 
-/// A cap's size. A key's name is at most [`KEY_CHARS`] characters, which
-/// the width is set to hold.
-pub const KEY_WIDTH: f32 = 34.0;
-pub const KEY_HEIGHT: f32 = 18.0;
+use crate::plugins::{lettering::{number, INK}, stone::Stone};
+
+/// A cap's size: as wide as it is tall, and wider where its key's name is,
+/// which is at most [`KEY_CHARS`] characters.
+const CAP_PX: f32 = 25.0;
 pub const KEY_CHARS: usize = 4;
-const KEY_FONT: f32 = 12.0;
-const KEY_TEXT: Color = Color::srgb(0.92, 0.92, 0.92);
-const KEY_FILL: Color = Color::srgba(0.12, 0.12, 0.12, 0.95);
-const KEY_EDGE: Color = Color::srgb(0.5, 0.5, 0.5);
+/// Room for the widest cap, where caps stand in a column of their own
+pub const KEY_WIDTH: f32 = 46.0;
+const KEY_FONT: f32 = 14.0;
 /// What a hint writes between caps and after them.
 const HINT_TEXT: Color = Color::srgb(0.65, 0.65, 0.65);
 
@@ -151,27 +150,25 @@ macro_rules! caps {
 }
 
 /// Spawns a cap standing for `names`, labelled `key`, under `parent`,
-/// placed by `place`: its position and offsets are kept, the cap's size,
-/// border and fill set.
+/// placed by `place`: its position and offsets are kept, the cap's size set.
 fn cap_at<'a>(parent: &'a mut ChildSpawnerCommands, cap: Cap, names: Vec<KeyCode>, place: Node) -> EntityCommands<'a> {
     let name = cap.name;
     let mut cap = parent.spawn((
         Node {
-            width: Val::Px(KEY_WIDTH),
-            height: Val::Px(KEY_HEIGHT),
+            min_width: Val::Px(CAP_PX),
+            height: Val::Px(CAP_PX),
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            border: UiRect::all(Val::Px(1.)),
-            border_radius: BorderRadius::all(Val::Px(3.)),
+            // Its letter stands on its face, over the dark of its foot
+            padding: UiRect { left: Val::Px(7.), right: Val::Px(7.), top: Val::Px(0.), bottom: Val::Px(2.) },
             ..place
         },
-        BackgroundColor(KEY_FILL),
-        BorderColor::all(KEY_EDGE),
+        Stone::Cap,
         Names(names),
     ));
     cap.with_children(|c| {
-        c.spawn((Text::new(name), TextFont { font_size: FontSize::Px(KEY_FONT), ..default() }, TextColor(KEY_TEXT)));
+        c.spawn((Text::new(name), number(KEY_FONT), TextColor(INK)));
     });
     cap
 }
@@ -187,10 +184,10 @@ pub fn keycap<'a>(parent: &'a mut ChildSpawnerCommands, key: Cap) -> EntityComma
     keycap_at(parent, key, Node::default())
 }
 
-/// A cap for `key` in a slot's top-left corner, as every slot names the
-/// key that works it.
+/// A cap for `key` half off a slot's top-left corner, as every slot names
+/// the key that works it.
 pub fn corner_keycap<'a>(parent: &'a mut ChildSpawnerCommands, key: Cap) -> EntityCommands<'a> {
-    keycap_at(parent, key, Node { position_type: PositionType::Absolute, top: Val::Px(2.), left: Val::Px(2.), ..default() })
+    keycap_at(parent, key, Node { position_type: PositionType::Absolute, top: Val::Px(-8.), left: Val::Px(-6.), ..default() })
 }
 
 /// What a hint says: its keys, with what stands between their caps — a

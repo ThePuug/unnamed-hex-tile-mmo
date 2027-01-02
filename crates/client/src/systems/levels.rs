@@ -1,7 +1,6 @@
 //! What a player sees of its level: a line under the action bar that fills with its
-//! experience, its level standing on that and the points beside it, what it earns
-//! rising over its own head, and a light about anyone who comes to a level, for all
-//! who see them.
+//! experience, what it earns rising over its own head, and a light about anyone who
+//! comes to a level, for all who see them.
 
 use std::{f32::consts::TAU, time::Duration};
 
@@ -15,67 +14,28 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    plugins::{cel::{Cel, CelMaterial}, horizon::HorizonCells, lettering::{Inked, CREAM}},
+    plugins::{cel::{Cel, CelMaterial}, horizon::HorizonCells, stone::Stone},
     systems::{help::Describes, struck::float},
 };
 
-/// What all of it is drawn in.
-pub const GOLD: Color = Color::srgb(0.95, 0.78, 0.3);
+/// What is earned rises in, and who comes to a level is lit by.
+const GOLD: Color = Color::srgb(0.95, 0.78, 0.3);
 
-/// How thick the line is, and the box on it the level is written in.
-const LINE_PX: f32 = 4.0;
-const BOX_PX: Vec2 = Vec2::new(28.0, 18.0);
+/// How thick the line is, its ink with it.
+const LINE_PX: f32 = 12.0;
+/// What of it is filled is drawn in.
+const EARNED: Color = Color::srgb_u8(0xe0, 0xb0, 0x64);
 /// How large what was earned is written: smaller than what a blow took.
 const EARNED_PX: f32 = 22.0;
 
-/// The part of the line that is filled.
+/// How far the viewed actor has come to its next level.
 #[derive(Component)]
-pub struct Filled;
+pub struct Line;
 
-/// The box on the line, and the level written in it.
-#[derive(Component)]
-pub struct Badge;
-
-#[derive(Component)]
-pub struct Written;
-
-/// The points beside the box: those the player has, of those the next level takes.
-#[derive(Component)]
-pub struct Points;
-
-/// Lays the line under `parent`, as wide as that is, with the box at its middle.
+/// Lays the line under `parent`, as wide as that is. What it stands at is told
+/// where help tells of it.
 pub fn line(parent: &mut ChildSpawnerCommands) {
-    parent.spawn((Node { height: Val::Px(LINE_PX), ..default() }, BackgroundColor(Color::srgb(0.2, 0.2, 0.2)))).with_children(|line| {
-        line.spawn((Filled, Node { width: Val::Percent(0.), height: Val::Percent(100.), ..default() }, BackgroundColor(GOLD)));
-        line.spawn((
-            Badge,
-            Describes::default(),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.),
-                top: Val::Px((LINE_PX - BOX_PX.y) / 2.0),
-                margin: UiRect::left(Val::Px(-BOX_PX.x / 2.0)),
-                width: Val::Px(BOX_PX.x),
-                height: Val::Px(BOX_PX.y),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.)),
-                border_radius: BorderRadius::all(Val::Px(3.)),
-                ..default()
-            },
-            BorderColor::all(GOLD),
-            BackgroundColor(Color::srgb(0.1, 0.1, 0.1)),
-        ))
-        .with_child((Written, Text::default(), TextFont { font_size: FontSize::Px(12.0), ..default() }, TextColor(GOLD)));
-        line.spawn((
-            Points,
-            Node { position_type: PositionType::Absolute, left: Val::Percent(50.), top: Val::Px(-4.0), margin: UiRect::left(Val::Px(BOX_PX.x / 2.0 + 6.0)), ..default() },
-            Text::default(),
-            TextFont { font_size: FontSize::Px(10.0), ..default() },
-            TextColor(CREAM),
-            Inked,
-        ));
-    });
+    parent.spawn((Line, Describes::default(), Node { height: Val::Px(LINE_PX), ..default() }, Stone::Rail { colour: EARNED, share: 0.0 }));
 }
 
 /// `points` as they are written, a mark at each thousand.
@@ -98,15 +58,13 @@ pub fn do_experience(mut commands: Commands, mut reader: MessageReader<Do>, bodi
     }
 }
 
-/// Writes the viewed actor's level, and its experience toward the next, which is
-/// known of the player's own character alone; the line is full at the last.
-#[allow(clippy::type_complexity)]
+/// Fills the line by the viewed actor's experience toward its next level, which is
+/// known of the player's own character alone, and has it tell both; it is full at
+/// the last.
 pub fn update(
     viewed: Query<(&ActorAttributes, Option<&Experience>), With<Viewed>>,
     settings: Res<Settings>,
-    mut filled: Single<&mut Node, With<Filled>>,
-    mut badge: Single<&mut Describes, With<Badge>>,
-    mut texts: ParamSet<(Single<&mut Text, With<Written>>, Single<&mut Text, With<Points>>)>,
+    line: Single<(&mut Stone, &mut Describes), With<Line>>,
     mut shown: Local<Option<(u32, Option<(u32, Option<u32>)>)>>,
 ) {
     let Ok((attrs, experience)) = viewed.single() else { return };
@@ -121,10 +79,9 @@ pub fn update(
         Some((_, None)) => (1.0, String::new()),
         None => (0.0, String::new()),
     };
-    filled.width = Val::Percent(100.0 * share.min(1.0));
-    texts.p0().0 = level.to_string();
-    badge.0 = if points.is_empty() { format!("Level {level}") } else { format!("Level {level}\nExperience {points}") };
-    texts.p1().0 = points;
+    let (mut stone, mut describes) = line.into_inner();
+    *stone = Stone::Rail { colour: EARNED, share: share.min(1.0) };
+    describes.0 = if points.is_empty() { format!("Level {level}") } else { format!("Level {level}\nExperience {points}") };
 }
 
 /// The level an actor was last seen at.

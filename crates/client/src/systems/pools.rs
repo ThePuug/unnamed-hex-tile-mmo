@@ -18,9 +18,9 @@ pub enum Pool {
 
 const POOLS: [Pool; 2] = [Pool::Health, Pool::Endurance];
 
-const HEALTH: Color = Color::srgb(0.9, 0.1, 0.1);
+pub const HEALTH: Color = Color::srgb_u8(0xdd, 0x4a, 0x3c);
 /// What endurance is drawn in, the viewed actor's and a target's alike
-pub const ENDURANCE: Color = Color::srgb(0.2, 0.65, 0.45);
+pub const ENDURANCE: Color = Color::srgb_u8(0x3f, 0xb0, 0x83);
 
 /// The decay constant a pool's drawn share eases toward the pool by
 const EASE: f32 = 5.0;
@@ -86,12 +86,12 @@ pub fn hexagon(parent: &mut ChildSpawnerCommands, materials: &mut Assets<PoolsMa
         Describes::default(),
     ))
     .with_children(|hexagon| {
-        for (pool, size, colour) in [(Pool::Health, 18.0, Color::WHITE), (Pool::Endurance, 12.0, ENDURANCE.mix(&Color::WHITE, 0.6))] {
+        for (pool, size) in [(Pool::Health, 30.0), (Pool::Endurance, 17.0)] {
             hexagon.spawn((
                 pool,
                 Text::default(),
                 number(size),
-                TextColor(colour),
+                TextColor(Color::WHITE),
                 Inked,
             ));
         }

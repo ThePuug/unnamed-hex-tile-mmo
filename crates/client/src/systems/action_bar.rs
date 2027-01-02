@@ -11,7 +11,8 @@ use common_bevy::{
 };
 use common_bevy::tuning::Tuning;
 
-use crate::systems::{combat_ui, pools, skill_text, status_marks, struck, text_box};
+use crate::plugins::{lettering::{CREAM, GOLD, INK}, stone::{framed, Edge, Stone}};
+use crate::systems::{combat_ui, pools, skill_text, status_marks, struck};
 
 /// Marker component for individual ability slot UI
 #[derive(Component)]
@@ -28,9 +29,17 @@ pub struct AbilitySlots(usize);
 #[derive(Clone, Component, Copy, Debug, Eq, PartialEq)]
 pub struct Queued(pub AbilityType);
 
-/// Marker for ability slot icon
+/// The picture in a slot
 #[derive(Component)]
 pub struct SlotIcon;
+
+/// The stone round it, which says whether its key would do anything now
+#[derive(Component)]
+pub struct SlotEdge;
+
+/// The grey over it while its key would do nothing wherever its holder went
+#[derive(Component)]
+pub struct SlotVeil;
 
 /// Marker for ability slot keybind label
 #[derive(Component)]
@@ -41,17 +50,14 @@ pub struct SlotKeybind;
 #[derive(Component)]
 pub struct CooldownOverlay;
 
-/// Side of one of the bar's slots, in hundredths of the window's height: at
-/// this the bar clears the text box and the shortcuts either side of it on
-/// a screen 1366 wide.
-const SLOT_VH: f32 = 6.4;
-/// The pools' hexagon's height, in slots
-const HEXAGON: f32 = 1.4;
-const SLOT_BORDER_PX: f32 = 3.;
+/// Side of the picture in one of the bar's slots, in px
+const PICTURE_PX: f32 = 72.;
+/// The pools' hexagon's height, in px
+const HEXAGON_PX: f32 = 121.;
 /// Room between the bar's slots
-const SLOT_GAP_PX: f32 = 6.;
+const SLOT_GAP_PX: f32 = 5.;
 /// Room between the row and the line under it
-const LINE_GAP_PX: f32 = 5.;
+const LINE_GAP_PX: f32 = 4.;
 /// Width of the viewed actor's activation bar, in px
 const ACTIVATION_PX: f32 = 300.;
 
@@ -73,7 +79,7 @@ pub fn setup(
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.),
-            bottom: Val::Px(text_box::MARGIN),
+            bottom: Val::Px(10.),
             left: Val::Px(0.),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
@@ -90,7 +96,7 @@ pub fn setup(
         parent.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(LINE_GAP_PX), ..default() }).with_children(|under| {
             under.spawn(row.clone()).with_children(|bar| {
                 bar.spawn((row.clone(), AbilitySlots(0)));
-                pools::hexagon(bar, &mut materials, Val::Vh(HEXAGON * SLOT_VH));
+                pools::hexagon(bar, &mut materials, Val::Px(HEXAGON_PX));
                 bar.spawn((row, AbilitySlots(KEYS.len() / 2)));
                 crate::systems::mounts_panel::spawn_beside(bar);
             });
@@ -167,35 +173,30 @@ pub fn icon_path(ability: AbilityType) -> String {
 }
 
 
-pub const READY: Color = Color::srgb(0.3, 0.8, 0.3);
-/// The border of the slot whose skill is queued
-const QUEUED: Color = Color::srgb(0.45, 0.8, 1.0);
-const EMPTY: Color = Color::srgb(0.2, 0.2, 0.2);
+/// The stone of the slot whose skill is queued
+const QUEUED: Color = GOLD;
+/// The stone round a skill whose target is what refuses it
+const REACHING: Color = Color::srgb_u8(0xdd, 0x94, 0x40);
+/// What a picture whose key does nothing is drawn through, and what stands
+/// over it: between them its colours go to a dark grey
+pub const GREYED: (Color, Color) = (Color::srgb(0.45, 0.45, 0.45), Color::srgba(0.27, 0.27, 0.26, 0.5));
 
-/// A slot `side` across under `parent`: its border and fill, `icon`
-/// (`SlotIcon`) filling its inside when it holds a skill, and the cap of
-/// `keybind` (`SlotKeybind`) in its corner. A slot `named` is the key's
-/// own, where help shows what the key does; one not is a picture of a
-/// slot, as a panel shows the bar. Returns the slot, for what else it
-/// holds.
-pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::systems::keycap::Cap, icon: Option<Handle<Image>>, side: Val, named: bool) -> EntityCommands<'a> {
-    let mut slot = parent.spawn((
-        Node {
-            width: side,
-            height: side,
-            flex_shrink: 0.,
-            border: UiRect::all(Val::Px(SLOT_BORDER_PX)),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BorderColor::all(READY),
-        BackgroundColor(Color::srgb(0.1, 0.1, 0.1)),
-    ));
+/// A slot round a picture `side` across under `parent`: `icon` in it
+/// (`SlotIcon`) where it holds a skill, its stone round that (`SlotEdge`),
+/// and the cap of `keybind` (`SlotKeybind`) half off its corner. A slot
+/// `named` is the key's own, where help shows what the key does; one not is a
+/// picture of a slot, as a panel shows the bar. Returns the slot.
+pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::systems::keycap::Cap, icon: Option<Handle<Image>>, side: f32, named: bool) -> EntityCommands<'a> {
+    let (whole, inset) = framed(side);
+    let within = Node { position_type: PositionType::Absolute, top: Val::Px(inset), left: Val::Px(inset), width: Val::Px(side), height: Val::Px(side), ..default() };
+    let mut slot = parent.spawn(Node { width: Val::Px(whole), height: Val::Px(whole), flex_shrink: 0., ..default() });
     slot.with_children(|parent| {
+        let edge = if icon.is_some() { Edge::Plain } else { Edge::Empty };
         if let Some(icon) = icon {
-            parent.spawn((ImageNode::new(icon), Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() }, SlotIcon));
+            parent.spawn((ImageNode::new(icon), within.clone(), SlotIcon));
+            parent.spawn((within, BackgroundColor(Color::NONE), SlotVeil));
         }
+        parent.spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() }, Stone::Frame(edge), SlotEdge));
         let mut cap = crate::systems::keycap::corner_keycap(parent, keybind);
         cap.insert(SlotKeybind);
         if !named {
@@ -206,17 +207,18 @@ pub fn slot_frame<'a>(parent: &'a mut ChildSpawnerCommands, keybind: crate::syst
 }
 
 fn spawn_slot(parent: &mut ChildSpawnerCommands, keybind: crate::systems::keycap::Cap, ability: Option<AbilityType>, icon: Option<Handle<Image>>) {
-    slot_frame(parent, keybind, icon, Val::Vh(SLOT_VH), true).insert(AbilitySlot { ability }).with_children(|parent| {
+    let (_, inset) = framed(PICTURE_PX);
+    slot_frame(parent, keybind, icon, PICTURE_PX, true).insert(AbilitySlot { ability }).with_children(|parent| {
         parent.spawn((
             Node {
                 position_type: PositionType::Absolute,
-                width: Val::Percent(100.),
-                height: Val::Percent(0.),
-                top: Val::Px(0.),
-                left: Val::Px(0.),
+                top: Val::Px(inset),
+                left: Val::Px(inset),
+                width: Val::Px(PICTURE_PX),
+                height: Val::Px(0.),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
+            BackgroundColor(INK.with_alpha(0.78)),
             CooldownOverlay,
         ));
     });
@@ -319,7 +321,7 @@ impl Gate<'_, '_> {
 const REFUSED_FLASH: f32 = 0.25;
 /// The least time between two reason words, so a key drummed raises one
 const WORD_GAP: f32 = 0.5;
-const FLASHED: Color = Color::WHITE;
+const FLASHED: Color = CREAM;
 
 /// When a press on a slot was last refused, on the client's clock, while
 /// its flash lasts
@@ -394,20 +396,19 @@ impl AbilityState {
         }
     }
 
-    fn border(&self) -> Color {
+    fn edge(&self) -> Edge {
         match self.look() {
-            Look::Lit => READY,
-            Look::Greyed => Color::srgb(0.5, 0.5, 0.5),
-            Look::Reaching => Color::srgb(0.8, 0.5, 0.1),
+            Look::Lit | Look::Greyed => Edge::Plain,
+            Look::Reaching => Edge::Of(REACHING),
         }
     }
 
-    /// What its icon is drawn through: greyed, or dim while reaching
-    fn tint(&self) -> Color {
+    /// What its picture is drawn through, and what stands over it
+    fn tint(&self) -> (Color, Color) {
         match self.look() {
-            Look::Lit => Color::WHITE,
-            Look::Greyed => Color::srgb(0.35, 0.35, 0.35),
-            Look::Reaching => Color::srgb(0.6, 0.6, 0.6),
+            Look::Lit => (Color::WHITE, Color::NONE),
+            Look::Greyed => GREYED,
+            Look::Reaching => (Color::srgb(0.6, 0.6, 0.6), Color::NONE),
         }
     }
 }
@@ -435,16 +436,18 @@ pub fn do_queued(mut commands: Commands, mut reader: MessageReader<Do>) {
 /// it now: lit where it would be used; lit from the bottom as its recharge
 /// runs; greyed while its holder is held or busy, while it recharges,
 /// costs more endurance than its holder may spend, is past what its
-/// Repertoire carries, or is a move and its holder pinned; orange-bordered
-/// and dim while its target is none, out of reach or outside the arc. The
-/// slot of the skill queued takes a border of its own, and a slot whose
-/// press was refused flashes its border.
+/// Repertoire carries, or is a move and its holder pinned; its stone orange
+/// and it dim while its target is none, out of reach or outside the arc. The
+/// slot of the skill queued is of a stone of its own, and the stone of one
+/// whose press was refused flashes.
 pub fn update(
     mut commands: Commands,
     gate: Gate,
-    mut slot_query: Query<(Entity, &AbilitySlot, &mut BorderColor, &Children, Option<&Refused>)>,
+    slot_query: Query<(Entity, &AbilitySlot, &Children, Option<&Refused>)>,
+    mut edges: Query<&mut Stone, With<SlotEdge>>,
     mut overlay_query: Query<&mut Node, With<CooldownOverlay>>,
     mut icon_query: Query<&mut ImageNode, With<SlotIcon>>,
+    mut veils: Query<&mut BackgroundColor, With<SlotVeil>>,
     viewed: Query<Stands, With<crate::components::Viewed>>,
 ) {
     let Ok(stands) = viewed.single() else {
@@ -453,7 +456,7 @@ pub fn update(
     let now = gate.now();
     let clock = Moment::ZERO + gate.time.elapsed();
 
-    for (ent, slot, mut border_color, children, refused) in &mut slot_query {
+    for (ent, slot, children, refused) in &slot_query {
         let (state, left) = match slot.ability {
             None => (None, 0.0),
             Some(ability) => (
@@ -466,26 +469,30 @@ pub fn update(
             commands.entity(ent).remove::<Refused>();
         }
         let queued = slot.ability.is_some() && slot.ability == stands.queued.map(|queued| queued.0);
-        let border = BorderColor::all(if flashing {
-            FLASHED
+        let edge = if flashing {
+            Edge::Of(FLASHED)
         } else if queued {
-            QUEUED
+            Edge::Of(QUEUED)
         } else {
-            state.as_ref().map_or(EMPTY, AbilityState::border)
-        });
-        if *border_color != border {
-            *border_color = border;
-        }
+            state.as_ref().map_or(Edge::Empty, AbilityState::edge)
+        };
+        let (tint, veil) = state.as_ref().map_or((Color::WHITE, Color::NONE), AbilityState::tint);
         for child in children.iter() {
+            if let Ok(mut stone) = edges.get_mut(child) {
+                stone.set_if_neq(Stone::Frame(edge));
+            }
+            if let Ok(mut over) = veils.get_mut(child) {
+                over.set_if_neq(BackgroundColor(veil));
+            }
             if let Ok(mut node) = overlay_query.get_mut(child) {
-                let height = Val::Percent(left * 100.0);
+                let height = Val::Px(left * PICTURE_PX);
                 if node.height != height {
                     node.height = height;
                 }
             }
-            if let (Ok(mut icon), Some(state)) = (icon_query.get_mut(child), &state) {
-                if icon.color != state.tint() {
-                    icon.color = state.tint();
+            if let Ok(mut icon) = icon_query.get_mut(child) {
+                if icon.color != tint {
+                    icon.color = tint;
                 }
             }
         }
@@ -587,7 +594,8 @@ mod tests {
         let ready = AbilityState(Ok(()));
         for reason in reasons {
             let state = refused(reason);
-            assert!(state.border() != ready.border() && state.tint() != ready.tint(), "{reason:?} shows in its border and its dim");
+            assert!(state.tint() != ready.tint(), "{reason:?} shows in its picture");
+            assert_eq!(state.edge() != ready.edge(), state.look() == Look::Reaching, "{reason:?} is its target's fault, and its stone's another, or it is not");
         }
         assert_eq!(refused(AbilityFailReason::NotFacing).look(), refused(AbilityFailReason::OutOfRange).look());
         assert_eq!(refused(AbilityFailReason::Held).look(), refused(AbilityFailReason::Recharging).look());

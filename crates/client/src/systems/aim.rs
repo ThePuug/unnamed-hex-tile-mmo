@@ -25,7 +25,7 @@ use qrz::{Convert, Qrz};
 use crate::{
     plugins::cover::{outline::MarkedActor, Mark, Marked},
     resources::RenderOrigin,
-    systems::{closeup::CloseupCamera, combat_ui, keycap::{KEY_HEIGHT, KEY_WIDTH}, settlers::Kept},
+    systems::{closeup::CloseupCamera, combat_ui, settlers::Kept},
 };
 
 /// What a key does to the thing aimed at.
@@ -178,9 +178,11 @@ impl OfferCap {
 pub fn setup_offer(mut commands: Commands) {
     use crate::systems::keycap::keycap_at;
     let place = || Node { position_type: PositionType::Absolute, ..default() };
+    // Over the point it is put at, whatever the width of its key's name
+    let over = || UiTransform::from_translation(Val2::percent(-50.0, -100.0));
     commands.spawn((place(), Pickable::IGNORE)).with_children(|root| {
-        keycap_at(root, crate::cap!(crate::systems::gathering::KEYCODE_GATHER), place()).insert((OfferCap::Gather, Visibility::Hidden));
-        keycap_at(root, crate::cap!(crate::systems::settlers::KEYCODE_HAIL), place()).insert((OfferCap::Interact, Visibility::Hidden));
+        keycap_at(root, crate::cap!(crate::systems::gathering::KEYCODE_GATHER), place()).insert((OfferCap::Gather, over(), Visibility::Hidden));
+        keycap_at(root, crate::cap!(crate::systems::settlers::KEYCODE_HAIL), place()).insert((OfferCap::Interact, over(), Visibility::Hidden));
     });
 }
 
@@ -206,7 +208,7 @@ pub fn offer(
         let at = at.filter(|(offered, _)| offered == cap).map(|(_, at)| at);
         visibility.set_if_neq(if at.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(at) = at {
-            combat_ui::stand(&mut node, Some(at - Vec2::new(KEY_WIDTH / 2.0, KEY_HEIGHT)));
+            combat_ui::stand(&mut node, Some(at));
         }
     }
 }

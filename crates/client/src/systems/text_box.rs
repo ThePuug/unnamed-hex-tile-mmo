@@ -1,17 +1,17 @@
-//! The text box: what is said and what the fight does, each a log under a
-//! tab of its own, and the line the player types what it says on. Tab shows
+//! The text box: what is said and what the fight does, each a log with a
+//! sign of its own under it, and the line the player types what it says on. It
+//! stands on the world with nothing behind it. Tab shows
 //! the other log and Enter opens the line, over the log of what is said and
 //! in front of whatever is open: until Enter says it or Escape leaves it,
 //! every key is the line's. The menu routes it its keys
 //! (`shell::menu::route_keys`). A line said
-//! while the other log shows lights its tab and turns to nothing.
+//! while the other log shows lights its sign and turns to nothing.
 
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
 };
-use chrono::Local as Clock;
 use common_bevy::{
     components::{entity_type::EntityType, name::CharacterName},
     message::{Do, Event as GameEvent, Outcome, Try},
@@ -20,35 +20,32 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    plugins::lettering::signs,
-    systems::{help::Reader, keycap::keycap, target_frame::called, typing::Stroke},
+    plugins::{lettering::{number, Inked, CREAM, GOLD, INK, THREAT}, signs::{sign, Sign}},
+    systems::{help::Reader, keycap::keycap, target_frame::called, typing::Stroke, ui::MARGIN},
 };
 
-// The font's signs, by the names it gives them.
-const SAID: &str = "\u{F0B79}"; // md-chat
-const FIGHT: &str = "\u{F0787}"; // md-sword_cross
-
-const WIDTH: f32 = 400.0;
-const HEIGHT: f32 = 270.0;
-pub const MARGIN: f32 = 10.0;
-pub const PADDING: f32 = 8.0;
-const ROW: f32 = 24.0;
-const FONT_SIZE: f32 = 12.0;
+/// How tall the log is at most, six of its lines, and how near the window's middle it
+/// reaches, short of the action bar, in px.
+const LOG_PX: f32 = 168.0;
+const SHORT_PX: f32 = 480.0;
+const FOOT_PX: f32 = 14.0;
+/// The row under it, and the sign of a log there.
+const ROW: f32 = 29.0;
+const SIGN_PX: f32 = 20.0;
+const FONT_SIZE: f32 = 18.0;
+/// The column of a fight's numbers, and how many of a log's last lines are as
+/// clear as they come, and how clear the older.
+const NUMBER_PX: f32 = 40.0;
+const FRESH: usize = 4;
+const OLDER: f32 = 0.82;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 20.0;
 /// How many lines a log keeps, the oldest going first.
 const KEPT: usize = 100;
 
-pub const FILL: Color = Color::srgba(0.1, 0.1, 0.1, 0.85);
-const LINE_FILL: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
-const PLAIN: Color = Color::srgb(0.9, 0.9, 0.9);
-const FAINT: Color = Color::srgb(0.45, 0.45, 0.45);
-const LIT: Color = Color::srgb(1.0, 0.9, 0.6);
-const CHOSEN: Color = Color::srgb(0.85, 0.65, 0.13);
-const REFUSED: Color = Color::srgb(0.9, 0.35, 0.3);
-/// A blow the player deals, and any other.
-const DEALT: Color = Color::srgb(1.0, 0.3, 0.3);
-const TAKEN: Color = Color::srgb(1.0, 0.6, 0.0);
+/// How dark it is under the line while it is typed.
+const LINE_FILL: f32 = 0.55;
+const FAINT: Color = Color::srgb_u8(0x9a, 0x93, 0x7f);
 
 /// One of the box's logs.
 #[derive(Clone, Component, Copy, Debug, Default, Eq, PartialEq)]
@@ -61,10 +58,10 @@ pub enum Log {
 impl Log {
     const ALL: [Log; 2] = [Log::Fight, Log::Said];
 
-    fn sign(self) -> &'static str {
+    fn sign(self) -> Sign {
         match self {
-            Log::Fight => FIGHT,
-            Log::Said => SAID,
+            Log::Fight => Sign::Fight,
+            Log::Said => Sign::Said,
         }
     }
 
@@ -175,15 +172,13 @@ fn asked(typed: &str) -> Asked {
     Line::new(said).map_or(Asked::Unknown, Asked::Say)
 }
 
-/// The place of a log's lines, in the box while its tab is chosen.
+/// The place of a log's lines, in the box while it is chosen.
 #[derive(Component)]
 pub struct Lines(Log);
 
-/// A log's tab, and its sign.
+/// A log's sign.
 #[derive(Component)]
 pub struct Tab(Log);
-#[derive(Component)]
-pub struct TabSign(Log);
 
 /// One line of a log.
 #[derive(Component)]
@@ -197,60 +192,48 @@ pub struct TypedText;
 
 /// Builds the box in the bottom left corner.
 pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>) {
-    let text = |size: f32, colour: Color| (signs(size), TextColor(colour));
-    let row = || Node { height: Val::Px(ROW), flex_shrink: 0.0, align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() };
     commands
         .spawn((
             UiTargetCamera(*camera),
             Node {
                 position_type: PositionType::Absolute,
-                width: Val::Px(WIDTH),
-                height: Val::Px(HEIGHT),
                 left: Val::Px(MARGIN),
-                bottom: Val::Px(MARGIN),
-                padding: UiRect::all(Val::Px(PADDING)),
+                right: Val::Percent(50.0),
+                margin: UiRect::right(Val::Px(SHORT_PX)),
+                bottom: Val::Px(FOOT_PX),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
+                row_gap: Val::Px(8.0),
                 ..default()
             },
-            BackgroundColor(FILL),
+            Pickable::IGNORE,
         ))
         .with_children(|text_box| {
-            text_box.spawn(row()).with_children(|tabs| {
-                for log in Log::ALL {
-                    tabs.spawn((
-                        Tab(log),
-                        Node { width: Val::Px(44.0), height: Val::Px(ROW), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::bottom(Val::Px(2.0)), ..default() },
-                        BorderColor::all(Color::NONE),
-                    ))
-                    .with_child((TabSign(log), Text::new(log.sign()), text(16.0, FAINT)));
-                }
-                keycap(tabs, crate::cap!(KeyCode::Tab));
-            });
             for log in Log::ALL {
                 text_box.spawn((
                     Lines(log),
-                    Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_basis: Val::Px(0.0), min_height: Val::Px(0.0), overflow: Overflow::scroll_y(), display: Display::None, ..default() },
+                    Node { flex_direction: FlexDirection::Column, max_height: Val::Px(LOG_PX), overflow: Overflow::scroll_y(), display: Display::None, ..default() },
                     ScrollPosition::default(),
                 ));
             }
-            text_box.spawn((TypedRow, Node { padding: UiRect::horizontal(Val::Px(6.0)), border_radius: BorderRadius::all(Val::Px(3.0)), overflow: Overflow::clip(), ..row() }, BackgroundColor(Color::NONE))).with_children(|line| {
-                keycap(line, crate::cap!(KeyCode::Enter));
+            text_box.spawn(Node { height: Val::Px(ROW), flex_shrink: 0.0, align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
+                for log in Log::ALL {
+                    row.spawn((Tab(log), sign(log.sign(), SIGN_PX, FAINT)));
+                }
+                keycap(row, crate::cap!(KeyCode::Tab));
+                keycap(row, crate::cap!(KeyCode::Enter));
                 // A line longer than the row shows its end
-                line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), justify_content: JustifyContent::FlexEnd, overflow: Overflow::clip(), ..default() })
-                    .with_child((TypedText, Text::new(""), TextLayout::no_wrap(), text(FONT_SIZE + 1.0, PLAIN), Node { margin: UiRect::right(Val::Auto), flex_shrink: 0.0, ..default() }));
+                row.spawn((TypedRow, Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), height: Val::Percent(100.0), align_items: AlignItems::Center, justify_content: JustifyContent::FlexEnd, padding: UiRect::horizontal(Val::Px(6.0)), overflow: Overflow::clip(), ..default() }, BackgroundColor(Color::NONE)))
+                    .with_child((TypedText, Text::new(""), TextLayout::no_wrap(), TextFont { font_size: FontSize::Px(FONT_SIZE), ..default() }, TextColor(CREAM), Node { margin: UiRect::right(Val::Auto), flex_shrink: 0.0, ..default() }));
             });
         });
 }
 
-/// Shows the chosen log, its tab, a tab that has something unread, and the
-/// line as it is typed.
+/// Shows the chosen log, its sign, the sign of one that has something unread, and
+/// the line as it is typed.
 pub fn draw(
     text_box: Res<TextBox>,
     mut lines: Query<(&Lines, &mut Node)>,
-    mut tabs: Query<(&Tab, &mut BorderColor)>,
-    mut signs: Query<(&TabSign, &mut TextColor), Without<TypedText>>,
+    mut tabs: Query<(&Tab, &mut ImageNode)>,
     mut row: Query<&mut BackgroundColor, With<TypedRow>>,
     mut typed: Query<(&mut Text, &mut TextColor), With<TypedText>>,
 ) {
@@ -260,30 +243,43 @@ pub fn draw(
     for (Lines(log), mut node) in &mut lines {
         node.display = if *log == text_box.log { Display::Flex } else { Display::None };
     }
-    for (Tab(log), mut border) in &mut tabs {
-        *border = BorderColor::all(if *log == text_box.log { CHOSEN } else { Color::NONE });
-    }
-    for (TabSign(log), mut colour) in &mut signs {
-        colour.0 = match log {
-            log if *log == text_box.log => PLAIN,
-            Log::Said if text_box.unread => LIT,
+    for (Tab(log), mut sign) in &mut tabs {
+        sign.color = match log {
+            log if *log == text_box.log => GOLD,
+            Log::Said if text_box.unread => CREAM,
             _ => FAINT,
         };
     }
     if let Ok(mut fill) = row.single_mut() {
-        fill.0 = if text_box.is_typing() { LINE_FILL } else { Color::NONE };
+        fill.0 = if text_box.is_typing() { INK.with_alpha(LINE_FILL) } else { Color::NONE };
     }
     if let Ok((mut text, mut colour)) = typed.single_mut() {
         let line = text_box.typed.as_deref();
         text.0 = line.map_or_else(String::new, |line| format!("{line}_"));
         // A command there is none of shows so once it is a whole word
         let unknown = line.is_some_and(|line| line.contains(' ') && asked(line) == Asked::Unknown);
-        colour.0 = if unknown { REFUSED } else { PLAIN };
+        colour.0 = if unknown { THREAT } else { CREAM };
+    }
+}
+
+/// How an attack by `who` on `whom` ended, in a few words, `who` or `whom` none
+/// where it is the actor the client sees as; none where there is nothing to tell.
+fn told(who: Option<&str>, whom: Option<&str>, outcome: Outcome, hurt: bool) -> Option<String> {
+    let says = |does: Option<&str>, own: &str, other: &str, to: Option<&str>| match does {
+        None => format!("You {own} {}", to.unwrap_or("you")),
+        Some(does) => format!("{does} {other} {}", to.unwrap_or("you")),
+    };
+    match outcome {
+        Outcome::Landed if hurt => Some(says(who, "hit", "hits", whom)),
+        Outcome::Missed => Some(says(who, "miss", "misses", whom)),
+        Outcome::Blocked => Some(says(whom, "block", "blocks", who)),
+        Outcome::Interrupted => Some(who.map_or("You are interrupted".to_string(), |who| format!("{who} is interrupted"))),
+        Outcome::Landed | Outcome::Cancelled => None,
     }
 }
 
 /// Writes each thing said, and each attack as it resolves on someone: its
-/// damage where it landed, else how it ended.
+/// damage where it landed, in a column of its own, and who did what to whom.
 pub fn hear(
     mut commands: Commands,
     mut reader: MessageReader<Do>,
@@ -296,40 +292,55 @@ pub fn hear(
     let own = viewed.single().ok();
     let name = |ent| actors.get(ent).map_or("Unknown", |(typ, name)| called(typ, name));
     for Do { event } in reader.read() {
-        let (log, text, colour) = match event {
+        // None is the actor itself
+        let named = |ent: Entity| (own != Some(ent)).then(|| name(ent));
+        let (log, took, text, colour) = match event {
             GameEvent::Say { ent, line } => {
                 if text_box.log != Log::Said {
                     text_box.unread = true;
                 }
-                (Log::Said, format!("{}: {}", name(*ent), line.as_str()), PLAIN)
+                (Log::Said, None, format!("{}: {}", name(*ent), line.as_str()), CREAM)
             }
             GameEvent::Resolved { ent: source, ability, target: Some(target), damage, outcome, .. } => {
                 // A rune letting a foe go is no miss
-                let ended = match outcome {
-                    Outcome::Landed if *damage > 0.0 => format!("{damage:.0} dmg"),
-                    Outcome::Blocked => "blocked".to_string(),
-                    Outcome::Missed if ability.rune().is_none() => "missed".to_string(),
-                    Outcome::Interrupted => "interrupted".to_string(),
-                    Outcome::Landed | Outcome::Missed | Outcome::Cancelled => continue,
-                };
-                (Log::Fight, format!("{} → {}: {ended}", name(*source), name(*target)), if own == Some(*source) { DEALT } else { TAKEN })
+                if *outcome == Outcome::Missed && ability.rune().is_some() {
+                    continue;
+                }
+                let Some(text) = told(named(*source), named(*target), *outcome, *damage > 0.0) else { continue };
+                let took = if *outcome == Outcome::Landed { format!("{damage:.0}") } else { "\u{2013}".to_string() };
+                (Log::Fight, Some(took), text, if own == Some(*source) { GOLD } else { THREAT })
             }
-            GameEvent::Fell { ent, damage } => (Log::Fight, format!("{} fell: {damage:.0} dmg", name(*ent)), TAKEN),
+            GameEvent::Fell { ent, damage } => (Log::Fight, Some(format!("{damage:.0}")), format!("{} fell", named(*ent).unwrap_or("You")), THREAT),
             _ => continue,
         };
         let Some((of, ..)) = lines.iter().find(|(_, lines, _)| lines.0 == log) else { continue };
-        let entry = (
-            Entry,
-            Node { flex_shrink: 0.0, ..default() },
-            Text::new(format!("[{}] {text}", Clock::now().format("%H:%M:%S"))),
-            TextFont { font_size: FontSize::Px(FONT_SIZE), ..default() },
-            TextColor(colour),
-        );
-        commands.entity(of).with_child(entry);
+        commands.entity(of).with_children(|log| {
+            log.spawn((Entry, Node { flex_shrink: 0.0, column_gap: Val::Px(10.0), align_items: AlignItems::Baseline, min_height: Val::Px(LOG_PX / 6.0), ..default() })).with_children(|line| {
+                if let Some(took) = took {
+                    line.spawn(Node { width: Val::Px(NUMBER_PX), flex_shrink: 0.0, justify_content: JustifyContent::FlexEnd, ..default() })
+                        .with_child((Text::new(took), number(FONT_SIZE + 2.0), TextColor(colour), Inked));
+                }
+                line.spawn((Text::new(text), TextFont { font_size: FontSize::Px(FONT_SIZE), ..default() }, TextColor(CREAM), Inked));
+            });
+        });
     }
     for entries in lines.iter().filter_map(|(.., entries)| entries) {
         for &oldest in &entries[..entries.len().saturating_sub(KEPT)] {
             commands.entity(oldest).try_despawn();
+        }
+    }
+}
+
+/// Has the older lines of a log stand back a little as one is added.
+pub fn fade(added: Query<&ChildOf, Added<Entry>>, logs: Query<&Children, With<Lines>>, parts: Query<&Children>, mut words: Query<&mut TextColor>) {
+    for log in added.iter().filter_map(|entry| logs.get(entry.parent()).ok()) {
+        for old in log.iter().rev().skip(FRESH) {
+            for part in parts.iter_descendants(old) {
+                if let Ok(mut colour) = words.get_mut(part) {
+                    let faded = colour.0.with_alpha(OLDER);
+                    colour.set_if_neq(TextColor(faded));
+                }
+            }
         }
     }
 }
@@ -391,6 +402,22 @@ mod tests {
         assert!(matches!(asked(&line), Asked::Say(_)));
         type_on(&mut line, Stroke::Erase);
         assert_eq!(line.chars().count(), "/say ".len() + speech::LETTERS - 1);
+    }
+
+    #[test]
+    fn a_fight_is_told_from_the_side_of_who_sees_it() {
+        let dog = Some("Wild Dog");
+        for (who, whom, outcome, says) in [
+            (None, dog, Outcome::Landed, "You hit Wild Dog"),
+            (dog, None, Outcome::Landed, "Wild Dog hits you"),
+            (dog, None, Outcome::Missed, "Wild Dog misses you"),
+            (dog, None, Outcome::Blocked, "You block Wild Dog"),
+            (None, dog, Outcome::Blocked, "Wild Dog blocks you"),
+            (None, dog, Outcome::Interrupted, "You are interrupted"),
+        ] {
+            assert_eq!(told(who, whom, outcome, true).as_deref(), Some(says));
+        }
+        assert_eq!(told(None, dog, Outcome::Landed, false), None, "what took nothing is no blow to tell of");
     }
 
     /// Something said while the fight shows lights its tab until it shows.

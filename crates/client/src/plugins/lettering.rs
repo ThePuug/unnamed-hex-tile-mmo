@@ -24,6 +24,13 @@ use bevy::{
 pub const CREAM: Color = Color::srgb_u8(0xfb, 0xf4, 0xe2);
 pub const INK: Color = Color::srgb_u8(0x21, 0x1d, 0x16);
 
+/// What matters less than what stands beside it on the world.
+pub const LESSER: Color = Color::srgb_u8(0xdd, 0xd5, 0xc2);
+
+/// What is on, earned or chosen; and what threatens or is refused.
+pub const GOLD: Color = Color::srgb_u8(0xf6, 0xd4, 0x4a);
+pub const THREAT: Color = Color::srgb_u8(0xff, 0x9a, 0x7c);
+
 const WORDS: &str = "FiraSansCondensed-Bold.ttf";
 const NUMBERS: &str = "FiraSansCondensed-ExtraBold.ttf";
 const HEADINGS: &str = "AlegreyaSC-Bold.ttf";

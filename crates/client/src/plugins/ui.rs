@@ -82,6 +82,6 @@ impl Plugin for UiPlugin {
         // Dropping from the bag
         app.add_systems(Update, (bag_panel::handle_numpad, (drop_panel::handle_keys, drop_panel::update).chain()));
 
-        app.add_systems(Update, (text_box::hear, text_box::draw, text_box::scroll).chain());
+        app.add_systems(Update, (text_box::hear, text_box::fade, text_box::draw, text_box::scroll).chain());
     }
 }

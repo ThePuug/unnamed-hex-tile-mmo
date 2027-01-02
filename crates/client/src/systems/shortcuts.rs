@@ -1,5 +1,5 @@
-//! The signs in the bottom right corner: the keys that fight, and those that
-//! open a panel or do a thing nothing else on screen names, a sign over the cap of each,
+//! The signs down the right side: the keys that fight, and those that
+//! open a panel or do a thing nothing else on screen names, a sign beside the cap of each,
 //! so a player finds them without being told. A sign is lit while what its
 //! key opens is open and dim while its key would do nothing here, never
 //! gone, so what a map or a hub allows is known before there is one. The
@@ -17,7 +17,7 @@ use common_bevy::{
 };
 
 use crate::{
-    plugins::{lettering::{number, signs, Inked}, shell::{menu::GameMenu, Stage}},
+    plugins::{lettering::{number, Inked, CREAM, GOLD}, shell::{menu::GameMenu, Stage}, signs::{sign, Sign}},
     systems::{
         building::{BuildPanel, Sheltered, KEYCODE_BUILD},
         character_panel::{CharacterPanelState, KEYCODE_CHARACTER_PANEL},
@@ -26,13 +26,12 @@ use crate::{
         input::{KEYCODE_DASH, KEYCODE_PARRY, KEYCODE_SWING},
         lock::{Lock, KEYCODE_LOCK},
         keycap::{keycap, Cap},
-        levels,
         planning::{Planning, KEYCODE_PLAN},
-        text_box::{FILL, MARGIN, PADDING},
+        ui::MARGIN,
     },
 };
 
-/// What a key of the row opens or does.
+/// What a key of the column opens or does.
 #[derive(Clone, Copy, Component, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Swing,
@@ -47,32 +46,25 @@ pub enum Shortcut {
     Menu,
 }
 
-/// How many of the row's first are the keys that fight: a group of their
-/// own, which stands over the rest on a screen too narrow for one row
-const FIGHT: usize = 4;
-/// The most the row may take, in hundredths of the window's width: what the
-/// action bar leaves beside it
-const ROW_VW: f32 = 30.0;
-
-/// The row, left to right: each with the cap of its key and its sign in
-/// the glyph font.
-const ROW: [(Shortcut, Cap, &str); 10] = [
-    (Shortcut::Swing, Cap::of(KEYCODE_SWING), "\u{f04e5}"),
-    (Shortcut::Parry, Cap::of(KEYCODE_PARRY), "\u{f132}"),
-    (Shortcut::Dash, Cap::of(KEYCODE_DASH), "\u{f046e}"),
-    (Shortcut::Lock, Cap::of(KEYCODE_LOCK), "\u{f05b}"),
-    (Shortcut::Character, Cap::of(KEYCODE_CHARACTER_PANEL), "\u{f007}"),
-    (Shortcut::Build, Cap::of(KEYCODE_BUILD), "\u{f08ea}"),
-    (Shortcut::Map, Cap::of(KEYCODE_MAP), "\u{f279}"),
-    (Shortcut::Plan, Cap::of(KEYCODE_PLAN), "\u{f0821}"),
-    (Shortcut::Help, Cap::of(KEYCODE_HELP), "\u{f128}"),
-    (Shortcut::Menu, Cap::of(KeyCode::Escape), "\u{f0c9}"),
+/// The column, from its top: each with the cap of its key and its sign.
+const COLUMN: [(Shortcut, Cap, Sign); 10] = [
+    (Shortcut::Swing, Cap::of(KEYCODE_SWING), Sign::Swing),
+    (Shortcut::Parry, Cap::of(KEYCODE_PARRY), Sign::Parry),
+    (Shortcut::Dash, Cap::of(KEYCODE_DASH), Sign::Dash),
+    (Shortcut::Lock, Cap::of(KEYCODE_LOCK), Sign::Lock),
+    (Shortcut::Character, Cap::of(KEYCODE_CHARACTER_PANEL), Sign::Character),
+    (Shortcut::Build, Cap::of(KEYCODE_BUILD), Sign::Build),
+    (Shortcut::Map, Cap::of(KEYCODE_MAP), Sign::Map),
+    (Shortcut::Plan, Cap::of(KEYCODE_PLAN), Sign::Plan),
+    (Shortcut::Help, Cap::of(KEYCODE_HELP), Sign::Help),
+    (Shortcut::Menu, Cap::of(KeyCode::Escape), Sign::Menu),
 ];
 
-const SIGN_PX: f32 = 22.0;
-const LIT: Color = Color::srgb(1.0, 0.9, 0.6);
-const PLAIN: Color = Color::srgb(0.85, 0.85, 0.85);
-const DIM: Color = Color::srgb(0.38, 0.38, 0.38);
+const SIGN_PX: f32 = 27.0;
+/// From one of the column to the next, and how far its foot stands from the window's
+const STEP_PX: f32 = 41.0;
+const FOOT_PX: f32 = 28.0;
+const DIM: Color = Color::srgb_u8(0x9a, 0x93, 0x7f);
 
 /// How a sign is drawn: its key would do nothing here, would act, or has
 /// what it opens open.
@@ -97,15 +89,15 @@ impl Shade {
     fn colour(self) -> Color {
         match self {
             Shade::Dim => DIM,
-            Shade::Plain => PLAIN,
-            Shade::Lit => LIT,
+            Shade::Plain => CREAM,
+            Shade::Lit => GOLD,
         }
     }
 }
 
-/// The row's root.
+/// The column's root.
 #[derive(Component)]
-pub struct Row;
+pub struct Column;
 
 /// How many steps of its build the character holds and has yet to place, on the
 /// sign of the panel that places them; nothing where there is none.
@@ -119,42 +111,36 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(MARGIN),
-                bottom: Val::Px(MARGIN),
-                max_width: Val::Vw(ROW_VW),
-                flex_wrap: FlexWrap::Wrap,
-                justify_content: JustifyContent::FlexEnd,
+                bottom: Val::Px(FOOT_PX),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexEnd,
                 ..default()
             },
             Visibility::Hidden,
             Pickable::IGNORE,
-            Row,
+            Column,
         ))
-        .with_children(|row| {
-            let (fight, rest) = ROW.split_at(FIGHT);
-            for group in [fight, rest] {
-                row.spawn((Node { padding: UiRect::all(Val::Px(PADDING)), column_gap: Val::Px(10.0), ..default() }, BackgroundColor(FILL))).with_children(|row| {
-                    for &(shortcut, cap, sign) in group {
-                        row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
-                            entry.spawn((shortcut, Text::new(sign), signs(SIGN_PX), TextColor(PLAIN)));
-                            keycap(entry, cap);
-                            if shortcut == Shortcut::Character {
-                                entry.spawn((
-                                    Unplaced,
-                                    Text::default(),
-                                    number(13.0),
-                                    TextColor(levels::GOLD),
-                                    Inked,
-                                    Node { position_type: PositionType::Absolute, top: Val::Px(-6.0), right: Val::Px(-6.0), ..default() },
-                                ));
-                            }
-                        });
+        .with_children(|column| {
+            for (shortcut, cap, drawn) in COLUMN {
+                column.spawn(Node { height: Val::Px(STEP_PX), align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }).with_children(|entry| {
+                    keycap(entry, cap);
+                    entry.spawn((shortcut, sign(drawn, SIGN_PX, CREAM)));
+                    if shortcut == Shortcut::Character {
+                        entry.spawn((
+                            Unplaced,
+                            Text::default(),
+                            number(17.0),
+                            TextColor(GOLD),
+                            Inked,
+                            Node { position_type: PositionType::Absolute, top: Val::Px(-5.0), right: Val::Px(-8.0), ..default() },
+                        ));
                     }
                 });
             }
         });
 }
 
-/// Shows the row while a player has its character in the world and no menu
+/// Shows the column while a player has its character in the world and no menu
 /// over it, and shades each sign.
 #[allow(clippy::too_many_arguments)]
 pub fn update(
@@ -169,13 +155,13 @@ pub fn update(
     lock: Res<Lock>,
     (tuning, settings, buffers): (Res<Tuning>, Res<Settings>, Res<InputQueues>),
     player: Query<(Entity, Option<&Equipment>, Option<&Endurance>, Option<&Target>, Option<&ActorAttributes>), (With<Actor>, With<PlayerControlled>)>,
-    mut row: Single<&mut Visibility, With<Row>>,
+    mut column: Single<&mut Visibility, With<Column>>,
     mut count: Single<&mut Text, With<Unplaced>>,
-    mut signs: Query<(&Shortcut, &mut TextColor)>,
+    mut signs: Query<(&Shortcut, &mut ImageNode)>,
 ) {
     // A view has no character, and its keys act on nothing
     let player = player.single().ok().filter(|_| *stage.get() == Stage::Playing && !menu.open);
-    row.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
+    column.set_if_neq(if player.is_some() { Visibility::Visible } else { Visibility::Hidden });
     let Some((ent, worn, endurance, target, attrs)) = player else { return };
     let unplaced = attrs.map_or(0, |attrs| ActorAttributes::unplaced(&attrs.pairs(), attrs.total_level()));
     let said = if unplaced > 0 { unplaced.to_string() } else { String::new() };
@@ -184,7 +170,7 @@ pub fn update(
     }
     let sprints = buffers.get(&ent).is_some_and(|buffer| buffer.sprints);
     let pays = |cost: f32| endurance.is_some_and(|endurance| endurance.state >= cost);
-    for (shortcut, mut colour) in &mut signs {
+    for (shortcut, mut sign) in &mut signs {
         let shade = match shortcut {
             Shortcut::Swing => Shade::Plain,
             Shortcut::Parry => Shade::of(false, pays(tuning.parry_cost)),
@@ -197,7 +183,9 @@ pub fn update(
             Shortcut::Help => Shade::of(keys.are_asked_about(), true),
             Shortcut::Menu => Shade::Plain,
         };
-        colour.set_if_neq(TextColor(shade.colour()));
+        if sign.color != shade.colour() {
+            sign.color = shade.colour();
+        }
     }
 }
 
@@ -208,15 +196,15 @@ mod tests {
     /// What it takes, it may take together: two claims on one resource stop
     /// the client on its first frame.
     #[test]
-    fn the_row_can_be_shaded() {
+    fn the_column_can_be_shaded() {
         IntoSystem::into_system(update).initialize(&mut World::new());
     }
 
     /// Each entry is its own, under a key and a sign of its own.
     #[test]
     fn no_two_entries_share_a_key_or_a_sign() {
-        for (at, (shortcut, cap, sign)) in ROW.into_iter().enumerate() {
-            for (other, other_cap, other_sign) in &ROW[at + 1..] {
+        for (at, (shortcut, cap, sign)) in COLUMN.into_iter().enumerate() {
+            for (other, other_cap, other_sign) in &COLUMN[at + 1..] {
                 assert!(shortcut != *other && cap.key() != other_cap.key() && sign != *other_sign, "{shortcut:?} and {other:?}");
             }
         }

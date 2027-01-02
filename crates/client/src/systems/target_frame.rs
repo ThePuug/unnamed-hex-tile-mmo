@@ -1,15 +1,25 @@
-//! The target frames: what the viewed actor has targeted, a hostile and an
-//! ally, side by side in the top-right corner. Each shows its target's
-//! level, name, triumvirate, health, endurance where it has any, the skill
-//! it is activating and the marks of its status, and stays on the last one
-//! targeted while that one stands in the world, so turning away does not
-//! blank it.
+//! The target frames: what the viewed actor has targeted, a hostile and under
+//! it an ally, in the top right corner with nothing behind them. Each shows its
+//! target's level, name, triumvirate, health, endurance where it has any, the skill
+//! it is activating, in a slot that lights as it comes, and the marks of its
+//! status, and stays on the last one targeted while that one stands in the world,
+//! so turning away does not blank it.
 
 use bevy::prelude::*;
 
-use common_bevy::components::{activation::Activating, ally_target::AllyTarget, entity_type::*, name::CharacterName, resources::*, target::Target, ActorAttributes};
+use common_bevy::{
+    components::{activation::Activating, ally_target::AllyTarget, entity_type::*, name::CharacterName, resources::*, target::Target, ActorAttributes},
+    message::AbilityType,
+};
 
-use crate::plugins::lettering::heading;
+use crate::{
+    plugins::{
+        lettering::{heading, number, Inked, CREAM, INK, LESSER, THREAT},
+        stone::{framed, Edge, Stone},
+    },
+    resources::Server,
+    systems::{action_bar::icon_path, pools, skill_text, status_marks, ui::MARGIN},
+};
 
 /// Which of the viewed actor's targets a frame shows. Every part of a frame
 /// carries its lane, and the two differ only in what `Lane` answers.
@@ -27,49 +37,40 @@ pub enum Part {
     Frame,
     Name,
     Triumvirate,
-    HealthBar,
+    Health,
     HealthText,
-    /// The endurance bar's track, gone for a target with no endurance
+    /// Gone for a target with no endurance
     Endurance,
-    EnduranceBar,
     Activating,
-    LevelHex,
+    /// The slot of the skill it is activating, its room kept with none
+    Slot,
+    /// How far through that it is, lit from the slot's foot
+    Coming,
+    Level,
     LevelText,
 }
 
-/// The colours and place that tell one lane's frame from the other's.
-struct Theme {
-    /// Pixels in from the right edge: the ally frame stands left of the hostile
-    right: f32,
-    border: Color,
-    background: Color,
-    name: Color,
-    bar_border: Color,
-    bar_background: Color,
-    bar_fill: Color,
-}
+/// The picture of the skill a target is activating, and which it last was.
+#[derive(Component, Default)]
+pub struct Shown(Option<AbilityType>);
+
+/// How far a frame's top stands from the window's, and the ally's from that: a
+/// frame's height and the room between them, in px.
+const TOP_PX: f32 = 14.0;
+const FRAME_PX: f32 = 138.0;
+/// The bars, and how much shorter endurance's is
+const BAR_PX: Vec2 = Vec2::new(333.0, 29.0);
+const LESS_PX: f32 = 30.0;
+const PICTURE_PX: f32 = 72.0;
+/// What of a slot is lit as its skill comes
+const LIT: Color = Color::srgba(1.0, 0.91, 0.64, 0.3);
 
 impl Lane {
-    fn theme(self) -> Theme {
+    /// What its target's health is drawn in, and its pin on the compass
+    pub fn colour(self) -> Color {
         match self {
-            Lane::Hostile => Theme {
-                right: 10.,
-                border: Color::srgba(0.5, 0.5, 0.5, 0.8),
-                background: Color::srgba(0.1, 0.1, 0.1, 0.85),
-                name: Color::WHITE,
-                bar_border: Color::srgb(0.3, 0.3, 0.3),
-                bar_background: Color::srgb(0.2, 0.1, 0.0),
-                bar_fill: Color::srgb(0.9, 0.5, 0.0),
-            },
-            Lane::Ally => Theme {
-                right: 300.,
-                border: Color::srgba(0.0, 0.6, 0.0, 0.8),
-                background: Color::srgba(0.0, 0.15, 0.0, 0.85),
-                name: Color::srgb(0.8, 1.0, 0.8),
-                bar_border: Color::srgb(0.0, 0.4, 0.0),
-                bar_background: Color::srgb(0.0, 0.15, 0.0),
-                bar_fill: Color::srgb(0.2, 0.8, 0.2),
-            },
+            Lane::Hostile => pools::HEALTH,
+            Lane::Ally => Color::srgb_u8(0x62, 0xb5, 0x4e),
         }
     }
 
@@ -89,34 +90,26 @@ impl Lane {
             Lane::Ally => ally.and_then(|ally| ally.entity),
         }
     }
-
-    /// A name's colour from its origin's: an ally's blended toward white
-    fn name(self, (r, g, b): (f32, f32, f32)) -> Color {
-        match self {
-            Lane::Hostile => Color::srgb(r, g, b),
-            Lane::Ally => Color::srgb((r * 0.7 + 0.3).min(1.0), (g * 0.7 + 0.3).min(1.0), (b * 0.7 + 0.3).min(1.0)),
-        }
-    }
 }
 
-/// The level hexagon's colour for a target `diff` levels above the viewed
-/// actor: grey more than five below, green two to five below, yellow
+/// The colour of the hexagon a target's level stands on, `diff` levels above the
+/// viewed actor's: dark more than five below, green two to five below, stone
 /// within one, red above that.
 fn level_color(diff: i32) -> Color {
     if diff < -5 {
-        Color::srgb(0.4, 0.4, 0.4)
+        Color::srgb_u8(0x8f, 0x87, 0x76)
     } else if diff <= -2 {
-        Color::srgb(0.2, 0.8, 0.2)
-    } else if diff.abs() <= 1 {
-        Color::srgb(0.9, 0.9, 0.2)
+        Color::srgb_u8(0x8c, 0xc7, 0x7c)
+    } else if diff <= 1 {
+        Color::srgb_u8(0xc4, 0xbc, 0xab)
     } else {
-        Color::srgb(0.9, 0.2, 0.2)
+        THREAT
     }
 }
 
-/// The hundredths of a pool `max` deep that `state` fills
+/// The share of a pool `max` deep that `state` fills
 fn share(state: f32, max: f32) -> f32 {
-    if max > 0.0 { (state / max * 100.0).clamp(0.0, 100.0) } else { 0.0 }
+    if max > 0.0 { (state / max).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// What the actor `typ` is called: by its own name where it has one, else
@@ -133,150 +126,50 @@ pub fn setup(
     let camera = query.single().expect("query did not return exactly one result");
 
     for lane in LANES {
-        let theme = lane.theme();
+        let words = |part: Part, font: TextFont, colour: Color| (lane, part, Text::default(), font, TextColor(colour), TextLayout::no_wrap(), Inked);
         commands.spawn((
             UiTargetCamera(camera),
             Node {
                 position_type: PositionType::Absolute,
-                width: Val::Px(280.),
-                height: Val::Auto,
-                top: Val::Px(10.),
-                right: Val::Px(theme.right),
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(10.)),
-                row_gap: Val::Px(6.),
+                top: Val::Px(TOP_PX + lane as usize as f32 * FRAME_PX),
+                right: Val::Px(MARGIN),
+                column_gap: Val::Px(12.),
+                align_items: AlignItems::FlexStart,
                 ..default()
             },
-            BorderColor::all(theme.border),
-            BackgroundColor(theme.background),
             Visibility::Hidden,
             (lane, Part::Frame),
         ))
-        .with_children(|parent| {
-            // Header row: level hexagon and name
-            parent.spawn((
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(6.),
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|parent| {
-                parent.spawn((
-                    Node {
-                        width: Val::Px(24.),
-                        height: Val::Px(24.),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(2.)),
-                        border_radius: BorderRadius::all(Val::Px(3.)), // Slight rounding to suggest hexagon
-                        ..default()
-                    },
-                    BorderColor::all(Color::srgb(0.5, 0.5, 0.5)),
-                    BackgroundColor(Color::srgb(0.3, 0.3, 0.3)),
-                    (lane, Part::LevelHex),
-                ))
-                .with_children(|parent| {
-                    parent.spawn((
-                        Text::new("0"),
-                        TextFont { font_size: FontSize::Px(12.0), ..default() },
-                        TextColor(Color::WHITE),
-                        (lane, Part::LevelText),
-                    ));
+        .with_children(|frame| {
+            // Left of the rest, which then stays where it is whether there is a skill or none
+            let (whole, inset) = framed(PICTURE_PX);
+            let within = || Node { position_type: PositionType::Absolute, left: Val::Px(inset), width: Val::Px(PICTURE_PX), ..default() };
+            frame.spawn((lane, Part::Slot, Visibility::Hidden, Node { width: Val::Px(whole), height: Val::Px(whole), flex_shrink: 0., ..default() })).with_children(|slot| {
+                slot.spawn((lane, Shown::default(), ImageNode::default(), Node { top: Val::Px(inset), height: Val::Px(PICTURE_PX), ..within() }));
+                slot.spawn((lane, Part::Coming, BackgroundColor(LIT), Node { bottom: Val::Px(inset), height: Val::Px(0.), ..within() }));
+                slot.spawn((Stone::Frame(Edge::Plain), Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() }));
+            });
+            frame.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(5.), ..default() }).with_children(|told| {
+                told.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), height: Val::Px(32.), ..default() }).with_children(|line| {
+                    line.spawn(words(Part::Triumvirate, TextFont { font_size: FontSize::Px(17.), ..default() }, LESSER));
+                    line.spawn(words(Part::Name, heading(30.), CREAM));
+                    line.spawn((lane, Part::Level, Stone::Hexagon(level_color(0)), Node { width: Val::Px(35.), height: Val::Px(31.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }))
+                        .with_child((lane, Part::LevelText, Text::default(), number(19.), TextColor(INK)));
                 });
-
-                parent.spawn((
-                    Text::new(""),
-                    heading(17.0),
-                    TextColor(theme.name),
-                    (lane, Part::Name),
-                ));
+                told.spawn((
+                    lane,
+                    Part::Health,
+                    Stone::Bar { colour: lane.colour(), share: 0.0 },
+                    Node { width: Val::Px(BAR_PX.x), height: Val::Px(BAR_PX.y), justify_content: JustifyContent::FlexEnd, align_items: AlignItems::Center, padding: UiRect::right(Val::Px(14.)), ..default() },
+                ))
+                .with_child(words(Part::HealthText, number(18.), Color::WHITE));
+                // In the colour the viewed actor's own has
+                told.spawn((lane, Part::Endurance, Stone::Rail { colour: pools::ENDURANCE, share: 0.0 }, Node { width: Val::Px(BAR_PX.x - LESS_PX), height: Val::Px(11.), ..default() }));
+                // Its room is kept with none, so the frame holds its height
+                told.spawn((words(Part::Activating, number(19.), THREAT), Node { min_height: Val::Px(23.), ..default() }));
+                // Its stance, block and holds
+                status_marks::row(told, status_marks::Of::Last(lane), Node { justify_content: JustifyContent::FlexEnd, ..default() });
             });
-
-            // Approach / Resilience, coloured by origin
-            parent.spawn((
-                Text::new(""),
-                TextFont { font_size: FontSize::Px(11.0), ..default() },
-                TextColor(Color::srgb(0.8, 0.8, 0.8)),
-                (lane, Part::Triumvirate),
-            ));
-
-            // Health bar
-            parent.spawn((
-                Node {
-                    width: Val::Percent(100.),
-                    height: Val::Px(16.),
-                    border: UiRect::all(Val::Px(2.)),
-                    justify_content: JustifyContent::FlexEnd,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::all(Val::Px(2.)),
-                    ..default()
-                },
-                BorderColor::all(theme.bar_border),
-                BackgroundColor(theme.bar_background),
-            ))
-            .with_children(|parent| {
-                parent.spawn((
-                    Node {
-                        width: Val::Percent(100.),
-                        height: Val::Percent(100.),
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(0.),
-                        top: Val::Px(0.),
-                        ..default()
-                    },
-                    BackgroundColor(theme.bar_fill),
-                    (lane, Part::HealthBar),
-                ));
-
-                // Exact numbers, right-aligned on the bar
-                parent.spawn((
-                    Text::new(""),
-                    TextFont { font_size: FontSize::Px(12.0), ..default() },
-                    TextColor(Color::WHITE),
-                    Node { position_type: PositionType::Relative, ..default() },
-                    (lane, Part::HealthText),
-                ));
-            });
-
-            // Endurance, a slimmer bar under its health in the colour the
-            // viewed actor's own has
-            parent.spawn((
-                Node {
-                    width: Val::Percent(100.),
-                    height: Val::Px(8.),
-                    border: UiRect::all(Val::Px(2.)),
-                    ..default()
-                },
-                BorderColor::all(theme.bar_border),
-                BackgroundColor(Color::srgb(0.1, 0.1, 0.1)),
-                (lane, Part::Endurance),
-            ))
-            .with_children(|parent| {
-                parent.spawn((
-                    Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() },
-                    BackgroundColor(crate::systems::pools::ENDURANCE),
-                    (lane, Part::EnduranceBar),
-                ));
-            });
-
-            // The skill it is activating; its line's room is kept with
-            // none, so the frame holds its height
-            parent.spawn((
-                Text::new(""),
-                TextFont { font_size: FontSize::Px(11.0), ..default() },
-                TextColor(Color::srgb(0.90, 0.76, 0.20)),
-                Node { min_height: Val::Px(14.), ..default() },
-                (lane, Part::Activating),
-            ));
-
-            // Its stance, block and holds
-            crate::systems::status_marks::row(
-                parent,
-                crate::systems::status_marks::Of::Last(lane),
-                Node { justify_content: JustifyContent::FlexStart, ..default() },
-            );
         });
     }
 }
@@ -285,10 +178,15 @@ pub fn setup(
 /// world, and hides the frame with none, or while the viewed actor is dead.
 /// A target with no health, a settler, shows its name over an empty bar
 /// and no level.
+#[allow(clippy::type_complexity)]
 pub fn update(
-    mut parts: Query<(&Lane, &Part, &mut Visibility, Option<&mut Text>, Option<&mut TextColor>, Option<&mut Node>, Option<&mut BackgroundColor>)>,
+    mut parts: Query<(&Lane, &Part, &mut Visibility, Option<&mut Text>, Option<&mut Node>, Option<&mut Stone>)>,
+    mut pictures: Query<(&Lane, &mut Shown, &mut ImageNode)>,
     viewed: Query<(&Health, &Target, Option<&AllyTarget>, Option<&ActorAttributes>), With<crate::components::Viewed>>,
     targets: Query<(&EntityType, Option<&CharacterName>, Option<&Health>, Option<&Endurance>, Option<&ActorAttributes>, Option<&Activating>)>,
+    assets: Res<AssetServer>,
+    server: Res<Server>,
+    time: Res<Time>,
 ) {
     let Ok((own_health, target, ally, own_attrs)) = viewed.single() else {
         return;
@@ -306,13 +204,12 @@ pub fn update(
             text.0 = now.to_string();
         }
     };
-    let fill = |node: Option<Mut<Node>>, share: f32| {
-        let width = Val::Percent(share);
-        if let Some(mut node) = node.filter(|node| node.width != width) {
-            node.width = width;
+    let cut = |stone: Option<Mut<Stone>>, now: Stone| {
+        if let Some(mut stone) = stone {
+            stone.set_if_neq(now);
         }
     };
-    for (lane, part, mut visibility, text, color, node, background) in &mut parts {
+    for (lane, part, mut visibility, text, node, stone) in &mut parts {
         let Some((typ, name, health, endurance, attrs, activating)) = shown[*lane as usize] else {
             // A frame hides its parts with it
             if *part == Part::Frame {
@@ -320,56 +217,50 @@ pub fn update(
             }
             continue;
         };
-        let actor = match typ {
-            EntityType::Actor(actor) => Some(actor),
-            _ => None,
-        };
         let level = attrs.map(|attrs| attrs.total_level() as i32);
+        let activation = activating.and_then(|activating| activating.0);
         match part {
             Part::Frame => {
                 visibility.set_if_neq(Visibility::Visible);
             }
-            Part::Name => {
-                say(text, called(typ, name));
-                if let (Some(mut color), Some(actor)) = (color, actor) {
-                    color.set_if_neq(TextColor(lane.name(actor.origin.color())));
-                }
-            }
+            Part::Name => say(text, called(typ, name)),
             Part::Triumvirate => {
-                if let (Some(mut color), Some(actor)) = (color, actor) {
+                if let EntityType::Actor(actor) = typ {
                     say(text, &format!("{} / {}", actor.approach.display_name(), actor.resilience.display_name()));
-                    // The origin's colour, dimmer than the name
-                    let (r, g, b) = actor.origin.color();
-                    color.set_if_neq(TextColor(Color::srgb(r * 0.8, g * 0.8, b * 0.8)));
                 }
             }
-            Part::HealthBar => fill(node, health.map_or(0.0, |health| share(health.state, health.max))),
-            Part::HealthText => say(text, &health.map_or(String::new(), |health| format!("{:.0}/{:.0}", health.state, health.max))),
+            Part::Health => cut(stone, Stone::Bar { colour: lane.colour(), share: health.map_or(0.0, |health| share(health.state, health.max)) }),
+            Part::HealthText => say(text, &health.map_or(String::new(), |health| format!("{:.0}", health.state))),
             Part::Endurance => {
-                if let Some(mut node) = node {
-                    let display = if endurance.is_some() { Display::Flex } else { Display::None };
-                    if node.display != display {
-                        node.display = display;
-                    }
-                }
+                visibility.set_if_neq(if endurance.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+                cut(stone, Stone::Rail { colour: pools::ENDURANCE, share: endurance.map_or(0.0, |endurance| share(endurance.state, endurance.max)) });
             }
-            Part::EnduranceBar => {
-                if let Some(endurance) = endurance {
-                    fill(node, share(endurance.state, endurance.max));
-                }
+            Part::Activating => say(text, &activation.map_or(String::new(), |activation| skill_text::name(activation.ability))),
+            // A blow has no picture: no bar holds one
+            Part::Slot => {
+                let pictured = activation.is_some_and(|activation| activation.ability.pooled());
+                visibility.set_if_neq(if pictured { Visibility::Inherited } else { Visibility::Hidden });
             }
-            Part::Activating => {
-                let now = activating.and_then(|activating| activating.0)
-                    .map_or(String::new(), |activation| crate::systems::skill_text::name(activation.ability));
-                say(text, &now);
+            Part::Coming => {
+                let height = Val::Px(PICTURE_PX * activation.map_or(0.0, |activation| activation.progress(server.now(time.elapsed().as_millis()))));
+                if let Some(mut node) = node.filter(|node| node.height != height) {
+                    node.height = height;
+                }
             }
             // The level its attributes give it, coloured by the gap to the viewed actor's own
-            Part::LevelHex => {
-                if let (Some(mut background), Some(level)) = (background, level) {
-                    background.set_if_neq(BackgroundColor(level_color(level - own_attrs.map_or(level, |own| own.total_level() as i32))));
-                }
+            Part::Level => {
+                visibility.set_if_neq(if level.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+                let diff = level.map_or(0, |level| level - own_attrs.map_or(level, |own| own.total_level() as i32));
+                cut(stone, Stone::Hexagon(level_color(diff)));
             }
             Part::LevelText => say(text, &level.map_or(String::new(), |level| level.to_string())),
+        }
+    }
+    for (lane, mut was, mut picture) in &mut pictures {
+        let now = shown[*lane as usize].and_then(|(.., activating)| activating?.0).map(|activation| activation.ability).filter(|ability| ability.pooled());
+        if let Some(ability) = now.filter(|_| was.0 != now) {
+            was.0 = now;
+            picture.image = assets.load(icon_path(ability));
         }
     }
 }

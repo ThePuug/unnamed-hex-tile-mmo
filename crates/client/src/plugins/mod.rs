@@ -7,6 +7,8 @@ pub mod ink;
 pub mod lettering;
 #[cfg(feature = "admin")]
 pub mod recorder;
+pub mod signs;
+pub mod stone;
 pub mod ui;
 pub mod vignette;
 pub mod water;

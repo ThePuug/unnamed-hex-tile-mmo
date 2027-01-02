@@ -29,6 +29,8 @@ use crate::{
         lettering::LetteringPlugin,
         settings::SettingsPlugin,
         shell::ShellPlugin,
+        signs::SignsPlugin,
+        stone::StonePlugin,
         ui::UiPlugin,
         vignette::VignettePlugin,
         water::WaterPlugin,
@@ -92,7 +94,7 @@ fn main() {
             custom_layer: log_file,
             ..default()
         }),
-        LetteringPlugin,
+        (LetteringPlugin, SignsPlugin, StonePlugin),
         crate::network::NetworkPlugin,
         nntree::NNTreePlugin,
         DevConsolePlugin,

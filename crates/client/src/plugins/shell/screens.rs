@@ -121,8 +121,9 @@ pub fn setup(mut commands: Commands) {
         Rtt,
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(8.0),
-            right: Val::Px(12.0),
+            // Under the clock
+            top: Val::Px(48.0),
+            left: Val::Px(crate::systems::ui::MARGIN),
             ..default()
         },
         Text::new(""),

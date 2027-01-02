@@ -1,7 +1,7 @@
 //! The character panel's mounts tab: a column to the first mount and one to the
 //! second, each with the key that rides it, the one the player has with it, and
 //! under that every mount it has unlocked for that place, worked from the numpad.
-//! And the two it has with it, small, by the action bar.
+//! And the two it has with it, smaller than a skill, by the action bar.
 
 use bevy::prelude::*;
 
@@ -12,13 +12,14 @@ use common_bevy::{
     settings::Settings,
 };
 
-use crate::plugins::lettering::signs;
+use crate::plugins::{lettering::GOLD, stone::{framed, Edge, Stone}};
 use crate::systems::{
+    action_bar::{SlotEdge, SlotVeil, GREYED},
     character_panel::{CharacterPanelState, PanelTab, TabContent},
     equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
     gathering::ENTRY_KEYS,
     input::KEYCODE_JUMP,
-    keycap::{corner_keycap, hint_row, keycap, Hint},
+    keycap::{corner_keycap, hint_row, Hint},
     mount::KEYCODE_MOUNT,
 };
 
@@ -132,31 +133,36 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity) {
 pub struct Beside;
 
 /// Side of a mount's picture there, in px: under a skill's.
-const SMALL: f32 = 38.0;
-/// `md-chevron_double_up`, beside the key that rides the second: what it does
-/// it does off the ground alone.
-const ALOFT: &str = "\u{f013f}";
+const SMALL: f32 = 56.0;
+/// How much of its ground a mount leaves about it there, in px.
+const AIR: f32 = 3.0;
+/// Room between the bar and the mounts, and between the two, in px.
+const APART: f32 = 42.0;
+const BETWEEN: f32 = 8.0;
 
-/// Spawns the two mounts over the right end of `bar`, each over its key, and
-/// takes no room in it.
+/// Spawns the two mounts past the right end of `bar`, on its row, each in a slot
+/// with its key, and takes no room in it.
 pub fn spawn_beside(bar: &mut ChildSpawnerCommands) {
-    let place = Node { position_type: PositionType::Absolute, right: Val::Px(0.), bottom: Val::Percent(100.), margin: UiRect::bottom(Val::Px(8.)), column_gap: Val::Px(8.), ..default() };
+    let place = Node {
+        position_type: PositionType::Absolute,
+        left: Val::Percent(100.),
+        top: Val::Px(0.),
+        bottom: Val::Px(0.),
+        margin: UiRect::left(Val::Px(APART)),
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(BETWEEN),
+        ..default()
+    };
+    let (whole, inset) = framed(SMALL);
+    let within = |inset: f32| Node { position_type: PositionType::Absolute, top: Val::Px(inset), left: Val::Px(inset), width: Val::Px(whole - 2.0 * inset), height: Val::Px(whole - 2.0 * inset), ..default() };
     bar.spawn((Beside, place, Visibility::Hidden)).with_children(|row| {
         for (place, key) in [(Place::First, crate::cap!(KEYCODE_MOUNT)), (Place::Second, crate::cap!(KEYCODE_JUMP))] {
-            row.spawn(Node { align_items: AlignItems::Center, ..column(3.) }).with_children(|at| {
-                at.spawn(square(SMALL)).with_children(|cell| {
-                    cell.spawn((Held { place, shown: None }, ImageNode::default(), Node { width: Val::Px(SMALL - 4.), height: Val::Px(SMALL - 4.), ..default() }));
-                });
-                at.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(2.), ..default() }).with_children(|named| {
-                    keycap(named, key);
-                    if place == Place::Second {
-                        named.spawn((
-                            Text::new(ALOFT),
-                            signs(16.),
-                            TextColor(PALE),
-                        ));
-                    }
-                });
+            row.spawn(Node { width: Val::Px(whole), height: Val::Px(whole), flex_shrink: 0., ..default() }).with_children(|slot| {
+                slot.spawn((within(inset), Stone::Ground(None)));
+                slot.spawn((Held { place, shown: None }, ImageNode::default(), within(inset + AIR)));
+                slot.spawn((within(inset), BackgroundColor(Color::NONE), SlotVeil));
+                slot.spawn((within(0.), Stone::Frame(Edge::Plain), SlotEdge));
+                corner_keycap(slot, key);
             });
         }
     });
@@ -189,33 +195,41 @@ fn shade(place: Place, status: &Status, air: Air, fights: bool) -> Shade {
 }
 
 /// Shows the mounts by the bar while the player has a character, and shades
-/// each.
+/// each: its stone gold as it is ridden, and dark and grey until its key would
+/// have the player on it.
 pub fn update_beside(
     asset_server: Res<AssetServer>,
     player: Query<(&Status, &AirTime, Option<&CombatState>), (With<Actor>, With<PlayerControlled>, With<Mounts>)>,
-    mut beside: Query<&mut Visibility, With<Beside>>,
-    mut held: Query<(&mut Held, &mut ImageNode, &ChildOf)>,
-    mut borders: Query<&mut BorderColor>,
-    parents: Query<&ChildOf>,
-    besides: Query<(), With<Beside>>,
+    beside: Single<(&mut Visibility, &Children), With<Beside>>,
+    slots: Query<&Children, Without<Beside>>,
+    mut held: Query<(&mut Held, &mut ImageNode)>,
+    mut veils: Query<&mut BackgroundColor, With<SlotVeil>>,
+    mut edges: Query<&mut Stone, With<SlotEdge>>,
 ) {
     let player = player.single().ok();
-    for mut visibility in &mut beside {
-        visibility.set_if_neq(if player.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-    }
+    let (mut visibility, row) = beside.into_inner();
+    visibility.set_if_neq(if player.is_some() { Visibility::Inherited } else { Visibility::Hidden });
     let Some((status, air, combat)) = player else { return };
-    for (mut held, mut image, cell) in &mut held {
-        if !parents.iter_ancestors(cell.parent()).any(|over| besides.contains(over)) {
-            continue;
-        }
-        show(&mut held, &mut image, status, &asset_server);
-        let shade = shade(held.place, status, air.step, combat.is_some_and(|combat| combat.in_combat));
-        let tint = if shade == Shade::Dim { Color::srgba(1., 1., 1., 0.3) } else { Color::WHITE };
-        if image.color != tint {
-            image.color = tint;
-        }
-        if let Ok(mut border) = borders.get_mut(cell.parent()) {
-            border.set_if_neq(BorderColor::all(if shade == Shade::Ridden { EQUIPPED } else { UNWORN }));
+    for slot in row.iter() {
+        let Ok(parts) = slots.get(slot) else { continue };
+        let (mut stone, mut over) = (Edge::Plain, Color::NONE);
+        for part in parts.iter() {
+            if let Ok((mut held, mut image)) = held.get_mut(part) {
+                show(&mut held, &mut image, status, &asset_server);
+                let shade = shade(held.place, status, air.step, combat.is_some_and(|combat| combat.in_combat));
+                let (tint, veil) = if shade == Shade::Dim { GREYED } else { (Color::WHITE, Color::NONE) };
+                if image.color != tint {
+                    image.color = tint;
+                }
+                over = veil;
+                stone = if shade == Shade::Ridden { Edge::Of(GOLD) } else { Edge::Plain };
+            }
+            if let Ok(mut veil) = veils.get_mut(part) {
+                veil.set_if_neq(BackgroundColor(over));
+            }
+            if let Ok(mut edge) = edges.get_mut(part) {
+                edge.set_if_neq(Stone::Frame(stone));
+            }
         }
     }
 }

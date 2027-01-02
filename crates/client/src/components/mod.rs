@@ -36,6 +36,7 @@ pub struct AnimatedBy(Entity);
 #[derive(Component)]
 pub enum Info {
     Time,
+    Date,
 }
 
 /// The actor the view follows: the camera, the skill bar and the
@@ -71,10 +72,6 @@ pub struct WorldBar {
     /// Fill shown, 0.0 to 1.0
     pub current_fill: f32,
 }
-
-/// The part of a [`WorldBar`] whose width is its fill
-#[derive(Component)]
-pub struct WorldBarFill;
 
 /// A bar showing a skill under way, its name and how far through it
 /// stands: over the actor it names, or with none the viewed actor's own,
