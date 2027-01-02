@@ -448,6 +448,28 @@ settings! {
         id: 79, subject: Subject::Loot, advanced: false, hot: true, name: "Left Lying", unit: MINUTES, default: 720, range: (1, 30 * 24 * 60),
         says: "How long anything left on the ground lies there",
     },
+    /// The components a piece's next level takes, against the level it comes to:
+    /// whole, as many as a common piece of that level gives.
+    UpgradeLevel = Row {
+        id: 87, subject: Subject::Loot, advanced: true, hot: true, name: "Raise a Level", unit: Unit::Percent, default: 100, range: (1, 10_000),
+        says: "The components a piece's next level takes, against that level",
+    },
+    /// The components a piece's second stat takes, to each level of the piece. Each
+    /// stat after it takes more, or the best is as soon had as the good.
+    UpgradeSecond = Row {
+        id: 88, subject: Subject::Loot, advanced: true, hot: true, name: "Second Stat", unit: Unit::Of("a level"), default: 20, range: (1, 10_000),
+        says: "The components a piece's second stat takes, to each of its levels",
+    },
+    /// As [`Setting::UpgradeSecond`], of the third.
+    UpgradeThird = Row {
+        id: 89, subject: Subject::Loot, advanced: true, hot: true, name: "Third Stat", unit: Unit::Of("a level"), default: 60, range: (1, 10_000),
+        says: "The components a piece's third stat takes, to each of its levels",
+    },
+    /// As [`Setting::UpgradeSecond`], of the fourth and last.
+    UpgradeFourth = Row {
+        id: 90, subject: Subject::Loot, advanced: true, hot: true, name: "Fourth Stat", unit: Unit::Of("a level"), default: 200, range: (1, 10_000),
+        says: "The components a piece's fourth stat takes, to each of its levels",
+    },
     /// How far off a den is pinned on the compass, in tiles. A client is
     /// told of none past the far ground's reach, some 2,500.
     DenSight = Row {

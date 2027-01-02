@@ -63,6 +63,10 @@ pub enum Cause {
     Grant,
     /// It lay on the ground until it was gone.
     Decay,
+    /// A player took a piece apart: the piece, and what was in it.
+    Salvage,
+    /// A player bettered a piece: what it took, the piece as it was and as it is.
+    Upgrade,
 }
 
 impl Cause {
@@ -86,6 +90,8 @@ impl Cause {
             Cause::Withdraw => 13,
             Cause::Grant => 14,
             Cause::Decay => 15,
+            Cause::Salvage => 16,
+            Cause::Upgrade => 17,
         }
     }
 }
@@ -138,7 +144,9 @@ mod tests {
                 Cause::Store => Cause::Withdraw,
                 Cause::Withdraw => Cause::Grant,
                 Cause::Grant => Cause::Decay,
-                Cause::Decay => return None,
+                Cause::Decay => Cause::Salvage,
+                Cause::Salvage => Cause::Upgrade,
+                Cause::Upgrade => return None,
             })
         };
         let mut ids: Vec<u32> = std::iter::successors(Some(Cause::Gather), next).map(|cause| cause.id()).collect();

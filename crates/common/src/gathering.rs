@@ -8,8 +8,9 @@ use crate::settings::Setting;
 use crate::Rock;
 
 /// What is carried and built with: a tree's wood by its kind, a boulder's
-/// stone by its rock, the hide a beast leaves, and the fibre cut from
-/// reeds.
+/// stone by its rock, the hide a beast leaves, the fibre cut from reeds, and
+/// what only a piece of equipment taken apart gives: its metal, and the
+/// components another is bettered with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Material {
     Softwood,
@@ -19,11 +20,15 @@ pub enum Material {
     Basement,
     Hide,
     Fibre,
+    Metal,
+    Component,
 }
 
 impl Material {
-    pub const ALL: [Material; 7] =
-        [Material::Softwood, Material::Hardwood, Material::Sandstone, Material::Limestone, Material::Basement, Material::Hide, Material::Fibre];
+    pub const ALL: [Material; 9] = [
+        Material::Softwood, Material::Hardwood, Material::Sandstone, Material::Limestone, Material::Basement, Material::Hide, Material::Fibre, Material::Metal,
+        Material::Component,
+    ];
 
     /// The number a store keeps the material by. It is given once: a
     /// material renamed keeps it, a new one takes the next never used, and
@@ -38,6 +43,8 @@ impl Material {
             Material::Basement => 5,
             Material::Hide => 6,
             Material::Fibre => 7,
+            Material::Metal => 8,
+            Material::Component => 9,
         }
     }
 
@@ -55,6 +62,8 @@ impl Material {
             Material::Basement => "Basement stone",
             Material::Hide => "Hide",
             Material::Fibre => "Fibre",
+            Material::Metal => "Metal",
+            Material::Component => "Components",
         }
     }
 
@@ -68,15 +77,19 @@ impl Material {
             Material::Basement => "basement",
             Material::Hide => "hide",
             Material::Fibre => "fibre",
+            Material::Metal => "metal",
+            Material::Component => "component",
         }
     }
 
-    /// What one of it weighs in the bag: fibre least, then a hide, wood
-    /// less than stone, and the hard of each more.
+    /// What one of it weighs in the bag: fibre least, then a hide and the metal
+    /// of one piece, wood less than stone, and the hard of each more.
+    /// Components are counted by the hundred, and weigh nothing.
     pub fn weight(self) -> u32 {
         match self {
+            Material::Component => 0,
             Material::Fibre => 1,
-            Material::Hide => 2,
+            Material::Hide | Material::Metal => 2,
             Material::Softwood => 3,
             Material::Hardwood => 4,
             Material::Sandstone | Material::Limestone => 5,

@@ -1194,6 +1194,17 @@ from the other. Nothing goes on or off in a fight.
 
 **Loot.** What a creature leaves is drawn as it dies (`loot::leave_loot`), and
 nothing lists what is where: its level is the creature's, each stat it gives
+**Salvage and upgrades.** What a piece comes apart into and what bettering one takes
+are one rule (`common_bevy::upgrade`), which the server does them by and the client
+offers them by: one of what the piece is made of (`kit::Kind::made_of`) to a slot it
+fills, and components, which nothing else gives. Worn or not, a piece is bettered
+only if it has a suffix, and never past its owner's level, or the level of the
+country a player dares stops being what its finds go by. An item is a value, so a
+bettered one is another: the ledger is told that the one went and the other came
+(`Cause::Upgrade`), and the panel follows it from the one to the other. No way to
+better a piece may give back in salvage all it took, or it is turned round without
+end.
+
 comes by one chance asked again, so most give none, its suffix is one the
 attribute that creature builds leads, and its look is the land's (`loot::Fashion`): a style to a
 continent, in the style's common cut, or now and then in the one its island has

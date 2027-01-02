@@ -484,6 +484,8 @@ fn by_hand(event: &Event) -> bool {
             | Event::Store { .. }
             | Event::Send { .. }
             | Event::Wear { .. }
+            | Event::Salvage { .. }
+            | Event::Upgrade { .. }
             | Event::Mount { .. }
             | Event::Second { .. }
     )
@@ -583,6 +585,8 @@ pub fn write_try(
                 | Event::SetLoadout { .. }
                 | Event::Release { .. }
                 | Event::Wear { .. }
+                | Event::Salvage { .. }
+                | Event::Upgrade { .. }
                 | Event::Mount { .. }
                 | Event::Second { .. }
                 | Event::Say { .. }

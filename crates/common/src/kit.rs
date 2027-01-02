@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::gathering::Material;
+
 /// Where on a body a piece goes, one piece to each.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Slot {
@@ -92,6 +94,18 @@ impl Kind {
     /// Whether such a set is held in the off hand to parry with.
     pub fn is_guard(self) -> bool {
         matches!(self, Kind::Shield | Kind::Buckler)
+    }
+
+    /// What such a piece is made of, as it is taken apart and bettered; none
+    /// for what is neither.
+    pub fn made_of(self) -> Option<Material> {
+        Some(match self {
+            Kind::Light => Material::Fibre,
+            Kind::Medium => Material::Hide,
+            Kind::Heavy | Kind::Sword | Kind::Axe | Kind::Mace => Material::Metal,
+            Kind::Shield | Kind::Buckler => Material::Softwood,
+            Kind::Map | Kind::Base | Kind::Hair | Kind::Beard | Kind::Tail | Kind::Marking => return None,
+        })
     }
 }
 

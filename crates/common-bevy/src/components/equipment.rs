@@ -359,18 +359,26 @@ impl Inventory {
 
     /// How many of `kind` go in: as many as the weight left under
     /// `Setting::CarryLimit` carries, onto a stack of the kind already held
-    /// or into a free one, and none of a new kind with no stack free.
+    /// or into a free one, and none of a new kind with no stack free. What
+    /// weighs nothing goes in without end.
     pub fn room_for(&self, worn: &Equipment, kind: common::Stackable, settings: &Settings) -> u32 {
         if self.count(kind) == 0 && self.stacks(worn) >= BAG_STACKS {
             return 0;
         }
-        (settings.get(Setting::CarryLimit) as u32).saturating_sub(self.weight(worn)) / kind.weight().max(1)
+        (settings.get(Setting::CarryLimit) as u32).saturating_sub(self.weight(worn)).checked_div(kind.weight()).unwrap_or(u32::MAX)
     }
 
     /// Whether `piece` goes in: a stack free for it, and its weight
     /// under `Setting::CarryLimit`.
     pub fn takes(&self, worn: &Equipment, piece: Piece, settings: &Settings) -> bool {
         self.stacks(worn) < BAG_STACKS && self.weight(worn) + piece.weight() <= settings.get(Setting::CarryLimit) as u32
+    }
+
+    /// Has `better` in the place of `item`, which the player owns.
+    pub fn replace(&mut self, item: Item, better: Item) {
+        if let Some(held) = self.items.iter_mut().find(|held| **held == item) {
+            *held = better;
+        }
     }
 
     /// Takes `item` out of the bag; false where it is worn or not owned,

@@ -161,6 +161,8 @@ const MODELS: &[(Kind, &str)] = &[
     (Kind::Pile(common::Material::Basement), "models/stone-pile-basement.glb"),
     (Kind::Pile(common::Material::Hide), "models/hide-pile.glb"),
     (Kind::Pile(common::Material::Fibre), "models/fibre-pile.glb"),
+    (Kind::Pile(common::Material::Metal), "models/metal-pile.glb"),
+    (Kind::Pile(common::Material::Component), "models/component-pile.glb"),
     (Kind::Bundle, "models/bundle.glb"),
     (Kind::Blockade, "models/blockade.glb"),
     (Kind::Bouncer, "models/bouncer.glb"),

@@ -8,10 +8,12 @@ use common_bevy::{
         ActorAttributes, Loc,
     },
     message::{Component, Event, *},
+    settings::Settings,
     tuning::Tuning,
+    upgrade::salvaged,
 };
 
-use crate::systems::{characters::Character, economy::{Cause, Holder}, gathering::Spilled};
+use crate::systems::{characters::Character, economy::{Cause, Holder, Moved}, gathering::Spilled, settlers::provided};
 
 /// Wears or takes off the item a client asked about, when the player owns
 /// it and is in no fight, and tells every client that sees the actor. Wearing
@@ -39,6 +41,75 @@ pub fn try_wear(
         };
         if changed {
             writer.write(Do { event: Event::Incremental { ent, component: Component::Equipment(*equipment) }});
+        }
+    }
+}
+
+/// Takes apart each piece a client asks to, one in its player's bag, out of a
+/// fight. What was in it goes in the bag however full that is: it is never more
+/// than a stack over the piece it came out of.
+pub fn try_salvage(
+    mut reader: MessageReader<Try>,
+    mut writer: MessageWriter<Do>,
+    mut moved: MessageWriter<Moved>,
+    mut players: Query<(&mut Inventory, &Equipment, &Character, Option<&CombatState>)>,
+) {
+    for message in reader.read() {
+        let Try { event: Event::Salvage { ent, item } } = message else { continue };
+        let (ent, item) = (*ent, *item);
+        let Ok((mut bag, worn, &Character(who), combat)) = players.get_mut(ent) else { continue };
+        let Some(parts) = salvaged(item) else { continue };
+        if combat.is_some_and(|combat| combat.in_combat) || !bag.take_out(worn, item) {
+            continue;
+        }
+        moved.write(Moved::lot(item.into(), Holder::Character(who), Holder::World, Cause::Salvage));
+        for part in parts {
+            bag.add(part);
+            moved.write(Moved::stack(part, Holder::World, Holder::Character(who), Cause::Salvage));
+        }
+        writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
+    }
+}
+
+/// Betters each piece a client asks to, one its player owns, out of a fight, for
+/// what that takes out of its bag. One that is worn is worn still, and what it
+/// gives follows ([`gear_up`]).
+pub fn try_upgrade(
+    mut reader: MessageReader<Try>,
+    mut writer: MessageWriter<Do>,
+    mut moved: MessageWriter<Moved>,
+    settings: Res<Settings>,
+    mut players: Query<(&mut Inventory, &mut Equipment, &Character, &ActorAttributes, Option<&CombatState>)>,
+) {
+    for message in reader.read() {
+        let Try { event: Event::Upgrade { ent, item, upgrade } } = message else { continue };
+        let (ent, item) = (*ent, *item);
+        let Ok((mut bag, mut worn, &Character(who), attrs, combat)) = players.get_mut(ent) else { continue };
+        let Some((better, takes)) = upgrade.of(item, attrs.total_level(), &settings) else { continue };
+        if combat.is_some_and(|combat| combat.in_combat) || !bag.contains(item) {
+            continue;
+        }
+        let short = |bag: &Inventory| takes.iter().map(|stack| common::Stack { count: stack.count.saturating_sub(bag.count(stack.kind)), ..*stack }).filter(|stack| stack.count > 0).collect::<Vec<_>>();
+        if provided(&settings) {
+            for stack in short(&bag) {
+                bag.add(stack);
+                moved.write(Moved::stack(stack, Holder::World, Holder::Character(who), Cause::Grant));
+            }
+        }
+        if !short(&bag).is_empty() {
+            continue;
+        }
+        for stack in &takes {
+            let spent = bag.remove(stack.kind, stack.count);
+            moved.write(Moved::stack(spent, Holder::Character(who), Holder::World, Cause::Upgrade));
+        }
+        bag.replace(item, better);
+        moved.write(Moved::lot(item.into(), Holder::Character(who), Holder::World, Cause::Upgrade));
+        moved.write(Moved::lot(better.into(), Holder::World, Holder::Character(who), Cause::Upgrade));
+        writer.write(Do { event: Event::Inventory { ent, bag: bag.clone() } });
+        if worn.is_worn(item) {
+            worn.wear(better);
+            writer.write(Do { event: Event::Incremental { ent, component: Component::Equipment(*worn) } });
         }
     }
 }
@@ -136,6 +207,73 @@ mod tests {
         assert_eq!(wear(&mut app, false), worn, "not in a fight");
         app.world_mut().get_mut::<CombatState>(player).unwrap().in_combat = false;
         assert_eq!(wear(&mut app, false), bare);
+    }
+
+    /// A player alone with `items` in its bag, and the systems that change them;
+    /// what moves is what the returned asks for.
+    fn smith(items: Vec<Item>, level: u32) -> (App, Entity) {
+        use common_bevy::{moment::Moment, systems::combat::resources::Fighter};
+        let mut app = App::new();
+        app.add_message::<Try>().add_message::<Do>().add_message::<Moved>().init_resource::<Tuning>().init_resource::<Settings>();
+        app.add_systems(Update, (try_salvage, try_upgrade, gear_up).chain());
+        let fighter = Fighter::new(&Tuning::DEFAULT, ActorAttributes::default().at_level(level), Moment::ZERO);
+        let player = app.world_mut().spawn((fighter, Character(common::network::Identity::Key([1; 16])), Equipment::default(), Inventory { items, ..default() })).id();
+        (app, player)
+    }
+
+    fn ask(app: &mut App, player: Entity, event: Event) -> (Inventory, Equipment) {
+        app.world_mut().write_message(Try { event });
+        app.update();
+        (app.world().get::<Inventory>(player).unwrap().clone(), *app.world().get::<Equipment>(player).unwrap())
+    }
+
+    /// A piece taken apart leaves what was in it, in a bag however full; not in
+    /// a fight, and never one that is worn. What goes out of play and what
+    /// comes into it is told.
+    #[test]
+    fn a_piece_comes_apart_out_of_the_bag_and_out_of_a_fight() {
+        use common_bevy::gear::{Gives, Suffix};
+        let vest = Item { level: 10, gives: Gives::new(Suffix::Bear, 2), ..Item::of(Piece::named("ranger-vest"), 0) };
+        let rest = vec![Item::of(Piece::named("ranger-hood"), 0); BAG_STACKS - 1];
+        let (mut app, player) = smith(rest.iter().copied().chain([vest]).collect(), 10);
+        let salvage = Event::Salvage { ent: player, item: vest };
+        app.world_mut().get_mut::<CombatState>(player).unwrap().in_combat = true;
+        assert!(ask(&mut app, player, salvage.clone()).0.contains(vest), "not in a fight");
+        app.world_mut().get_mut::<CombatState>(player).unwrap().in_combat = false;
+        app.world_mut().get_mut::<Equipment>(player).unwrap().wear(vest);
+        assert!(ask(&mut app, player, salvage.clone()).0.contains(vest), "not off its wearer");
+        app.world_mut().get_mut::<Equipment>(player).unwrap().take_off(vest);
+        app.world_mut().resource_mut::<Messages<Moved>>().clear();
+        let (bag, _) = ask(&mut app, player, salvage.clone());
+        assert!(bag.items == rest && bag.stock == salvaged(vest).unwrap());
+        assert_eq!(app.world_mut().resource_mut::<Messages<Moved>>().drain().count(), 1 + bag.stock.len());
+        assert_eq!(ask(&mut app, player, salvage).0, bag, "once");
+    }
+
+    /// What a player wears is bettered where it is, for all it takes and no less,
+    /// and gives its wearer the more at once.
+    #[test]
+    fn a_worn_piece_is_bettered_where_it_is() {
+        use common_bevy::{gear::{Gives, Stat, Suffix}, upgrade::Upgrade};
+        let vest = Item { level: 8, gives: Gives::new(Suffix::Bear, 1), ..Item::of(Piece::named("ranger-vest"), 0) };
+        let (mut app, player) = smith(vec![vest], 10);
+        app.world_mut().get_mut::<Equipment>(player).unwrap().wear(vest);
+        app.update();
+        let given = |app: &App| app.world().get::<ActorAttributes>(player).unwrap().gear().pieces(Stat::Constitution);
+        let before = given(&app);
+        let (better, takes) = Upgrade::Level.of(vest, 10, &Settings::default()).unwrap();
+        let raise = Event::Upgrade { ent: player, item: vest, upgrade: Upgrade::Level };
+        for stack in &takes {
+            let (bag, _) = ask(&mut app, player, raise.clone());
+            assert!(bag.contains(vest), "with {:?}", bag.stock);
+            app.world_mut().get_mut::<Inventory>(player).unwrap().add(*stack);
+        }
+        let (bag, worn) = ask(&mut app, player, raise);
+        assert!(bag.items == [better] && bag.stock.is_empty() && worn.is_worn(better) && worn.items().count() == 1);
+        assert!(given(&app) > before);
+        app.world_mut().resource_mut::<Settings>().set(common_bevy::settings::Setting::FreeMaterials, 1);
+        let (bag, _) = ask(&mut app, player, Event::Upgrade { ent: player, item: better, upgrade: Upgrade::Stat });
+        assert!(bag.items[0].gives.quality() == 2 && bag.stock.is_empty(), "provided, it takes nothing of the player's");
     }
 
     /// A bar filled by what a piece adds to its wearer's Repertoire keeps its

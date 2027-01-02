@@ -131,6 +131,10 @@ pub enum Event {
     Cloud { ent: Entity, cloud: world::island::Cloud },
     /// Client → Server (Try): wear an item from the bag, or take it off
     Wear { ent: Entity, item: Item, on: bool },
+    /// Client → Server (Try): take apart a piece from the bag
+    Salvage { ent: Entity, item: Item },
+    /// Client → Server (Try): better a piece it owns, worn or not
+    Upgrade { ent: Entity, item: Item, upgrade: crate::upgrade::Upgrade },
     /// Client → Server (Try): get `on` a mount, or off any where that is
     /// none; the server answers with the actor's `Status`
     Mount { ent: Entity, on: Option<common::mount::Kind> },
@@ -362,6 +366,8 @@ impl Event {
             | Event::EvictChunks { ent, .. }
             | Event::Cloud { ent, .. }
             | Event::Wear { ent, .. }
+            | Event::Salvage { ent, .. }
+            | Event::Upgrade { ent, .. }
             | Event::Mount { ent, .. }
             | Event::Second { ent, .. }
             | Event::Mounts { ent, .. }

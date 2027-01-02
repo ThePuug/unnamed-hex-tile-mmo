@@ -29,6 +29,7 @@ pub mod summary_mesh;
 pub mod surface;
 pub mod systems;
 pub mod tuning;
+pub mod upgrade;
 pub mod weather;
 
 pub use moment::Moment;

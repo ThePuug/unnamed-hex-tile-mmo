@@ -396,6 +396,8 @@ pub fn send_try(
             | Event::Store { .. }
             | Event::Send { .. }
             | Event::Wear { .. }
+            | Event::Salvage { .. }
+            | Event::Upgrade { .. }
             | Event::Mount { .. }
             | Event::Second { .. }
             | Event::Teleport { .. }
