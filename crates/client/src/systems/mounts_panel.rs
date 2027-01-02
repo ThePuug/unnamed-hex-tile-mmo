@@ -12,6 +12,7 @@ use common_bevy::{
     settings::Settings,
 };
 
+use crate::plugins::lettering::signs;
 use crate::systems::{
     character_panel::{CharacterPanelState, PanelTab, TabContent},
     equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
@@ -138,7 +139,7 @@ const ALOFT: &str = "\u{f013f}";
 
 /// Spawns the two mounts over the right end of `bar`, each over its key, and
 /// takes no room in it.
-pub fn spawn_beside(bar: &mut ChildSpawnerCommands, assets: &AssetServer) {
+pub fn spawn_beside(bar: &mut ChildSpawnerCommands) {
     let place = Node { position_type: PositionType::Absolute, right: Val::Px(0.), bottom: Val::Percent(100.), margin: UiRect::bottom(Val::Px(8.)), column_gap: Val::Px(8.), ..default() };
     bar.spawn((Beside, place, Visibility::Hidden)).with_children(|row| {
         for (place, key) in [(Place::First, crate::cap!(KEYCODE_MOUNT)), (Place::Second, crate::cap!(KEYCODE_JUMP))] {
@@ -151,7 +152,7 @@ pub fn spawn_beside(bar: &mut ChildSpawnerCommands, assets: &AssetServer) {
                     if place == Place::Second {
                         named.spawn((
                             Text::new(ALOFT),
-                            TextFont { font: assets.load("fonts/IosevkaNerdFont-Regular.ttf").into(), font_size: FontSize::Px(16.), ..default() },
+                            signs(16.),
                             TextColor(PALE),
                         ));
                     }

@@ -28,6 +28,7 @@ use qrz::Qrz;
 
 use crate::{
     components::{ViewHud, Viewed},
+    plugins::lettering,
     resources::RenderOrigin,
     systems::{camera::CameraPose, places::Places, target_frame::{Lane, LANES}},
 };
@@ -255,7 +256,7 @@ fn spawn_bearing(bar: &mut ChildSpawnerCommands, heading: Heading) {
         if let Some(letter) = letter {
             column.spawn((
                 Text::new(letter),
-                TextFont { font_size: FontSize::Px(14.), ..default() },
+                lettering::heading(16.),
                 TextColor(if letter == "N" { Color::srgb(1.0, 0.2, 0.2) } else { Color::srgb(0.9, 0.9, 0.9) }),
             ));
         }

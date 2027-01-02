@@ -6,6 +6,8 @@
 
 use bevy::prelude::*;
 
+use crate::plugins::lettering::heading;
+
 /// Whether the credits show.
 #[derive(Resource, Default)]
 pub struct CreditsPanel {
@@ -15,11 +17,12 @@ pub struct CreditsPanel {
 #[derive(Component)]
 pub struct CreditsRoot;
 
-/// The type the game is set in, its makers, under the SIL Open Font
-/// License: Bevy's own face for text set in no other, and the one the
-/// glyphs and the round trip are set in.
+/// The type the game is set in (`plugins::lettering`), its makers, under the
+/// SIL Open Font License: its words' and numbers', its headings' and its
+/// signs'.
 const TYPE: &[(&str, &str)] = &[
-    ("Fira Mono", "Carrois Apostrophe for Mozilla, Bevy's default face"),
+    ("Fira Sans Condensed", "Carrois Apostrophe for Mozilla"),
+    ("Alegreya SC", "Juan Pablo del Peral, Huerta Tipográfica"),
     ("Iosevka Nerd Font", "Iosevka by Belleve Invis, patched by Nerd Fonts"),
 ];
 
@@ -49,7 +52,7 @@ pub fn setup(mut commands: Commands) {
             GlobalZIndex(2000),
         ))
         .with_children(|parent| {
-            parent.spawn((Text::new("Credits"), TextFont { font_size: FontSize::Px(22.0), ..default() }, TextColor(TITLE)));
+            parent.spawn((Text::new("Credits"), heading(25.0), TextColor(TITLE)));
             let heading = |parent: &mut ChildSpawnerCommands, text: &str| {
                 parent.spawn((
                     Text::new(text),

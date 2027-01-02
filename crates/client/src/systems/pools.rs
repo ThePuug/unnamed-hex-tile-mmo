@@ -7,7 +7,7 @@ use bevy::{prelude::*, render::render_resource::{AsBindGroup, ShaderType}, shade
 
 use common_bevy::components::resources::*;
 
-use crate::{components::Viewed, systems::help::Describes};
+use crate::{components::Viewed, plugins::lettering::{number, Inked}, systems::help::Describes};
 
 /// A pool the hexagon shows, on the label that counts it.
 #[derive(Clone, Component, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +90,9 @@ pub fn hexagon(parent: &mut ChildSpawnerCommands, materials: &mut Assets<PoolsMa
             hexagon.spawn((
                 pool,
                 Text::default(),
-                TextFont { font_size: FontSize::Px(size), ..default() },
+                number(size),
                 TextColor(colour),
-                TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK },
+                Inked,
             ));
         }
     });

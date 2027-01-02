@@ -7,12 +7,13 @@ use common_bevy::components::{entity_type::EntityType, name::CharacterName, stat
 
 use crate::{
     components::Viewed,
-    systems::{closeup::{CloseupCamera, Figure}, combat_ui::{node_at, over, stand, OFF_SCREEN}, status_marks::CHIP_PX, target_frame::NAME_FONT},
+    plugins::lettering::{heading, Inked, CREAM},
+    systems::{closeup::{CloseupCamera, Figure}, combat_ui::{node_at, over, stand, OFF_SCREEN}, status_marks::CHIP_PX},
 };
 
 /// The room a name has, centred over its character, and its letters' size.
 const WIDTH: f32 = 200.0;
-const SIZE: f32 = 13.0;
+const SIZE: f32 = 16.0;
 /// How far over the bars a name stands: clear of the marks on them.
 const LIFT: f32 = CHIP_PX + SIZE + 12.0;
 /// How far off a name is read, and from where it fades, in world units.
@@ -31,7 +32,6 @@ pub fn update(
     mut plates: Query<(Entity, &Nameplate, &mut Node, &mut TextColor)>,
     camera: Query<(&Camera, &Transform), (With<Camera3d>, Without<CloseupCamera>)>,
     scale: Res<UiScale>,
-    assets: Res<AssetServer>,
 ) {
     let Ok((camera, eye)) = camera.single() else { return };
     let mut plated = HashSet::new();
@@ -44,17 +44,17 @@ pub fn update(
         let shown = ((SEEN - eye.translation.distance(stands.translation)) / (SEEN - FADES)).clamp(0.0, 1.0);
         let at = node_at(camera, eye, &scale, over(stands, typ, status)).filter(|_| shown > 0.0);
         stand(&mut node, at.map(|at| at - Vec2::new(WIDTH / 2.0, LIFT)));
-        colour.set_if_neq(TextColor(Color::WHITE.with_alpha(shown)));
+        colour.set_if_neq(TextColor(CREAM.with_alpha(shown)));
     }
     for (character, name, ..) in characters.iter().filter(|(character, ..)| !plated.contains(character)) {
         commands.spawn((
             Nameplate(character),
             Node { position_type: PositionType::Absolute, width: Val::Px(WIDTH), left: Val::Px(OFF_SCREEN), ..default() },
             Text::new(name.as_str()),
-            TextFont { font: assets.load(NAME_FONT).into(), font_size: FontSize::Px(SIZE), ..default() },
+            heading(SIZE),
             TextLayout::justify(Justify::Center),
-            TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK.with_alpha(0.8) },
-            TextColor(Color::WHITE),
+            TextColor(CREAM),
+            Inked,
         ));
     }
 }

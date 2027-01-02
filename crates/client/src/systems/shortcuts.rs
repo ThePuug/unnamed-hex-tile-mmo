@@ -17,7 +17,7 @@ use common_bevy::{
 };
 
 use crate::{
-    plugins::shell::{menu::GameMenu, Stage},
+    plugins::{lettering::{number, signs, Inked}, shell::{menu::GameMenu, Stage}},
     systems::{
         building::{BuildPanel, Sheltered, KEYCODE_BUILD},
         character_panel::{CharacterPanelState, KEYCODE_CHARACTER_PANEL},
@@ -112,8 +112,7 @@ pub struct Row;
 #[derive(Component)]
 pub struct Unplaced;
 
-pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>, assets: Res<AssetServer>) {
-    let font: Handle<Font> = assets.load("fonts/IosevkaNerdFont-Regular.ttf");
+pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>) {
     commands
         .spawn((
             UiTargetCamera(*camera),
@@ -136,15 +135,15 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
                 row.spawn((Node { padding: UiRect::all(Val::Px(PADDING)), column_gap: Val::Px(10.0), ..default() }, BackgroundColor(FILL))).with_children(|row| {
                     for &(shortcut, cap, sign) in group {
                         row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
-                            entry.spawn((shortcut, Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(SIGN_PX), ..default() }, TextColor(PLAIN)));
+                            entry.spawn((shortcut, Text::new(sign), signs(SIGN_PX), TextColor(PLAIN)));
                             keycap(entry, cap);
                             if shortcut == Shortcut::Character {
                                 entry.spawn((
                                     Unplaced,
                                     Text::default(),
-                                    TextFont { font_size: FontSize::Px(13.0), ..default() },
+                                    number(13.0),
                                     TextColor(levels::GOLD),
-                                    TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK },
+                                    Inked,
                                     Node { position_type: PositionType::Absolute, top: Val::Px(-6.0), right: Val::Px(-6.0), ..default() },
                                 ));
                             }

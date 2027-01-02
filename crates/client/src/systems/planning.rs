@@ -23,6 +23,7 @@ use common_bevy::{
     resources::map::Map,
 };
 
+use crate::plugins::lettering::{beside, signs};
 use crate::systems::{
     character_panel::{PANE, SHUT},
     equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
@@ -509,8 +510,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
     let rows = listed(layout, planning.planner, planning.cursor);
     let icon = |path: String| (ImageNode::new(asset_server.load(path)), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
     // The panel is read at a glance: a sign from the glyph font or a picture to each thing said, with no more than a label beside it
-    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
-    let sign = |sign: String, size: f32, shade: f32| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgb(shade, shade, shade)));
+    let sign = |sign: String, size: f32, shade: f32| (Text::new(sign), signs(size), TextColor(Color::srgb(shade, shade, shade)));
     // A zone's colour, as the hub is drawn in it; faint for a planner that takes nothing yet
     let swatch = |zone: u8, faint: bool| {
         let [r, g, b] = tint(zone);
@@ -528,8 +528,8 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                     hub.spawn((sign(format!("Residents {} / Housing {} / Planned {}", layout.residents, layout.room, layout.wants), 13.0, 0.9), Node { flex_grow: 1.0, ..default() }));
                     // Green where those who live here defend the wall planned for, red where they do not
                     let colour = if layout.defended { Color::srgb(0.35, 0.90, 0.45) } else { Color::srgb(0.85, 0.22, 0.20) };
-                    hub.spawn((Text::new(WALL), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(colour)));
-                    hub.spawn((Text::new(if layout.defended { "Defensible" } else { "Undefended" }), TextFont { font: font.clone().into(), font_size: FontSize::Px(13.0), ..default() }, TextColor(colour)));
+                    hub.spawn((Text::new(WALL), signs(15.0), TextColor(colour)));
+                    hub.spawn((Text::new(if layout.defended { "Defensible" } else { "Undefended" }), signs(13.0), TextColor(colour)));
                 });
                 left.spawn((ImageNode::new(drawn), Node { width: Val::Px(SHOWN), height: Val::Px(SHOWN), ..default() }));
                 left.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }).with_children(|legend| {
@@ -584,7 +584,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                                 under.spawn(sign(WAITS.to_owned(), 15.0, 0.6));
                             }
                             if laid.players + laid.settlers > 0 {
-                                under.spawn(sign(format!("{PEOPLE} {}", laid.players + laid.settlers), 15.0, 0.9));
+                                under.spawn(sign(beside(PEOPLE, laid.players + laid.settlers), 15.0, 0.9));
                             }
                         }
                         None if layout.barred.contains(&planning.cursor) => drop(under.spawn(sign(BARRED.to_owned(), 15.0, 0.9))),
@@ -651,7 +651,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                     Some(Answer::Would(plan)) => {
                         for (count, mark, colour) in [(plan.built.len(), ADDS, [0.35, 0.90, 0.45]), (plan.gone.len(), REMOVES, [0.85, 0.22, 0.20]), (plan.raised.len(), WALL, [0.95, 0.85, 0.30]), (plan.pulled.len(), WALL, [0.60, 0.20, 0.35])] {
                             if count > 0 {
-                                would.spawn((Text::new(format!("{mark} {count}")), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(Color::srgb(colour[0], colour[1], colour[2]))));
+                                would.spawn((Text::new(beside(mark, count)), signs(15.0), TextColor(Color::srgb(colour[0], colour[1], colour[2]))));
                             }
                         }
                         let Needs { hide, wood, stone } = plan.needs;

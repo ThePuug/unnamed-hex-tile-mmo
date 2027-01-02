@@ -12,7 +12,7 @@ use common_bevy::message::{AbilityType, Do, Event as GameEvent, Outcome, SkillKi
 use common_bevy::moment::Moment;
 
 use crate::components::FloatingText;
-use crate::plugins::cel::CelMaterial;
+use crate::plugins::{cel::CelMaterial, lettering::{number, Inked}};
 
 /// How long a struck body's flash takes to fade
 const FLASH: f32 = 0.2;
@@ -84,8 +84,9 @@ pub fn float(commands: &mut Commands, text: impl Into<String>, color: Color, siz
     commands.spawn((
         Node { position_type: PositionType::Absolute, ..default() },
         Text::new(text),
-        TextFont { font_size: FontSize::Px(size), ..default() },
+        number(size),
         TextColor(color),
+        Inked,
         TextLayout::justify(Justify::Center),
         FloatingText {
             spawn_time: now,

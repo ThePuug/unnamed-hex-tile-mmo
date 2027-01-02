@@ -9,6 +9,8 @@ use bevy::prelude::*;
 
 use common_bevy::components::{activation::Activating, ally_target::AllyTarget, entity_type::*, name::CharacterName, resources::*, target::Target, ActorAttributes};
 
+use crate::plugins::lettering::heading;
+
 /// Which of the viewed actor's targets a frame shows. Every part of a frame
 /// carries its lane, and the two differ only in what `Lane` answers.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,10 +119,6 @@ fn share(state: f32, max: f32) -> f32 {
     if max > 0.0 { (state / max * 100.0).clamp(0.0, 100.0) } else { 0.0 }
 }
 
-/// The font a character's name is drawn in: the default one has no
-/// Cyrillic.
-pub const NAME_FONT: &str = "fonts/IosevkaNerdFont-Regular.ttf";
-
 /// What the actor `typ` is called: by its own name where it has one, else
 /// by what it is.
 pub fn called<'a>(typ: &EntityType, name: Option<&'a CharacterName>) -> &'a str {
@@ -131,7 +129,6 @@ pub fn called<'a>(typ: &EntityType, name: Option<&'a CharacterName>) -> &'a str 
 pub fn setup(
     mut commands: Commands,
     query: Query<Entity, With<IsDefaultUiCamera>>,
-    assets: Res<AssetServer>,
 ) {
     let camera = query.single().expect("query did not return exactly one result");
 
@@ -191,7 +188,7 @@ pub fn setup(
 
                 parent.spawn((
                     Text::new(""),
-                    TextFont { font: assets.load(NAME_FONT).into(), font_size: FontSize::Px(14.0), ..default() },
+                    heading(17.0),
                     TextColor(theme.name),
                     (lane, Part::Name),
                 ));

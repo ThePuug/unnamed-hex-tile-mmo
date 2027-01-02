@@ -28,6 +28,10 @@ pub struct Script {
     /// Quit the client once the last shot is written.
     #[serde(default)]
     pub exit: bool,
+    /// Whether the interface is in the picture, as a player has it. Without it
+    /// a shot shows the world alone, but for a viewed fighter's own.
+    #[serde(default)]
+    pub interface: bool,
     /// The weather every shot is held in, as the console holds it; the
     /// forecast when not given.
     #[serde(default)]
@@ -303,10 +307,14 @@ pub fn key_code(name: &str) -> Option<KeyCode> {
         "ArrowRight" => KeyCode::ArrowRight,
         "KeyB" => KeyCode::KeyB,
         "KeyG" => KeyCode::KeyG,
+        "KeyI" => KeyCode::KeyI,
+        "KeyM" => KeyCode::KeyM,
         "KeyP" => KeyCode::KeyP,
         "KeyT" => KeyCode::KeyT,
         "Slash" => KeyCode::Slash,
         "Enter" => KeyCode::Enter,
+        "Escape" => KeyCode::Escape,
+        "Tab" => KeyCode::Tab,
         "Numpad0" => KeyCode::Numpad0,
         "Numpad1" => KeyCode::Numpad1,
         "Numpad2" => KeyCode::Numpad2,

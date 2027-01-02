@@ -6,6 +6,7 @@ use common_bevy::{
     gear,
 };
 
+use crate::plugins::lettering::heading;
 use crate::systems::{
     bag_panel,
     equipment_panel::{self, CURSOR_ROW, OTHER_ROW},
@@ -678,7 +679,7 @@ fn spawn_tab_strip(commands: &mut Commands, panel: Entity) {
                         frame.spawn((
                             TabLabel(tab),
                             Text::new(tab.name()),
-                            TextFont { font_size: FontSize::Px(14.0), ..default() },
+                            heading(16.0),
                             TextColor(Color::srgb(0.6, 0.6, 0.6)),
                         ));
                     });

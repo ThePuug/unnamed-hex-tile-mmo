@@ -1,3 +1,10 @@
+Fira Sans Condensed (assets/fonts/FiraSansCondensed-Bold.ttf and
+assets/fonts/FiraSansCondensed-ExtraBold.ttf):
+Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A.
+
+Alegreya SC (assets/fonts/AlegreyaSC-Bold.ttf):
+Copyright 2011 The Alegreya Project Authors (https://github.com/huertatipografica/Alegreya)
+
 Iosevka Nerd Font (assets/fonts/IosevkaNerdFont-Regular.ttf), patched by
 Nerd Fonts (https://www.nerdfonts.com):
 Copyright 2015-2025, Renzhi Li (aka. Belleve Invis, belleve@typeof.net).

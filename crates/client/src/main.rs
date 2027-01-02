@@ -26,6 +26,7 @@ use crate::{
         console::DevConsolePlugin,
         diagnostics::DiagnosticsPlugin,
         ink::InkPlugin,
+        lettering::LetteringPlugin,
         settings::SettingsPlugin,
         shell::ShellPlugin,
         ui::UiPlugin,
@@ -91,6 +92,7 @@ fn main() {
             custom_layer: log_file,
             ..default()
         }),
+        LetteringPlugin,
         crate::network::NetworkPlugin,
         nntree::NNTreePlugin,
         DevConsolePlugin,

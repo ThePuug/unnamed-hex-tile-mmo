@@ -21,6 +21,7 @@ use common_bevy::{
 };
 use qrz::Convert;
 
+use crate::plugins::lettering::{beside, signs};
 use crate::systems::{
     equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
     focus::Panel,
@@ -666,8 +667,7 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
     };
     let Some((wants, _)) = hailed.said else { return };
     use crate::systems::planning::{zone_name, zone_sign, ADDS, AWAY, BARRED, PEOPLE, REMOVES, WAITS, WALL};
-    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
-    let sign = |sign: String| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(Color::srgb(0.9, 0.9, 0.9)));
+    let sign = |sign: String| (Text::new(sign), signs(15.0), TextColor(Color::srgb(0.9, 0.9, 0.9)));
     let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
     let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), min_height: Val::Px(24.), ..default() };
     let away = carted.0.as_ref().is_some_and(|wagon| wagon.away);
@@ -676,7 +676,7 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
         list.spawn(row.clone()).with_children(|who| {
             if away {
                 who.spawn(icon("wagon"));
-                who.spawn(sign(format!("{AWAY} {BARRED}")));
+                who.spawn(sign(beside(AWAY, BARRED)));
             } else if wants.zone == 0 {
                 who.spawn(sign("Settler".to_owned()));
             } else {
@@ -706,7 +706,7 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
                 }
             });
             list.spawn(row.clone()).with_children(|hub| {
-                hub.spawn(sign(format!("{PEOPLE} {}", wants.planned)));
+                hub.spawn(sign(beside(PEOPLE, wants.planned)));
                 if wants.walled {
                     hub.spawn(sign(WALL.to_owned()));
                 }
@@ -725,7 +725,7 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
                 if wagon.load.is_empty() {
                     cart.spawn(sign("0".to_owned()));
                 }
-                cart.spawn(sign(format!("{MAP} {}", wagon.hubs.len())));
+                cart.spawn(sign(beside(MAP, wagon.hubs.len())));
             });
         }
         let mut hints = Vec::new();

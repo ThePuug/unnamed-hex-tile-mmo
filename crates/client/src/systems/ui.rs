@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use crate::{
     components::*,
+    plugins::lettering::{Inked, CREAM},
     resources::Server,
 };
 use common_bevy::{
@@ -31,6 +32,8 @@ pub fn setup(
                 ..default()
             },
             Info::Time,
+            TextColor(CREAM),
+            Inked,
         ));
 
     });

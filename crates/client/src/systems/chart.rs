@@ -51,6 +51,7 @@ use common_bevy::{
     picture::{chunk_of, Atlas, Frame, Page, Passed},
 };
 
+use crate::plugins::lettering::signs;
 use crate::systems::{
     focus::Panel,
     gathering::KEYCODE_CLOSE,
@@ -657,8 +658,7 @@ const TUNNEL: &str = "\u{f183d}";
 /// marks stand for and the keys that work it.
 fn spawn(commands: &mut Commands, asset_server: &AssetServer, sending: Display) {
     use crate::systems::{keycap::{hint_row, Hint}, planning::AWAY};
-    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
-    let sign = |sign: &str| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(TEXT));
+    let sign = |sign: &str| (Text::new(sign), signs(15.0), TextColor(TEXT));
     let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
     commands
         .spawn((

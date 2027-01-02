@@ -108,7 +108,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /actors/
-            /fonts/IosevkaNerdFont-Regular.ttf
+            /fonts/*.ttf
             /icons/
             /models/
             /sfx/

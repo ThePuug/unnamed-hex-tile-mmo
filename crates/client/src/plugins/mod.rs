@@ -4,6 +4,7 @@ pub mod diagnostics;
 pub mod horizon;
 pub mod icon;
 pub mod ink;
+pub mod lettering;
 #[cfg(feature = "admin")]
 pub mod recorder;
 pub mod ui;

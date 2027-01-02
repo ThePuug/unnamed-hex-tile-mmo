@@ -20,7 +20,8 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    systems::{help::Reader, keycap::keycap, target_frame::{called, NAME_FONT}, typing::Stroke},
+    plugins::lettering::signs,
+    systems::{help::Reader, keycap::keycap, target_frame::called, typing::Stroke},
 };
 
 // The font's signs, by the names it gives them.
@@ -37,9 +38,6 @@ const FONT_SIZE: f32 = 12.0;
 const NOTCH: f32 = 20.0;
 /// How many lines a log keeps, the oldest going first.
 const KEPT: usize = 100;
-/// How much of a long line shows as it is typed: its end, as many of the
-/// font's letters as the row has room for.
-const SHOWN: usize = 52;
 
 pub const FILL: Color = Color::srgba(0.1, 0.1, 0.1, 0.85);
 const LINE_FILL: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
@@ -198,9 +196,8 @@ pub struct TypedRow;
 pub struct TypedText;
 
 /// Builds the box in the bottom left corner.
-pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>, assets: Res<AssetServer>) {
-    let font: Handle<Font> = assets.load(NAME_FONT);
-    let text = |size: f32, colour: Color| (TextFont { font: font.clone().into(), font_size: FontSize::Px(size), ..default() }, TextColor(colour));
+pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCamera>>) {
+    let text = |size: f32, colour: Color| (signs(size), TextColor(colour));
     let row = || Node { height: Val::Px(ROW), flex_shrink: 0.0, align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() };
     commands
         .spawn((
@@ -240,7 +237,9 @@ pub fn setup(mut commands: Commands, camera: Single<Entity, With<IsDefaultUiCame
             }
             text_box.spawn((TypedRow, Node { padding: UiRect::horizontal(Val::Px(6.0)), border_radius: BorderRadius::all(Val::Px(3.0)), overflow: Overflow::clip(), ..row() }, BackgroundColor(Color::NONE))).with_children(|line| {
                 keycap(line, crate::cap!(KeyCode::Enter));
-                line.spawn((TypedText, Text::new(""), TextLayout::no_wrap(), text(FONT_SIZE + 1.0, PLAIN)));
+                // A line longer than the row shows its end
+                line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), justify_content: JustifyContent::FlexEnd, overflow: Overflow::clip(), ..default() })
+                    .with_child((TypedText, Text::new(""), TextLayout::no_wrap(), text(FONT_SIZE + 1.0, PLAIN), Node { margin: UiRect::right(Val::Auto), flex_shrink: 0.0, ..default() }));
             });
         });
 }
@@ -276,17 +275,11 @@ pub fn draw(
     }
     if let Ok((mut text, mut colour)) = typed.single_mut() {
         let line = text_box.typed.as_deref();
-        text.0 = line.map_or_else(String::new, |line| format!("{}_", end(line)));
+        text.0 = line.map_or_else(String::new, |line| format!("{line}_"));
         // A command there is none of shows so once it is a whole word
         let unknown = line.is_some_and(|line| line.contains(' ') && asked(line) == Asked::Unknown);
         colour.0 = if unknown { REFUSED } else { PLAIN };
     }
-}
-
-/// The last of `line`, as much as the row shows.
-fn end(line: &str) -> &str {
-    let over = line.chars().count().saturating_sub(SHOWN);
-    line.char_indices().nth(over).map_or("", |(at, _)| &line[at..])
 }
 
 /// Writes each thing said, and each attack as it resolves on someone: its
@@ -298,7 +291,6 @@ pub fn hear(
     lines: Query<(Entity, &Lines, Option<&Children>)>,
     actors: Query<(&EntityType, Option<&CharacterName>)>,
     viewed: Query<Entity, With<Viewed>>,
-    assets: Res<AssetServer>,
 ) {
     // Read from the side of the actor the client sees as
     let own = viewed.single().ok();
@@ -330,7 +322,7 @@ pub fn hear(
             Entry,
             Node { flex_shrink: 0.0, ..default() },
             Text::new(format!("[{}] {text}", Clock::now().format("%H:%M:%S"))),
-            TextFont { font: assets.load(NAME_FONT).into(), font_size: FontSize::Px(FONT_SIZE), ..default() },
+            TextFont { font_size: FontSize::Px(FONT_SIZE), ..default() },
             TextColor(colour),
         );
         commands.entity(of).with_child(entry);
@@ -397,10 +389,8 @@ mod tests {
         let mut line = String::from("/say ");
         (0..2 * speech::LETTERS).for_each(|_| type_on(&mut line, Stroke::Letter('ж')));
         assert!(matches!(asked(&line), Asked::Say(_)));
-        assert_eq!(end(&line).chars().count(), SHOWN);
         type_on(&mut line, Stroke::Erase);
         assert_eq!(line.chars().count(), "/say ".len() + speech::LETTERS - 1);
-        assert_eq!((end("hi"), end("")), ("hi", ""));
     }
 
     /// Something said while the fight shows lights its tab until it shows.

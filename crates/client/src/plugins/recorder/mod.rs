@@ -281,7 +281,8 @@ fn enter(
 }
 
 /// Points every UI root at a camera that never draws — but for the viewed
-/// fighter's, while a shot views one — and turns gizmos off.
+/// fighter's, while a shot views one — and turns gizmos off; does neither for a
+/// script that has the interface in the picture.
 #[allow(clippy::too_many_arguments)]
 fn hide_hud(
     mut recorder: ResMut<Recorder>,
@@ -290,6 +291,9 @@ fn hide_hud(
     ui_camera: Query<Entity, With<IsDefaultUiCamera>>,
     mut gizmos: ResMut<GizmoConfigStore>,
 ) {
+    if recorder.script.interface {
+        return;
+    }
     let sink = *recorder.sink.get_or_insert_with(|| {
         commands.spawn((Camera2d, Camera { is_active: false, order: -100, ..default() })).id()
     });

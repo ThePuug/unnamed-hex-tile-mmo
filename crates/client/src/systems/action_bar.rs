@@ -65,7 +65,6 @@ pub fn setup(
     mut commands: Commands,
     query: Query<Entity, With<IsDefaultUiCamera>>,
     mut materials: ResMut<Assets<pools::PoolsMaterial>>,
-    assets: Res<AssetServer>,
 ) {
     let camera = query.single().expect("query did not return exactly one result");
 
@@ -93,7 +92,7 @@ pub fn setup(
                 bar.spawn((row.clone(), AbilitySlots(0)));
                 pools::hexagon(bar, &mut materials, Val::Vh(HEXAGON * SLOT_VH));
                 bar.spawn((row, AbilitySlots(KEYS.len() / 2)));
-                crate::systems::mounts_panel::spawn_beside(bar, &assets);
+                crate::systems::mounts_panel::spawn_beside(bar);
             });
             crate::systems::levels::line(under);
         });

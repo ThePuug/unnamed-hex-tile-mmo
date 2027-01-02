@@ -27,6 +27,7 @@ use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
 use crate::systems::world::SUN_MAPS;
 use crate::components::Sun;
+use crate::plugins::lettering::heading;
 
 /// Installs the kept settings and opens the primary window by them. Added
 /// after `WindowPlugin`, which spawns that window as it is built; the OS
@@ -833,7 +834,7 @@ fn setup(mut commands: Commands) {
         .with_children(|parent| {
             parent.spawn((
                 Text::new("Settings"),
-                TextFont { font_size: FontSize::Px(22.0), ..default() },
+                heading(25.0),
                 TextColor(TITLE),
             ));
             parent.spawn((
@@ -856,6 +857,9 @@ fn setup(mut commands: Commands) {
 const PANEL_WIDTH: f32 = 420.0;
 /// How long a row's slider is.
 const SLIDER_WIDTH: f32 = 120.0;
+/// The columns before a row's value: a mark's, and its name's.
+const MARK_WIDTH: f32 = 20.0;
+const NAME_WIDTH: f32 = 170.0;
 const TITLE: Color = Color::srgb(0.85, 0.75, 0.55);
 const PICKED: Color = Color::srgb(1.0, 0.9, 0.6);
 const PLAIN: Color = Color::srgb(0.75, 0.75, 0.75);
@@ -889,31 +893,27 @@ fn draw(
             }
             let picked = i == panel.row;
             let enabled = row.enabled(&video);
-            // What stands before the value and after it.
-            let (before, after) = match (picked, enabled) {
-                (true, true) => (format!("> {:<16}< ", row.name()), " >"),
-                (true, false) => (format!("> {:<16}  ", row.name()), ""),
-                (false, _) => (format!("  {:<16}  ", row.name()), ""),
-            };
             let color = match (picked, enabled) {
                 (_, false) => DISABLED,
                 (true, true) => PICKED,
                 (false, true) => PLAIN,
             };
             let say = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(color));
-            match row.slider(&video, &audio) {
-                None => {
-                    parent.spawn(say(format!("{before}{}{after}", row.value(&video))));
-                }
-                Some((stops, at)) => {
-                    parent.spawn(Node { align_items: AlignItems::Center, ..default() }).with_children(|line| {
-                        line.spawn(say(before));
+            let column = |wide: f32| Node { width: Val::Px(wide), flex_shrink: 0.0, ..default() };
+            let turns = |way: &str| say(if picked && enabled { way.into() } else { String::new() });
+            parent.spawn(Node { align_items: AlignItems::Center, ..default() }).with_children(|line| {
+                line.spawn((say(if picked { ">".into() } else { String::new() }), column(MARK_WIDTH)));
+                line.spawn((say(row.name().into()), column(NAME_WIDTH)));
+                line.spawn((turns("<"), column(MARK_WIDTH)));
+                match row.slider(&video, &audio) {
+                    None => drop(line.spawn(say(row.value(&video)))),
+                    Some((stops, at)) => {
                         line.spawn(Node { width: Val::Px(SLIDER_WIDTH), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() })
                             .with_children(|marks| crate::systems::slider::marks(marks, stops, at, None));
-                        line.spawn(say(after.into()));
-                    });
+                    }
                 }
-            }
+                line.spawn((turns(">"), Node { margin: UiRect::left(Val::Px(8.0)), ..default() }));
+            });
         }
     });
 }

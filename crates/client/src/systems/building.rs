@@ -28,6 +28,7 @@ use common_bevy::{
 };
 use qrz::Qrz;
 
+use crate::plugins::lettering::signs;
 use crate::systems::{
     equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
     focus::{Focus, Panel},
@@ -327,8 +328,7 @@ pub fn update_claim(
         };
         (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() })
     };
-    let font: Handle<Font> = asset_server.load("fonts/IosevkaNerdFont-Regular.ttf");
-    let sign = |sign: &str| (Text::new(sign), TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() }, TextColor(Color::srgb(0.9, 0.9, 0.9)));
+    let sign = |sign: &str| (Text::new(sign), signs(15.0), TextColor(Color::srgb(0.9, 0.9, 0.9)));
     commands
         .spawn((
             ClaimLine,

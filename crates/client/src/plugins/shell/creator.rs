@@ -29,6 +29,7 @@ use common_bevy::{
 };
 use voice::Mood;
 
+use crate::plugins::lettering::signs;
 use crate::plugins::voices::Voiced;
 use crate::systems::{
     closeup::{Frame, Said},
@@ -38,8 +39,6 @@ use crate::systems::{
     keycap::{keycap, Cap},
     typing::Stroke,
 };
-
-const FONT: &str = "fonts/IosevkaNerdFont-Regular.ttf";
 
 // The font's signs, by the names it gives them.
 const PEOPLE: &str = "\u{F0849}"; // md-account_group
@@ -746,8 +745,7 @@ pub fn draw(
         pictures.clear();
         return;
     };
-    let font: Handle<Font> = asset_server.load(FONT);
-    let sign = |text: &str, size: f32, colour: Color| (Text::new(text), TextFont { font: font.clone().into(), font_size: FontSize::Px(size), ..default() }, TextColor(colour));
+    let sign = |text: &str, size: f32, colour: Color| (Text::new(text), signs(size), TextColor(colour));
     let mut load = |path: String| pictures.entry(path.clone()).or_insert_with(|| asset_server.load(path)).clone();
     let rows = draft.page.rows(draft.look.people);
     let line = || Node { align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() };

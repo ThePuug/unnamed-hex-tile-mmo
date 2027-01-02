@@ -15,7 +15,7 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    plugins::{cel::{Cel, CelMaterial}, horizon::HorizonCells},
+    plugins::{cel::{Cel, CelMaterial}, horizon::HorizonCells, lettering::{Inked, CREAM}},
     systems::{help::Describes, struck::float},
 };
 
@@ -72,8 +72,8 @@ pub fn line(parent: &mut ChildSpawnerCommands) {
             Node { position_type: PositionType::Absolute, left: Val::Percent(50.), top: Val::Px(-4.0), margin: UiRect::left(Val::Px(BOX_PX.x / 2.0 + 6.0)), ..default() },
             Text::default(),
             TextFont { font_size: FontSize::Px(10.0), ..default() },
-            TextColor(Color::WHITE),
-            TextShadow { offset: Vec2::splat(1.0), color: Color::BLACK },
+            TextColor(CREAM),
+            Inked,
         ));
     });
 }

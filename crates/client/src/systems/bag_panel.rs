@@ -16,6 +16,7 @@ use common_bevy::{gear::{worth, Stat}, message::{Event, Try}, tuning::Tuning};
 use common_bevy::settings::{Setting, Settings};
 
 use crate::{
+    plugins::lettering::{number, Inked, CREAM},
     systems::{
         character_panel::{CharacterPanelState, PanelTab, TabContent},
         drop_panel::{DropChoice, KEYCODE_DROP},
@@ -305,9 +306,9 @@ pub(crate) fn cell_contents(cell: &mut ChildSpawnerCommands, asset_server: &Asse
     if let Some(n) = count {
         cell.spawn((
             Text::new(n.to_string()),
-            TextFont { font_size: FontSize::Px(13.0 * scale), ..default() },
-            TextColor(Color::WHITE),
-            TextShadow::default(),
+            number(13.0 * scale),
+            TextColor(CREAM),
+            Inked,
             Node { position_type: PositionType::Absolute, bottom: Val::Px(2.), right: Val::Px(5.), ..default() },
         ));
     }

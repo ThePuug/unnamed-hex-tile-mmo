@@ -678,6 +678,19 @@ keys, so Escape shuts what is on top. A command is a word in `asked`. A line
 is a `speech::Line`, and what is none does not read off the wire. The player
 is `(With<Actor>, With<PlayerControlled>)`: the camera is an `Actor` too.
 
+**Lettering.** The interface's look is the Interface Art Spec's,
+https://claude.ai/artifact/RBTrcMgxNLFAvwmNeitCZM, an art board as the skill
+icons have: the board is changed first, and holds the sizes, the colours and
+what a panel is built of. What is always on screen has nothing laid behind it,
+and only what a player opens stands on a slab. Its type is
+`plugins::lettering`'s: text that names no font is set in the words' face, a
+name or a title is a `heading`, a number read at a glance a `number`, and only
+text with a sign of the glyph font in it is `signs`. A font's file is named
+nowhere else. Its letters differ in width, so what is to line up has a column
+of its own and is never padded with spaces, and how much of a line fits is the
+layout's to say and never a count. Words with the world or a picture behind them
+are `Inked`, in place of a shadow.
+
 **Aim.** G and T act on one thing: the nearest in reach of everything
 either key acts on (`client::systems::aim`), cover or settler, drawn
 outlined (`cover::outline`), the cap of the key that acts over it

@@ -14,6 +14,7 @@ use super::{creator::Creator, credits::CreditsPanel, Stage};
 use crate::{
     network::Route,
     plugins::{
+        lettering::heading,
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
     },
     systems::{closeup::Said, focus::Panel, text_box::TextBox, typing::Typed},
@@ -231,11 +232,20 @@ pub fn setup(mut commands: Commands) {
             parent.spawn((
                 MenuTitle,
                 Text::new(""),
-                TextFont { font_size: FontSize::Px(22.0), ..default() },
+                heading(25.0),
                 TextColor(TITLE),
             ));
             parent.spawn((MenuRows, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() }));
         });
+}
+
+/// One choice, the mark of the one picked in a column of its own before it.
+fn offer(parent: &mut ChildSpawnerCommands, label: &str, picked: bool) {
+    let say = |text: &str| (Text::new(text), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(if picked { PICKED } else { PLAIN }));
+    parent.spawn(Node::default()).with_children(|row| {
+        row.spawn((say(if picked { ">" } else { "" }), Node { width: Val::Px(20.0), ..default() }));
+        row.spawn(say(label));
+    });
 }
 
 /// Shows the choices where the stage wants them — beside the figure on the
@@ -282,21 +292,13 @@ pub fn draw(
                 TextColor(PLAIN),
             ));
             for (label, picked) in [("Confirm", !menu.cancel_picked), ("Cancel", menu.cancel_picked)] {
-                parent.spawn((
-                    Text::new(format!("{} {label}", if picked { ">" } else { " " })),
-                    TextFont { font_size: FontSize::Px(18.0), ..default() },
-                    TextColor(if picked { PICKED } else { PLAIN }),
-                ));
+                offer(parent, label, picked);
             }
             return;
         }
         for (i, choice) in Choice::offered(stage).iter().enumerate() {
             let picked = i == menu.row;
-            parent.spawn((
-                Text::new(format!("{} {}", if picked { ">" } else { " " }, choice.label())),
-                TextFont { font_size: FontSize::Px(18.0), ..default() },
-                TextColor(if picked { PICKED } else { PLAIN }),
-            ));
+            offer(parent, choice.label(), picked);
         }
     });
 }

@@ -28,7 +28,8 @@ change:
 
 - GeneralUser GS, by S. Christian Collins:
   assets/soundfonts/GeneralUser-LICENSE.txt
-- Iosevka Nerd Font and Fira Mono, under the SIL Open Font License:
+- Fira Sans Condensed, Alegreya SC, Iosevka Nerd Font and Fira Mono, under
+  the SIL Open Font License:
   licenses/fonts-OFL.txt
 - The libraries the program is built from, each under its own licence:
   licenses/libraries.txt

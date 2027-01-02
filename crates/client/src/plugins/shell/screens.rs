@@ -9,7 +9,8 @@ use bevy::prelude::*;
 use super::{Loading, Stage, LINES};
 use crate::{
     network::{ClientNet, Link, Route},
-    systems::{closeup::Said, equipment_panel::CloseupView, target_frame::NAME_FONT},
+    plugins::lettering::{beside, heading, signs, Inked, CREAM},
+    systems::{closeup::Said, equipment_panel::CloseupView},
 };
 
 #[derive(Component)]
@@ -53,7 +54,7 @@ const COUNT_WIDTH: f32 = 110.0;
 /// The preview's size on screen: the closeup's texture, at three quarters.
 const PREVIEW: Vec2 = Vec2::new(420.0, 540.0);
 
-pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+pub fn setup(mut commands: Commands) {
     commands
         .spawn((
             Backdrop,
@@ -79,7 +80,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             parent.spawn((
                 Status,
                 Text::new(""),
-                TextFont { font: assets.load(NAME_FONT).into(), font_size: FontSize::Px(24.0), ..default() },
+                heading(26.0),
                 TextColor(STATUS),
             ));
             parent
@@ -125,9 +126,9 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             ..default()
         },
         Text::new(""),
-        // The Nerd Font carries the signal glyphs the default font lacks.
-        TextFont { font: assets.load("fonts/IosevkaNerdFont-Regular.ttf").into(), font_size: FontSize::Px(16.0), ..default() },
-        TextColor(DETAIL),
+        signs(16.0),
+        TextColor(CREAM),
+        Inked,
         GlobalZIndex(2100),
     ));
 }
@@ -272,7 +273,7 @@ pub fn show_rtt(
             let mut taken: Vec<Duration> = samples.0.iter().map(|&(_, rtt)| rtt).collect();
             taken.sort_unstable();
             let shown = common::quantile(&taken, RTT_QUANTILE).unwrap_or_default();
-            format!("{CONNECTED} {} ms", shown.as_millis())
+            beside(CONNECTED, format_args!("{} ms", shown.as_millis()))
         }
         _ => {
             if !samples.0.is_empty() {
