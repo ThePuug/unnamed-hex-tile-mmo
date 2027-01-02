@@ -1,3 +1,4 @@
+pub mod adjustment;
 pub mod biome;
 pub mod body;
 pub mod building;
@@ -13,6 +14,7 @@ pub mod hex_lattice;
 pub mod horizon;
 pub mod hex_spatial_grid;
 pub mod kit;
+pub mod level;
 pub mod look;
 pub mod metrics;
 pub mod mount;
@@ -34,3 +36,9 @@ pub use plane::{hex_to_world, world_to_hex};
 pub use timers::quantile;
 pub use rock::Rock;
 pub use tinyvec::ArrayVec;
+
+/// The calendar's zone: Eastern European Time, UTC+2 without summer time,
+/// whatever zone the server runs in, so every server keeps one calendar
+/// and no clock jumps an hour at a summer-time change. Every time the store
+/// keeps is read by it.
+pub const CALENDAR_OFFSET_SECS: i32 = 2 * 3600;

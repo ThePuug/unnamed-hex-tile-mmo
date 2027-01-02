@@ -16,8 +16,9 @@
 //! each, and a panel folds its advanced ones away until it is opened. A
 //! switch over them lists the hot, the cold or both (`Show`).
 //!
-//! The Players page lists the players, each with the switch that makes it an
-//! admin, which a running server hears as it does a setting.
+//! The Players page (`players`) lists the players and what each has come to,
+//! and changes what an admin may of them, which a running server hears as it
+//! does a setting.
 //!
 //! The store and the door are each asked on a thread of their own, one
 //! question at a time, so one that is slow or gone never holds the window
@@ -36,18 +37,15 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 use crate::{
     child::{Clients, Server, State},
     panel::{COLLAPSE, EXPAND},
+    players::{self, Player, Players},
     widgets::*,
 };
 
 /// How often the page reads the store while it shows.
 const READ_EVERY: Duration = Duration::from_secs(2);
 
-/// How many players the page lists: every admin first, then those who
-/// played last.
-const LISTED: usize = 200;
-
 /// How long what takes a second click stays armed for it.
-const ARMED_FOR: Duration = Duration::from_secs(5);
+pub const ARMED_FOR: Duration = Duration::from_secs(5);
 
 /// How long CHECK takes no other click after one.
 const CHECK_EVERY: Duration = Duration::from_secs(5);
@@ -62,20 +60,8 @@ const FLASH_HALF: Duration = Duration::from_millis(200);
 enum Ask {
     Read,
     Set(Setting, i32),
-    /// Whether the account by this number is an admin's.
-    Mark(i64, bool),
-}
-
-/// A player as the page lists it: its account's number, whether that is an
-/// admin's, what its character is called and how long since it was in the
-/// world, in milliseconds of the world's calendar; none of either where it
-/// has made none.
-#[derive(Clone, Debug, PartialEq)]
-struct Player {
-    account: i64,
-    admin: bool,
-    name: Option<String>,
-    since: Option<i64>,
+    /// This change, of the player whose account has this number.
+    Change(i64, players::Change),
 }
 
 /// What the store holds that the pages change.
@@ -83,9 +69,9 @@ struct Player {
 struct Kept {
     /// Every setting kept, by its number.
     settings: Vec<(i32, i32)>,
-    /// The first [`LISTED`] players, and whether there are more.
-    players: Vec<Player>,
-    more: bool,
+    /// The players listed; none where the store was last opened by a server
+    /// older than what is asked of it.
+    players: Option<Vec<Player>>,
 }
 
 /// What a click on the server's row asks for. One that drops every
@@ -229,8 +215,7 @@ pub struct Page {
     /// `Subject::ALL`'s order.
     open: [bool; Subject::ALL.len()],
     armed: Option<(Order, Instant)>,
-    /// The account a click would make an admin's, once it is clicked again.
-    marking: Option<(i64, Instant)>,
+    players: Players,
     door: Door,
 }
 
@@ -239,7 +224,7 @@ impl Page {
         let (asks, asked) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
         std::thread::spawn(move || work(asked, answer));
-        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, show: Show::Both, open: [false; Subject::ALL.len()], armed: None, marking: None, door: Door::new(work_door) }
+        Self { asks, answers, pending: false, asked: None, kept: None, shown: Setting::ALL.map(Setting::default), editing: None, show: Show::Both, open: [false; Subject::ALL.len()], armed: None, players: Players::default(), door: Door::new(work_door) }
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -300,14 +285,7 @@ impl Page {
     pub fn draw(&mut self, ui: &mut egui::Ui, server: &mut Server, clients: &mut Clients) {
         self.keep_up();
         self.door.keep_up();
-        // A value's field, drawn as the buttons are: bright on the dark
-        let widgets = &mut ui.visuals_mut().widgets;
-        for (state, edge) in [(&mut widgets.inactive, COLOR_DIM), (&mut widgets.hovered, COLOR_NORMAL), (&mut widgets.active, COLOR_NORMAL)] {
-            state.weak_bg_fill = COLOR_FIELD;
-            state.bg_fill = COLOR_FIELD;
-            state.bg_stroke = egui::Stroke::new(1.0_f32, edge);
-            state.fg_stroke = egui::Stroke::new(1.0_f32, COLOR_NORMAL);
-        }
+        fields_as_buttons(ui);
         self.draw_processes(ui, server, clients);
         ui.add_space(8.0);
         if !self.answered(ui) {
@@ -441,49 +419,17 @@ impl Page {
         editing
     }
 
-    /// Draws the Players page: each one's switch, that makes it an admin, and
-    /// when it last played. Turned on it takes a second click, since an admin
-    /// may undo what every player did.
+    /// Draws the Players page, and asks for what is changed there.
     pub fn draw_players(&mut self, ui: &mut egui::Ui) {
         self.keep_up();
         if !self.answered(ui) {
             return;
         }
+        fields_as_buttons(ui);
+        let each = self.kept(Setting::LevelExperience) as u32;
         let Some(Ok(kept)) = &self.kept else { return };
-        let marking = self.marking.filter(|(_, at)| at.elapsed() < ARMED_FOR).map(|(account, _)| account);
-        let mut flipped = None;
-        ui.label(colored_mono("The server does what an admin asks from the dev console, which only an admin build of the client has.", COLOR_BORDER));
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if kept.players.is_empty() {
-                ui.label(colored_mono("No one has played yet.", COLOR_DIM));
-            }
-            for player in &kept.players {
-                ui.horizontal(|ui| {
-                    let name = player.name.clone().unwrap_or_else(|| format!("no character {}", player.account));
-                    ui.label(colored_mono(&format!("{name:<NAME_CHARS$}"), if player.name.is_some() { COLOR_NORMAL } else { COLOR_DIM }));
-                    if ui.push_id(player.account, |ui| flip_switch(ui, player.admin)).inner {
-                        flipped = Some((player.account, !player.admin));
-                    }
-                    ui.label(colored_mono("admin  ", COLOR_NORMAL));
-                    let last = player.since.map_or_else(|| "never in the world".to_owned(), ago);
-                    ui.label(colored_mono(&format!("{last:<20}"), COLOR_DIM));
-                    if marking == Some(player.account) {
-                        ui.label(colored_mono("CLICK AGAIN: an admin can roll the whole world back", COLOR_CRITICAL));
-                    }
-                });
-            }
-            if kept.more {
-                ui.label(colored_mono(&format!("The {LISTED} who played last are listed."), COLOR_BORDER));
-            }
-        });
-        match flipped {
-            Some((account, true)) if marking != Some(account) => self.marking = Some((account, Instant::now())),
-            Some((account, admin)) => {
-                self.marking = None;
-                self.ask(Ask::Mark(account, admin));
-            }
-            None => {}
+        if let Some((account, change)) = self.players.draw(ui, kept.players.as_deref(), each) {
+            self.ask(Ask::Change(account, change));
         }
     }
 
@@ -590,7 +536,7 @@ impl Page {
 
 /// What a button and a value's field are filled with: a step off the
 /// page's ground, so their bright text and edge carry them.
-const COLOR_FIELD: egui::Color32 = egui::Color32::from_rgb(22, 34, 22);
+pub const COLOR_FIELD: egui::Color32 = egui::Color32::from_rgb(22, 34, 22);
 
 /// How many characters a row keeps for its name, and for the unit its value
 /// counts: a longer one pushes the rest of its row out of line.
@@ -599,7 +545,7 @@ const UNIT_CHARS: usize = 7;
 
 /// The slot a setting's value takes, field or switch, so every column
 /// after it starts at one place on every row.
-const VALUE_SIZE: [f32; 2] = [90.0, 18.0];
+pub const VALUE_SIZE: [f32; 2] = [90.0, 18.0];
 
 /// The reset button's size and glyph (nf-md-restore), the same on every row.
 /// The glyph advances one cell and draws across two, so the space after it
@@ -614,7 +560,7 @@ const COLOR_FIELD_LIT: egui::Color32 = egui::Color32::from_rgb(40, 72, 40);
 /// A switch filling the value's slot: a square knob half its width that
 /// slides right as it turns on, the track lighting as it goes, and OFF or
 /// ON in the half the knob leaves. Whether it was clicked.
-fn flip_switch(ui: &mut egui::Ui, on: bool) -> bool {
+pub fn flip_switch(ui: &mut egui::Ui, on: bool) -> bool {
     let (track, response) = ui.allocate_exact_size(VALUE_SIZE.into(), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let how_on = ui.ctx().animate_bool_responsive(response.id, on);
@@ -631,14 +577,30 @@ fn flip_switch(ui: &mut egui::Ui, on: bool) -> bool {
     response.clicked()
 }
 
+/// Draws a value's field as the buttons are, bright on the dark, for the
+/// rest of `ui`.
+pub fn fields_as_buttons(ui: &mut egui::Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, edge) in [(&mut widgets.inactive, COLOR_DIM), (&mut widgets.hovered, COLOR_NORMAL), (&mut widgets.active, COLOR_NORMAL)] {
+        state.weak_bg_fill = COLOR_FIELD;
+        state.bg_fill = COLOR_FIELD;
+        state.bg_stroke = egui::Stroke::new(1.0_f32, edge);
+        state.fg_stroke = egui::Stroke::new(1.0_f32, COLOR_NORMAL);
+    }
+}
+
 /// A button reading `text` in `color`, edged in it; one that cannot be
 /// pressed is edged and lettered in the page's border colour and takes
-/// no click. Whether it was clicked.
-fn button(ui: &mut egui::Ui, text: &str, color: egui::Color32, enabled: bool) -> bool {
+/// no click.
+pub fn edged(text: &str, color: egui::Color32, enabled: bool) -> egui::Button<'static> {
     let color = if enabled { color } else { COLOR_BORDER };
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let button = egui::Button::new(colored_mono(text, color)).fill(COLOR_FIELD).stroke(egui::Stroke::new(1.0_f32, color)).sense(sense);
-    ui.add(button).clicked()
+    egui::Button::new(colored_mono(text, color)).fill(COLOR_FIELD).stroke(egui::Stroke::new(1.0_f32, color)).sense(sense)
+}
+
+/// That button as wide as its text. Whether it was clicked.
+fn button(ui: &mut egui::Ui, text: &str, color: egui::Color32, enabled: bool) -> bool {
+    ui.add(edged(text, color, enabled)).clicked()
 }
 
 /// Answers each ask in turn for as long as the page lives, on a
@@ -656,45 +618,6 @@ fn work(asks: mpsc::Receiver<Ask>, answers: mpsc::Sender<Answer>) {
     }
 }
 
-/// How long ago something `since` milliseconds past was, in the largest
-/// measure it is one of.
-fn ago(since: i64) -> String {
-    const MINUTE: i64 = 60 * 1000;
-    let (count, measure) = match since / MINUTE {
-        minutes if minutes < 1 => return "just now".to_owned(),
-        minutes if minutes < 60 => (minutes, "minute"),
-        minutes if minutes < 24 * 60 => (minutes / 60, "hour"),
-        minutes => (minutes / (24 * 60), "day"),
-    };
-    format!("{count} {measure}{} ago", if count == 1 { "" } else { "s" })
-}
-
-/// The players as the page lists them, one past [`LISTED`] where there are
-/// more. None where the store was last opened by a server older than what
-/// is asked: the next to start brings it up to date.
-async fn players(pool: &PgPool) -> Result<Vec<Player>, sqlx::Error> {
-    type Row = (i64, bool, Option<String>, Option<i64>);
-    let rows: Result<Vec<Row>, sqlx::Error> = sqlx::query_as(
-        "WITH clock AS (
-             SELECT COALESCE((SELECT held FROM calendar), (EXTRACT(EPOCH FROM now()) * 1000)::BIGINT + COALESCE((SELECT shift FROM calendar), 0)) AS now
-         )
-         SELECT a.id, a.admin, c.name, clock.now - c.seen
-         FROM account a CROSS JOIN clock
-         LEFT JOIN LATERAL (SELECT name, seen FROM player_character WHERE account = a.id ORDER BY id LIMIT 1) c ON TRUE
-         ORDER BY a.admin DESC, c.seen DESC NULLS LAST, a.id
-         LIMIT $1",
-    )
-    .bind(LISTED as i64 + 1)
-    .fetch_all(pool)
-    .await;
-    /// PostgreSQL's words for a table and a column there is none of.
-    const NONE_SUCH: [&str; 2] = ["42P01", "42703"];
-    match rows {
-        Err(sqlx::Error::Database(e)) if e.code().is_some_and(|code| NONE_SUCH.contains(&&*code)) => Ok(Vec::new()),
-        rows => Ok(rows?.into_iter().map(|(account, admin, name, since)| Player { account, admin, name, since }).collect()),
-    }
-}
-
 async fn answer(pool: &mut Option<PgPool>, ask: Ask) -> Result<Kept, sqlx::Error> {
     let pool = match pool {
         Some(pool) => pool,
@@ -709,15 +632,10 @@ async fn answer(pool: &mut Option<PgPool>, ask: Ask) -> Result<Kept, sqlx::Error
                 .execute(&*pool)
                 .await?;
         }
-        Ask::Mark(account, admin) => {
-            sqlx::query("UPDATE account SET admin = $2 WHERE id = $1").bind(account).bind(admin).execute(&*pool).await?;
-        }
+        Ask::Change(account, change) => players::change(pool, account, change).await?,
     }
     let settings = sqlx::query_as("SELECT id, value FROM setting").fetch_all(&*pool).await?;
-    let mut players = players(pool).await?;
-    let more = players.len() > LISTED;
-    players.truncate(LISTED);
-    Ok(Kept { settings, players, more })
+    Ok(Kept { settings, players: players::listed(pool).await? })
 }
 
 #[cfg(test)]
@@ -739,79 +657,34 @@ mod tests {
         }
     }
 
-    /// The window does not grow, so the Control page with every subject open
-    /// and the Players page, full, keep to it, scrolling, and each row fits.
+    /// The window does not grow, so the page with every subject open keeps to
+    /// it, scrolling, and each row fits.
     #[test]
-    fn the_pages_keep_to_the_window_with_all_they_may_hold() {
+    fn the_page_keeps_to_the_window_with_all_it_may_hold() {
         let ctx = egui::Context::default();
         load_fonts(&ctx);
         let mut page = Page::new();
         page.door = Door::new(|_| Ok(true));
-        // As answered by a store that keeps no setting and many players, and
-        // asking it nothing
-        let players = (0..LISTED as i64).map(|account| Player { account, admin: account < 3, name: (account % 5 > 0).then(|| "Щ".repeat(16)), since: Some(account * 9_000_000) }).collect();
-        (page.kept, page.pending, page.open) = (Some(Ok(Kept { settings: Vec::new(), players, more: true })), true, [true; Subject::ALL.len()]);
-        page.marking = Some((7, Instant::now()));
+        // As answered by a store that keeps no setting, and asking it nothing
+        (page.kept, page.pending, page.open) = (Some(Ok(Kept { settings: Vec::new(), players: None })), true, [true; Subject::ALL.len()]);
         page.door.stands = Some(Err("ERROR: (gcloud.run.services.add-iam-policy-binding) a reason as long as gcloud's are, ".repeat(4)));
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into());
         let mut reached = egui::Pos2::ZERO;
         // Fonts load as the first frame ends, and are laid with from the next
-        let shown = [Show::Both].into_iter().chain(Show::ALL).map(Some).chain([None]);
-        for (frame, show) in shown.enumerate() {
+        for (frame, show) in [Show::Both].into_iter().chain(Show::ALL).enumerate() {
             let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(crate::frame()).show(ctx, |ui| {
                     // The strip of pages stands over it
                     ui.label(colored_mono("CONTROL", COLOR_CONTROL));
                     ui.add_space(4.0);
-                    if let Some(show) = show {
-                        page.show = show;
-                        page.draw(ui, &mut Server::default(), &mut Clients::default());
-                    } else {
-                        page.draw_players(ui);
-                    }
+                    page.show = show;
+                    page.draw(ui, &mut Server::default(), &mut Clients::default());
                     reached = ui.min_rect().max;
                 });
             });
             assert!(frame == 0 || reached.x <= window.max.x && reached.y <= window.max.y, "showing {show:?} the page reaches {reached:?} of {:?}", window.max);
         }
-    }
-
-    /// The switch as it is worked: a click arms it and a second makes the
-    /// player an admin; one click unmakes one.
-    #[test]
-    fn a_player_is_made_an_admin_by_a_second_click_and_unmade_by_the_first() {
-        let ctx = egui::Context::default();
-        load_fonts(&ctx);
-        let mut page = Page::new();
-        page.door = Door::new(|_| Ok(true));
-        let (asks, asked) = mpsc::channel();
-        page.asks = asks;
-        let listed = |admin| Some(Ok(Kept { settings: Vec::new(), players: vec![Player { account: 5, admin, name: Some("Reed".to_owned()), since: Some(0) }], more: false }));
-        let frame = |page: &mut Page, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::WINDOW.into())), events, ..Default::default() };
-            ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| page.draw_players(ui));
-            }).platform_output.cursor_icon
-        };
-        page.kept = listed(false);
-        (0..2).for_each(|_| { frame(&mut page, Vec::new()); });
-        // The switch is the one thing there that shows a hand
-        let places = (0..12).flat_map(|row| (0..60).map(move |column| egui::pos2(10.0 * column as f32, 10.0 * row as f32)));
-        let switch = places.into_iter().find(|&at| {
-            frame(&mut page, vec![egui::Event::PointerMoved(at)]);
-            frame(&mut page, Vec::new()) == egui::CursorIcon::PointingHand
-        }).expect("a switch");
-        let click = |page: &mut Page| {
-            for pressed in [true, false] {
-                frame(page, vec![egui::Event::PointerButton { pos: switch, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
-            }
-            asked.try_iter().filter_map(|ask| if let Ask::Mark(account, admin) = ask { Some((account, admin)) } else { None }).collect::<Vec<_>>()
-        };
-        assert_eq!(click(&mut page), [], "armed, and nothing asked");
-        assert_eq!(click(&mut page), [(5, true)]);
-        page.kept = listed(true);
-        assert_eq!(click(&mut page), [(5, false)]);
     }
 
     /// The door is looked at once by itself and again only as it is asked,
@@ -850,14 +723,6 @@ mod tests {
         assert_eq!(settle(&mut door), Some(Ok(true)));
         assert!(door.may_look());
         assert_eq!(*live.lock().unwrap(), (true, 3));
-    }
-
-    #[test]
-    fn how_long_ago_is_said_in_its_largest_measure() {
-        const MINUTE: i64 = 60_000;
-        for (since, says) in [(-5, "just now"), (59_999, "just now"), (MINUTE, "1 minute ago"), (59 * MINUTE, "59 minutes ago"), (60 * MINUTE, "1 hour ago"), (47 * 60 * MINUTE, "1 day ago"), (30 * 24 * 60 * MINUTE, "30 days ago")] {
-            assert_eq!(ago(since), says);
-        }
     }
 
     /// On the store `DATABASE_URL` names: the console starts a server,

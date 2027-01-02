@@ -17,6 +17,8 @@ use serde_json::Value;
 use super::stored;
 use crate::systems::characters::Kept;
 
+/// The admin console's Players page reads a character's level, experience,
+/// build, pieces and place out of this by the names here.
 #[derive(Serialize, Deserialize)]
 struct State {
     /// How it looks; none where its player has yet to choose.
@@ -152,6 +154,28 @@ mod tests {
         }
         let before = recalled(before).unwrap().0;
         assert_eq!((before.second, before.mounts, before.experience), (Kind::Glider, Mounts::default(), Experience::default()), "one kept before has what every character begins with");
+    }
+
+    /// What the admin console reads of a character stands where it looks.
+    #[test]
+    fn the_admin_console_finds_what_it_reads() {
+        let mut was = Kept::fresh(Qrz { q: 9, r: -4, z: 2 }, 12);
+        was.attrs = ActorAttributes::new(0, 2, 0, -5, 1, 0, 3, 0, 0).at_level(12);
+        was.experience = Experience(70);
+        let state: Value = serde_json::from_str(&kept(&was, &Dormant::default())).unwrap();
+        let read = |path: &str| state.pointer(path).and_then(Value::as_i64);
+        for (path, holds) in [
+            ("/attrs/level", 12),
+            ("/attrs/vitality_knowledge/spectrum", 2),
+            ("/attrs/power_technique/axis", -5),
+            ("/attrs/talent_resolve/axis", 3),
+            ("/experience", 70),
+            ("/at/q", 9),
+            ("/at/r", -4),
+        ] {
+            assert_eq!(read(path), Some(holds), "{path}");
+        }
+        assert!(["worn", "owned"].iter().all(|list| state[list].is_array()));
     }
 
     /// A character kept before looks were is whole, with one to choose,

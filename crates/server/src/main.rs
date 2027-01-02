@@ -109,6 +109,7 @@ fn main() {
     app.add_systems(PreUpdate, (
         renet::show_characters,
         renet::write_try,
+        crate::systems::adjustments::adjust,
         renet::set_looks,
         renet::admit,
     ).chain());

@@ -373,7 +373,7 @@ settings! {
     },
     /// The level a player's character is made at.
     FirstLevel = Row {
-        id: 82, subject: Subject::Characters, advanced: false, hot: true, name: "First Level", unit: Unit::Of("level"), default: 1, range: (1, 30),
+        id: 82, subject: Subject::Characters, advanced: false, hot: true, name: "First Level", unit: Unit::Of("level"), default: 1, range: (1, crate::level::CAP as i32),
         says: "The level a new character begins at",
     },
     /// How long a player lies dead before it stands again.
@@ -707,8 +707,9 @@ pub fn store_url() -> String {
     std::env::var("DATABASE_URL").unwrap_or_else(|_| LOCAL_STORE.to_owned())
 }
 
-/// The store's channel a server listens on: a setting changed, or which
-/// accounts are admins'.
+/// The store's channel a server listens on: a setting changed, which
+/// accounts are admins', or what is asked be changed of a player
+/// (`crate::adjustment`).
 pub const SETTING_CHANNEL: &str = "setting";
 
 /// Set in the environment of a server the admin console started. A

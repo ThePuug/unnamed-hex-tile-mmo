@@ -4,7 +4,7 @@
 use common::Cover;
 use qrz::Qrz;
 use common_bevy::{chunk::ChunkId, hubs::Kept};
-use sqlx::{postgres::PgPoolOptions, types::Json, PgPool};
+use sqlx::{postgres::{PgConnectOptions, PgPoolOptions}, types::Json, PgPool};
 
 /// A connection pool to the store, and the name this server claims chunks
 /// under.
@@ -90,6 +90,12 @@ pub struct Batch {
     pub accounts: Vec<(i64, i64)>,
     /// Each character written, by its id, as its state's JSON.
     pub characters: Vec<(i64, String)>,
+    /// Each adjustment made, by its number, its character as it now is
+    /// among those written.
+    pub adjusted: Vec<i64>,
+    /// Every account with a character in this server's world, where any
+    /// entered or left.
+    pub playing: Option<Vec<i64>>,
     /// Each player whose character lives elsewhere now, by its provider
     /// and name, and the tile of its home, whoever holds its account.
     pub homes: Vec<(String, String, (i32, i32))>,
@@ -131,11 +137,24 @@ impl Refused {
 }
 
 /// What the admin console may change under a running server, all of it as
-/// it stands: every setting kept, by its number, and who the admins are,
-/// each by a provider and its name for the player.
+/// it stands: every setting kept, by its number; who the admins are, each by
+/// a provider and its name for the player; and every adjustment asked for.
 pub struct Told {
     pub settings: Vec<(i32, i32)>,
     pub admins: Vec<(String, String)>,
+    pub adjustments: Vec<AdjustmentRow>,
+}
+
+/// An adjustment asked for (`common::adjustment`): its own number, a
+/// provider and its name for the player, and its kind's number and value. An
+/// account of many identities has a row for each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdjustmentRow {
+    pub id: i64,
+    pub provider: String,
+    pub name: String,
+    pub what: i32,
+    pub value: i32,
 }
 
 /// What claiming a player's account found: the account, its new ownership
@@ -152,10 +171,11 @@ pub struct Entered {
 /// The tables a rollback leaves as they are, each for its reason: the
 /// journal itself and the migrations' own record; who owns a chunk and an
 /// account, since a rollback moves no ownership; and which account an
-/// identity names, since it forgets no player; and the settings, since
-/// how the server is tuned is not the world's. Every other table the
-/// store holds journals its changes, or the store does not open.
-const UNJOURNALED: [&str; 6] = ["history", "_sqlx_migrations", "chunk_owner", "account", "identity", "setting"];
+/// identity names, since it forgets no player; the settings, since
+/// how the server is tuned is not the world's; and the adjustments, which
+/// are an admin's asks: what comes of one is its character's. Every other
+/// table the store holds journals its changes, or the store does not open.
+const UNJOURNALED: [&str; 7] = ["history", "_sqlx_migrations", "chunk_owner", "account", "identity", "setting", "adjustment"];
 
 /// The one column a chunk is keyed by.
 fn key(chunk: ChunkId) -> i64 {
@@ -181,11 +201,15 @@ async fn set_calendar(tx: &mut sqlx::PgConnection, shift: i64, held: Option<i64>
 }
 
 impl Store {
-    /// Connects to the store at `url` and brings its schema up to date.
+    /// Connects to the store at `url` and brings its schema up to date. Its
+    /// connections carry the name it claims under, by which the admin console
+    /// tells that a holder still runs.
     pub async fn open(url: &str) -> Result<Self, sqlx::Error> {
-        let pool = PgPoolOptions::new().max_connections(4).connect(url).await?;
+        let holder = format!("server pid {}", std::process::id());
+        let options = url.parse::<PgConnectOptions>()?.application_name(&holder);
+        let pool = PgPoolOptions::new().max_connections(4).connect_with(options).await?;
         sqlx::migrate!().run(&pool).await?;
-        let store = Self { pool, holder: format!("server pid {}", std::process::id()) };
+        let store = Self { pool, holder };
         let outside = store.unjournaled().await?;
         assert!(
             outside.is_empty(),
@@ -348,14 +372,20 @@ impl Store {
         Ok(sqlx::query!("SELECT i.provider, i.name FROM identity i JOIN account a ON a.id = i.account WHERE a.admin").fetch_all(&self.pool).await?.into_iter().map(|row| (row.provider, row.name)).collect())
     }
 
-    /// Passes on every setting kept and every admin, read anew as it
+    /// Every adjustment asked for and yet to be made, in the order asked.
+    pub async fn adjustments(&self) -> Result<Vec<AdjustmentRow>, sqlx::Error> {
+        sqlx::query_as!(AdjustmentRow, "SELECT d.id, i.provider, i.name, d.what, d.value FROM adjustment d JOIN identity i ON i.account = d.account ORDER BY d.id").fetch_all(&self.pool).await
+    }
+
+    /// Passes on every setting kept, every admin and every adjustment asked
+    /// for, read anew as it
     /// begins to listen, each time one changes and each time a lost
     /// connection is back, for as long as `tx` is heard: what is said while
     /// no one listens is lost. Ends in the error that stopped it.
     pub async fn hear(&self, tx: std::sync::mpsc::Sender<Told>) -> Result<(), sqlx::Error> {
         let mut listener = sqlx::postgres::PgListener::connect_with(&self.pool).await?;
         listener.listen(common::settings::SETTING_CHANNEL).await?;
-        while tx.send(Told { settings: self.settings().await?, admins: self.admins().await? }).is_ok() {
+        while tx.send(Told { settings: self.settings().await?, admins: self.admins().await?, adjustments: self.adjustments().await? }).is_ok() {
             // None is a connection lost and made again
             listener.try_recv().await?;
         }
@@ -398,8 +428,8 @@ impl Store {
     /// Claims the account `provider` knows as `name` for this server,
     /// raising its ownership number, and reads its first character, in one
     /// transaction. A player never seen is given an account, and an
-    /// account with no character its first, unwritten. Its character was
-    /// last in the world at the calendar's moment `when`.
+    /// account with no character its first, unwritten, at the calendar's
+    /// moment `when`.
     pub async fn enter(&self, provider: &str, name: &str, when: i64) -> Result<Entered, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query_scalar!("SELECT set_config('mmo.when', $1, TRUE)", when.to_string()).fetch_one(&mut *tx).await?;
@@ -416,7 +446,7 @@ impl Store {
                 account
             }
         };
-        let epoch = sqlx::query_scalar!("UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch", account, self.holder)
+        let epoch = sqlx::query_scalar!("UPDATE account SET epoch = epoch + 1, holder = $2, playing = FALSE WHERE id = $1 RETURNING epoch", account, self.holder)
             .fetch_one(&mut *tx)
             .await?;
         let first = sqlx::query!(
@@ -426,10 +456,7 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let (character, name, state) = match first {
-            Some(row) => {
-                sqlx::query!("UPDATE player_character SET seen = $2 WHERE id = $1", row.id, when).execute(&mut *tx).await?;
-                (row.id, row.name, row.state.0)
-            }
+            Some(row) => (row.id, row.name, row.state.0),
             None => {
                 let id = sqlx::query_scalar!("INSERT INTO player_character (account, state) VALUES ($1, 'null') RETURNING id", account)
                     .fetch_one(&mut *tx)
@@ -691,6 +718,26 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        // Each such change is told to every server, so none is made for nothing
+        if !batch.adjusted.is_empty() {
+            sqlx::query!("DELETE FROM adjustment WHERE id = ANY($1)", &batch.adjusted).execute(&mut *tx).await?;
+        }
+        // One that enters or leaves is last seen now, though it did nothing
+        // since it was last written
+        if let Some(playing) = &batch.playing {
+            sqlx::query!(
+                "WITH turned AS (
+                     UPDATE account SET playing = NOT playing WHERE holder = $1 AND playing <> (id = ANY($2)) RETURNING id
+                 )
+                 UPDATE player_character c SET seen = $3 FROM turned
+                 WHERE c.id = (SELECT MIN(id) FROM player_character WHERE account = turned.id)",
+                self.holder,
+                playing,
+                batch.when,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
         // After the characters: one written with them left by the home it had
         sqlx::query!(
             "UPDATE player_character c
@@ -827,6 +874,80 @@ mod tests {
             // Rolled back to before it was named, its name is free again
             store.roll_back(true, 10, 10, (0, None)).await.unwrap();
             assert_eq!(store.enter("key", "cd", 7).await.unwrap().name, None);
+        });
+    }
+
+    /// Asks `what` of value `value` of an account, as the admin console does.
+    async fn adjust(store: &Store, account: i64, what: i32, value: i32) {
+        sqlx::query("INSERT INTO adjustment (account, what, value) VALUES ($1, $2, $3) ON CONFLICT (account, what) DO UPDATE SET id = DEFAULT, value = EXCLUDED.value")
+            .bind(account)
+            .bind(what)
+            .bind(value)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+
+    /// An adjustment is told as it is asked for and as it is asked for anew,
+    /// under another number. It goes in the write that says it was made, which
+    /// a stale claim is refused, and no other write tells of any.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn an_adjustment_is_told_until_it_is_made() {
+        scratch(async |store| {
+            let mut listener = sqlx::postgres::PgListener::connect_with(&store.pool).await.unwrap();
+            listener.listen(common::settings::SETTING_CHANNEL).await.unwrap();
+            let one = store.enter("key", "ab", 0).await.unwrap();
+            let mut ids = Vec::new();
+            for level in [9, 12] {
+                adjust(&store, one.account, 1, level).await;
+                listener.recv().await.unwrap();
+                let asked = store.adjustments().await.unwrap();
+                assert_eq!(asked.iter().map(|row| (row.provider.as_str(), row.name.as_str(), row.what, row.value)).collect::<Vec<_>>(), [("key", "ab", 1, level)]);
+                ids.push(asked[0].id);
+            }
+            assert!(ids[1] > ids[0], "the one it was before may have been made");
+            // Made as the first, it stands as the second
+            let made = |id, epoch| Batch { adjusted: vec![id], accounts: vec![(one.account, epoch)], characters: vec![(one.character, "{}".to_owned())], ..Default::default() };
+            assert!(store.write(made(ids[0], one.epoch)).await.unwrap().is_empty());
+            listener.recv().await.unwrap();
+            assert_eq!(store.adjustments().await.unwrap().len(), 1);
+            assert!(!store.write(made(ids[1], one.epoch + 1)).await.unwrap().is_empty());
+            assert_eq!(store.adjustments().await.unwrap().len(), 1, "a refused write makes none");
+            assert!(store.write(made(ids[1], one.epoch)).await.unwrap().is_empty());
+            listener.recv().await.unwrap();
+            assert!(store.adjustments().await.unwrap().is_empty());
+            store.write(Batch::default()).await.unwrap();
+            assert!(listener.next_buffered().is_none());
+        });
+    }
+
+    /// Who is in the world is what the last write said of it, by accounts this
+    /// server holds; who enters or leaves is last seen then; and one claimed
+    /// anew is in none yet.
+    #[test]
+    #[ignore = "needs the PostgreSQL the server keeps to"]
+    fn who_is_in_the_world_is_kept_and_when_each_left_it() {
+        scratch(async |store| {
+            let (one, other) = (store.enter("key", "ab", 1).await.unwrap(), store.enter("key", "cd", 2).await.unwrap());
+            let stands = async || -> Vec<(bool, i64)> {
+                sqlx::query_as("SELECT a.playing, c.seen FROM account a JOIN player_character c ON c.account = a.id ORDER BY a.id").fetch_all(&store.pool).await.unwrap()
+            };
+            let says = async |playing: Vec<i64>, when| assert!(store.write(Batch { playing: Some(playing), when, ..Default::default() }).await.unwrap().is_empty());
+            assert_eq!(stands().await, [(false, 0), (false, 0)], "neither was ever in it");
+            says(vec![one.account, other.account], 10).await;
+            says(vec![other.account], 20).await;
+            assert_eq!(stands().await, [(false, 20), (true, 10)]);
+            store.write(Batch { when: 30, ..Default::default() }).await.unwrap();
+            assert_eq!(stands().await, [(false, 20), (true, 10)], "a write that says nothing of it changes none");
+            store.enter("key", "cd", 40).await.unwrap();
+            assert_eq!(stands().await, [(false, 20), (false, 10)]);
+            let named: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity s JOIN account a ON a.holder = s.application_name WHERE s.datname = current_database() AND a.id = $1")
+                .bind(one.account)
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
+            assert!(named > 0, "its connections carry the name it holds accounts by");
         });
     }
 

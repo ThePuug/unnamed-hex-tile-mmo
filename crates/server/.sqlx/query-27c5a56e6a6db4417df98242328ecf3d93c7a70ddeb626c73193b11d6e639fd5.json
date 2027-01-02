@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH turned AS (\n                     UPDATE account SET playing = NOT playing WHERE holder = $1 AND playing <> (id = ANY($2)) RETURNING id\n                 )\n                 UPDATE player_character c SET seen = $3 FROM turned\n                 WHERE c.id = (SELECT MIN(id) FROM player_character WHERE account = turned.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8Array",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27c5a56e6a6db4417df98242328ecf3d93c7a70ddeb626c73193b11d6e639fd5"
+}

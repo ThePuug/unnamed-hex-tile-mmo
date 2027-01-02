@@ -245,14 +245,9 @@ impl Calendar {
     }
 }
 
-/// The calendar's zone: Eastern European Time, UTC+2 without summer time,
-/// whatever zone the server runs in, so every server keeps one calendar
-/// and no clock jumps an hour at a summer-time change.
-pub const CALENDAR_OFFSET_SECS: i32 = 2 * 3600;
-
 /// The wall clock now, in the calendar's zone, as game time's anchor.
 pub fn wall_now() -> u128 {
-    let zone = chrono::FixedOffset::east_opt(CALENDAR_OFFSET_SECS).expect("a zone");
+    let zone = chrono::FixedOffset::east_opt(common::CALENDAR_OFFSET_SECS).expect("a zone");
     chrono::Utc::now().with_timezone(&zone).naive_local().and_utc().timestamp_millis() as u128
 }
 

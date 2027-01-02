@@ -200,13 +200,13 @@ pub struct Experience(pub u32);
 
 impl Experience {
     /// The level a player's rise ends at
-    pub const CAP: u32 = 30;
+    pub const CAP: u32 = common::level::CAP;
 
     /// The points the level after `level` takes, by its square
-    /// (`Setting::LevelExperience`): what a kill pays grows with its level too, so
+    /// (`common::level::needed`): what a kill pays grows with its level too, so
     /// each level is so many kills more than the last. None at the last.
     pub fn needed(level: u32, settings: &crate::settings::Settings) -> Option<u32> {
-        (level < Self::CAP).then(|| (level * level).max(1) * settings.get(common::settings::Setting::LevelExperience) as u32)
+        common::level::needed(level, settings.get(common::settings::Setting::LevelExperience) as u32)
     }
 }
 

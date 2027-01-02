@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE account SET epoch = epoch + 1, holder = $2 WHERE id = $1 RETURNING epoch",
+  "query": "UPDATE account SET epoch = epoch + 1, holder = $2, playing = FALSE WHERE id = $1 RETURNING epoch",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "d8d8eb70757306fa8a43aeaa0757c94d984be47e2f0fd9fcaf96da09fdf1873c"
+  "hash": "eb5fa8952d7e3c9ce3e0ecece9cd1ab3bb2e5df8890ed14a7ddcf96e3afd0507"
 }

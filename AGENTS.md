@@ -60,7 +60,7 @@ What the dev console asks of the server, a rollback, the calendar, a
 party, an outfit, a teleport, a view, it does only for an account marked
 an admin's.
 A new account is not, the first of a new store among them: the admin
-console's Players page lists the players, each with the switch that marks
+console's Players page lists the players, with the switch beside each that marks
 it, and a running server follows at once.
 
 Builds never connect: sqlx checks queries against `crates/server/.sqlx/`,
@@ -178,7 +178,7 @@ flat-top hex grid. All crates under `crates/`:
 | `world` | The world: islands solved from point clouds and read as tiles, no Bevy |
 | `world-viewer` | CLI rendering the world and its islands' clouds to an image, and its ground in 3D |
 | `qrz` | Hex grid library — see `crates/qrz/AGENTS.md` |
-| `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — the Control page, which changes the server's settings in the store and starts, stops and restarts the server, and the Players page, which marks the admins |
+| `console` | The admin console, a program of its own: a page for each process publishing to its multicast group (`common::metrics`) — server, client (admin builds) — the Control page, which changes the server's settings in the store and starts, stops and restarts the server, and the Players page, which shows who is in the world and what each character has come to, marks the admins and has a character adjusted |
 | `metrics-cli` | `metrics`: records what the game's processes publish to their multicast groups (`common::metrics`) and reads it back — snapshots, stats over a window, pages |
 | `music` | Music composed from a seed and rendered through a SoundFont — the pieces and their vocabulary; the client composes from it as it plays, `assets/crates/musicgen` checks and proofs it, and its `AGENTS.md` binds the pieces |
 | `music-player` | A window playing fresh variations of the chosen pieces as they are composed, a rest between |
@@ -1273,12 +1273,25 @@ made of its sounds as they stand, and when one is let out is
 one sound for all (`sfx::Play::heave`), asked for before the blow lands. Only
 what has a look lets out either, so a beast is silent.
 
+**Adjustments.** What an admin has changed of a player's character, its level or
+where it stands, is asked for on the admin console as a row of the store's
+`adjustment` table (`common::adjustment`), and made by the server alone, on the
+character in its world (`systems::adjustments`): a server writes a character
+whole from its own memory, so one changed in the store is changed back. So one
+asked of a player who is out waits until that enters. The row goes in the write
+that keeps the character as it was made, and each has a number of its own, which
+a server makes once. What a character has come to, the console reads out of its
+kept state by name (`persistence::character::State`). Who is in the world is
+`account.playing`, true only while the server that holds the account is still
+connected to the store under its `holder`'s name: one that died never took it
+back.
+
 **Kept by number.** The store keeps a piece, a suffix it has, a material, a skill, an
 archetype, an animal, which is numbered with them, and a ledger entry's
 cause by its `id()`, never by a name or a
 place in a table: a piece's from the assets (`kit.IDS` in modelgen,
 shipped in `kit.json`), `Suffix::id`, `Material::id`, `AbilityType::id`,
-`EnemyArchetype::id`, `economy::Cause::id` and `settings::Setting::id` in code. A number is given once. A rename or a rework
+`EnemyArchetype::id`, `economy::Cause::id`, `Adjustment::id` and `settings::Setting::id` in code. A number is given once. A rename or a rework
 keeps it, a new thing takes the next never used, and a removed thing's is
 never given again, or every one a player holds becomes the other thing.
 What a build has no number for stays in the store, carried beside its

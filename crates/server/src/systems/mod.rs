@@ -1,4 +1,5 @@
 pub mod actor;
+pub mod adjustments;
 pub mod aoi;
 pub mod bridges;
 pub mod building;

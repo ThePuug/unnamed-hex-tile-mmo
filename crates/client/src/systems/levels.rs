@@ -5,6 +5,7 @@
 use std::{f32::consts::TAU, time::Duration};
 
 use bevy::{asset::RenderAssetUsages, light::NotShadowCaster, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology};
+use common::level::written;
 use common_bevy::{
     components::{ActorAttributes, Experience},
     message::{Do, Event},
@@ -36,12 +37,6 @@ pub struct Line;
 /// where help tells of it.
 pub fn line(parent: &mut ChildSpawnerCommands) {
     parent.spawn((Line, Describes::default(), Node { height: Val::Px(LINE_PX), ..default() }, Stone::Rail { colour: EARNED, share: 0.0 }));
-}
-
-/// `points` as they are written, a mark at each thousand.
-fn written(points: u32) -> String {
-    let digits = points.to_string();
-    digits.chars().enumerate().flat_map(|(at, digit)| (at > 0 && (digits.len() - at) % 3 == 0).then_some(',').into_iter().chain([digit])).collect()
 }
 
 /// The experience one of `level` has toward the next, in words, where that is known.
@@ -176,11 +171,6 @@ pub fn shine(mut commands: Commands, time: Res<Time>, mut lights: Query<(Entity,
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn points_are_marked_at_each_thousand() {
-        assert_eq!([0, 950, 1_000, 25_000, 2_138_750].map(written), ["0", "950", "1,000", "25,000", "2,138,750"]);
-    }
 
     #[test]
     fn a_light_rises_and_narrows_to_nothing() {

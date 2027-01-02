@@ -50,7 +50,7 @@ use bevy::{
     prelude::*,
     tasks::{block_on, futures_lite::future::poll_once, IoTaskPool, Task},
 };
-use common::network::Identity;
+use common::{adjustment::Adjustment, network::Identity};
 use common_bevy::{
     chunk::{loc_to_chunk, ChunkId},
     hubs::Hubs,
@@ -73,6 +73,7 @@ use qrz::Qrz;
 use crate::{
     resources::islands::Islands,
     systems::{
+        adjustments::{Adjustments, Asked},
         building::Constructs,
         characters::{Admins, Character, Characters},
         charts::Charts,
@@ -122,6 +123,7 @@ impl Plugin for PersistencePlugin {
             }
         });
         app.init_resource::<Admins>()
+            .init_resource::<Adjustments>()
             .insert_resource(settings)
             .insert_resource(Heard(std::sync::Mutex::new(rx), hearing))
             .insert_resource(Keeper::new(store))
@@ -153,6 +155,10 @@ struct Carried {
     camps: Vec<(i32, i32)>,
     /// Each character, and its state as written.
     characters: Vec<(Identity, String)>,
+    /// Each adjustment made, by its number, and whose it was.
+    adjusted: Vec<(i64, Identity)>,
+    /// Whether it says who is in the world.
+    playing: bool,
     /// Each player whose home a plan moved, and where it lives now.
     homes: Vec<(Identity, (i32, i32))>,
     hubs: bool,
@@ -170,7 +176,7 @@ struct Carried {
 
 impl Carried {
     fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.dens.is_empty() && self.nests.is_empty() && self.bridges.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
+        self.tiles.is_empty() && self.dens.is_empty() && self.nests.is_empty() && self.bridges.is_empty() && self.camps.is_empty() && self.characters.is_empty() && self.adjusted.is_empty() && !self.playing && self.homes.is_empty() && !self.hubs && !self.calendar && self.leaves.is_empty() && self.spent.is_empty() && self.depots.is_empty() && self.moved.is_empty()
     }
 }
 
@@ -221,6 +227,11 @@ struct Keeper {
     changed: HashSet<Identity>,
     /// Characters that left the world and are held until written.
     leaving: HashSet<Identity>,
+    /// Adjustments made since the last write, each by its number, and whose
+    /// it was.
+    adjusted: Vec<(i64, Identity)>,
+    /// Whether a character entered the world or left it since the last write.
+    changed_playing: bool,
     /// Players whose account another server claimed while they played
     /// here.
     claimed: Vec<Identity>,
@@ -282,6 +293,10 @@ impl Keeper {
             rolled: false,
             changed: HashSet::new(),
             leaving: HashSet::new(),
+            adjusted: Vec::new(),
+            // No one is in the world of a server that starts, whoever was in
+            // that of the last by its name
+            changed_playing: true,
             claimed: Vec::new(),
             written: HashMap::new(),
             dormant: HashMap::new(),
@@ -462,6 +477,18 @@ impl Keeper {
             batch.characters.push((held.character, state.clone()));
             characters.push((identity, state));
         }
+        // One whose account was claimed elsewhere is that server's to make: what
+        // this one made of it is lost
+        let adjusted: Vec<(i64, Identity)> = std::mem::take(&mut self.adjusted).into_iter().filter(|(_, identity)| self.accounts.contains_key(identity)).collect();
+        for (id, identity) in &adjusted {
+            let held = self.accounts[identity];
+            if !batch.accounts.contains(&(held.account, held.epoch)) {
+                batch.accounts.push((held.account, held.epoch));
+            }
+            batch.adjusted.push(*id);
+        }
+        let playing_changed = std::mem::take(&mut self.changed_playing);
+        batch.playing = playing_changed.then(|| playing.iter().filter_map(|(character, ..)| self.accounts.get(&character.0)).map(|held| held.account).collect());
         let homes = std::mem::take(&mut self.homes);
         batch.homes = homes.iter().map(|&(identity, home)| (identity.provider().to_owned(), identity.name(), home)).collect();
         let moved = std::mem::take(&mut self.moved);
@@ -471,7 +498,7 @@ impl Keeper {
                 None => error!("store: {moved:?} names a player whose account this server does not hold; the ledger lacks it"),
             }
         }
-        (Carried { tiles, dens: sites, nests, bridges, camps: hearths, characters, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
+        (Carried { tiles, dens: sites, nests, bridges, camps: hearths, characters, adjusted, playing: playing_changed, homes, hubs: hubs_changed, calendar: calendar_changed, leaves, spent, depots: hubs_left_at, moved, economy: batch.economy }, batch)
     }
 
     /// The write carrying `carried` landed, was refused or failed.
@@ -521,7 +548,7 @@ impl Keeper {
         for (character, ..) in playing {
             self.leaving.remove(&character.0);
         }
-        let writing = |identity: &Identity| self.changed.contains(identity) || self.write.iter().any(|(carried, _)| carried.characters.iter().any(|(writing, _)| writing == identity));
+        let writing = |identity: &Identity| self.changed.contains(identity) || self.write.iter().any(|(carried, _)| carried.characters.iter().any(|(writing, _)| writing == identity) || carried.adjusted.iter().any(|(_, writing)| writing == identity));
         let kept: Vec<Identity> = self.leaving.iter().filter(|identity| !writing(identity)).copied().collect();
         for identity in kept {
             self.forget(identity, known);
@@ -540,6 +567,8 @@ impl Keeper {
         self.spent.splice(0..0, carried.spent);
         self.changed_depots.extend(carried.depots);
         self.changed.extend(carried.characters.into_iter().map(|(identity, _)| identity));
+        self.adjusted.extend(carried.adjusted);
+        self.changed_playing |= carried.playing;
         self.homes.splice(0..0, carried.homes);
         // What it carried happened before anything noted since
         self.moved.splice(0..0, carried.moved);
@@ -660,16 +689,25 @@ fn number(store: &Store, charts: &mut Charts) {
 /// Takes the settings as the store tells of a change to one: each hot
 /// one is in force as it is now kept, one with no row as built, and
 /// every client is told; a cold one waits for the next start. And takes
-/// who the admins are, from the next thing one asks for.
+/// who the admins are, from the next thing one asks for, and what is asked
+/// be changed of a player.
 fn heed(
     heard: Res<Heard>,
     mut settings: ResMut<Settings>,
     mut admins: ResMut<Admins>,
+    mut adjustments: ResMut<Adjustments>,
     mut waiting: Local<HashMap<Setting, i32>>,
     mut writer: MessageWriter<common_bevy::message::Do>,
 ) {
     let Ok(heard) = heard.0.lock() else { return };
-    for Told { settings: rows, admins: marked } in heard.try_iter() {
+    for Told { settings: rows, admins: marked, adjustments: asked } in heard.try_iter() {
+        adjustments.told(asked.iter().filter_map(|row| {
+            let asked = Identity::named(&row.provider, &row.name).zip(Adjustment::of(row.what, row.value)).map(|(who, what)| Asked { id: row.id, who, what });
+            if asked.is_none() {
+                warn!("store: this build cannot make the adjustment {row:?}; it stays asked for");
+            }
+            asked
+        }));
         let marked: Admins = marked.iter().filter_map(|(provider, name)| Identity::named(provider, name)).collect();
         if *admins != marked {
             info!("store: {} players are admins", marked.count());
@@ -735,6 +773,7 @@ fn note(
     mut reader: MessageReader<TileChanged>,
     mut moved: MessageReader<Moved>,
     (bags, risen): (Query<&Character, Changed<Inventory>>, Query<&Character, Changed<Experience>>),
+    (entered, mut gone, mut adjustments): (Query<(), Added<Character>>, RemovedComponents<Character>, ResMut<Adjustments>),
     (mut dens, mut changes): (ResMut<Dens>, ResMut<WorldChanges>),
     mut camps: ResMut<Camps>,
     mut hubs: ResMut<Hubs>,
@@ -761,6 +800,13 @@ fn note(
         keeper.calendar = calendar;
         keeper.changed_calendar = true;
     }
+    // The admin console shows both, so neither waits
+    let made = adjustments.take_made();
+    let turned = !entered.is_empty() || gone.read().count() > 0;
+    keeper.due |= turned || !made.is_empty();
+    keeper.changed_playing |= turned;
+    keeper.changed.extend(made.iter().map(|(_, identity)| *identity));
+    keeper.adjusted.extend(made);
     let before = keeper.dirty.len() + keeper.changed.len() + keeper.moved.len();
     keeper.dirty.extend(reader.read().map(|changed| changed.tile));
     keeper.changed.extend(bags.iter().map(|character| character.0));

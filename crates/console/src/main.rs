@@ -2,7 +2,8 @@
 //! client draws over the game, and the one thing that starts a server
 //! (`child`). It has first a page for the server's control, its settings
 //! as the store keeps them, the server itself and the launching of a
-//! client, then one for the players and which are admins (both `control`),
+//! client (`control`), then one for the players, what each has come to and
+//! what may be changed of them (`players`),
 //! and then one for each process publishing metrics to
 //! its kind's multicast group (`common::metrics`),
 //! switched with a click on the strip at the top. The console is driven
@@ -19,6 +20,7 @@ mod child;
 mod client;
 mod feed;
 mod panel;
+mod players;
 mod server;
 mod control;
 mod widgets;
