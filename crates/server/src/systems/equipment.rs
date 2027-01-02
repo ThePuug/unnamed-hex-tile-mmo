@@ -127,7 +127,7 @@ mod tests {
     fn what_is_worn_gives_and_no_one_changes_in_a_fight() {
         use common_bevy::{gear::{Gives, Suffix}, moment::Moment, systems::combat::resources::Fighter};
         let tuning = Tuning::DEFAULT;
-        let vest = Item { level: 10, gives: Gives::new(Suffix::Bull, 2), ..Item::of(Piece::named("ranger-vest"), 0) };
+        let vest = Item { level: 10, gives: Gives::new(Suffix::Bear, 2), ..Item::of(Piece::named("ranger-vest"), 0) };
         let mut app = App::new();
         app.add_message::<Try>().add_message::<Do>().init_resource::<Tuning>().add_systems(Update, (try_wear, gear_up).chain());
         let fighter = Fighter::new(&tuning, ActorAttributes::default().at_level(10), Moment::ZERO);

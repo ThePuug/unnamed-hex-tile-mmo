@@ -7,10 +7,11 @@
 //! gives a stat at all is a chance, and whether one more is the same chance asked
 //! again, so most are common and give none, each quality is so many times as rare
 //! as the one below, and no list says what is where. Which stats is its suffix
-//! ([`Suffix`]), one that the attribute that creature builds leads. What it looks like is the
-//! land's: a continent has its own style of everything, mostly found in that
-//! style's common cut and now and then in the one the island has for its own, so
-//! a whole dress of one is long in the finding. The colouring is any.
+//! ([`Suffix`]), one of those that lead with a stat of the attribute that creature
+//! builds. What it looks like is the land's: a continent has its own style of
+//! everything, mostly found in that style's common cut and now and then in the one
+//! the island has for its own, so a whole dress of one is long in the finding. The
+//! colouring is any.
 
 use bevy::prelude::*;
 use common::{

@@ -107,9 +107,10 @@ impl Stat {
 pub const MOST: u32 = 4;
 
 /// What stats a piece gives, in the order it comes to them as it is better: the
-/// one thing that says which go together. Each leads with a stat of the attribute
-/// whose creatures leave it, and has the rest for a way to fight. Unbuilt: one
-/// with Impact, Grasp, Repertoire, Reserve or Focus in it.
+/// one thing that says which go together. Each is what one way to fight wants,
+/// of a build that leads with one attribute and has a second behind it. It leads
+/// with a stat of the first, whose creatures leave it, and each stat an attribute
+/// has leads one.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Suffix {
     Bear,
@@ -118,10 +119,19 @@ pub enum Suffix {
     Viper,
     Swallow,
     Tortoise,
+    Wolf,
+    Raven,
+    Falcon,
+    Spider,
+    Lynx,
+    Heron,
 }
 
 impl Suffix {
-    pub const ALL: [Suffix; 6] = [Suffix::Bear, Suffix::Owl, Suffix::Bull, Suffix::Viper, Suffix::Swallow, Suffix::Tortoise];
+    pub const ALL: [Suffix; 12] = [
+        Suffix::Bear, Suffix::Owl, Suffix::Bull, Suffix::Viper, Suffix::Swallow, Suffix::Tortoise,
+        Suffix::Wolf, Suffix::Raven, Suffix::Falcon, Suffix::Spider, Suffix::Lynx, Suffix::Heron,
+    ];
 
     /// The number a store keeps the suffix by. It is given once: a suffix
     /// renamed or given other stats keeps it, a new one takes the next never
@@ -134,6 +144,12 @@ impl Suffix {
             Suffix::Viper => 4,
             Suffix::Swallow => 5,
             Suffix::Tortoise => 6,
+            Suffix::Wolf => 7,
+            Suffix::Raven => 8,
+            Suffix::Falcon => 9,
+            Suffix::Spider => 10,
+            Suffix::Lynx => 11,
+            Suffix::Heron => 12,
         }
     }
 
@@ -145,12 +161,24 @@ impl Suffix {
     /// Its stats, each once, the first the first a piece gives.
     pub fn stats(self) -> [Stat; MOST as usize] {
         match self {
-            Suffix::Bear => [Stat::Constitution, Stat::Toughness, Stat::Force, Stat::Composure],
-            Suffix::Owl => [Stat::Study, Stat::Composure, Stat::Haste, Stat::Constitution],
-            Suffix::Bull => [Stat::Force, Stat::Constitution, Stat::Practice, Stat::Haste],
-            Suffix::Viper => [Stat::Practice, Stat::Precision, Stat::Haste, Stat::Force],
-            Suffix::Swallow => [Stat::Intuition, Stat::Haste, Stat::Precision, Stat::Recovery],
-            Suffix::Tortoise => [Stat::Composure, Stat::Toughness, Stat::Study, Stat::Constitution],
+            // Vitality, with Power behind it and with Technique
+            Suffix::Bear => [Stat::Constitution, Stat::Force, Stat::Haste, Stat::Impact],
+            Suffix::Wolf => [Stat::Toughness, Stat::Grasp, Stat::Constitution, Stat::Practice],
+            // Knowledge, with Power and with Resolve
+            Suffix::Raven => [Stat::Repertoire, Stat::Force, Stat::Reserve, Stat::Impact],
+            Suffix::Owl => [Stat::Study, Stat::Composure, Stat::Recovery, Stat::Toughness],
+            // Power, with Talent and with Resolve
+            Suffix::Falcon => [Stat::Force, Stat::Reserve, Stat::Precision, Stat::Intuition],
+            Suffix::Bull => [Stat::Impact, Stat::Focus, Stat::Force, Stat::Composure],
+            // Technique, with Talent and with Knowledge
+            Suffix::Viper => [Stat::Grasp, Stat::Recovery, Stat::Haste, Stat::Intuition],
+            Suffix::Spider => [Stat::Practice, Stat::Repertoire, Stat::Grasp, Stat::Haste],
+            // Talent, with Knowledge and with Vitality
+            Suffix::Lynx => [Stat::Reserve, Stat::Repertoire, Stat::Precision, Stat::Study],
+            Suffix::Swallow => [Stat::Intuition, Stat::Constitution, Stat::Haste, Stat::Precision],
+            // Resolve, with Technique and with Vitality
+            Suffix::Heron => [Stat::Composure, Stat::Practice, Stat::Recovery, Stat::Haste],
+            Suffix::Tortoise => [Stat::Focus, Stat::Toughness, Stat::Constitution, Stat::Study],
         }
     }
 
@@ -169,6 +197,12 @@ impl Suffix {
             Suffix::Viper => "of the Viper",
             Suffix::Swallow => "of the Swallow",
             Suffix::Tortoise => "of the Tortoise",
+            Suffix::Wolf => "of the Wolf",
+            Suffix::Raven => "of the Raven",
+            Suffix::Falcon => "of the Falcon",
+            Suffix::Spider => "of the Spider",
+            Suffix::Lynx => "of the Lynx",
+            Suffix::Heron => "of the Heron",
         }
     }
 }
@@ -266,8 +300,9 @@ mod tests {
         worn
     }
 
-    /// Every combination is kept by a number of its own, gives no stat twice, and
-    /// is some attribute's creatures' to leave; and every attribute's leave one.
+    /// Every combination is kept by a number of its own and gives no stat twice;
+    /// and each stat an attribute has leads one, so its creatures leave two, and
+    /// there is no stat that none gives.
     #[test]
     fn every_suffix_is_whole_and_some_creature_leaves_it() {
         let ids: std::collections::HashSet<u32> = Suffix::ALL.into_iter().map(Suffix::id).collect();
@@ -278,7 +313,11 @@ mod tests {
             let stats: std::collections::HashSet<Stat> = suffix.stats().into_iter().collect();
             assert_eq!(stats.len(), MOST as usize, "{suffix:?}");
         }
-        assert!(Attribute::ALL.into_iter().all(|attribute| Suffix::of(attribute).next().is_some()));
+        for stat in Stat::ALL {
+            let leads = Suffix::ALL.into_iter().filter(|suffix| suffix.stats()[0] == stat).count();
+            assert_eq!(leads, stat.attribute().is_some() as usize, "{stat:?}");
+            assert!(Suffix::ALL.into_iter().any(|suffix| suffix.stats().contains(&stat)), "{stat:?}");
+        }
         assert_eq!(Attribute::ALL.into_iter().flat_map(Suffix::of).count(), Suffix::ALL.len());
     }
 
