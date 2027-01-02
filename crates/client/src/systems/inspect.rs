@@ -1,8 +1,8 @@
 //! What is looked at, shown one way wherever it is looked at, in the loot window,
 //! the equipment or the bag: what it is, and of a piece what it gives beside what is
 //! worn where it would go, and how much better or worse that leaves the player. It
-//! says what Enter does with it there, and 0 goes back to where it was looked at
-//! from. A piece that fills two slots stands against what is worn in both, together.
+//! says what Enter does with it there, what else may be done and what that takes or
+//! gives ([`Offer`]), and 0 goes back to where it was looked at from. A piece that fills two slots stands against what is worn in both, together.
 
 use bevy::prelude::*;
 
@@ -19,7 +19,7 @@ use crate::{
         stone::{of_attribute, stage, Stone},
     },
     systems::{
-        cell::{cell, Marks},
+        cell::{cell, stack_icon, Marks},
         gathering::KEYCODE_CLOSE,
         keycap::{keycap, Cap, KEY_WIDTH},
     },
@@ -46,6 +46,26 @@ pub enum Does<'a> {
     Count(u32, &'a str),
     /// Nothing, for this
     Nothing(&'a str),
+}
+
+/// Something else a key does with it, and the stacks that go with that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub key: Cap,
+    pub says: String,
+    /// Whether it would now
+    pub acts: bool,
+    /// Whether the stacks come of it, and are not what it takes
+    pub gives: bool,
+    /// Each stack, and whether the player has that much of it
+    pub stacks: Vec<(common::Stack, bool)>,
+}
+
+/// What the keys do with it, 0 last, which goes `back`.
+pub struct Acts<'a> {
+    pub does: Does<'a>,
+    pub offers: &'a [Offer],
+    pub back: &'a str,
 }
 
 /// A piece's name: what its cut is called, its stem in words, and its suffix,
@@ -203,9 +223,25 @@ fn table(parent: &mut ChildSpawnerCommands, lines: &[(Stat, Option<f32>, Option<
     }
 }
 
-/// Lays what is `looked` at under `parent`, in a pane `tall`, with what it `does`
-/// and, where 0 goes, `back`. Returns the pane.
-pub fn pane(parent: &mut ChildSpawnerCommands, assets: &AssetServer, tuning: &Tuning, looked: &Looked, does: Does, back: &str, tall: f32) -> Entity {
+/// Side of a stack's picture beside its count, in px.
+const PICTURE: f32 = 29.0;
+
+/// So many of each of an offer's stacks, in a line under what it does.
+fn stacks(keys: &mut ChildSpawnerCommands, assets: &AssetServer, offer: &Offer) {
+    keys.spawn(Node { margin: UiRect::new(Val::Px(KEY_WIDTH + 10.0), Val::ZERO, Val::Px(-6.0), Val::ZERO), align_items: AlignItems::Center, column_gap: Val::Px(4.0), ..default() }).with_children(|line| {
+        for &(stack, enough) in &offer.stacks {
+            line.spawn((ImageNode::new(stack_icon(assets, stack.kind)), Node { width: Val::Px(PICTURE), height: Val::Px(PICTURE), flex_shrink: 0.0, ..default() }));
+            let count = if offer.gives { format!("+{}", stack.count) } else { stack.count.to_string() };
+            let colour = if !enough { THREAT } else if offer.gives { BETTER } else { LESSER };
+            line.spawn((Text::new(count), number(17.0), TextColor(colour), Node { margin: UiRect::right(Val::Px(6.0)), ..default() }));
+        }
+    });
+}
+
+/// Lays what is `looked` at under `parent`, in a pane `tall`, with what the keys do
+/// there. Returns the pane.
+pub fn pane(parent: &mut ChildSpawnerCommands, assets: &AssetServer, tuning: &Tuning, looked: &Looked, acts: Acts, tall: f32) -> Entity {
+    let Acts { does, offers, back } = acts;
     let fill = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     let mut pane = parent.spawn(stage(Node { width: Val::Px(WIDE), height: Val::Px(tall), flex_shrink: 0.0, ..default() }));
     pane.with_children(|pane| {
@@ -244,6 +280,10 @@ pub fn pane(parent: &mut ChildSpawnerCommands, assets: &AssetServer, tuning: &Tu
                         Does::Enter(says, acts) => key(keys, crate::cap!(KeyCode::NumpadEnter), says, acts),
                         Does::Nothing(says) => drop(keys.spawn(words(says, 17.0, GOLD))),
                         Does::Count(count, says) => return crate::systems::drop_panel::spawn_entry(keys, count, says, CREAM),
+                    }
+                    for offer in offers {
+                        key(keys, offer.key, &offer.says, offer.acts);
+                        stacks(keys, assets, offer);
                     }
                     key(keys, crate::cap!(KEYCODE_CLOSE), back, true);
                 });

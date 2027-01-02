@@ -4,14 +4,17 @@
 //! (`inspect`) and what Enter does with it: drops it, or
 //! while the player looks at a wagon or a storehouse
 //! (`settlers::Loading`), loads it on the one or leaves it in the other.
+//! A piece is taken apart there too (`upgrade::salvaged`), and one that gives
+//! something only as it is asked a second time ([`Salvaging`]).
 
 use bevy::prelude::*;
 
 use common_bevy::components::{
-    equipment::{Equipment, Inventory, Lot, BAG_STACKS},
+    equipment::{Equipment, Inventory, Item, Lot, BAG_STACKS},
+    resources::CombatState,
     Actor, ActorAttributes,
 };
-use common_bevy::{message::{Event, Try}, tuning::Tuning};
+use common_bevy::{message::{Event, Try}, tuning::Tuning, upgrade::salvaged};
 use common_bevy::settings::{Setting, Settings};
 
 use crate::{
@@ -22,7 +25,7 @@ use crate::{
         drop_panel::{DropChoice, KEYCODE_DROP},
         focus::Panel,
         gathering::ENTRY_KEYS,
-        inspect::{pane, Does, Looked},
+        inspect::{pane, Acts, Does, Looked, Offer},
         settlers::{Kept, Loading},
     },
 };
@@ -34,6 +37,14 @@ const LINE: Vec2 = Vec2::new(260.0, 11.0);
 /// What fills it, and past what a player goes at its own pace with.
 const CARRIED: Color = Color::srgb_u8(0xc4, 0xbc, 0xab);
 const BURDENED: Color = Color::srgb_u8(0xdd, 0x94, 0x40);
+
+/// Takes apart the piece looked at.
+const KEYCODE_SALVAGE: KeyCode = KeyCode::NumpadDivide;
+
+/// The piece looked at, once the player has asked to take it apart and is to
+/// ask again.
+#[derive(Resource, Default)]
+pub struct Salvaging(Option<Item>);
 
 /// What the tab lays out, under its content.
 #[derive(Component)]
@@ -52,11 +63,15 @@ fn held(bag: &Inventory, worn: &Equipment) -> Vec<Lot> {
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
     mut state: ResMut<CharacterPanelState>,
-    mut choice: ResMut<DropChoice>,
+    (mut choice, mut salvaging): (ResMut<DropChoice>, ResMut<Salvaging>),
     loading: Res<Loading>,
     player: Query<(Entity, &Inventory, &Equipment), With<Actor>>,
     mut writer: MessageWriter<Try>,
 ) {
+    // Asked of one piece, it is not asked of the next
+    if salvaging.0.is_some_and(|item| state.looked != Some(Pick::Piece(item))) {
+        salvaging.0 = None;
+    }
     if state.tab != PanelTab::Bag {
         return;
     }
@@ -77,7 +92,7 @@ pub fn handle_numpad(
         None => "Choose how much of the stack looked at to drop, or drop the piece",
     };
     if keys.pressed(KEYCODE_DROP, does) {
-        match state.looked.and_then(|pick| pick.among(held)) {
+        match state.looked.and_then(|pick| pick.among(held.iter().copied())) {
             Some(Lot::Stack(stack)) => choice.open(stack),
             // A wagon carries materials and no pieces, and a storehouse keeps none
             Some(Lot::Piece(_)) if loading.0.is_some() => {}
@@ -86,7 +101,24 @@ pub fn handle_numpad(
             }
             None => {}
         }
+        return;
     }
+    let Some(Lot::Piece(item)) = state.looked.and_then(|pick| pick.among(held)) else { return };
+    if loading.0.is_none() && salvaged(item).is_some() && keys.pressed(KEYCODE_SALVAGE, "Take apart the piece looked at, out of combat; one with stats asks again") {
+        if item.gives.quality() > 0 && salvaging.0.is_none() {
+            salvaging.0 = Some(item);
+        } else {
+            writer.write(Try { event: Event::Salvage { ent, item } });
+            salvaging.0 = None;
+        }
+    }
+}
+
+/// What taking `item` apart would give, `sure` once it has been asked for, where it
+/// comes apart.
+fn offer(item: Item, sure: bool, fights: bool) -> Option<Offer> {
+    let stacks = salvaged(item)?.into_iter().map(|stack| (stack, true)).collect();
+    Some(Offer { key: crate::cap!(KEYCODE_SALVAGE), says: if sure { "sure?" } else { "salvage" }.into(), acts: !fights, gives: true, stacks })
 }
 
 /// Spawns the tab's content under `content`, hidden until the tab is chosen.
@@ -96,7 +128,8 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity) {
 
 /// What the tab last laid out: its list, what it weighs against what slows the
 /// player and what it can carry, the count being chosen, the wagon or storehouse
-/// looked at, what is worn and the player's level.
+/// looked at, what is worn, the player's level and what else may be done with what is
+/// looked at.
 #[derive(PartialEq)]
 pub struct Shown {
     list: List,
@@ -105,6 +138,7 @@ pub struct Shown {
     kept: Option<Kept>,
     worn: Equipment,
     level: u32,
+    offer: Option<Offer>,
 }
 
 /// While the tab shows, lays it out again whenever what the bag holds, the row, what
@@ -116,15 +150,15 @@ pub fn update(
     mut state: ResMut<CharacterPanelState>,
     choice: Res<DropChoice>,
     settings: Res<Settings>,
-    (loading, tuning): (Res<Loading>, Res<Tuning>),
-    player: Query<(&Inventory, &Equipment, Option<&ActorAttributes>), With<Actor>>,
+    (loading, salvaging, tuning): (Res<Loading>, Res<Salvaging>, Res<Tuning>),
+    player: Query<(&Inventory, &Equipment, Option<&ActorAttributes>, Option<&CombatState>), With<Actor>>,
     tab: Single<Entity, With<Bag>>,
     mut shown: Local<Option<Shown>>,
 ) {
     if !state.visible || state.tab != PanelTab::Bag {
         return;
     }
-    let Ok((bag, worn, attrs)) = player.single() else { return };
+    let Ok((bag, worn, attrs, combat)) = player.single() else { return };
     let held = held(bag, worn);
     let looked = state.looked.and_then(|pick| pick.among(held.iter().copied()));
     if state.looked.is_some() && looked.is_none() {
@@ -141,6 +175,10 @@ pub fn update(
         kept: loading.what(),
         worn: *worn,
         level: attrs.map_or(1, |attrs| attrs.total_level()),
+        offer: match looked {
+            Some(Lot::Piece(item)) if loading.0.is_none() => offer(item, salvaging.0.is_some(), combat.is_some_and(|combat| combat.in_combat)),
+            _ => None,
+        },
     };
     if shown.as_ref() == Some(&now) {
         return;
@@ -164,7 +202,48 @@ pub fn update(
             (Lot::Stack(stack), _) if now.dropping == Some(stack.kind) => Does::Count(choice.0.map_or(0, |chosen| chosen.count), says),
             _ => Does::Enter(says, true),
         };
-        pane(tab, &assets, &tuning, &Looked { lot, worn, level: now.level }, does, "back", PANE);
+        pane(tab, &assets, &tuning, &Looked { lot, worn, level: now.level }, Acts { does, offers: now.offer.as_slice(), back: "back" }, PANE);
     });
     *shown = Some(now);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common_bevy::{components::equipment::{make, Piece}, gear::{Gives, Suffix}};
+
+    /// A common piece is taken apart at a press, one with a stat at a second, and a
+    /// press on one is no first press on another.
+    #[test]
+    fn a_piece_with_stats_is_taken_apart_as_it_is_asked_again() {
+        use crate::systems::focus::{Focus, Takes};
+        let piece = |seed: u8, quality: u32| Item { level: 5, gives: Gives::new(Suffix::Bear, quality), ..Item::of(Piece::named("ranger-vest"), make(0, seed)) };
+        let (common, fine, other) = (piece(0, 0), piece(1, 1), piece(2, 1));
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<crate::systems::help::Help>().init_resource::<bevy::diagnostic::FrameCount>();
+        app.init_resource::<DropChoice>().init_resource::<Salvaging>().init_resource::<Loading>().add_message::<Try>();
+        let mut focus = Focus::default();
+        focus.set(Panel::Character, Some(Takes::Numpad));
+        app.insert_resource(focus).insert_resource(CharacterPanelState { visible: true, tab: PanelTab::Bag, ..default() });
+        app.add_systems(Update, handle_numpad);
+        app.world_mut().spawn((Actor, Equipment::default(), Inventory { items: vec![common, fine, other], ..default() }));
+        let mut asks = |item: Item| {
+            app.world_mut().resource_mut::<CharacterPanelState>().looked = Some(Pick::Piece(item));
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KEYCODE_SALVAGE);
+            app.update();
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.release(KEYCODE_SALVAGE);
+            input.clear();
+            let asked: Vec<Item> = app.world_mut().resource_mut::<Messages<Try>>().drain().filter_map(|asked| match asked.event {
+                Event::Salvage { item, .. } => Some(item),
+                _ => None,
+            }).collect();
+            asked
+        };
+        assert_eq!(asks(common), [common]);
+        assert_eq!(asks(fine), []);
+        assert_eq!(asks(other), [], "asked of another");
+        assert_eq!(asks(fine), [], "and of the first anew");
+        assert_eq!(asks(fine), [fine]);
+    }
 }

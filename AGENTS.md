@@ -710,7 +710,9 @@ the middle of the window (`stone::slab_amid`). What is chosen of a list
 stands on a dark plate (`stone::row`, `stone::on`). A thing held, worn or lying
 is a `systems::cell`, wherever it is shown, and says nothing of what it gives:
 that is said in one pane, `systems::inspect`, which every list opens by a digit
-and leaves by 0, and in which Enter does the one thing that list is for. A new
+and leaves by 0, and in which Enter does the one thing that list is for. What else
+may be done with the thing there is an `inspect::Offer`, a key and the stacks it
+takes or gives. A new
 icon costs nothing: a piece's is its model's blank, toned as it is painted
 (`plugins::icon`), on the ground its suffix gives it.
 

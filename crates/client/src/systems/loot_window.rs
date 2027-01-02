@@ -18,7 +18,7 @@ use crate::{
         cell::{cell, Marks, CELL, GAP},
         character_panel::Panels,
         gathering::{LootWindow, ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
-        inspect::{pane, Does, Looked, WIDE},
+        inspect::{pane, Acts, Does, Looked, WIDE},
         keycap::{hint_column, Hint},
     },
 };
@@ -74,7 +74,7 @@ pub fn update(
                     Lot::Piece(item) => bag.takes(worn, item.piece, &settings),
                     Lot::Stack(stack) => bag.room_for(worn, stack.kind, &settings) > 0,
                 };
-                pane(panel, &assets, &tuning, &Looked { lot, worn, level }, Does::Enter("take", room), "leave", PANE);
+                pane(panel, &assets, &tuning, &Looked { lot, worn, level }, Acts { does: Does::Enter("take", room), offers: &[], back: "leave" }, PANE);
             }
         });
 }

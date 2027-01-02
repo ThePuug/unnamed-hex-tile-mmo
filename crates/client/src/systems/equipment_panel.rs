@@ -1,7 +1,7 @@
 //! The character panel's equipment tab: what the player wears, in its slots round
 //! the closeup, and under that every piece it has to wear. A digit looks at a piece
 //! (`inspect`), which takes the closeup's place, and Enter there puts it on or
-//! takes it off.
+//! takes it off. Two more keys better it ([`BETTERS`]), worn or not.
 
 use bevy::prelude::*;
 
@@ -12,7 +12,9 @@ use common_bevy::{
         Actor, ActorAttributes,
     },
     message::{Event, Try},
+    settings::{Setting, Settings},
     tuning::Tuning,
+    upgrade::Upgrade,
 };
 
 use crate::{
@@ -22,9 +24,16 @@ use crate::{
         character_panel::{CharacterPanelState, PanelTab, TabContent},
         focus::Panel,
         gathering::ENTRY_KEYS,
-        inspect::{pane, Does, Looked},
+        inspect::{pane, Acts, Does, Looked, Offer},
+        keycap::Cap,
     },
 };
+
+/// The key to each way a piece is bettered, and what it does.
+const BETTERS: [(Upgrade, KeyCode, Cap, &str); 2] = [
+    (Upgrade::Level, KeyCode::NumpadMultiply, crate::cap!(KeyCode::NumpadMultiply), "Raise the piece looked at a level, out of combat"),
+    (Upgrade::Stat, KeyCode::NumpadDivide, crate::cap!(KeyCode::NumpadDivide), "Add the next stat of its suffix to the piece looked at, out of combat"),
+];
 
 /// Where the closeup is drawn.
 #[derive(Component)]
@@ -132,13 +141,35 @@ pub fn handle_numpad(
         if keys.pressed(KeyCode::NumpadEnter, "Wear the piece looked at, or take it off, out of combat") && !combat.is_some_and(|combat| combat.in_combat) {
             writer.write(Try { event: Event::Wear { ent, item, on: !equipment.is_worn(item) } });
             state.looked = None;
+            return;
+        }
+        for (upgrade, key, _, does) in BETTERS {
+            if keys.pressed(key, does) {
+                writer.write(Try { event: Event::Upgrade { ent, item, upgrade } });
+            }
         }
     }
 }
 
+/// What may be made of `item` by one of `level`, and what each would take of its
+/// `bag`.
+fn offers(item: Item, bag: &Inventory, level: u32, fights: bool, settings: &Settings) -> Vec<Offer> {
+    let provided = settings.get(Setting::FreeMaterials) != 0;
+    let offer = |(upgrade, _, key, _): (Upgrade, KeyCode, Cap, &str)| {
+        let (better, takes) = upgrade.of(item, level, settings)?;
+        let says = match upgrade {
+            Upgrade::Level => format!("level {}", better.level),
+            Upgrade::Stat => format!("+ {}", better.gives.stats().last()?.name()),
+        };
+        let stacks: Vec<_> = takes.into_iter().map(|stack| (stack, provided || bag.count(stack.kind) >= stack.count)).collect();
+        Some(Offer { key, says, acts: !fights && stacks.iter().all(|&(_, enough)| enough), gives: false, stacks })
+    };
+    BETTERS.into_iter().filter_map(offer).collect()
+}
+
 /// What the tab last laid out: its list, what is worn, and with a piece looked at
-/// whether the player fights and its level.
-type Shown = (List, Equipment, Option<(Item, bool, u32)>);
+/// whether the player fights, its level and what may be made of the piece.
+type Shown = (List, Equipment, Option<(Item, bool, u32, Vec<Offer>)>);
 
 /// While the tab shows, lays it out again whenever what the player has, wears or
 /// looks at changes.
@@ -146,7 +177,7 @@ type Shown = (List, Equipment, Option<(Item, bool, u32)>);
 pub fn update(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    tuning: Res<Tuning>,
+    (tuning, settings): (Res<Tuning>, Res<Settings>),
     mut state: ResMut<CharacterPanelState>,
     player: Query<(&Inventory, &Equipment, Option<&CombatState>, Option<&ActorAttributes>), With<Actor>>,
     wearables: Single<Entity, With<Wearables>>,
@@ -161,18 +192,26 @@ pub fn update(
     }
     let Ok((bag, worn, combat, attrs)) = player.single() else { return };
     let lots: Vec<(Lot, bool)> = bag.items.iter().map(|&item| (Lot::Piece(item), worn.is_worn(item))).collect();
-    let item = state.looked.and_then(|pick| pick.among(lots.iter().map(|&(lot, _)| lot))).and_then(|lot| match lot {
-        Lot::Piece(item) => Some(item),
-        Lot::Stack(_) => None,
+    let level = attrs.map_or(1, |attrs| attrs.total_level());
+    let was = state.looked.and_then(|pick| match pick {
+        Pick::Piece(item) => Some(item),
+        Pick::Stack(_) => None,
     });
-    if state.looked.is_some() && item.is_none() {
-        state.looked = None;
+    // One just bettered is looked at still
+    let item = was.and_then(|was| {
+        let now = Upgrade::ALL.into_iter().filter_map(|upgrade| Some(upgrade.of(was, level, &settings)?.0));
+        std::iter::once(was).chain(now).find(|&item| bag.contains(item))
+    });
+    let looked = item.map(Pick::Piece);
+    if state.looked != looked {
+        state.looked = looked;
     }
     let row = cell::within(state.row, lots.len());
     if row != state.row {
         state.row = row;
     }
-    let looked = item.map(|item| (item, combat.is_some_and(|combat| combat.in_combat), attrs.map_or(1, |attrs| attrs.total_level())));
+    let fights = combat.is_some_and(|combat| combat.in_combat);
+    let looked = item.map(|item| (item, fights, level, offers(item, bag, level, fights, &settings)));
     let now = (List { title: "Wearables", lots, row, looked: state.looked }, *worn, looked);
     if shown.as_ref() == Some(&now) {
         return;
@@ -193,11 +232,12 @@ pub fn update(
     if let Some(pane) = looking.take() {
         commands.entity(pane).despawn();
     }
-    dressed.display = if looked.is_some() { Display::None } else { Display::Flex };
-    if let Some((item, fights, level)) = looked {
+    dressed.display = if now.2.is_some() { Display::None } else { Display::Flex };
+    if let Some((item, fights, level, offers)) = &now.2 {
+        let item = *item;
         commands.entity(*shows).with_children(|shows| {
-            let does = Does::Enter(if worn.is_worn(item) { "take off" } else { "wear" }, !fights);
-            *looking = Some(pane(shows, &assets, &tuning, &Looked { lot: Lot::Piece(item), worn, level }, does, "back", TALL));
+            let does = Does::Enter(if worn.is_worn(item) { "take off" } else { "wear" }, !*fights);
+            *looking = Some(pane(shows, &assets, &tuning, &Looked { lot: Lot::Piece(item), worn, level: *level }, Acts { does, offers, back: "back" }, TALL));
         });
     }
     *shown = Some(now);
@@ -218,6 +258,22 @@ mod tests {
         assert_eq!(PanelTab::Equipment.above(), PanelTab::Skills);
         assert_eq!(PanelTab::Skills.above(), PanelTab::Attributes);
         assert_eq!(PanelTab::ALL.first().copied(), Some(PanelTab::default()));
+    }
+
+    /// Each way there is to better a piece is offered with what it takes, and would be
+    /// done only out of a fight and with all of that in the bag.
+    #[test]
+    fn a_piece_is_offered_bettered_for_what_the_bag_holds() {
+        use common_bevy::{components::equipment::Piece, gear::{Gives, Suffix}};
+        let settings = Settings::default();
+        let vest = Item { level: 4, gives: Gives::new(Suffix::Bear, 1), ..Item::of(Piece::named("ranger-vest"), 0) };
+        let mut bag = Inventory { items: vec![vest], ..default() };
+        let acts = |bag: &Inventory, fights: bool| offers(vest, bag, 5, fights, &settings).iter().map(|offer| offer.acts).collect::<Vec<_>>();
+        assert_eq!(acts(&bag, false), [false, false]);
+        Upgrade::Level.of(vest, 5, &settings).unwrap().1.into_iter().for_each(|stack| bag.add(stack));
+        assert_eq!(acts(&bag, false), [true, false], "a stat costs more");
+        assert_eq!(acts(&bag, true), [false, false]);
+        assert!(offers(Item { gives: Gives::NONE, ..vest }, &bag, 5, false, &settings).is_empty());
     }
 
     /// 0 lets go of what is looked at first, and with nothing held it leaves the

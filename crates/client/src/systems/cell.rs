@@ -71,7 +71,7 @@ pub struct Marks {
 }
 
 /// A stackable kind's icon: the build writes a material's under its name.
-fn stack_icon(assets: &AssetServer, kind: common::Stackable) -> Handle<Image> {
+pub fn stack_icon(assets: &AssetServer, kind: common::Stackable) -> Handle<Image> {
     let common::Stackable::Material(material) = kind;
     assets.load(format!("icons/{}.png", material.stem()))
 }

@@ -15,6 +15,7 @@ impl Plugin for UiPlugin {
         app.add_systems(OnEnter(crate::plugins::shell::Stage::Connecting), closeup::clear);
         app.add_observer(character_panel::part);
         app.of_the_character(drop_panel::DropChoice::default);
+        app.of_the_character(bag_panel::Salvaging::default);
         app.of_the_world(text_box::TextBox::default);
 
         app.add_systems(
