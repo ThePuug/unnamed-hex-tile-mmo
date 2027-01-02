@@ -29,11 +29,11 @@ use common_bevy::{
 };
 use voice::Mood;
 
-use crate::plugins::lettering::signs;
+use crate::plugins::{lettering::{signs, CREAM, GOLD, INK, LESSER, THREAT}, stone::{on, row as plate, slab, Stone, CHOSEN, FADED, ON_CHOSEN}};
 use crate::plugins::voices::Voiced;
 use crate::systems::{
     closeup::{Frame, Said},
-    equipment_panel::{CloseupView, CURSOR_ROW, UNWORN},
+    equipment_panel::CloseupView,
     gathering::KEYCODE_CLOSE,
     help::Reader,
     keycap::{keycap, Cap},
@@ -52,7 +52,7 @@ const DYE: &str = "\u{F0266}"; // md-format_color_fill
 const BEARD: &str = "\u{F15DE}"; // md-mustache
 const TAIL: &str = "\u{F095B}"; // md-sine_wave
 const MARKING: &str = "\u{F00E3}"; // md-brush
-const INK: &str = "\u{F058C}"; // md-water
+const TATTOO: &str = "\u{F058C}"; // md-water
 const SLIDER: &str = "\u{F084E}"; // md-arrow_expand_horizontal
 const VOICE: &str = "\u{F05CB}"; // md-account_voice
 const PITCH: &str = "\u{F0387}"; // md-music_note
@@ -99,7 +99,8 @@ const SIGN: f32 = 40.0;
 /// The place of a key's cap at either end of a row.
 const CAP: f32 = 44.0;
 const STRIP: f32 = COLUMNS as f32 * (CELL + GAP) - GAP;
-const PADDING: f32 = 16.0;
+/// A slab's room at either side.
+const PADDING: f32 = 24.0;
 /// The most rows any page has room for before it grows.
 const ROWS: usize = 10;
 const ROW: f32 = CELL + 6.0;
@@ -107,13 +108,8 @@ const ROW: f32 = CELL + 6.0;
 const FIGURE: Vec2 = Vec2::new(498.0, 640.0);
 
 const BACKDROP: Color = Color::srgb(0.035, 0.035, 0.04);
-const PANEL: Color = Color::srgba(0.08, 0.08, 0.08, 0.95);
-const PLAIN: Color = Color::srgb(0.75, 0.75, 0.75);
-const FAINT: Color = Color::srgb(0.4, 0.4, 0.4);
-const PICKED: Color = Color::srgb(1.0, 0.9, 0.6);
-const CHOSEN: Color = Color::srgb(0.85, 0.65, 0.13);
-const REFUSED: Color = Color::srgb(0.9, 0.35, 0.3);
-const CELL_FILL: Color = Color::srgba(0.15, 0.15, 0.15, 0.8);
+/// Behind the row the keys choose along.
+const LIT: Color = Color::srgba(1.0, 0.97, 0.88, 0.42);
 
 /// What of the look a row chooses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +204,7 @@ impl Row {
             Row::Build => BUILD,
             Row::Skin => SKIN,
             Row::Marking => MARKING,
-            Row::Ink => INK,
+            Row::Ink => TATTOO,
             Row::Tail => TAIL,
             Row::Face => FACE,
             Row::Iris => EYES,
@@ -710,16 +706,7 @@ pub fn setup(mut commands: Commands) {
             screen.spawn((CloseupView, Node { width: Val::Px(FIGURE.x), height: Val::Px(FIGURE.y), flex_shrink: 0.0, ..default() }));
             screen.spawn((
                 Choices,
-                Node {
-                    width: Val::Px(SIGN + 2.0 * CAP + STRIP + 2.0 * PADDING),
-                    padding: UiRect::all(Val::Px(PADDING)),
-                    flex_direction: FlexDirection::Column,
-                    flex_shrink: 0.0,
-                    row_gap: Val::Px(10.0),
-                    border_radius: BorderRadius::all(Val::Px(8.0)),
-                    ..default()
-                },
-                BackgroundColor(PANEL),
+                slab(Node { width: Val::Px(SIGN + 2.0 * CAP + STRIP + 2.0 * PADDING), flex_direction: FlexDirection::Column, flex_shrink: 0.0, row_gap: Val::Px(10.0), ..default() }),
             ));
         });
 }
@@ -753,39 +740,37 @@ pub fn draw(
         // The name, and whether it may be the character's
         let typing = matches!(creator.called, Called::Typed(_)) && !draft.confirming;
         let (mark, colour) = match (creator.asked, creator.name(), creator.taken) {
-            (true, ..) => (WAIT, PLAIN),
-            (_, Some(_), _) => (YES, CHOSEN),
-            (_, None, Some(taken)) if creator.called.name() == Some(taken) => (NO, REFUSED),
-            _ => ("", FAINT),
+            (true, ..) => (WAIT, CREAM),
+            (_, Some(_), _) => (YES, GOLD),
+            (_, None, Some(taken)) if creator.called.name() == Some(taken) => (NO, THREAT),
+            _ => ("", CREAM),
         };
         panel
             .spawn((
-                Node { height: Val::Px(ROW), padding: UiRect::horizontal(Val::Px(10.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(4.0)), ..line() },
-                BorderColor::all(if typing { CHOSEN } else { Color::NONE }),
-                BackgroundColor(if typing { CELL_FILL } else { Color::NONE }),
+                Node { height: Val::Px(ROW), padding: UiRect::horizontal(Val::Px(12.0)), ..line() },
+                Stone::Plate(if typing { CHOSEN } else { CHOSEN.with_alpha(0.75) }),
             ))
             .with_children(|called| {
-                called.spawn(sign(NAME, 20.0, PLAIN));
+                called.spawn(sign(NAME, 20.0, LESSER));
                 let text = match &creator.called {
                     Called::Is(name) => name.to_string(),
                     Called::Typed(typed) if typing => format!("{typed}_"),
                     Called::Typed(typed) => typed.clone(),
                 };
-                called.spawn((Node { flex_grow: 1.0, ..default() }, sign(&text, 24.0, PICKED)));
+                called.spawn((Node { flex_grow: 1.0, ..default() }, sign(&text, 24.0, if typing { ON_CHOSEN } else { CREAM })));
                 called.spawn(sign(mark, 22.0, colour));
             });
         // The pages, between the keys that turn them
-        panel.spawn(Node { justify_content: JustifyContent::Center, height: Val::Px(34.0), ..line() }).with_children(|pages| {
+        panel.spawn(Node { justify_content: JustifyContent::Center, height: Val::Px(40.0), ..line() }).with_children(|pages| {
             keycap(pages, crate::cap!(KeyCode::NumpadSubtract));
             for page in Page::ALL {
                 let shown = page == draft.page;
                 pages
                     .spawn((
-                        Node { width: Val::Px(64.0), height: Val::Px(32.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::bottom(Val::Px(2.0)), ..default() },
-                        BorderColor::all(if shown { CHOSEN } else { Color::NONE }),
+                        plate(Node { width: Val::Px(64.0), height: Val::Px(38.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, shown),
                     ))
                     .with_children(|tab| {
-                        tab.spawn(sign(page.sign(), 22.0, if shown { PICKED } else { FAINT }));
+                        tab.spawn(sign(page.sign(), 22.0, on(shown, true)));
                     });
             }
             keycap(pages, crate::cap!(KeyCode::NumpadAdd));
@@ -794,12 +779,12 @@ pub fn draw(
             for (at, &row) in rows.iter().enumerate() {
                 let cursor = at == draft.row && !draft.confirming;
                 list.spawn((
-                    Node { height: Val::Px(ROW), align_items: AlignItems::Center, border_radius: BorderRadius::all(Val::Px(4.0)), ..default() },
-                    BackgroundColor(if cursor { CURSOR_ROW } else { Color::NONE }),
+                    Node { height: Val::Px(ROW), align_items: AlignItems::Center, ..default() },
+                    Stone::Plate(if cursor { LIT } else { Color::NONE }),
                 ))
                 .with_children(|line| {
                     line.spawn(Node { width: Val::Px(SIGN), justify_content: JustifyContent::Center, ..default() }).with_children(|label| {
-                        label.spawn(sign(row.sign(), 20.0, if cursor { PICKED } else { PLAIN }));
+                        label.spawn(sign(row.sign(), 20.0, INK));
                     });
                     let key = |line: &mut ChildSpawnerCommands, cap: Option<Cap>| {
                         line.spawn(Node { width: Val::Px(CAP), justify_content: JustifyContent::Center, ..default() }).with_children(|place| {
@@ -830,48 +815,35 @@ pub fn draw(
         panel.spawn(Node { justify_content: JustifyContent::SpaceBetween, height: Val::Px(36.0), ..line() }).with_children(|foot| {
             let mut key = |cap, text: &str, colour: Color| {
                 foot.spawn((
-                    Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(4.0)), ..line() },
-                    BorderColor::all(if draft.confirming && text != DICE { colour } else { Color::NONE }),
+                    Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)), ..line() },
+                    Stone::Plate(if draft.confirming && text != DICE { LIT } else { Color::NONE }),
                 ))
                 .with_children(|hint| {
                     keycap(hint, cap);
                     hint.spawn(sign(text, 22.0, colour));
                 });
             };
-            key(crate::cap!(KEYCODE_CLOSE), NO, if draft.confirming { PLAIN } else { FAINT });
-            key(crate::cap!(KeyCode::NumpadMultiply), DICE, if draft.confirming { FAINT } else { PLAIN });
-            key(crate::cap!(KeyCode::NumpadEnter), YES, if draft.confirming { PICKED } else { PLAIN });
+            key(crate::cap!(KEYCODE_CLOSE), NO, INK);
+            key(crate::cap!(KeyCode::NumpadMultiply), DICE, if draft.confirming { FADED } else { INK });
+            key(crate::cap!(KeyCode::NumpadEnter), YES, INK);
         });
     });
 }
 
 /// A thing's cell under `strip`, marked where it is the one chosen.
 fn cell<S: Bundle>(strip: &mut ChildSpawnerCommands, shown: Shown, chosen: bool, sign: &impl Fn(&str, f32, Color) -> S, load: &mut impl FnMut(String) -> Handle<Image>) {
-    let fill = match shown {
-        Shown::Colour([r, g, b]) => Color::linear_rgb(r, g, b),
-        _ => CELL_FILL,
-    };
-    strip
-        .spawn((
-            Node {
-                width: Val::Px(CELL),
-                height: Val::Px(CELL),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(if chosen { 3.0 } else { 1.0 })),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
-                ..default()
-            },
-            BackgroundColor(fill),
-            BorderColor::all(if chosen { CHOSEN } else { UNWORN }),
-        ))
-        .with_children(|cell| match shown {
-            Shown::Picture(path, instead) => pictured(cell, load(path), sign(&instead, 18.0, PLAIN)),
-            Shown::Sign(text) => {
-                cell.spawn(sign(text, 20.0, FAINT));
-            }
-            Shown::Colour(_) => {}
-        });
+    let whole = |inset: f32| Node { position_type: PositionType::Absolute, left: Val::Px(inset), top: Val::Px(inset), width: Val::Px(CELL - 2.0 * inset), height: Val::Px(CELL - 2.0 * inset), ..default() };
+    strip.spawn(Node { width: Val::Px(CELL), height: Val::Px(CELL), justify_content: JustifyContent::Center, align_items: AlignItems::Center, flex_shrink: 0.0, ..default() }).with_children(|cell| {
+        cell.spawn((whole(0.0), Stone::Well));
+        match shown {
+            Shown::Picture(path, instead) => pictured(cell, load(path), sign(&instead, 18.0, CREAM)),
+            Shown::Sign(text) => drop(cell.spawn(sign(text, 20.0, LESSER))),
+            Shown::Colour([r, g, b]) => drop(cell.spawn((whole(2.0), BackgroundColor(Color::linear_rgb(r, g, b))))),
+        }
+        if chosen {
+            cell.spawn((Node { border: UiRect::all(Val::Px(3.0)), ..whole(-2.0) }, BorderColor::all(CREAM)));
+        }
+    });
 }
 
 /// `picture` under `cell`, and `instead` where there turns out to be none
@@ -894,7 +866,7 @@ fn slide<S: Bundle>(line: &mut ChildSpawnerCommands, look: Look, row: Row, sign:
     line.spawn(Node { width: Val::Px(STRIP), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|line| {
         cell(line, low, false, sign, load);
         line.spawn(Node { flex_grow: 1.0, margin: UiRect::horizontal(Val::Px(8.0)), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|marks| {
-            crate::systems::slider::marks(marks, row.count(&look), row.chosen(&look), Some(STEPS as usize));
+            crate::systems::slider::marks(marks, row.count(&look), row.chosen(&look), Some(STEPS as usize), INK);
         });
         cell(line, high, false, sign, load);
     });

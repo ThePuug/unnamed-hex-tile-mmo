@@ -51,8 +51,9 @@ use common_bevy::{
     picture::{chunk_of, Atlas, Frame, Page, Passed},
 };
 
-use crate::plugins::lettering::signs;
+use crate::plugins::{lettering::{signs, INK}, stone::{slab, stage}};
 use crate::systems::{
+    character_panel::Panels,
     focus::Panel,
     gathering::KEYCODE_CLOSE,
 };
@@ -91,9 +92,9 @@ const OPENS_AT: usize = 2;
 const MOVED: f32 = 0.25;
 const FOLLOWED: f32 = 0.25;
 
-/// The picture's side, in texels and in hundredths of the screen's height.
+/// The picture's side, in texels and in px.
 const SIDE: u32 = 512;
-const SIDE_VH: f32 = 70.;
+const SIDE_PX: f32 = 690.;
 
 const PAPER: Color = Color::srgb(0.50, 0.44, 0.33);
 const HEARTH: Color = Color::srgb(1.0, 0.5, 0.12);
@@ -103,7 +104,6 @@ const OFFERED: Color = Color::srgb(1.0, 0.72, 0.3);
 const PICKED: Color = Color::srgb(1.0, 0.95, 0.55);
 const RIM: Color = Color::srgb(1.0, 1.0, 1.0);
 const EDGE: Color = Color::srgb(0.08, 0.06, 0.04);
-const TEXT: Color = Color::srgb(0.85, 0.85, 0.85);
 
 /// The ground's colours, as sRGB: the sea, and what ground wooded or built on is
 /// drawn toward.
@@ -584,12 +584,13 @@ pub fn update(
     player: Query<&Position, With<Actor>>,
     mut here: Query<&mut Node, With<HereMark>>,
     asset_server: Res<AssetServer>,
+    panels: Single<Entity, With<Panels>>,
 ) {
     if reading.is_changed() {
         let shown = |shows: bool| if shows { Display::Flex } else { Display::None };
         match roots.single_mut() {
             Ok(mut node) => node.display = shown(reading.open),
-            Err(_) if reading.open => spawn(&mut commands, &asset_server, shown(reading.sending.is_some())),
+            Err(_) if reading.open => spawn(&mut commands, &asset_server, *panels, shown(reading.sending.is_some())),
             Err(_) => {}
         }
         for mut node in &mut sending {
@@ -653,79 +654,62 @@ const GOES: &str = "\u{f061}";
 /// The sign of what is hollow under the ground.
 const TUNNEL: &str = "\u{f183d}";
 
-/// Spawns the panel: the picture in the middle of the screen, over it the
-/// wagon's sign while its way is chosen (`sending`), and under it what the
+/// Spawns the panel: the picture, and beside it the
+/// wagon's sign while its way is chosen (`sending`), what the
 /// marks stand for and the keys that work it.
-fn spawn(commands: &mut Commands, asset_server: &AssetServer, sending: Display) {
-    use crate::systems::{keycap::{hint_row, Hint}, planning::AWAY};
-    let sign = |sign: &str| (Text::new(sign), signs(15.0), TextColor(TEXT));
-    let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
+fn spawn(commands: &mut Commands, asset_server: &AssetServer, panels: Entity, sending: Display) {
+    use crate::systems::{keycap::{hint_column, Hint}, planning::AWAY};
+    let sign = |sign: &str| (Text::new(sign), signs(20.0), TextColor(INK));
+    let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(32.), height: Val::Px(32.), ..default() });
     commands
         .spawn((
             ChartPanel,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.),
-                height: Val::Percent(100.),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            Pickable::IGNORE,
+            slab(Node { column_gap: Val::Px(20.), ..default() }),
+            ChildOf(panels),
         ))
-        .with_children(|root| {
-            root.spawn((
-                Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() },
-                BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
-            ))
-            .with_children(|panel| {
-                panel.spawn((WhileSending, Node { display: sending, align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() })).with_children(|wagon| {
-                    wagon.spawn(icon("wagon"));
-                    wagon.spawn(sign(GOES));
-                    wagon.spawn(icon("hearth-sandstone"));
-                });
-                panel.spawn((Drawn, Node { width: Val::Vh(SIDE_VH), height: Val::Vh(SIDE_VH), overflow: Overflow::clip(), ..default() }, BackgroundColor(PAPER)));
-                panel.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }).with_children(|legend| {
-                    let hollow = Color::srgb(HOLLOW[0], HOLLOW[1], HOLLOW[2]);
-                    for (colour, round) in [(HERE, true), (HEARTH, true), (Color::srgb_u8(WAY[0], WAY[1], WAY[2]), false), (hollow, false)] {
+        .with_children(|panel| {
+            panel.spawn(stage(Node { width: Val::Px(SIDE_PX), height: Val::Px(SIDE_PX), ..default() }))
+                .with_child((Drawn, Node { width: Val::Percent(100.), height: Val::Percent(100.), overflow: Overflow::clip(), ..default() }, BackgroundColor(PAPER)));
+            panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(12.), ..default() }).with_children(|beside| {
+                let hollow = Color::srgb(HOLLOW[0], HOLLOW[1], HOLLOW[2]);
+                for (colour, round) in [(HERE, true), (HEARTH, true), (Color::srgb_u8(WAY[0], WAY[1], WAY[2]), false), (hollow, false)] {
+                    beside.spawn(Node { height: Val::Px(32.), align_items: AlignItems::Center, column_gap: Val::Px(12.), ..default() }).with_children(|legend| {
                         legend.spawn((
-                            Node { width: Val::Px(12.), height: Val::Px(12.), border: UiRect::all(Val::Px(2.)), border_radius: if round { BorderRadius::MAX } else { BorderRadius::ZERO }, ..default() },
+                            Node { width: Val::Px(16.), height: Val::Px(16.), border: UiRect::all(Val::Px(2.)), border_radius: if round { BorderRadius::MAX } else { BorderRadius::ZERO }, ..default() },
                             BackgroundColor(colour),
                             BorderColor::all(EDGE),
                         ));
-                        let gap = Node { width: Val::Px(26.), height: Val::Px(24.), margin: UiRect::right(Val::Px(10.)), ..default() };
-                        legend.spawn(gap).with_children(|stands| {
-                            if colour == HERE {
-                                stands.spawn(sign(YOU));
-                            } else if colour == HEARTH {
-                                stands.spawn(icon("hearth-sandstone"));
-                            } else if colour == hollow {
-                                stands.spawn(sign(TUNNEL));
-                            } else {
-                                stands.spawn(sign(AWAY));
+                        if colour == HERE {
+                            legend.spawn(sign(YOU));
+                        } else if colour == HEARTH {
+                            legend.spawn(icon("hearth-sandstone"));
+                        } else if colour == hollow {
+                            legend.spawn(sign(TUNNEL));
+                        } else {
+                            legend.spawn(sign(AWAY));
+                        }
+                    });
+                }
+                beside.spawn(Node { flex_grow: 1.0, ..default() });
+                beside.spawn((WhileSending, Node { display: sending, flex_direction: FlexDirection::Column, row_gap: Val::Px(9.), ..default() })).with_children(|wagon| {
+                    wagon.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }).with_children(|goes| {
+                        goes.spawn(icon("wagon"));
+                        goes.spawn(sign(GOES));
+                        goes.spawn(icon("hearth-sandstone"));
+                    });
+                    hint_column(wagon, &[Hint::key(crate::cap!(KEYCODE_NEXT), "next hub"), Hint::key(crate::cap!(KEYCODE_SEND), "send")], Node::default());
+                });
+                // The compass keys as they lie on the numpad, over what the rest do
+                beside.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.), ..default() }).with_children(|compass| {
+                    for row in COMPASS {
+                        compass.spawn(Node { column_gap: Val::Px(3.), ..default() }).with_children(|caps| {
+                            for (key, ..) in row {
+                                crate::systems::keycap::keycap(caps, key);
                             }
                         });
                     }
                 });
-                // The compass keys as they lie on the numpad, beside what the rest do
-                panel.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(16.), ..default() }).with_children(|keys| {
-                    keys.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.), ..default() }).with_children(|compass| {
-                        for row in COMPASS {
-                            compass.spawn(Node { column_gap: Val::Px(2.), ..default() }).with_children(|caps| {
-                                for (key, ..) in row {
-                                    crate::systems::keycap::keycap(caps, key);
-                                }
-                            });
-                        }
-                    });
-                    keys.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.), ..default() }).with_children(|rest| {
-                        hint_row(rest, None, &[Hint::key(crate::cap!(KEYCODE_NEARER), "nearer"), Hint::key(crate::cap!(KEYCODE_FURTHER), "further"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")]);
-                        rest.spawn((WhileSending, Node { display: sending, align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() })).with_children(|wagon| {
-                            wagon.spawn(icon("wagon"));
-                            hint_row(wagon, None, &[Hint::key(crate::cap!(KEYCODE_NEXT), "next hub"), Hint::key(crate::cap!(KEYCODE_SEND), "send")]);
-                        });
-                    });
-                });
+                hint_column(beside, &[Hint::key(crate::cap!(KEYCODE_NEARER), "nearer"), Hint::key(crate::cap!(KEYCODE_FURTHER), "further"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")], Node::default());
             });
         });
 }

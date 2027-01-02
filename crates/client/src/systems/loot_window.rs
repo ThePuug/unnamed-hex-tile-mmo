@@ -1,127 +1,80 @@
 //! The loot window: the piles on a tile, a cell to each of the tile's
-//! slots, right of the middle of the screen while it is open. A cell's digit
-//! takes what lies in its slot, so a cell means the same slot whatever
-//! is taken or laid round it.
+//! slots, so a cell means the same slot whatever
+//! is taken or laid round it. A digit looks at what lies in its slot
+//! (`inspect`), where Enter takes it and 0 leaves it, and either comes back to the
+//! window. With nothing looked at Enter takes everything.
 
 use bevy::prelude::*;
 
-use crate::systems::{
-    bag_panel::cell_contents,
-    equipment_panel::{edge, gives, CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
-    gathering::{LootWindow, ENTRY_KEYS},
+use common_bevy::{
+    components::{equipment::{Equipment, Inventory, Lot}, Actor, ActorAttributes},
+    settings::Settings,
+    tuning::Tuning,
 };
 
-/// The window's root, spawned with its first open and shown while open.
+use crate::{
+    plugins::stone::{slab, ROOM},
+    systems::{
+        cell::{cell, Marks, CELL, GAP},
+        character_panel::Panels,
+        gathering::{LootWindow, ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
+        inspect::{pane, Does, Looked, WIDE},
+        keycap::{hint_column, Hint},
+    },
+};
+
+/// How tall the pane of what is looked at is, in px.
+const PANE: f32 = 350.0;
+
+/// The window's root, there while one is open.
 #[derive(Component)]
 pub struct LootPanel;
 
-/// The window's row of cells.
-#[derive(Component)]
-pub struct LootCells;
-
-/// Shows the window while one is open and lays its cells out again
-/// whenever what it holds changes.
+/// Lays the window out while one is open, again whenever what it holds or what is
+/// looked at changes.
 pub fn update(
     mut commands: Commands,
-    asset_server: Res<AssetServer>,
+    assets: Res<AssetServer>,
+    (tuning, settings): (Res<Tuning>, Res<Settings>),
     window: Res<LootWindow>,
-    mut panel: Query<&mut Node, With<LootPanel>>,
-    cells: Query<Entity, With<LootCells>>,
+    player: Query<(&Equipment, &Inventory, Option<&ActorAttributes>), With<Actor>>,
+    open: Query<Entity, With<LootPanel>>,
+    panels: Single<Entity, With<Panels>>,
 ) {
     if !window.is_changed() {
         return;
     }
-    let Some(lying) = &window.cells else {
-        if let Ok(mut node) = panel.single_mut() {
-            node.display = Display::None;
-        }
-        return;
-    };
-    let cells = match (panel.single_mut(), cells.single()) {
-        (Ok(mut node), Ok(cells)) => {
-            node.display = Display::Flex;
-            commands.entity(cells).despawn_related::<Children>();
-            cells
-        }
-        _ => spawn(&mut commands),
-    };
-    for (slot, lot) in lying.iter().enumerate() {
-        // What a piece gives stands under its cell
-        let column = commands.spawn((Node { flex_direction: FlexDirection::Column, width: Val::Px(CELL), row_gap: Val::Px(2.), ..default() }, ChildOf(cells))).id();
-        commands
-            .spawn((
-                Node {
-                    width: Val::Px(CELL),
-                    height: Val::Px(CELL),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(2.)),
-                    border_radius: BorderRadius::all(Val::Px(4.)),
-                    ..default()
-                },
-                BackgroundColor(if lot.is_some() { CURSOR_ROW } else { OTHER_ROW }),
-                BorderColor::all(edge(*lot)),
-                ChildOf(column),
-            ))
-            .with_children(|cell| {
-                if let Some(lot) = lot {
-                    cell_contents(cell, &asset_server, *lot, 1.0);
-                    crate::systems::keycap::corner_keycap(cell, crate::caps!(ENTRY_KEYS)[slot]);
-                }
-            });
-        if let Some(common_bevy::components::equipment::Lot::Piece(item)) = *lot {
-            commands.entity(column).with_children(|under| gives(under, item));
-        }
+    for open in &open {
+        commands.entity(open).despawn();
     }
-}
-
-/// Spawns the window, shown, and returns its row of cells: the cells on
-/// the left, and down the right the keys that take everything and close.
-fn spawn(commands: &mut Commands) -> Entity {
-    let mut cells = Entity::PLACEHOLDER;
+    let (Some(lying), Ok((worn, bag, attrs))) = (&window.cells, player.single()) else { return };
+    let looked = window.looked_at();
     commands
         .spawn((
             LootPanel,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Percent(45.),
-                left: Val::Percent(60.),
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(10.),
-                padding: UiRect::all(Val::Px(10.)),
-                border_radius: BorderRadius::all(Val::Px(6.)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
+            slab(Node { width: Val::Px(WIDE + 2.0 * ROOM), flex_direction: FlexDirection::Column, row_gap: Val::Px(16.), ..default() }),
+            ChildOf(*panels),
         ))
         .with_children(|panel| {
-            cells = panel
-                .spawn((LootCells, Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(4.), ..default() }))
-                .id();
-            panel
-                .spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.), ..default() })
-                .with_children(|buttons| {
-                    use crate::systems::keycap::Hint;
-                    for hint in [Hint::key(crate::cap!(crate::systems::gathering::KEYCODE_TAKE_ALL), "take all"), Hint::key(crate::cap!(crate::systems::gathering::KEYCODE_CLOSE), "close")] {
-                        buttons
-                            .spawn((
-                                Node {
-                                    width: Val::Px(140.),
-                                    height: Val::Px((CELL - 4.0) / 2.0),
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    align_items: AlignItems::Center,
-                                    padding: UiRect::horizontal(Val::Px(8.)),
-                                    column_gap: Val::Px(6.),
-                                    border: UiRect::all(Val::Px(1.)),
-                                    border_radius: BorderRadius::all(Val::Px(4.)),
-                                    ..default()
-                                },
-                                BackgroundColor(OTHER_ROW),
-                                BorderColor::all(UNWORN),
-                            ))
-                            .with_children(|b| crate::systems::keycap::hint_row(b, None, &[hint]));
+            panel.spawn(Node { column_gap: Val::Px(20.), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|top| {
+                top.spawn(Node { column_gap: Val::Px(GAP), height: Val::Px(CELL), ..default() }).with_children(|cells| {
+                    for (slot, &lot) in lying.iter().enumerate() {
+                        let marks = Marks { key: lot.map(|_| crate::caps!(ENTRY_KEYS)[slot]), looked: looked.is_some_and(|(at, _)| at == slot), ..default() };
+                        cell(cells, &assets, CELL, lot, marks);
                     }
                 });
+                if looked.is_none() {
+                    hint_column(top, &[Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "take all"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")], Node { justify_content: JustifyContent::Center, align_items: AlignItems::FlexStart, ..default() });
+                }
+            });
+            if let Some((_, lot)) = looked {
+                let level = attrs.map_or(1, |attrs| attrs.total_level());
+                // What the bag has no stack or no weight left for stays where it lies
+                let room = match lot {
+                    Lot::Piece(item) => bag.takes(worn, item.piece, &settings),
+                    Lot::Stack(stack) => bag.room_for(worn, stack.kind, &settings) > 0,
+                };
+                pane(panel, &assets, &tuning, &Looked { lot, worn, level }, Does::Enter("take", room), "leave", PANE);
+            }
         });
-    cells
 }

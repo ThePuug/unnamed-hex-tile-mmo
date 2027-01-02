@@ -12,7 +12,7 @@ use std::{borrow::Cow, collections::HashSet};
 
 use bevy::{diagnostic::FrameCount, ecs::system::SystemParam, picking::{hover::HoverMap, pointer::PointerId}, prelude::*, window::PrimaryWindow};
 
-use crate::{plugins::shell::creator::Creator, systems::{focus::{Focus, Panel}, gathering::KEYCODE_CLOSE, keycap::Names, text_box::TextBox}};
+use crate::{plugins::{lettering::CREAM, shell::creator::Creator, stone::{Stone, CHOSEN}}, systems::{focus::{Focus, Panel}, gathering::KEYCODE_CLOSE, keycap::Names, text_box::TextBox}};
 
 /// The key held to ask what the others do.
 pub const KEYCODE_HELP: KeyCode = KeyCode::AltRight;
@@ -25,11 +25,8 @@ const GAP_PX: f32 = 6.0;
 /// The shared spot's height over the screen's bottom, for keys no cap names:
 /// over the action bar and what stands on it, in hundredths of the window's.
 const SHARED_VH: f32 = 20.0;
-const TIP_WIDTH_PX: f32 = 320.0;
-const TIP_FONT: f32 = 14.0;
-const TIP_TEXT: Color = Color::srgb(0.95, 0.95, 0.95);
-const TIP_FILL: Color = Color::srgba(0.06, 0.06, 0.06, 0.95);
-const TIP_EDGE: Color = Color::srgb(0.5, 0.5, 0.5);
+const TIP_WIDTH_PX: f32 = 390.0;
+const TIP_FONT: f32 = 17.0;
 
 /// What was asked of the keys while help is held.
 #[derive(Resource, Default)]
@@ -175,20 +172,17 @@ pub fn setup(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 max_width: Val::Px(TIP_WIDTH_PX),
-                padding: UiRect::axes(Val::Px(8.), Val::Px(5.)),
-                border: UiRect::all(Val::Px(1.)),
-                border_radius: BorderRadius::all(Val::Px(3.)),
+                padding: UiRect::axes(Val::Px(14.), Val::Px(9.)),
                 ..default()
             },
-            BackgroundColor(TIP_FILL),
-            BorderColor::all(TIP_EDGE),
+            Stone::Plate(CHOSEN),
             GlobalZIndex(i32::MAX),
             Visibility::Hidden,
             Pickable::IGNORE,
             Tooltip,
         ))
         .with_children(|tip| {
-            tip.spawn((Text::new(""), TextFont { font_size: FontSize::Px(TIP_FONT), ..default() }, TextColor(TIP_TEXT), TooltipText));
+            tip.spawn((Text::new(""), TextFont { font_size: FontSize::Px(TIP_FONT), ..default() }, TextColor(CREAM), TooltipText));
         });
 }
 

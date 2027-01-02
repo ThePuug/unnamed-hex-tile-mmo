@@ -34,6 +34,9 @@ pub enum Stone {
     Bar { colour: Color, share: f32 },
     /// A small hexagon of one colour
     Hexagon(Color),
+    /// A flat plate of one colour, cut at its corners: what is open or chosen
+    /// stands on one ([`CHOSEN`])
+    Plate(Color),
 }
 
 /// What a slot's frame says of what is in it.
@@ -47,8 +50,17 @@ pub enum Edge {
     Of(Color),
 }
 
-/// How thick a slab is under its face: its node holds as much more at its foot.
-pub const UNDER: f32 = 14.0;
+/// The line round what is sunk in a slab.
+pub const SUNK: Color = Color::srgb_u8(0x56, 0x50, 0x41);
+/// What is open or chosen among its like stands on, its words in [`ON_CHOSEN`].
+pub const CHOSEN: Color = Color::srgb_u8(0x2b, 0x28, 0x21);
+pub const ON_CHOSEN: Color = Color::srgb_u8(0xf6, 0xe0, 0x8a);
+/// Words on stone for what cannot be done now.
+pub const FADED: Color = Color::srgba(0.13, 0.11, 0.09, 0.5);
+/// How thick a slab is under its face, its ink with it, and the room it leaves
+/// round what it holds.
+const UNDER: f32 = 14.0;
+pub const ROOM: f32 = 24.0;
 /// How dark the inside of an empty frame is.
 const HOLLOW: f32 = 0.28;
 
@@ -58,6 +70,33 @@ const HOLLOW: f32 = 0.28;
 pub const fn framed(side: f32) -> (f32, f32) {
     let whole = side * 7.0 / 6.0 + 3.0;
     (whole, 0.5 * (whole - side))
+}
+
+/// A slab that holds what `node` lays out, with room round it.
+pub fn slab(node: Node) -> impl Bundle {
+    let room = Val::Px(ROOM);
+    (Node { padding: UiRect { left: room, right: room, top: room, bottom: Val::Px(ROOM + UNDER) }, ..node }, Stone::Slab)
+}
+
+/// A row of a panel's list: what is chosen of them stands on a dark plate, its words
+/// in [`on`]'s colour.
+pub fn row(node: Node, chosen: bool) -> impl Bundle {
+    (node, Stone::Plate(if chosen { CHOSEN } else { Color::NONE }))
+}
+
+/// What a row's words are written in, by whether it is chosen and can be.
+pub fn on(chosen: bool, can: bool) -> Color {
+    match (chosen, can) {
+        (true, true) => ON_CHOSEN,
+        (true, false) => ON_CHOSEN.with_alpha(0.55),
+        (false, true) => super::lettering::INK,
+        (false, false) => FADED,
+    }
+}
+
+/// A dark stage sunk in a slab, where a thing is shown.
+pub fn stage(node: Node) -> impl Bundle {
+    (node, Stone::Ground(None), Outline::new(Val::Px(2.0), Val::ZERO, SUNK))
 }
 
 /// What a thing whose stats an attribute leads stands on, and the light behind it.
@@ -101,6 +140,7 @@ impl Stone {
             Stone::Rail { colour, share } => (5, light(colour), Vec4::ZERO, share),
             Stone::Hexagon(colour) => (6, light(colour), Vec4::ZERO, 0.0),
             Stone::Bar { colour, share } => (7, light(colour), Vec4::ZERO, share),
+            Stone::Plate(colour) => (8, light(colour), Vec4::ZERO, 0.0),
         };
         Drawn { tint, glow, cut, share, scale }
     }

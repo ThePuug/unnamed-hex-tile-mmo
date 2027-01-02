@@ -28,9 +28,9 @@ use common_bevy::{
 };
 use qrz::Qrz;
 
-use crate::plugins::lettering::signs;
+use crate::plugins::{lettering::{number, signs, Inked, CREAM, INK}, stone::{on, row as plate, slab}};
 use crate::systems::{
-    equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
+    character_panel::Panels,
     focus::{Focus, Panel},
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE},
     ghost::Ghost,
@@ -326,15 +326,11 @@ pub fn update_claim(
             Claimed::Hearth => "hearth-sandstone",
             Claimed::Home => Fixture::Tent.stem(),
         };
-        (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() })
+        (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(40.), height: Val::Px(40.), ..default() })
     };
-    let sign = |sign: &str| (Text::new(sign), signs(15.0), TextColor(Color::srgb(0.9, 0.9, 0.9)));
+    let sign = |sign: &str| (Text::new(sign), signs(22.0), TextColor(CREAM), Inked);
     commands
-        .spawn((
-            ClaimLine,
-            Node { position_type: PositionType::Absolute, top: Val::Percent(38.), left: Val::Percent(60.), align_items: AlignItems::Center, column_gap: Val::Px(8.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() },
-            BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
-        ))
+        .spawn((ClaimLine, Node { position_type: PositionType::Absolute, top: Val::Percent(38.), left: Val::Percent(60.), align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }))
         .with_children(|line| match shown {
             Shown::Asks(of) => {
                 line.spawn(icon(of));
@@ -604,7 +600,7 @@ pub struct BuildRows;
 
 /// Shows the panel while it is open and lays its rows out again whenever
 /// what it offers changes.
-pub fn update(mut commands: Commands, panel: Res<BuildPanel>, mut rows: Query<(Entity, &mut Node), With<BuildRows>>, asset_server: Res<AssetServer>) {
+pub fn update(mut commands: Commands, panel: Res<BuildPanel>, panels: Single<Entity, With<Panels>>, mut rows: Query<(Entity, &mut Node), With<BuildRows>>, asset_server: Res<AssetServer>) {
     if !panel.is_changed() {
         return;
     }
@@ -618,54 +614,41 @@ pub fn update(mut commands: Commands, panel: Res<BuildPanel>, mut rows: Query<(E
         Err(_) => commands
             .spawn((
                 BuildRows,
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Percent(45.),
-                    left: Val::Percent(60.),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.),
-                    padding: UiRect::all(Val::Px(10.)),
-                    border_radius: BorderRadius::all(Val::Px(6.)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
+                slab(Node { min_width: Val::Px(WIDE), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.), ..default() }),
+                ChildOf(*panels),
             ))
             .id(),
     };
     if !panel.open {
         return;
     }
-    let line = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(Color::srgb(0.85, 0.85, 0.85)));
+    let line = |text: String, colour: Color| (Text::new(text), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(colour));
     let icon = |path: String, side: f32| (ImageNode::new(asset_server.load(path)), Node { width: Val::Px(side), height: Val::Px(side), ..default() });
     let chosen = panel.placing;
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};
         if panel.choices.is_empty() {
-            list.spawn(line("Nothing you can build here".to_owned()));
+            list.spawn(line("Nothing you can build here".to_owned(), INK));
         }
         // A row to a choice: its key, its icon and name, and what it takes as the bag shows a stack
         for (row, choice) in panel.choices.iter().enumerate() {
             let lit = chosen.is_some_and(|(of, _)| of == *choice);
-            list.spawn((
-                Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), padding: UiRect::axes(Val::Px(8.), Val::Px(4.)), border: UiRect::all(Val::Px(1.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() },
-                BackgroundColor(if lit { CURSOR_ROW } else { OTHER_ROW }),
-                BorderColor::all(if lit { Color::srgb(0.95, 0.8, 0.3) } else { UNWORN }),
-            ))
+            list.spawn(plate(Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), padding: UiRect::axes(Val::Px(12.), Val::Px(4.)), ..default() }, lit))
             .with_children(|cell| {
                 crate::systems::keycap::keycap(cell, crate::caps!(ENTRY_KEYS)[row]);
                 cell.spawn(icon(choice.icon(), ROW_ICON));
-                cell.spawn((line(choice.name()), Node { flex_grow: 1.0, ..default() }));
+                cell.spawn((line(choice.name(), on(lit, true)), Node { flex_grow: 1.0, ..default() }));
                 for stack in choice.takes() {
                     let common::Stackable::Material(material) = stack.kind;
                     cell.spawn(icon(format!("icons/{}.png", material.stem()), ROW_ICON));
-                    cell.spawn(line(stack.count.to_string()));
+                    cell.spawn((Text::new(stack.count.to_string()), number(18.0), TextColor(on(lit, true))));
                 }
             });
         }
         // The row chosen, described, with what it takes written out
         match chosen {
             Some((choice, stood)) => {
-                list.spawn(line(choice.ingredients()));
+                list.spawn((line(choice.ingredients(), INK), Node { margin: UiRect::axes(Val::Px(12.), Val::Px(6.)), ..default() }));
                 let does = match choice {
                     _ if choice.placed() && stood.is_none() => "can't be placed here",
                     Choice::Build(_) | Choice::Raise(_) | Choice::Tower | Choice::Span => "build",
@@ -674,13 +657,18 @@ pub fn update(mut commands: Commands, panel: Res<BuildPanel>, mut rows: Query<(E
                 };
                 hint_row(list, None, &[Hint::key(crate::cap!(KEYCODE_PLACE), does), Hint::key(crate::cap!(KEYCODE_CLOSE), "back")]);
             }
-            None => hint_row(list, None, &[Hint::range(&crate::caps!(ENTRY_KEYS), "choose"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")]),
+            None => hint_row(list, None, &match panel.choices.len() {
+                0 => vec![Hint::key(crate::cap!(KEYCODE_CLOSE), "close")],
+                1 => vec![Hint::key(crate::caps!(ENTRY_KEYS)[0], "choose"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")],
+                count => vec![Hint::range(&crate::caps!(ENTRY_KEYS)[..count.min(ENTRY_KEYS.len())], "choose"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")],
+            }),
         }
     });
 }
 
-/// How large a row's icons are drawn.
-const ROW_ICON: f32 = 28.0;
+/// How large a row's icons are drawn, and how wide the panel is at the least, in px.
+const ROW_ICON: f32 = 34.0;
+const WIDE: f32 = 420.0;
 
 #[cfg(test)]
 mod tests {

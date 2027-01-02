@@ -3,16 +3,14 @@
 
 use bevy::prelude::*;
 
-use super::equipment_panel::UNWORN;
 
 /// How wide the mark a slider stands at is, and the place each has.
-const LIT: f32 = 8.0;
-const AT: Color = Color::srgb(0.85, 0.65, 0.13);
+const LIT: f32 = 10.0;
 
 /// The marks of a slider of `stops`, standing at `at`, along `parent`, a
 /// row that spaces them: the stop at `middle` stands taller, for a slider
-/// that goes either way from it.
-pub fn marks(parent: &mut ChildSpawnerCommands, stops: usize, at: usize, middle: Option<usize>) {
+/// that goes either way from it. They are drawn in `colour`, its words'.
+pub fn marks(parent: &mut ChildSpawnerCommands, stops: usize, at: usize, middle: Option<usize>, colour: Color) {
     for stop in 0..stops {
         let lit = stop == at;
         let (wide, tall) = match lit {
@@ -23,8 +21,8 @@ pub fn marks(parent: &mut ChildSpawnerCommands, stops: usize, at: usize, middle:
         // Every mark in as wide a place, so none moves as another is lit
         parent.spawn(Node { width: Val::Px(LIT), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }).with_children(|place| {
             place.spawn((
-                Node { width: Val::Px(wide), height: Val::Px(tall), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
-                BackgroundColor(if lit { AT } else { UNWORN }),
+                Node { width: Val::Px(wide), height: Val::Px(tall), ..default() },
+                BackgroundColor(colour),
             ));
         });
     }

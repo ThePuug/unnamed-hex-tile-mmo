@@ -15,6 +15,7 @@ use common_bevy::{
 };
 
 use crate::{
+    plugins::{lettering::{number, CREAM}, stone::Stone},
     systems::{
         character_panel::{CharacterPanelState, PanelTab},
         focus::Panel,
@@ -225,31 +226,28 @@ pub struct DropCount;
 
 /// Spawns the box under `parent`, choosing `count`: the text box between
 /// the keys that move it, and the keys that take the count, doing what
-/// `takes` says, and cancel.
-pub fn spawn_entry(parent: &mut ChildSpawnerCommands, count: u32, takes: &str) {
-    use crate::systems::keycap::{hint_row, keycap, Hint};
+/// `takes` says, and cancel, written in `colour`.
+pub fn spawn_entry(parent: &mut ChildSpawnerCommands, count: u32, takes: &str, colour: Color) {
+    use crate::systems::keycap::{hint_row_in, keycap, Hint};
     parent
         .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(6.), ..default() })
         .with_children(|line| {
             keycap(line, crate::cap!(KEYCODE_LESS));
             line.spawn((
                 Node {
-                    min_width: Val::Px(80.),
-                    padding: UiRect::axes(Val::Px(8.), Val::Px(3.)),
+                    min_width: Val::Px(90.),
+                    padding: UiRect::axes(Val::Px(10.), Val::Px(4.)),
                     justify_content: JustifyContent::FlexEnd,
-                    border: UiRect::all(Val::Px(1.)),
-                    border_radius: BorderRadius::all(Val::Px(3.)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.08, 0.08, 0.08)),
-                BorderColor::all(Color::srgb(0.6, 0.6, 0.6)),
+                Stone::Well,
             ))
             .with_children(|field| {
-                field.spawn((DropCount, Text::new(count.to_string()), TextFont { font_size: FontSize::Px(20.0), ..default() }, TextColor(Color::WHITE)));
+                field.spawn((DropCount, Text::new(count.to_string()), number(22.0), TextColor(CREAM)));
             });
             keycap(line, crate::cap!(KEYCODE_MORE));
         });
-    hint_row(parent, None, &[Hint::key(crate::cap!(KEYCODE_DROP), takes), Hint::key(crate::cap!(KEYCODE_CANCEL), "cancel")]);
+    hint_row_in(parent, None, &[Hint::key(crate::cap!(KEYCODE_DROP), takes), Hint::key(crate::cap!(KEYCODE_CANCEL), "cancel")], colour);
 }
 
 /// Writes the count chosen into the panel's text box.

@@ -30,6 +30,9 @@ pub enum Sign {
     Said,
     Home,
     Wagon,
+    Tick,
+    More,
+    Less,
 }
 
 /// A sign's shapes lie on a square this many units across, and its line reaches
@@ -43,9 +46,9 @@ const FINE: f32 = 2.5;
 type Shape = &'static [(f32, f32)];
 
 impl Sign {
-    const ALL: [Sign; 14] = [
+    const ALL: [Sign; 17] = [
         Sign::Swing, Sign::Parry, Sign::Dash, Sign::Lock, Sign::Character, Sign::Build, Sign::Map, Sign::Plan, Sign::Help, Sign::Menu,
-        Sign::Fight, Sign::Said, Sign::Home, Sign::Wagon,
+        Sign::Fight, Sign::Said, Sign::Home, Sign::Wagon, Sign::Tick, Sign::More, Sign::Less,
     ];
 
     fn shapes(self) -> &'static [Shape] {
@@ -110,6 +113,9 @@ impl Sign {
                 &[(5.0, 15.0), (8.0, 15.0), (10.0, 18.0), (8.0, 21.0), (5.0, 21.0), (3.0, 18.0)],
                 &[(16.0, 15.0), (19.0, 15.0), (21.0, 18.0), (19.0, 21.0), (16.0, 21.0), (14.0, 18.0)],
             ],
+            Sign::Tick => &[&[(2.0, 12.0), (5.0, 9.0), (10.0, 14.0), (19.0, 4.0), (22.0, 7.0), (10.0, 20.0)]],
+            Sign::More => &[&[(12.0, 2.0), (23.0, 21.0), (1.0, 21.0)]],
+            Sign::Less => &[&[(1.0, 3.0), (23.0, 3.0), (12.0, 22.0)]],
         }
     }
 }

@@ -14,10 +14,11 @@ use super::{creator::Creator, credits::CreditsPanel, Stage};
 use crate::{
     network::Route,
     plugins::{
-        lettering::heading,
+        lettering::{heading, INK},
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
+        stone::{on, row as plate, slab},
     },
-    systems::{closeup::Said, focus::Panel, text_box::TextBox, typing::Typed},
+    systems::{character_panel::{LEFT, TOP}, closeup::Said, focus::Panel, text_box::TextBox, typing::Typed},
 };
 
 /// A choice a screen lists.
@@ -207,24 +208,12 @@ pub struct MenuTitle;
 pub struct MenuRows;
 
 const WIDTH: f32 = 420.0;
-const TITLE: Color = Color::srgb(0.85, 0.75, 0.55);
-const PICKED: Color = Color::srgb(1.0, 0.9, 0.6);
-const PLAIN: Color = Color::srgb(0.75, 0.75, 0.75);
 
 pub fn setup(mut commands: Commands) {
     commands
         .spawn((
             MenuRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Px(WIDTH),
-                padding: UiRect::all(Val::Px(20.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                border_radius: BorderRadius::all(Val::Px(8.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.08, 0.08, 0.08, 0.95)),
+            slab(Node { position_type: PositionType::Absolute, width: Val::Px(WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() }),
             Visibility::Hidden,
             GlobalZIndex(1900),
         ))
@@ -232,25 +221,23 @@ pub fn setup(mut commands: Commands) {
             parent.spawn((
                 MenuTitle,
                 Text::new(""),
-                heading(25.0),
-                TextColor(TITLE),
+                heading(30.0),
+                TextColor(INK),
             ));
-            parent.spawn((MenuRows, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() }));
+            parent.spawn((MenuRows, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }));
         });
 }
 
-/// One choice, the mark of the one picked in a column of its own before it.
+/// One choice, the one picked on a dark plate.
 fn offer(parent: &mut ChildSpawnerCommands, label: &str, picked: bool) {
-    let say = |text: &str| (Text::new(text), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(if picked { PICKED } else { PLAIN }));
-    parent.spawn(Node::default()).with_children(|row| {
-        row.spawn((say(if picked { ">" } else { "" }), Node { width: Val::Px(20.0), ..default() }));
-        row.spawn(say(label));
-    });
+    parent
+        .spawn(plate(Node { padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)), ..default() }, picked))
+        .with_child((Text::new(label), TextFont { font_size: FontSize::Px(21.0), ..default() }, TextColor(on(picked, true))));
 }
 
 /// Shows the choices where the stage wants them — beside the figure on the
-/// character screen, under the status while connecting, in the middle of
-/// the world — unless another screen of the shell is over them, and
+/// character screen, under the status while connecting, where every panel
+/// stands in the world — unless another screen of the shell is over them, and
 /// redraws them when anything they show changes.
 pub fn draw(
     mut commands: Commands,
@@ -260,7 +247,7 @@ pub fn draw(
     credits: Res<CreditsPanel>,
     creator: Res<Creator>,
     mut root: Query<(&mut Visibility, &mut Node), With<MenuRoot>>,
-    mut title: Query<&mut Text, With<MenuTitle>>,
+    mut title: Query<(&mut Text, &mut Node), (With<MenuTitle>, Without<MenuRoot>)>,
     rows: Query<Entity, With<MenuRows>>,
 ) {
     if !stage.is_changed() && !menu.is_changed() && !panel.is_changed() && !credits.is_changed() && !creator.is_changed() {
@@ -272,24 +259,25 @@ pub fn draw(
         let shown = !panel.open && !credits.open && !creator.is_open() && !Choice::offered(stage).is_empty() && (menu.open || !in_world);
         visibility.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
         let (left, top, margin_left) = match stage {
-            Stage::CharacterSelect => (64.0, 45.0, 0.0),
-            Stage::Playing => (50.0, 40.0, -WIDTH / 2.0),
-            _ => (50.0, 60.0, -WIDTH / 2.0),
+            Stage::CharacterSelect => (Val::Percent(64.0), Val::Percent(42.0), 0.0),
+            Stage::Playing => (Val::Px(LEFT), Val::Px(TOP), 0.0),
+            _ => (Val::Percent(50.0), Val::Percent(60.0), -WIDTH / 2.0),
         };
-        node.left = Val::Percent(left);
-        node.top = Val::Percent(top);
-        node.margin = UiRect { left: Val::Px(margin_left), ..default() };
+        node.left = left;
+        node.top = top;
+        node.margin = UiRect::left(Val::Px(margin_left));
     }
-    if let Ok(mut title) = title.single_mut() {
+    if let Ok((mut title, mut node)) = title.single_mut() {
         title.0 = if in_world { "Menu".into() } else { String::new() };
+        node.display = if in_world { Display::Flex } else { Display::None };
     }
     let Ok(rows) = rows.single() else { return };
     commands.entity(rows).despawn_related::<Children>().with_children(|parent| {
         if menu.confirming {
             parent.spawn((
                 Text::new("Are you sure you want to return to character select?"),
-                TextFont { font_size: FontSize::Px(17.0), ..default() },
-                TextColor(PLAIN),
+                TextFont { font_size: FontSize::Px(18.0), ..default() },
+                TextColor(INK),
             ));
             for (label, picked) in [("Confirm", !menu.cancel_picked), ("Cancel", menu.cancel_picked)] {
                 offer(parent, label, picked);

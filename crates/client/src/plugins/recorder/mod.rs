@@ -524,12 +524,13 @@ fn hold_clock(recorder: Res<Recorder>, mut server: ResMut<Server>) {
 
 /// Presses and lets go of the keys the script holds, fires and taps.
 fn press_keys(mut recorder: ResMut<Recorder>, mut keyboard: ResMut<ButtonInput<KeyCode>>) {
-    let t = recorder.t();
-    let step = 1.0 / recorder.script.fps as f32;
+    // By the frame it falls in, which two of them never share
+    let (t, fps) = (recorder.t(), recorder.script.fps as f32);
+    let frame = |at: f32| (at * fps).round() as i32;
     let rolling = matches!(&recorder.phase, Phase::Roll(roll) if roll.armed);
     let presses: Vec<(Press, KeyCode)> = match (rolling, recorder.shot()) {
         (true, Some(shot)) => shot.input.iter()
-            .filter(|(at, ..)| *at >= t && *at < t + step)
+            .filter(|(at, ..)| frame(*at) == frame(t))
             .filter_map(|(_, press, name)| {
                 let code = key_code(name);
                 if code.is_none() {

@@ -22,10 +22,13 @@ use common_bevy::{
 
 use crate::{
     components::Viewed,
-    plugins::{lettering::GOLD, stone::{framed, Edge, Stone}},
+    plugins::{
+        lettering::{heading, number, CREAM, GOLD, INK, LESSER},
+        stone::{framed, row as plate, stage, Edge, Stone, FADED, ON_CHOSEN},
+    },
     systems::{
         action_bar::{icon_path, slot_frame, SlotEdge, SlotIcon, SlotKeybind, KEYS},
-        character_panel::{CharacterPanelState, PanelTab, TabContent},
+        character_panel::{CharacterPanelState, PanelTab, TabContent, WANTING},
         focus::Panel,
         gathering::ENTRY_KEYS,
         keycap::{hint_row, Hint},
@@ -39,42 +42,22 @@ const KEYCODE_NEXT_ROW: KeyCode = KeyCode::NumpadDecimal;
 const ROWS: [SkillKind; 5] = [SkillKind::Strike, SkillKind::Defence, SkillKind::Stance, SkillKind::Wound, SkillKind::Rune];
 
 const PICKED: Color = GOLD;
-const PLAIN: Color = Color::srgb(0.85, 0.85, 0.85);
+/// What a skill is drawn through that the digits do not pick from now, or that is
+/// more than its holder carries
 const DIM: Color = Color::srgb(0.5, 0.5, 0.5);
-const REFUSED: Color = Color::srgb(0.9, 0.45, 0.35);
 /// The stone of a skill that is not on the bar
 const OFF_BAR: Color = Color::srgb(0.3, 0.28, 0.24);
-/// The card: landscape, its icon the art beside its text
-const CARD_WIDTH: f32 = 440.0;
-const ART_PX: f32 = 112.0;
-/// A cost's pill, wide enough for its longest number, an activation to a
-/// tenth: 1.5s
-const PILL_WIDTH: f32 = 48.0;
-const PILL_HEIGHT: f32 = 26.0;
-const CARD_FILL: Color = Color::srgb(0.13, 0.12, 0.10);
-const CARD_EDGE: Color = Color::srgb(0.62, 0.50, 0.30);
-const TITLE_FILL: Color = Color::srgb(0.24, 0.21, 0.17);
-const TEXT_FILL: Color = Color::srgb(0.19, 0.18, 0.15);
-const TITLE: Color = Color::srgb(0.96, 0.92, 0.82);
-/// The pills a skill's costs stand in: load violet, endurance green,
-/// activation yellow as its bar is, recharge blue, each number dark on it
-const LOAD: Color = Color::srgb(0.72, 0.56, 0.86);
-const ENDURANCE: Color = Color::srgb(0.30, 0.66, 0.30);
-const ACTIVATION: Color = Color::srgb(0.90, 0.76, 0.20);
-const RECHARGE: Color = Color::srgb(0.45, 0.62, 0.85);
-const ON_COST: Color = Color::srgb(0.08, 0.08, 0.06);
-const RULES_FONT: f32 = 15.0;
+/// The card of the skill picked, in px: as tall as the bar beside it
+const CARD_PX: Vec2 = Vec2::new(340.0, 196.0);
 /// Side of the picture in one of the bar's slots in the tab, and the room
 /// between them
-const SLOT_PX: f32 = 66.0;
-const SLOT_GAP_PX: f32 = 10.0;
+const SLOT_PX: f32 = 62.0;
+const SLOT_GAP_PX: f32 = 8.0;
 /// That of a row's, and the width of its tile: the slot over its name
-const POOL_PX: f32 = 54.0;
-const TILE_PX: f32 = POOL_PX + 32.0;
-const NAME_FONT: f32 = 13.0;
-/// A name's room: two lines, whichever it takes, so no row shifts as
-/// another is shown
-const NAME_PX: f32 = 2.0 * NAME_FONT * 1.3;
+const POOL_PX: f32 = 46.0;
+const TILE_PX: f32 = 85.0;
+const KIND_PX: f32 = 88.0;
+const NAME_FONT: f32 = 14.0;
 
 /// The tab's picture of the bar, its slots laid anew as the bar changes.
 #[derive(Component)]
@@ -92,12 +75,15 @@ pub struct PoolEntry {
     column: usize,
 }
 
+/// A row's skill's slot, in its tile.
+#[derive(Component)]
+pub struct PoolSlot;
+
 /// The card of the skill picked, shown while one is.
 #[derive(Component)]
 pub struct SkillCard;
 
-/// What a text of the card says of the skill picked, or, under it, why the
-/// skill stays off the bar for now.
+/// What a text of the card says of the skill picked.
 #[derive(Clone, Copy, Component)]
 pub enum Said {
     Name,
@@ -107,7 +93,6 @@ pub enum Said {
     Recharge,
     Kind,
     Does,
-    Refusal,
 }
 
 /// The bar's load against the Repertoire that carries it, under the tab's
@@ -121,10 +106,6 @@ fn load(load: f32) -> String {
     let tenths = (load * 10.0).round() / 10.0;
     if tenths.fract() == 0.0 { format!("{tenths:.0}") } else { format!("{tenths:.1}") }
 }
-
-/// The card's art: the skill picked's icon, loaded as the skill changes.
-#[derive(Component, Default)]
-pub struct CardArt(Option<AbilityType>);
 
 /// The Approaches in the order every row stands in
 const COLUMNS: [Approach; 6] = [Approach::Direct, Approach::Subversive, Approach::Opportunistic, Approach::Vigilant, Approach::Binding, Approach::Fluid];
@@ -149,8 +130,8 @@ fn kind_name(kind: SkillKind) -> &'static str {
     }
 }
 
-fn text(color: Color, size: f32) -> (Text, TextFont, TextColor) {
-    (Text::new(""), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color))
+fn words(size: f32, colour: Color) -> impl Bundle {
+    (Text::default(), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(colour))
 }
 
 /// The tile of `entry` under `parent`: its skill's slot, the digit that
@@ -158,116 +139,48 @@ fn text(color: Color, size: f32) -> (Text, TextFont, TextColor) {
 fn pool_tile(parent: &mut ChildSpawnerCommands, entry: PoolEntry, asset_server: &AssetServer) {
     let skill = row(entry.row)[entry.column];
     parent
-        .spawn(Node { width: Val::Px(TILE_PX), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(2.), ..default() })
+        .spawn((entry, plate(Node { width: Val::Px(TILE_PX), padding: UiRect::axes(Val::Px(0.), Val::Px(4.)), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(3.), ..default() }, false)))
         .with_children(|tile| {
-            slot_frame(tile, crate::caps!(ENTRY_KEYS)[entry.column], Some(asset_server.load(icon_path(skill))), POOL_PX, true).insert(entry);
+            slot_frame(tile, crate::caps!(ENTRY_KEYS)[entry.column], Some(asset_server.load(icon_path(skill))), POOL_PX, true).insert((entry, PoolSlot));
             tile.spawn((
                 entry,
                 Text::new(name(skill)),
                 TextFont { font_size: FontSize::Px(NAME_FONT), ..default() },
-                TextColor(PLAIN),
+                bevy::text::LineHeight::RelativeToFont(1.0),
+                TextColor(INK),
                 TextLayout::justify(Justify::Center),
-                Node { width: Val::Px(TILE_PX), height: Val::Px(NAME_PX), ..default() },
             ));
         });
 }
 
-/// A pill of `fill` under `parent`, a cost's number on it, one size
-/// whatever the number.
-fn cost_pill(parent: &mut ChildSpawnerCommands, said: Said, fill: Color) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Px(PILL_WIDTH),
-                height: Val::Px(PILL_HEIGHT),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(2.)),
-                border_radius: BorderRadius::MAX,
-                ..default()
-            },
-            BackgroundColor(fill),
-            BorderColor::all(ON_COST),
-        ))
-        .with_children(|pill| {
-            pill.spawn((said, text(ON_COST, 13.0)));
-        });
+/// One of a skill's costs under `parent`: its number over what it is of.
+fn cost(parent: &mut ChildSpawnerCommands, said: Said, of: &str) {
+    parent.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|cost| {
+        cost.spawn((said, Text::default(), number(20.0), TextColor(CREAM)));
+        cost.spawn((Text::new(of), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(LESSER)));
+    });
 }
 
-/// The card under `parent`, hidden until a skill is picked: a title bar
-/// with its name and its cost pills, then its icon framed as the art
-/// beside a box with its kind over what it does.
+/// The card under `parent`, hidden until a skill is picked: its name and kind, what
+/// it costs, and what it does.
 fn spawn_card(parent: &mut ChildSpawnerCommands) {
-    parent
-        .spawn((
-            SkillCard,
-            Visibility::Hidden,
-            Node {
-                width: Val::Px(CARD_WIDTH),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.),
-                padding: UiRect::all(Val::Px(6.)),
-                border: UiRect::all(Val::Px(3.)),
-                border_radius: BorderRadius::all(Val::Px(10.0)),
-                ..default()
-            },
-            BackgroundColor(CARD_FILL),
-            BorderColor::all(CARD_EDGE),
-        ))
-        .with_children(|card| {
-            card.spawn((
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::axes(Val::Px(10.), Val::Px(4.)),
-                    border: UiRect::all(Val::Px(1.)),
-                    border_radius: BorderRadius::all(Val::Px(6.0)),
-                    ..default()
-                },
-                BackgroundColor(TITLE_FILL),
-                BorderColor::all(CARD_EDGE),
-            ))
-            .with_children(|bar| {
-                bar.spawn((Said::Name, text(TITLE, 18.0)));
-                bar.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.), ..default() }).with_children(|costs| {
-                    cost_pill(costs, Said::Load, LOAD);
-                    cost_pill(costs, Said::Endurance, ENDURANCE);
-                    cost_pill(costs, Said::Activation, ACTIVATION);
-                    cost_pill(costs, Said::Recharge, RECHARGE);
-                });
+    let fill = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    parent.spawn((SkillCard, Visibility::Hidden, stage(Node { width: Val::Px(CARD_PX.x), height: Val::Px(CARD_PX.y), flex_shrink: 0.0, ..default() }))).with_children(|card| {
+        card.spawn((fill.clone(), BackgroundColor(INK.with_alpha(0.5))));
+        card.spawn(Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(11.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), overflow: Overflow::clip(), ..fill }).with_children(|card| {
+            card.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Baseline, ..default() }).with_children(|title| {
+                title.spawn((Said::Name, Text::default(), heading(23.0), TextColor(CREAM)));
+                title.spawn((Said::Kind, words(16.0, LESSER)));
             });
-            card.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(8.), ..default() }).with_children(|body| {
-                body.spawn((
-                    Node { border: UiRect::all(Val::Px(2.)), flex_shrink: 0.0, align_self: AlignSelf::FlexStart, ..default() },
-                    BorderColor::all(CARD_EDGE),
-                ))
-                .with_children(|frame| {
-                    frame.spawn((CardArt::default(), ImageNode::default(), Node { width: Val::Px(ART_PX), height: Val::Px(ART_PX), ..default() }));
-                });
-                body.spawn((
-                    Node {
-                        flex_direction: FlexDirection::Column,
-                        flex_grow: 1.0,
-                        row_gap: Val::Px(6.),
-                        // As tall as the art, whatever the skill says, so
-                        // no skill's card stands taller than another's
-                        height: Val::Px(ART_PX + 4.0),
-                        overflow: Overflow::clip(),
-                        padding: UiRect::all(Val::Px(8.)),
-                        border: UiRect::all(Val::Px(1.)),
-                        border_radius: BorderRadius::all(Val::Px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(TEXT_FILL),
-                    BorderColor::all(CARD_EDGE),
-                ))
-                .with_children(|rules| {
-                    rules.spawn((Said::Kind, text(DIM, 13.0)));
-                    rules.spawn((Said::Does, text(PLAIN, RULES_FONT)));
-                });
+            card.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|costs| {
+                cost(costs, Said::Load, "load");
+                cost(costs, Said::Endurance, "endurance");
+                cost(costs, Said::Activation, "to activate");
+                cost(costs, Said::Recharge, "to recharge");
             });
+            card.spawn((Said::Does, words(16.0, CREAM)));
         });
+    });
 }
 
 /// Spawns the tab's content under `content`, hidden until the tab is chosen.
@@ -275,18 +188,18 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
     commands
         .spawn((
             TabContent(PanelTab::Skills),
-            Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: Val::Px(10.), ..default() },
+            Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), ..default() },
             ChildOf(content),
         ))
         .with_children(|tab| {
             hint_row(tab, None, &[
                 Hint::key(crate::cap!(KEYCODE_NEXT_ROW), "next row"),
                 Hint::range(&crate::caps!(ENTRY_KEYS), "pick"),
-                Hint::range(&crate::caps!(KEYS), "put it on that key, or take it off its own, out of combat"),
+                Hint::range(&crate::caps!(KEYS), "put it on, or take it off"),
             ]);
             // The bar, and beside it what the skill picked is
-            tab.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), ..default() }).with_children(|top| {
-                top.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.), ..default() }).with_children(|bar| {
+            tab.spawn(Node { column_gap: Val::Px(20.), height: Val::Px(CARD_PX.y), justify_content: JustifyContent::SpaceBetween, margin: UiRect::vertical(Val::Px(6.)), ..default() }).with_children(|top| {
+                top.spawn(Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|bar| {
                     bar.spawn((
                         Node {
                             display: Display::Grid,
@@ -297,17 +210,14 @@ pub fn spawn_tab(commands: &mut Commands, content: Entity, asset_server: &AssetS
                         },
                         PanelBar,
                     ));
-                    bar.spawn((BarLoad, text(PLAIN, 16.0)));
+                    bar.spawn((BarLoad, words(17.0, INK)));
                 });
-                top.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), ..default() }).with_children(|side| {
-                    spawn_card(side);
-                    side.spawn((Said::Refusal, text(REFUSED, 14.0)));
-                });
+                spawn_card(top);
             });
-            tab.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), ..default() }).with_children(|rows| {
+            tab.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(1.), ..default() }).with_children(|rows| {
                 for (at, kind) in ROWS.into_iter().enumerate() {
-                    rows.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::FlexStart, ..default() }).with_children(|line| {
-                        line.spawn((Text::new(kind_name(kind)), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(DIM), Node { width: Val::Px(80.0), ..default() }));
+                    rows.spawn(Node::default()).with_children(|line| {
+                        line.spawn((Text::new(kind_name(kind)), heading(19.0), TextColor(INK), Node { width: Val::Px(KIND_PX), margin: UiRect::top(Val::Px(16.)), ..default() }));
                         for column in 0..row(at).len() {
                             pool_tile(line, PoolEntry { row: at, column }, asset_server);
                         }
@@ -433,7 +343,8 @@ pub fn update(
     tuning: Res<Tuning>,
     player: Query<(&Loadout, Option<&ActorAttributes>), With<Viewed>>,
     slots: Query<(&BarSlot, &Children)>,
-    entries: Query<(&PoolEntry, &Children)>,
+    entries: Query<(&PoolEntry, &Children), With<PoolSlot>>,
+    mut tiles: Query<(&PoolEntry, &mut Stone), (With<Node>, Without<SlotEdge>, Without<PoolSlot>)>,
     mut names: Query<(&PoolEntry, &mut TextColor), With<Text>>,
     mut edges: Query<&mut Stone, With<SlotEdge>>,
     mut icons: Query<&mut ImageNode, With<SlotIcon>>,
@@ -486,25 +397,27 @@ pub fn update(
     }
     for (entry, mut color) in &mut names {
         let skill = row(entry.row)[entry.column];
-        let tint = if state.picked == Some(skill) { PICKED } else if entry.row == state.skill_row { PLAIN } else { DIM };
+        let tint = if state.picked == Some(skill) { ON_CHOSEN } else if entry.row == state.skill_row { INK } else { FADED };
         color.set_if_neq(TextColor(tint));
+    }
+    for (entry, mut stone) in &mut tiles {
+        let picked = state.picked == Some(row(entry.row)[entry.column]);
+        stone.set_if_neq(Stone::Plate(if picked { crate::plugins::stone::CHOSEN } else { Color::NONE }));
     }
 }
 
-/// Shows the card of the skill picked, and under it why the skill stays
-/// off the bar while the player fights; with none picked, no card. Under
+/// Shows the card of the skill picked; with none picked, no card. Under
 /// the bar, its load against the Repertoire, red where that is more than it
-/// carries, or would be with the skill picked on an empty key.
+/// carries, or would be with the skill picked on an empty key, or while the
+/// player fights, when the bar stays as it is.
 #[allow(clippy::too_many_arguments)]
 pub fn update_card(
     state: Res<CharacterPanelState>,
     tuning: Res<Tuning>,
-    asset_server: Res<AssetServer>,
     player: Query<(Option<&Loadout>, Option<&ActorAttributes>, Option<&CombatState>), With<Viewed>>,
     mut card: Query<&mut Visibility, With<SkillCard>>,
     mut texts: Query<(&Said, &mut Text), Without<BarLoad>>,
     mut carried: Query<(&mut Text, &mut TextColor), With<BarLoad>>,
-    mut art: Query<(&mut CardArt, &mut ImageNode)>,
 ) {
     if !state.visible || state.tab != PanelTab::Skills {
         return;
@@ -517,8 +430,7 @@ pub fn update_card(
     let fighting = combat.is_some_and(|combat| combat.in_combat);
     for (said, mut text) in &mut texts {
         let now = match (said, state.picked) {
-            (Said::Refusal, Some(_)) if fighting => "In combat: the bar changes once out of it".to_string(),
-            (Said::Refusal, _) | (_, None) => String::new(),
+            (_, None) => String::new(),
             (Said::Name, Some(skill)) => name(skill),
             (Said::Load, Some(skill)) => load(tuning.load(skill)),
             (Said::Endurance, Some(skill)) => format!("{:.0}", tuning.cost(skill)),
@@ -532,17 +444,12 @@ pub fn update_card(
         }
     }
     if let (Ok((mut text, mut color)), Some(held)) = (carried.single_mut(), held) {
-        let (now, fits) = bar_load(held, state.picked, &attrs, &tuning);
+        let (load, fits) = bar_load(held, state.picked, &attrs, &tuning);
+        let now = if fighting { format!("Load {load}, and no change in combat") } else { format!("Load {load} of your Repertoire") };
         if text.0 != now {
             text.0 = now;
         }
-        color.set_if_neq(TextColor(if fits { PLAIN } else { REFUSED }));
-    }
-    if let (Ok((mut shown, mut image)), Some(skill)) = (art.single_mut(), state.picked) {
-        if shown.0 != Some(skill) {
-            shown.0 = Some(skill);
-            image.image = asset_server.load(icon_path(skill));
-        }
+        color.set_if_neq(TextColor(if fits && !fighting { INK } else { WANTING }));
     }
 }
 

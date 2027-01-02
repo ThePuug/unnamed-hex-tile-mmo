@@ -13,8 +13,8 @@ pub const KEY_CHARS: usize = 4;
 /// Room for the widest cap, where caps stand in a column of their own
 pub const KEY_WIDTH: f32 = 46.0;
 const KEY_FONT: f32 = 14.0;
-/// What a hint writes between caps and after them.
-const HINT_TEXT: Color = Color::srgb(0.65, 0.65, 0.65);
+/// What a hint writes between caps and after them, on stone.
+const HINT_FONT: f32 = 17.0;
 
 /// The keys a cap stands for: its own, or every key of the run it ends.
 #[derive(Component)]
@@ -215,57 +215,66 @@ impl<'a> Hint<'a> {
     }
 }
 
-fn hint_text(parent: &mut ChildSpawnerCommands, text: &str, margin: UiRect) {
+fn hint_text(parent: &mut ChildSpawnerCommands, text: &str, margin: UiRect, colour: Color) {
     parent.spawn((
         Text::new(text),
-        TextFont { font_size: FontSize::Px(KEY_FONT), ..default() },
-        TextColor(HINT_TEXT),
+        TextFont { font_size: FontSize::Px(HINT_FONT), ..default() },
+        TextColor(colour),
         Node { margin, ..default() },
     ));
 }
 
-/// One hint laid along `row`: its caps, what joins them, and what it does.
-fn hint(row: &mut ChildSpawnerCommands, hint: &Hint) {
+/// A hint's caps along `row`, and what joins them.
+fn caps_of(row: &mut ChildSpawnerCommands, hint: &Hint, colour: Color) {
     if hint.run {
         let (Some(&first), Some(&last)) = (hint.keys.first(), hint.keys.last()) else { return };
         let names: Vec<KeyCode> = hint.keys.iter().map(|cap| cap.key).collect();
         cap_at(row, first, names.clone(), Node::default());
-        hint_text(row, "-", UiRect::default());
+        hint_text(row, "\u{2013}", UiRect::default(), colour);
         cap_at(row, last, names, Node::default());
     } else {
         for (i, &key) in hint.keys.iter().enumerate() {
             if i > 0 {
-                hint_text(row, "/", UiRect::default());
+                hint_text(row, "/", UiRect::default(), colour);
             }
             keycap(row, key);
         }
     }
-    hint_text(row, hint.does, UiRect::right(Val::Px(12.)));
 }
 
-/// A line of hints under `parent`, after `title` where there is one.
+/// A line of hints on stone under `parent`, after `title` where there is one.
 pub fn hint_row(parent: &mut ChildSpawnerCommands, title: Option<&str>, hints: &[Hint]) {
+    hint_row_in(parent, title, hints, INK);
+}
+
+/// The same, written in `colour`, on what is not stone.
+pub fn hint_row_in(parent: &mut ChildSpawnerCommands, title: Option<&str>, hints: &[Hint], colour: Color) {
     parent
         .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(5.), row_gap: Val::Px(4.), flex_wrap: FlexWrap::Wrap, ..default() })
         .with_children(|row| {
             if let Some(title) = title {
-                hint_text(row, title, UiRect::right(Val::Px(12.)));
+                hint_text(row, title, UiRect::right(Val::Px(12.)), colour);
             }
             for h in hints {
-                hint(row, h);
+                caps_of(row, h, colour);
+                hint_text(row, h.does, UiRect::right(Val::Px(12.)), colour);
             }
         });
 }
 
-/// Hints stacked under `parent`, one to a line, set to its right edge.
+/// Hints stacked under `parent`, one to a line, their caps in a column of
+/// their own.
 pub fn hint_column(parent: &mut ChildSpawnerCommands, hints: &[Hint], place: Node) {
     parent
-        .spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Px(4.), ..place })
+        .spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(9.), ..place })
         .with_children(|column| {
             for h in hints {
                 column
-                    .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(5.), ..default() })
-                    .with_children(|row| hint(row, h));
+                    .spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() })
+                    .with_children(|row| {
+                        row.spawn(Node { min_width: Val::Px(KEY_WIDTH), justify_content: JustifyContent::FlexEnd, align_items: AlignItems::Center, column_gap: Val::Px(5.), ..default() }).with_children(|caps| caps_of(caps, h, INK));
+                        hint_text(row, h.does, UiRect::default(), INK);
+                    });
             }
         });
 }

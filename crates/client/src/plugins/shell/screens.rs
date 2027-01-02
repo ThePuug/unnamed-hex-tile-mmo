@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use super::{Loading, Stage, LINES};
 use crate::{
     network::{ClientNet, Link, Route},
-    plugins::lettering::{beside, heading, signs, Inked, CREAM},
+    plugins::{lettering::{beside, heading, signs, Inked, CREAM, LESSER}, stone::Stone},
     systems::{closeup::Said, equipment_panel::CloseupView},
 };
 
@@ -43,10 +43,7 @@ pub struct LineCount(usize);
 pub struct Rtt;
 
 const BACKDROP: Color = Color::srgb(0.035, 0.035, 0.04);
-const STATUS: Color = Color::srgb(0.85, 0.75, 0.55);
-const DETAIL: Color = Color::srgb(0.55, 0.55, 0.55);
-const BAR_BACK: Color = Color::srgb(0.15, 0.15, 0.15);
-const BAR_FILL: Color = Color::srgb(0.75, 0.6, 0.3);
+const BAR_FILL: Color = Color::srgb_u8(0xe0, 0xb0, 0x64);
 const BAR_WIDTH: f32 = 300.0;
 /// The room a line's name takes before its bar, and its count after.
 const NAME_WIDTH: f32 = 250.0;
@@ -80,8 +77,8 @@ pub fn setup(mut commands: Commands) {
             parent.spawn((
                 Status,
                 Text::new(""),
-                heading(26.0),
-                TextColor(STATUS),
+                heading(30.0),
+                TextColor(CREAM),
             ));
             parent
                 .spawn((Lines, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), display: Display::None, ..default() }))
@@ -94,17 +91,16 @@ pub fn setup(mut commands: Commands) {
                                     LineName(line),
                                     Node { width: Val::Px(NAME_WIDTH), ..default() },
                                     Text::new(""),
-                                    TextFont { font_size: FontSize::Px(14.0), ..default() },
-                                    TextColor(DETAIL),
+                                    TextFont { font_size: FontSize::Px(17.0), ..default() },
+                                    TextColor(LESSER),
                                 ));
-                                row.spawn((Node { width: Val::Px(BAR_WIDTH), height: Val::Px(8.0), ..default() }, BackgroundColor(BAR_BACK)))
-                                    .with_child((LineFill(line), Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(BAR_FILL)));
+                                row.spawn((LineFill(line), Node { width: Val::Px(BAR_WIDTH), height: Val::Px(12.0), ..default() }, Stone::Rail { colour: BAR_FILL, share: 0.0 }));
                                 row.spawn((
                                     LineCount(line),
                                     Node { width: Val::Px(COUNT_WIDTH), ..default() },
                                     Text::new(""),
-                                    TextFont { font_size: FontSize::Px(14.0), ..default() },
-                                    TextColor(DETAIL),
+                                    TextFont { font_size: FontSize::Px(17.0), ..default() },
+                                    TextColor(LESSER),
                                 ));
                             });
                     }
@@ -112,8 +108,8 @@ pub fn setup(mut commands: Commands) {
             parent.spawn((
                 Detail,
                 Text::new(""),
-                TextFont { font_size: FontSize::Px(14.0), ..default() },
-                TextColor(DETAIL),
+                TextFont { font_size: FontSize::Px(17.0), ..default() },
+                TextColor(LESSER),
             ));
         });
 
@@ -200,9 +196,9 @@ pub fn draw(
 pub fn draw_lines(
     stage: Res<State<Stage>>,
     loading: Res<Loading>,
-    mut lines: Query<&mut Node, (With<Lines>, Without<LineFill>)>,
+    mut lines: Query<&mut Node, With<Lines>>,
     mut names: Query<(&LineName, &mut Text), Without<LineCount>>,
-    mut fills: Query<(&LineFill, &mut Node), Without<Lines>>,
+    mut fills: Query<(&LineFill, &mut Stone)>,
     mut counts: Query<(&LineCount, &mut Text), Without<LineName>>,
 ) {
     let loading_now = *stage.get() == Stage::Loading;
@@ -223,12 +219,9 @@ pub fn draw_lines(
             text.0 = name.to_string();
         }
     }
-    for (LineFill(line), mut node) in &mut fills {
+    for (LineFill(line), mut stone) in &mut fills {
         let share = said.get(*line).filter(|l| l.want > 0).map_or(0.0, |l| l.have as f32 / l.want as f32);
-        let width = Val::Percent(100.0 * share.clamp(0.0, 1.0));
-        if node.width != width {
-            node.width = width;
-        }
+        stone.set_if_neq(Stone::Rail { colour: BAR_FILL, share: share.clamp(0.0, 1.0) });
     }
     for (LineCount(line), mut text) in &mut counts {
         let count = said.get(*line).map_or(String::new(), |l| format!("{} / {}", l.have, l.want));

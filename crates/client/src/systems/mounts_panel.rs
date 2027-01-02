@@ -12,21 +12,19 @@ use common_bevy::{
     settings::Settings,
 };
 
-use crate::plugins::{lettering::GOLD, stone::{framed, Edge, Stone}};
+use crate::plugins::{lettering::{heading, GOLD, INK}, stone::{framed, stage, Edge, Stone}};
 use crate::systems::{
     action_bar::{SlotEdge, SlotVeil, GREYED},
     character_panel::{CharacterPanelState, PanelTab, TabContent},
-    equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
+    cell::{holding, Holds, Marks, CELL},
     gathering::ENTRY_KEYS,
     input::KEYCODE_JUMP,
     keycap::{corner_keycap, hint_row, Hint},
     mount::KEYCODE_MOUNT,
 };
 
-const EQUIPPED: Color = Color::srgb(0.85, 0.65, 0.13);
-const PALE: Color = Color::srgb(0.6, 0.6, 0.6);
-const COLUMN: f32 = 330.0;
-const HELD: f32 = 104.0;
+const COLUMN: f32 = 333.0;
+const HELD: f32 = 150.0;
 
 /// The place of a mount: the first, or the second.
 #[derive(Clone, Copy, Component, Debug, PartialEq, Eq)]
@@ -60,12 +58,6 @@ pub struct Held {
 #[derive(Component)]
 pub struct Unlocked(Place);
 
-/// A mount's cell, and the line beside it that says how it goes.
-#[derive(Component)]
-pub struct Cell(Kind);
-#[derive(Component)]
-pub struct Goes(Kind);
-
 /// Where a mount's icon is: a picture of its model, as an item's is.
 fn icon(kind: Kind) -> &'static str {
     match kind {
@@ -94,35 +86,23 @@ fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), ..default() }
 }
 
-fn square(size: f32) -> (Node, BackgroundColor, BorderColor) {
-    let node = Node {
-        width: Val::Px(size),
-        height: Val::Px(size),
-        flex_shrink: 0.0,
-        justify_content: JustifyContent::Center,
-        align_items: AlignItems::Center,
-        border: UiRect::all(Val::Px(2.)),
-        border_radius: BorderRadius::all(Val::Px(4.)),
-        ..default()
-    };
-    (node, BackgroundColor(OTHER_ROW), BorderColor::all(UNWORN))
-}
-
 /// Spawns the tab's content under `content`, hidden until the tab is chosen.
 pub fn spawn_tab(commands: &mut Commands, content: Entity) {
     commands
-        .spawn((TabContent(PanelTab::Mounts), Node { display: Display::None, column_gap: Val::Px(24.), ..default() }, ChildOf(content)))
+        .spawn((TabContent(PanelTab::Mounts), Node { display: Display::None, column_gap: Val::Px(20.), ..default() }, ChildOf(content)))
         .with_children(|tab| {
             for (place, name, key, does) in [
                 (Place::First, "First mount", crate::cap!(KEYCODE_MOUNT), "from the ground"),
                 (Place::Second, "Second mount", crate::cap!(KEYCODE_JUMP), "in the air"),
             ] {
-                tab.spawn(Node { width: Val::Px(COLUMN), ..column(10.) }).with_children(|at| {
-                    hint_row(at, Some(name), &[Hint::key(key, does)]);
-                    at.spawn(square(HELD)).insert(BorderColor::all(EQUIPPED)).with_children(|cell| {
-                        cell.spawn((Held { place, shown: None }, ImageNode::default(), Node { width: Val::Px(HELD - 8.), height: Val::Px(HELD - 8.), ..default() }));
+                tab.spawn(Node { width: Val::Px(COLUMN), ..column(12.) }).with_children(|at| {
+                    at.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(12.), ..default() }).with_children(|title| {
+                        title.spawn((Text::new(name), heading(21.), TextColor(INK)));
+                        hint_row(title, None, &[Hint::key(key, does)]);
                     });
-                    at.spawn((Unlocked(place), column(6.)));
+                    at.spawn(stage(Node { width: Val::Px(COLUMN), height: Val::Px(HELD), justify_content: JustifyContent::Center, ..default() }))
+                        .with_child((Held { place, shown: None }, ImageNode::default(), Node { width: Val::Px(HELD), height: Val::Px(HELD), ..default() }));
+                    at.spawn((Unlocked(place), column(10.)));
                 });
             }
         });
@@ -253,33 +233,44 @@ pub fn do_mounts(mut reader: MessageReader<Do>, mut commands: Commands) {
     }
 }
 
-/// Lists the mounts unlocked again whenever they change.
+/// What the tab lists of `unlocked`: each mount, whether it is the one a player under
+/// `status` has with it, and how it goes.
+fn told(unlocked: &Mounts, status: &Status, settings: &Settings) -> Vec<(Kind, bool, String)> {
+    listed(unlocked).into_iter().map(|kind| (kind, Place::of(kind).holds(status) == kind, goes(kind, settings))).collect()
+}
+
+/// Lists the mounts unlocked, each with how it goes, again whenever any of that or
+/// the one the player has with it changes.
 pub fn list(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    player: Query<&Mounts, (With<Actor>, With<PlayerControlled>, Changed<Mounts>)>,
+    settings: Res<Settings>,
+    player: Query<(&Mounts, &Status), (With<Actor>, With<PlayerControlled>)>,
     lists: Query<(Entity, &Unlocked)>,
+    mut shown: Local<Option<Vec<(Kind, bool, String)>>>,
 ) {
-    let Ok(unlocked) = player.single() else { return };
-    let text = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
+    let Ok((unlocked, status)) = player.single() else { return };
+    let now = told(unlocked, status, &settings);
+    if shown.as_ref() == Some(&now) {
+        return;
+    }
+    let text = |says: String, size: f32| (Text::new(says), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(INK));
     for (list, place) in &lists {
         commands.entity(list).despawn_related::<Children>();
         commands.entity(list).with_children(|rows| {
-            for (kind, cap) in listed(unlocked).into_iter().zip(crate::caps!(ENTRY_KEYS)).filter(|&(kind, _)| Place::of(kind) == place.0) {
-                rows.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), ..default() }).with_children(|row| {
-                    row.spawn((Cell(kind), square(CELL))).with_children(|cell| {
-                        cell.spawn((ImageNode::new(asset_server.load(icon(kind))), Node { width: Val::Px(CELL - 8.), height: Val::Px(CELL - 8.), ..default() }));
-                        corner_keycap(cell, cap);
-                    });
-                    row.spawn(column(2.)).with_children(|says| {
-                        says.spawn((Text::new(kind.name()), text(15.)));
-                        says.spawn((Goes(kind), Text::default(), text(12.), TextColor(PALE)));
-                        says.spawn((Text::new(kind.says()), text(12.), TextColor(PALE)));
+            for (&(kind, with, ref goes), cap) in now.iter().zip(crate::caps!(ENTRY_KEYS)).filter(|((kind, ..), _)| Place::of(*kind) == place.0) {
+                rows.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(14.), ..default() }).with_children(|row| {
+                    holding(row, CELL, Some(Holds::plain(asset_server.load(icon(kind)))), Marks { key: Some(cap), worn: with, ..default() });
+                    row.spawn(Node { flex_shrink: 1.0, ..column(2.) }).with_children(|says| {
+                        says.spawn(text(kind.name().to_string(), 19.));
+                        says.spawn(text(goes.clone(), 16.));
+                        says.spawn(text(kind.says().to_string(), 16.));
                     });
                 });
             }
         });
     }
+    *shown = Some(now);
 }
 
 /// While the tab shows, a digit takes the mount of its cell as the second. The
@@ -302,15 +293,12 @@ pub fn handle_numpad(
     }
 }
 
-/// Shows the mount in each place, marks its cell, and says how each goes.
+/// Shows the mount in each place.
 pub fn update(
     state: Res<CharacterPanelState>,
-    settings: Res<Settings>,
     asset_server: Res<AssetServer>,
     player: Query<&Status, (With<Actor>, With<PlayerControlled>)>,
     mut held: Query<(&mut Held, &mut ImageNode)>,
-    mut cells: Query<(&Cell, &mut BackgroundColor, &mut BorderColor)>,
-    mut lines: Query<(&Goes, &mut Text)>,
 ) {
     if !state.visible || state.tab != PanelTab::Mounts {
         return;
@@ -319,20 +307,11 @@ pub fn update(
     for (mut held, mut image) in &mut held {
         show(&mut held, &mut image, status, &asset_server);
     }
-    for (cell, mut background, mut border) in &mut cells {
-        let with = Place::of(cell.0).holds(status) == cell.0;
-        background.set_if_neq(BackgroundColor(if with { CURSOR_ROW } else { OTHER_ROW }));
-        border.set_if_neq(BorderColor::all(if with { EQUIPPED } else { UNWORN }));
-    }
-    for (of, mut text) in &mut lines {
-        text.set_if_neq(Text::new(goes(of.0, &settings)));
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::ecs::system::RunSystemOnce;
 
     /// A mount is lit where its key would have the player on it: the first on
     /// the ground, the second off it, and whichever it rides.
@@ -355,17 +334,8 @@ mod tests {
     #[test]
     fn a_place_lists_what_is_unlocked_for_it() {
         let cells = |mounts: Mounts, second: Kind| {
-            let mut app = App::new();
-            app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Image>().init_resource::<Settings>();
-            app.insert_resource(CharacterPanelState { visible: true, tab: PanelTab::Mounts, ..default() });
-            let world = app.world_mut();
-            world.spawn((Actor, PlayerControlled, Status { second, ..default() }, mounts));
-            let places = [Place::First, Place::Second].map(|place| world.spawn((Unlocked(place), Node::default())).id());
-            world.run_system_once(list).unwrap();
-            world.run_system_once(update).unwrap();
-            let mut found = world.query::<(&Cell, &BorderColor, &ChildOf)>();
-            let rows: Vec<(Kind, bool, Entity)> = found.iter(world).map(|(cell, border, row)| (cell.0, *border == BorderColor::all(EQUIPPED), row.parent())).collect();
-            places.map(|place| rows.iter().filter(|(.., row)| world.get::<ChildOf>(*row).unwrap().parent() == place).map(|&(kind, with, _)| (kind, with)).collect::<Vec<_>>())
+            let rows = told(&mounts, &Status { second, ..default() }, &Settings::default());
+            [Place::First, Place::Second].map(|place| rows.iter().filter(|(kind, ..)| Place::of(*kind) == place).map(|&(kind, with, _)| (kind, with)).collect::<Vec<_>>())
         };
         assert_eq!(cells(Mounts::default(), Kind::Glider), [vec![(Kind::Horse, true)], vec![(Kind::Glider, true)]], "no word of the skis");
         assert_eq!(cells(Mounts(Kind::ALL.to_vec()), Kind::Skis), [vec![(Kind::Horse, true)], vec![(Kind::Glider, false), (Kind::Skis, true)]]);

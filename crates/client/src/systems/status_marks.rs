@@ -11,7 +11,7 @@ use common_bevy::{
     message::AbilityType,
 };
 
-use crate::{components::Viewed, plugins::lettering::{number, CREAM, INK}, systems::{action_bar, target_frame::Lane}};
+use crate::{components::Viewed, plugins::{lettering::{number, Inked, CREAM, GOLD, INK}, stone::{Edge, Stone}}, systems::{action_bar, target_frame::Lane}};
 
 /// What a mark says of its actor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,21 +88,16 @@ impl Kind {
         }
     }
 
-    /// The chip's border: its sides in px, its corners' rounding and its
-    /// colour. Each kind differs from the rest in shape as well as colour:
-    /// a stance rounded, a block square, a stun boxed heavy, a slow boxed
-    /// thin and rounded, a root barred underneath, a pin barred at both
-    /// sides, a bleed barred on top. The rounding stays small: the shade is clipped to the chip's
-    /// rectangle and would show past a rounder corner.
-    fn border(self) -> (UiRect, f32, Color) {
+    /// What the mark is drawn in: a picture's stone, or the line a word stands on.
+    fn colour(self) -> Color {
         match self {
-            Kind::Stance(_) => (UiRect::all(Val::Px(2.)), ROUND_PX, Color::srgb(0.90, 0.76, 0.20)),
-            Kind::Block(_) => (UiRect::all(Val::Px(2.)), 0., Color::srgb(0.45, 0.62, 0.85)),
-            Kind::Stunned => (UiRect::all(Val::Px(2.)), 0., Color::srgb(0.95, 0.65, 0.15)),
-            Kind::Slowed => (UiRect::all(Val::Px(1.)), ROUND_PX, Color::srgb(0.55, 0.80, 0.95)),
-            Kind::Rooted => (UiRect::bottom(Val::Px(3.)), 0., Color::srgb(0.45, 0.75, 0.35)),
-            Kind::Pinned => (UiRect::horizontal(Val::Px(3.)), 0., Color::srgb(0.75, 0.50, 0.90)),
-            Kind::Bleeding(_) => (UiRect::top(Val::Px(3.)), 0., BLOOD),
+            Kind::Stance(_) => GOLD,
+            Kind::Block(_) => Color::srgb_u8(0x73, 0x9e, 0xd9),
+            Kind::Stunned => Color::srgb_u8(0xf2, 0xa6, 0x26),
+            Kind::Slowed => Color::srgb_u8(0x5f, 0xa8, 0xc8),
+            Kind::Rooted => Color::srgb_u8(0x73, 0xbf, 0x59),
+            Kind::Pinned => Color::srgb_u8(0xb4, 0x80, 0xe0),
+            Kind::Bleeding(_) => Color::srgb_u8(0xd9, 0x2e, 0x29),
         }
     }
 }
@@ -172,8 +167,8 @@ pub struct MarkRow {
     shown: Vec<(Kind, f32)>,
 }
 
-/// The shade over the spent part of a chip of `row`, the `index`th: hung
-/// from the top, so the mark drains downward as its time runs.
+/// What of a chip of `row`, the `index`th, drains as its time runs: the shade over
+/// a picture, hung from the top, or the line a word stands on.
 #[derive(Component)]
 pub struct MarkShade {
     row: Entity,
@@ -183,9 +178,6 @@ pub struct MarkShade {
 /// Height of a chip, and the side of one that holds an icon, in px
 pub const CHIP_PX: f32 = 24.;
 const GAP_PX: f32 = 3.;
-const ROUND_PX: f32 = 6.;
-/// A bleed's bar and its count
-const BLOOD: Color = Color::srgb(0.85, 0.18, 0.16);
 
 /// A row of `of`'s marks under `parent`, laid out from `at`: empty, and
 /// one chip high, until that actor has a mark.
@@ -202,70 +194,39 @@ pub fn row(parent: &mut ChildSpawnerCommands, of: Of, at: Node) {
     ));
 }
 
-/// The height of the shade over a chip with `share` of its time left
+/// How far in a chip's picture lies, within its stone, and the picture's side.
+const INSET_PX: f32 = 2.5;
+const PICTURE_PX: f32 = CHIP_PX - 2.0 * INSET_PX;
+
+/// The height of the shade over a picture with `share` of its time left
 fn shade(share: f32) -> Val {
-    Val::Percent((1.0 - share) * 100.0)
+    Val::Px((1.0 - share) * PICTURE_PX)
 }
 
 fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind, share: f32, assets: Option<&AssetServer>) {
-    let (border, radius, colour) = kind.border();
-    let face = kind.face();
-    let node = match face {
-        Face::Icon(_) => Node { width: Val::Px(CHIP_PX), ..default() },
-        Face::Word(_) | Face::Count(_) => Node { padding: UiRect::horizontal(Val::Px(4.)), ..default() },
-    };
-    parent.spawn((
-        Node {
-            height: Val::Px(CHIP_PX),
-            flex_shrink: 0.,
-            border,
-            border_radius: BorderRadius::all(Val::Px(radius)),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            overflow: Overflow::clip(),
-            ..node
-        },
-        BorderColor::all(colour),
-        BackgroundColor(INK),
-    ))
-    .with_children(|parent| {
-        match face {
-            Face::Icon(ability) => {
+    let drains = MarkShade { row, index };
+    let within = |height: Val| Node { position_type: PositionType::Absolute, left: Val::Px(INSET_PX), top: Val::Px(INSET_PX), width: Val::Px(PICTURE_PX), height, ..default() };
+    let word = match kind.face() {
+        Face::Icon(ability) => {
+            parent.spawn(Node { width: Val::Px(CHIP_PX), height: Val::Px(CHIP_PX), flex_shrink: 0., ..default() }).with_children(|chip| {
                 if let Some(assets) = assets {
-                    parent.spawn((
-                        ImageNode::new(assets.load(action_bar::icon_path(ability))),
-                        Node { width: Val::Percent(100.), height: Val::Percent(100.), ..default() },
-                    ));
+                    chip.spawn((ImageNode::new(assets.load(action_bar::icon_path(ability))), within(Val::Px(PICTURE_PX))));
                 }
-            }
-            Face::Word(word) => {
-                parent.spawn((
-                    Text::new(word),
-                    number(14.0),
-                    TextColor(CREAM),
-                ));
-            }
-            Face::Count(count) => {
-                parent.spawn((
-                    Text::new(count.to_string()),
-                    number(15.0),
-                    TextColor(BLOOD),
-                ));
-            }
+                chip.spawn((within(shade(share)), BackgroundColor(INK.with_alpha(0.7)), drains));
+                chip.spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), ..default() }, Stone::Frame(Edge::Of(kind.colour()))));
+            });
+            return;
         }
-        parent.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.),
-                height: shade(share),
-                top: Val::Px(0.),
-                left: Val::Px(0.),
-                ..default()
-            },
-            BackgroundColor(INK.with_alpha(0.7)),
-            MarkShade { row, index },
-        ));
-    });
+        Face::Word(word) => word.to_string(),
+        Face::Count(count) => count.to_string(),
+    };
+    parent
+        .spawn((
+            Node { height: Val::Px(CHIP_PX), padding: UiRect::horizontal(Val::Px(14.)), flex_shrink: 0., justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+            Stone::Rail { colour: kind.colour(), share },
+            drains,
+        ))
+        .with_child((Text::new(word), number(16.0), TextColor(CREAM), Inked));
 }
 
 /// Draws every row from its actor's [`Marks`]: its chips made anew when
@@ -274,7 +235,7 @@ fn chip(parent: &mut ChildSpawnerCommands, row: Entity, index: usize, kind: Kind
 pub fn update_rows(
     mut commands: Commands,
     mut rows: Query<(Entity, &mut MarkRow)>,
-    mut shades: Query<(&MarkShade, &mut Node)>,
+    mut shades: Query<(&MarkShade, &mut Node, Option<&mut Stone>)>,
     viewed: Query<(Entity, &Target, Option<&AllyTarget>), With<Viewed>>,
     standing: Query<&Marks>,
     assets: Option<Res<AssetServer>>,
@@ -299,8 +260,14 @@ pub fn update_rows(
             row.shown = now;
         }
     }
-    for (shade_of, mut node) in &mut shades {
+    for (shade_of, mut node, line) in &mut shades {
         let Some(&(_, share)) = rows.get(shade_of.row).ok().and_then(|(_, row)| row.shown.get(shade_of.index)) else { continue };
+        if let Some(mut line) = line {
+            if let Stone::Rail { colour, .. } = *line {
+                line.set_if_neq(Stone::Rail { colour, share });
+            }
+            continue;
+        }
         let height = shade(share);
         if node.height != height {
             node.height = height;
@@ -427,7 +394,11 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(chips(&mut app)[1], (Of::Held(Lane::Hostile), 3), "a mark goes with its effect");
-        let mut shades = app.world_mut().query::<(&MarkShade, &Node)>();
-        assert!(shades.iter(app.world()).all(|(_, node)| matches!(node.height, Val::Percent(spent) if spent > 0.0)), "and the rest have drained");
+        let mut shades = app.world_mut().query_filtered::<(&Node, Option<&Stone>), With<MarkShade>>();
+        let drained = |(node, line): (&Node, Option<&Stone>)| match line {
+            Some(Stone::Rail { share, .. }) => *share < 1.0,
+            _ => matches!(node.height, Val::Px(spent) if spent > 0.0),
+        };
+        assert!(shades.iter(app.world()).all(drained), "and the rest have drained");
     }
 }

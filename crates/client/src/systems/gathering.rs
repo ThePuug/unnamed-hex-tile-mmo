@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use common::gathering::Activity;
 use common_bevy::{
     components::{
+        equipment::Lot,
         position::Position,
         Actor,
     },
@@ -19,11 +20,12 @@ use crate::resources::SummaryMeshes;
 /// The key that gathers, or opens a pile.
 pub const KEYCODE_GATHER: KeyCode = KeyCode::KeyG;
 
-/// The loot window's keys: take everything, and close.
+/// The loot window's keys: take what is looked at, or with nothing looked at
+/// everything; and leave it, or close.
 pub const KEYCODE_TAKE_ALL: KeyCode = KeyCode::NumpadEnter;
 pub const KEYCODE_CLOSE: KeyCode = KeyCode::Numpad0;
 
-/// The digit keys that take an entry of the loot window's row.
+/// The digit keys, one to an entry of a row.
 pub const ENTRY_KEYS: [KeyCode; 9] = [
     KeyCode::Numpad1, KeyCode::Numpad2, KeyCode::Numpad3,
     KeyCode::Numpad4, KeyCode::Numpad5, KeyCode::Numpad6,
@@ -31,18 +33,26 @@ pub const ENTRY_KEYS: [KeyCode; 9] = [
 ];
 
 /// The loot window the local player has open, as the server last said: a
-/// cell to each slot of its tile, the digit that takes it the cell's
-/// place, or None where it has none open.
+/// cell to each slot of its tile, the digit that looks at it the cell's
+/// place, or None where it has none open; and what is looked at in it, by its slot.
 #[derive(Resource, Default)]
 pub struct LootWindow {
-    pub cells: Option<[Option<common_bevy::components::equipment::Lot>; common::TILE_SLOTS as usize]>,
+    pub cells: Option<[Option<Lot>; common::TILE_SLOTS as usize]>,
+    pub looked: Option<(usize, Lot)>,
+}
+
+impl LootWindow {
+    /// What is looked at, while it lies where it did.
+    pub fn looked_at(&self) -> Option<(usize, Lot)> {
+        self.looked.filter(|&(slot, lot)| self.cells.as_ref().is_some_and(|cells| cells[slot] == Some(lot)))
+    }
 }
 
 /// Asks the server to gather what the keys act on (`aim`) when G is
 /// pressed, where G is the key that acts on it.
 pub fn request(
     mut keys: crate::systems::help::Keys,
-    window: Res<LootWindow>,
+    mut window: ResMut<LootWindow>,
     loading: Res<crate::systems::settlers::Loading>,
     aiming: crate::systems::aim::Aiming,
     claims: Res<crate::systems::building::Claims>,
@@ -58,15 +68,25 @@ pub fn request(
     if window.cells.is_some() && !stored {
         let mut keys = keys.of(crate::systems::focus::Panel::Loot);
         for (slot, key) in ENTRY_KEYS.iter().take(common::TILE_SLOTS as usize).enumerate() {
-            if keys.pressed(*key, "Take the pile in this cell") {
-                writer.write(Try { event: Event::Take { ent, slot: Some(slot as u8) } });
+            if keys.pressed(*key, "Look at the pile in this cell") {
+                if let Some(lot) = window.cells.as_ref().and_then(|cells| cells[slot]) {
+                    window.looked = Some((slot, lot));
+                }
             }
         }
-        if keys.pressed(KEYCODE_TAKE_ALL, "Take everything in the loot window") {
-            writer.write(Try { event: Event::Take { ent, slot: None } });
+        let looked = window.looked_at();
+        if keys.pressed(KEYCODE_TAKE_ALL, "Take what is looked at, or with nothing looked at everything") {
+            writer.write(Try { event: Event::Take { ent, slot: looked.map(|(slot, _)| slot as u8) } });
+            if looked.is_some() {
+                window.looked = None;
+            }
         }
-        if keys.back("Close the loot window") {
-            writer.write(Try { event: Event::CloseLoot { ent } });
+        if keys.back("Leave what is looked at, or close the loot window") {
+            if looked.is_some() {
+                window.looked = None;
+            } else {
+                writer.write(Try { event: Event::CloseLoot { ent } });
+            }
         }
     }
     if !keys.world().pressed(KEYCODE_GATHER, "Gather the tree, boulder or reeds outlined, or open the pile") {
@@ -118,6 +138,7 @@ pub fn do_loot(mut reader: MessageReader<Do>, mut window: ResMut<LootWindow>, pl
         let Do { event: Event::Loot { ent, cells } } = message else { continue };
         if player.contains(*ent) {
             window.cells = *cells;
+            window.looked = window.looked_at();
         }
     }
 }

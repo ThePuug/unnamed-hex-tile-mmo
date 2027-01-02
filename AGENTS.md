@@ -667,7 +667,7 @@ drawn by `drop_panel::spawn_entry`, wherever it is asked. A panel is
 left by `Reader::back`, 0 or Escape, a step at a time, and Escape opens the
 menu only where none is open; a panel that reads its own close key leaves
 Escape to nothing. A key nothing else on screen names has
-its sign and cap in the row of `systems::shortcuts`. A panel says
+its sign and cap in the column of `systems::shortcuts`. A panel says
 what it can in signs from the glyph font and pictures, not words. Only the dev console reads raw `ButtonInput`, once
 the order gives it the keys, and has no help. Text is read as letters, by
 `typing::Typed`.
@@ -701,6 +701,16 @@ node's own is another look beside it. What a slot says of what is in it is its
 frame's `Edge`, and what its key does nothing for is `action_bar::GREYED`, a
 skill and a mount alike. A sign of the HUD is a `plugins::signs::Sign`, its
 shapes given there, and takes its colour from its picture's.
+
+**Panels.** What opens over the world is a `stone::slab` in the one row they all
+stand in, `character_panel::Panels`, with no place of its own: two open stand
+side by side, and one placed by itself covers another. What is chosen of a list
+stands on a dark plate (`stone::row`, `stone::on`). A thing held, worn or lying
+is a `systems::cell`, wherever it is shown, and says nothing of what it gives:
+that is said in one pane, `systems::inspect`, which every list opens by a digit
+and leaves by 0, and in which Enter does the one thing that list is for. A new
+icon costs nothing: a piece's is its model's blank, toned as it is painted
+(`plugins::icon`), on the ground its suffix gives it.
 
 **Aim.** G and T act on one thing: the nearest in reach of everything
 either key acts on (`client::systems::aim`), cover or settler, drawn
@@ -1230,8 +1240,7 @@ only on a character out of the world (`Characters::set_look`), through
 what is none does not read off the wire. It is given once, with the first
 look, and only the store can say whether it is free (`Store::call`, by
 `CharacterName::alike`), so the server asks and answers a frame or more later
-(`Characters::call`). An actor is written of by `target_frame::called`, in
-`NAME_FONT`, since the default font has no Cyrillic.
+(`Characters::call`). An actor is written of by `target_frame::called`.
 
 **Voices.** An NPC speaks by a `plugins::voices::Voiced::Say`: at whom it is
 heard, or none for a screen, its look, a line of English, a mood. The line

@@ -23,10 +23,9 @@ use common_bevy::{
     resources::map::Map,
 };
 
-use crate::plugins::lettering::{beside, signs};
+use crate::plugins::{lettering::{beside, heading, signs, INK}, stone::{on, row as plate, slab, stage, Stone, CHOSEN, FADED}};
 use crate::systems::{
-    character_panel::{PANE, SHUT},
-    equipment_panel::{CURSOR_ROW, OTHER_ROW, UNWORN},
+    character_panel::Panels,
     focus::Panel,
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
     settlers::{aims, hiring, offers, Offer},
@@ -477,7 +476,7 @@ pub struct PlanRows;
 
 /// Shows the planning while it is open and draws it again whenever it
 /// changes.
-pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(Entity, &mut Node), With<PlanRows>>, mut images: ResMut<Assets<Image>>, asset_server: Res<AssetServer>) {
+pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<Entity, With<Panels>>, mut rows: Query<(Entity, &mut Node), With<PlanRows>>, mut images: ResMut<Assets<Image>>, asset_server: Res<AssetServer>) {
     if !planning.is_changed() {
         return;
     }
@@ -489,18 +488,16 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
         }
         Err(_) if !planning.open => return,
         Err(_) => commands
-            .spawn((PlanRows, Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }))
+            .spawn((PlanRows, slab(Node { column_gap: Val::Px(18.), ..default() }), ChildOf(*panels)))
             .id(),
     };
     if !planning.open {
         return;
     }
-    let text = |text: String, size: f32, shade: f32| (Text::new(text), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgb(shade, shade, shade)));
     let Some(layout) = &planning.layout else {
         commands.entity(root).with_children(|screen| {
-            screen.spawn((Node { padding: UiRect::all(Val::Px(14.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() }, BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)))).with_children(|panel| {
-                panel.spawn(text(if planning.unanswered { "Hub planning: the server did not answer. It may be an older build; restart it".to_owned() } else { "Hub planning: asking the server".to_owned() }, 16.0, 0.95));
-            });
+            let says = if planning.unanswered { "Hub planning: the server did not answer. It may be an older build; restart it" } else { "Hub planning: asking the server" };
+            screen.spawn((Text::new(says), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(INK)));
         });
         return;
     };
@@ -508,161 +505,138 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
     let drawn = Image::new(size, TextureDimension::D2, texels(layout, planning.answer.as_ref(), planning.cursor, planning.player), TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
     let drawn = images.add(drawn);
     let rows = listed(layout, planning.planner, planning.cursor);
-    let icon = |path: String| (ImageNode::new(asset_server.load(path)), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
+    let icon = |path: String| (ImageNode::new(asset_server.load(path)), Node { width: Val::Px(28.), height: Val::Px(28.), ..default() });
     // The panel is read at a glance: a sign from the glyph font or a picture to each thing said, with no more than a label beside it
-    let sign = |sign: String, size: f32, shade: f32| (Text::new(sign), signs(size), TextColor(Color::srgb(shade, shade, shade)));
+    let sign = |sign: String, size: f32, colour: Color| (Text::new(sign), signs(size), TextColor(colour));
+    const SIGN: f32 = 19.0;
+    const WORD: f32 = 17.0;
     // A zone's colour, as the hub is drawn in it; faint for a planner that takes nothing yet
     let swatch = |zone: u8, faint: bool| {
         let [r, g, b] = tint(zone);
         let (r, g, b) = if faint { (r * 0.4, g * 0.4, b * 0.4) } else { (r, g, b) };
-        (Node { width: Val::Px(24.), height: Val::Px(24.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: BorderRadius::all(Val::Px(4.)), ..default() }, BackgroundColor(Color::srgb(r, g, b)))
+        (Node { width: Val::Px(30.), height: Val::Px(30.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, Stone::Plate(Color::srgb(r, g, b)))
     };
     let chosen = rows.get(planning.chosen);
-    commands.entity(root).with_children(|screen| {
-        let panel = Node { column_gap: Val::Px(14.), padding: UiRect::all(Val::Px(14.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() };
-        screen.spawn((panel, BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)))).with_children(|panel| {
+    // A zone's sign on its colour
+    let zoned = |on: &mut ChildSpawnerCommands, zone: u8| drop(on.spawn((sign(zone_sign(zone).to_owned(), SIGN, INK), TextLayout::justify(Justify::Center), Node { width: Val::Px(30.), left: Val::Px(GLYPH_NUDGE), ..default() })));
+    commands.entity(root).with_children(|panel| {
             // The hub, and under it what its one colour that is no zone's means: where the player stands
-            panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), ..default() }).with_children(|left| {
+            panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), ..default() }).with_children(|left| {
                 // Over the hub: who lives in it, how many its homes house and it is planned for, and whether they defend its wall
                 left.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), width: Val::Px(SHOWN), ..default() }).with_children(|hub| {
-                    hub.spawn((sign(format!("Residents {} / Housing {} / Planned {}", layout.residents, layout.room, layout.wants), 13.0, 0.9), Node { flex_grow: 1.0, ..default() }));
+                    hub.spawn((sign(format!("Residents {} / Housing {} / Planned {}", layout.residents, layout.room, layout.wants), WORD, INK), Node { flex_grow: 1.0, ..default() }));
                     // Green where those who live here defend the wall planned for, red where they do not
-                    let colour = if layout.defended { Color::srgb(0.35, 0.90, 0.45) } else { Color::srgb(0.85, 0.22, 0.20) };
-                    hub.spawn((Text::new(WALL), signs(15.0), TextColor(colour)));
-                    hub.spawn((Text::new(if layout.defended { "Defensible" } else { "Undefended" }), signs(13.0), TextColor(colour)));
+                    let colour = if layout.defended { DEFENDED } else { crate::systems::character_panel::WANTING };
+                    hub.spawn(sign(WALL.to_owned(), SIGN, colour));
+                    hub.spawn(sign(if layout.defended { "Defensible" } else { "Undefended" }.to_owned(), WORD, colour));
                 });
-                left.spawn((ImageNode::new(drawn), Node { width: Val::Px(SHOWN), height: Val::Px(SHOWN), ..default() }));
+                left.spawn(stage(Node { width: Val::Px(SHOWN), height: Val::Px(SHOWN), ..default() })).with_child((ImageNode::new(drawn), Node { width: Val::Px(SHOWN), height: Val::Px(SHOWN), ..default() }));
                 left.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), ..default() }).with_children(|legend| {
-                    let [r, g, b] = PLAYER;
-                    legend.spawn((Node { width: Val::Px(14.), height: Val::Px(14.), border_radius: BorderRadius::all(Val::Px(3.)), ..default() }, BackgroundColor(Color::srgb(r, g, b))));
-                    legend.spawn((sign("You are here".to_owned(), 13.0, 0.8), Node { margin: UiRect::right(Val::Px(14.)), ..default() }));
-                    let [r, g, b] = GATE;
-                    legend.spawn((Node { width: Val::Px(14.), height: Val::Px(14.), border_radius: BorderRadius::all(Val::Px(3.)), ..default() }, BackgroundColor(Color::srgb(r, g, b))));
-                    legend.spawn(sign("Entry".to_owned(), 13.0, 0.8));
+                    for ([r, g, b], says) in [(PLAYER, "You are here"), (GATE, "Entry")] {
+                        legend.spawn((Node { width: Val::Px(19.), height: Val::Px(17.), ..default() }, Stone::Hexagon(Color::srgb(r, g, b))));
+                        legend.spawn((sign(says.to_owned(), WORD, INK), Node { margin: UiRect::right(Val::Px(14.)), ..default() }));
+                    }
                 });
             });
-            // The pane and, down its right side, the planners' tabs, as the character panel's stand: the one shown opens into the pane.
-            // Laid from the right, so the tabs, first, stand last
-            panel.spawn(Node { flex_direction: FlexDirection::RowReverse, ..default() }).with_children(|panel| {
-            panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), align_items: AlignItems::FlexStart, padding: UiRect::vertical(Val::Px(8.)), ..default() }).with_children(|strip| {
-                crate::systems::keycap::keycap_at(strip, crate::cap!(KEYCODE_BEFORE), Node { margin: UiRect::left(Val::Px(8.)), ..default() });
-                for zone in tabs(layout) {
-                    let (shown, busy) = (planning.planner == Some(zone), layout.asleep || (layout.busy | layout.away) & 1 << zone != 0);
-                    let frame = Node {
-                        padding: UiRect::axes(Val::Px(10.), Val::Px(6.)),
-                        border_radius: BorderRadius::right(Val::Px(6.)),
-                        ..default()
-                    };
-                    strip.spawn((frame, BackgroundColor(if shown { PANE } else { SHUT }))).with_children(|tab| {
-                        tab.spawn(swatch(zone, busy)).with_children(|on| drop(on.spawn((sign(zone_sign(zone).to_owned(), 15.0, 0.05), TextLayout::justify(Justify::Center), Node { width: Val::Px(24.), left: Val::Px(GLYPH_NUDGE), ..default() }))));
-                    });
-                }
-                crate::systems::keycap::keycap_at(strip, crate::cap!(KEYCODE_NEXT), Node { margin: UiRect::left(Val::Px(8.)), ..default() });
-            });
-            let pane = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(5.), width: Val::Px(320.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() };
-            panel.spawn((pane, BackgroundColor(PANE))).with_children(|side| {
-                let line = Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), min_height: Val::Px(24.), ..default() };
+            let pane = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.), width: Val::Px(360.), ..default() };
+            panel.spawn(pane).with_children(|side| {
+                let line = Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), min_height: Val::Px(32.), ..default() };
                 // By night no one takes anything: the pane is the one sign of it, and the key that shuts the plan
                 if layout.asleep {
-                    side.spawn(Node { flex_grow: 1.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }).with_children(|night| drop(night.spawn((sign(ASLEEP.to_owned(), SLEEP_SIZE, 0.55), Node { left: Val::Px(GLYPH_NUDGE * SLEEP_SIZE / 15.0), ..default() }))));
+                    side.spawn(Node { flex_grow: 1.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }).with_children(|night| drop(night.spawn((sign(ASLEEP.to_owned(), SLEEP_SIZE, INK), Node { left: Val::Px(GLYPH_NUDGE * SLEEP_SIZE / 15.0), ..default() }))));
                     side.spawn(line).with_children(|keys| {
                         crate::systems::keycap::keycap(keys, crate::cap!(KEYCODE_CLOSE));
-                        keys.spawn(sign("Close".to_owned(), 15.0, 0.8));
+                        keys.spawn(sign("close".to_owned(), WORD, INK));
                     });
                     return;
                 }
                 // What lies under the cursor: the thing, pictured, and who lives in it; or the ground's zone
                 side.spawn(line.clone()).with_children(|under| {
-                    under.spawn(sign(CURSOR.to_owned(), 15.0, 0.9));
+                    under.spawn(sign(CURSOR.to_owned(), SIGN, INK));
                     match layout.items.iter().find(|laid| laid.tiles.contains(&planning.cursor)) {
                         Some(laid) => {
                             if let Some(path) = thing_icon(laid) {
                                 under.spawn(icon(path));
                             }
-                            under.spawn(sign(thing_name(laid).to_owned(), 13.0, 0.9));
+                            under.spawn(sign(thing_name(laid).to_owned(), WORD, INK));
                             if !laid.stands {
-                                under.spawn(sign(WAITS.to_owned(), 15.0, 0.6));
+                                under.spawn(sign(WAITS.to_owned(), SIGN, FADED));
                             }
                             if laid.players + laid.settlers > 0 {
-                                under.spawn(sign(beside(PEOPLE, laid.players + laid.settlers), 15.0, 0.9));
+                                under.spawn(sign(beside(PEOPLE, laid.players + laid.settlers), SIGN, INK));
                             }
                         }
-                        None if layout.barred.contains(&planning.cursor) => drop(under.spawn(sign(BARRED.to_owned(), 15.0, 0.9))),
+                        None if layout.barred.contains(&planning.cursor) => drop(under.spawn(sign(BARRED.to_owned(), SIGN, INK))),
                         None if layout.ground.contains(&planning.cursor) => {
                             let zone = zone_at(layout, planning.cursor);
-                            under.spawn(swatch(zone, false)).with_children(|on| drop(on.spawn((sign(zone_sign(zone).to_owned(), 15.0, 0.05), TextLayout::justify(Justify::Center), Node { width: Val::Px(24.), left: Val::Px(GLYPH_NUDGE), ..default() }))));
-                            under.spawn(sign(zone_name(zone).to_owned(), 13.0, 0.9));
+                            under.spawn(swatch(zone, false)).with_children(|on| zoned(on, zone));
+                            under.spawn(sign(zone_name(zone).to_owned(), WORD, INK));
                         }
-                        None => drop(under.spawn(sign(NO.to_owned(), 15.0, 0.6))),
+                        None => drop(under.spawn(sign(NO.to_owned(), SIGN, FADED))),
                     }
                 });
                 // The planner whose tab is shown, named; one asleep, off the hub or at work, with why
                 side.spawn(line.clone()).with_children(|named| {
                     if let Some(zone) = planning.planner {
-                        named.spawn(sign(zone_name(zone).to_owned(), 15.0, 0.95));
+                        named.spawn((Text::new(zone_name(zone)), heading(21.0), TextColor(INK)));
                         if layout.away & 1 << zone != 0 {
-                            named.spawn(sign(AWAY.to_owned(), 15.0, 0.9));
+                            named.spawn(sign(AWAY.to_owned(), SIGN, INK));
                         } else if layout.busy & 1 << zone != 0 {
-                            named.spawn(sign(WAITS.to_owned(), 15.0, 0.9));
+                            named.spawn(sign(WAITS.to_owned(), SIGN, INK));
                         }
                     }
                 });
-                // A row to each option of the tab shown, its key first; the one chosen lit
+                // A row to each option of the tab shown, its key first; the one chosen on a dark plate
                 for (at, (row, waits)) in rows.iter().enumerate().take(ENTRY_KEYS.len()) {
                     let lit = at == planning.chosen;
-                    side.spawn((
-                        Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), padding: UiRect::axes(Val::Px(6.), Val::Px(2.)), border: UiRect::all(Val::Px(1.)), border_radius: BorderRadius::all(Val::Px(4.)), min_height: Val::Px(30.), ..default() },
-                        BackgroundColor(if lit { CURSOR_ROW } else { OTHER_ROW }),
-                        BorderColor::all(if lit { Color::srgb(0.95, 0.8, 0.3) } else { UNWORN }),
-                    ))
-                    .with_children(|cell| {
+                    side.spawn(plate(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), padding: UiRect::axes(Val::Px(8.), Val::Px(3.)), min_height: Val::Px(36.), ..default() }, lit)).with_children(|cell| {
                         // One its planner will not do yet, or is not there to take, or with nothing under the cursor to act on, is drawn dim, and marked
                         let absent = absent(layout, planning.planner, row.order);
                         let aimless = aimless(layout, row.order, planning.cursor);
-                        let shade = if *waits || absent || aimless { 0.45 } else { 0.9 };
-                        if absent || aimless {
-                            cell.spawn(Node { width: Val::Px(crate::systems::keycap::KEY_WIDTH), ..default() });
-                        } else {
-                            crate::systems::keycap::keycap(cell, crate::caps!(ENTRY_KEYS)[at]);
-                        }
-                        cell.spawn(sign(order_sign(row.order), 15.0, shade));
+                        let colour = on(lit, !(*waits || absent || aimless));
+                        cell.spawn(Node { width: Val::Px(KEY_PX), justify_content: JustifyContent::Center, ..default() }).with_children(|at_key| {
+                            if !(absent || aimless) {
+                                crate::systems::keycap::keycap(at_key, crate::caps!(ENTRY_KEYS)[at]);
+                            }
+                        });
+                        cell.spawn(sign(order_sign(row.order), SIGN, colour));
                         if let Some(path) = &row.icon {
                             cell.spawn(icon(path.clone()));
                         }
-                        cell.spawn((sign(order_name(row), 13.0, shade), Node { flex_grow: 1.0, ..default() }));
+                        cell.spawn((sign(order_name(row), WORD, colour), Node { flex_grow: 1.0, ..default() }));
                         let Needs { hide, wood, stone } = row.takes;
                         for (material, count) in [(common::Material::Hide, hide), (common::Material::Softwood, wood), (common::Material::Sandstone, stone)] {
                             if count > 0 {
                                 cell.spawn(icon(format!("icons/{}.png", material.stem())));
-                                cell.spawn(sign(count.to_string(), 13.0, shade));
+                                cell.spawn(sign(count.to_string(), WORD, colour));
                             }
                         }
                         if absent {
-                            cell.spawn(sign(AWAY.to_owned(), 15.0, 0.7));
+                            cell.spawn(sign(AWAY.to_owned(), SIGN, colour));
                         } else if aimless {
-                            cell.spawn(sign(BARRED.to_owned(), 15.0, 0.7));
+                            cell.spawn(sign(BARRED.to_owned(), SIGN, colour));
                         } else if *waits {
-                            cell.spawn(sign(WAITS.to_owned(), 15.0, 0.7));
+                            cell.spawn(sign(WAITS.to_owned(), SIGN, colour));
                         }
                     });
                 }
                 // What the action chosen would change: built, removed, stakes driven and pulled, and what it still needs
                 side.spawn(line.clone()).with_children(|would| match &planning.answer {
                     Some(Answer::Would(plan)) => {
-                        for (count, mark, colour) in [(plan.built.len(), ADDS, [0.35, 0.90, 0.45]), (plan.gone.len(), REMOVES, [0.85, 0.22, 0.20]), (plan.raised.len(), WALL, [0.95, 0.85, 0.30]), (plan.pulled.len(), WALL, [0.60, 0.20, 0.35])] {
+                        for (count, mark, colour) in [(plan.built.len(), ADDS, DEFENDED), (plan.gone.len(), REMOVES, crate::systems::character_panel::WANTING), (plan.raised.len(), WALL, INK), (plan.pulled.len(), WALL, crate::systems::character_panel::WANTING)] {
                             if count > 0 {
-                                would.spawn((Text::new(beside(mark, count)), signs(15.0), TextColor(Color::srgb(colour[0], colour[1], colour[2]))));
+                                would.spawn(sign(beside(mark, count), SIGN, colour));
                             }
                         }
                         let Needs { hide, wood, stone } = plan.needs;
                         for (material, count) in [(common::Material::Hide, hide), (common::Material::Softwood, wood), (common::Material::Sandstone, stone)] {
                             if count > 0 {
                                 would.spawn(icon(format!("icons/{}.png", material.stem())));
-                                would.spawn(sign(count.to_string(), 13.0, 0.9));
+                                would.spawn(sign(count.to_string(), WORD, INK));
                             }
                         }
                     }
-                    Some(Answer::Refused) => drop(would.spawn(sign(BARRED.to_owned(), 15.0, 0.9))),
+                    Some(Answer::Refused) => drop(would.spawn(sign(BARRED.to_owned(), SIGN, INK))),
                     Some(Answer::Done) | None => {}
                 });
                 // The keys: each a cap and the sign of what it does
@@ -670,34 +644,47 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, mut rows: Query<(
                     for &cap in caps {
                         crate::systems::keycap::keycap(row, cap);
                     }
-                    row.spawn((sign(what.to_owned(), 15.0, 0.8), Node { margin: UiRect::right(Val::Px(10.)), ..default() }));
+                    row.spawn((sign(what.to_owned(), WORD, INK), Node { margin: UiRect::right(Val::Px(10.)), ..default() }));
                 };
                 // The occupancy being set: the one count box
                 if let Some(target) = planning.counting {
-                    crate::systems::drop_panel::spawn_entry(side, target, "Preview");
+                    crate::systems::drop_panel::spawn_entry(side, target, "preview", INK);
                 }
                 let waits = chosen.is_some_and(|(_, waits)| *waits) || matches!(planning.answer, Some(Answer::Refused));
                 // An occupancy not yet set has its box opened by the key; any other order waits on what the server says of it
                 let takes = chosen.is_some_and(|(row, _)| waits || matches!(row.order, Order::Residents(_)) && planning.occupancy.is_none() || ready(planning.as_ref(), row.order));
                 side.spawn(line.clone()).with_children(|keys| {
                     if takes && planning.counting.is_none() {
-                        does(keys, &[crate::cap!(KEYCODE_TAKE_ALL)], if waits { BARRED } else { "Confirm" });
+                        does(keys, &[crate::cap!(KEYCODE_TAKE_ALL)], if waits { BARRED } else { "confirm" });
                     }
-                    does(keys, &[crate::cap!(KEYCODE_CLOSE)], if chosen.is_some() { "Cancel" } else { "Close" });
+                    does(keys, &[crate::cap!(KEYCODE_CLOSE)], if chosen.is_some() { "cancel" } else { "close" });
                 });
                 // The keys that move the cursor: the four in a row, named for what they do, and the one that brings it to the player
                 side.spawn(line.clone()).with_children(|moves| {
                     for cap in crate::caps!([KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight]) {
                         crate::systems::keycap::keycap(moves, cap);
                     }
-                    moves.spawn(sign("Move cursor".to_owned(), 13.0, 0.8));
+                    moves.spawn(sign("move cursor".to_owned(), WORD, INK));
                 });
-
             });
+            // Down its right side the planners' tabs, as the character panel's stand
+            panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), align_items: AlignItems::Center, ..default() }).with_children(|strip| {
+                crate::systems::keycap::keycap(strip, crate::cap!(KEYCODE_BEFORE));
+                for zone in tabs(layout) {
+                    let (shown, busy) = (planning.planner == Some(zone), layout.asleep || (layout.busy | layout.away) & 1 << zone != 0);
+                    strip.spawn((Node { padding: UiRect::all(Val::Px(8.)), ..default() }, Stone::Plate(if shown { CHOSEN } else { Color::NONE }))).with_children(|tab| {
+                        tab.spawn(swatch(zone, busy)).with_children(|on| zoned(on, zone));
+                    });
+                }
+                crate::systems::keycap::keycap(strip, crate::cap!(KEYCODE_NEXT));
             });
-        });
     });
 }
+
+/// The room an option's key has before it, in px.
+const KEY_PX: f32 = 26.0;
+/// What is raised, and a wall that is defended.
+const DEFENDED: Color = Color::srgb_u8(0x24, 0x5a, 0x22);
 
 /// The signs the panel says things by, from the glyph font: people, a
 /// wall, yes and no, the cursor, what waits on work, sleep for a hub

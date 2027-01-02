@@ -27,7 +27,8 @@ use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
 use crate::systems::world::SUN_MAPS;
 use crate::components::Sun;
-use crate::plugins::lettering::heading;
+use crate::plugins::{lettering::{heading, INK}, stone::{on, row as plate, slab}};
+use crate::systems::character_panel::{LEFT, TOP};
 
 /// Installs the kept settings and opens the primary window by them. Added
 /// after `WindowPlugin`, which spawns that window as it is built; the OS
@@ -815,31 +816,19 @@ fn setup(mut commands: Commands) {
     commands
         .spawn((
             PanelRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Percent(50.0),
-                width: Val::Px(PANEL_WIDTH),
-                margin: UiRect { left: Val::Px(-PANEL_WIDTH / 2.0), top: Val::Px(-140.0), ..default() },
-                padding: UiRect::all(Val::Px(20.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                border_radius: BorderRadius::all(Val::Px(8.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.08, 0.08, 0.08, 0.95)),
+            slab(Node { position_type: PositionType::Absolute, left: Val::Px(LEFT), top: Val::Px(TOP), width: Val::Px(PANEL_WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }),
             Visibility::Hidden,
             GlobalZIndex(2000),
         ))
         .with_children(|parent| {
             parent.spawn((
                 Text::new("Settings"),
-                heading(25.0),
-                TextColor(TITLE),
+                heading(30.0),
+                TextColor(INK),
             ));
             parent.spawn((
                 PanelRows,
-                Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() },
+                Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() },
             ));
             use crate::systems::keycap::{hint_row, Hint};
             hint_row(
@@ -854,16 +843,12 @@ fn setup(mut commands: Commands) {
         });
 }
 
-const PANEL_WIDTH: f32 = 420.0;
+const PANEL_WIDTH: f32 = 560.0;
 /// How long a row's slider is.
-const SLIDER_WIDTH: f32 = 120.0;
-/// The columns before a row's value: a mark's, and its name's.
-const MARK_WIDTH: f32 = 20.0;
-const NAME_WIDTH: f32 = 170.0;
-const TITLE: Color = Color::srgb(0.85, 0.75, 0.55);
-const PICKED: Color = Color::srgb(1.0, 0.9, 0.6);
-const PLAIN: Color = Color::srgb(0.75, 0.75, 0.75);
-const DISABLED: Color = Color::srgb(0.4, 0.4, 0.4);
+const SLIDER_WIDTH: f32 = 190.0;
+/// The columns before a row's value: its name's, and the mark's that it turns.
+const NAME_WIDTH: f32 = 200.0;
+const MARK_WIDTH: f32 = 22.0;
 
 /// Shows the panel while it is open and redraws its rows when a setting or
 /// the picked row changes.
@@ -887,29 +872,25 @@ fn draw(
             if i == 0 || Row::ALL[i - 1].section() != row.section() {
                 parent.spawn((
                     Text::new(row.section()),
-                    TextFont { font_size: FontSize::Px(15.0), ..default() },
-                    TextColor(TITLE),
+                    heading(21.0),
+                    TextColor(INK),
+                    Node { margin: UiRect::top(Val::Px(6.0)), ..default() },
                 ));
             }
             let picked = i == panel.row;
             let enabled = row.enabled(&video);
-            let color = match (picked, enabled) {
-                (_, false) => DISABLED,
-                (true, true) => PICKED,
-                (false, true) => PLAIN,
-            };
-            let say = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(17.0), ..default() }, TextColor(color));
+            let colour = on(picked, enabled);
+            let say = |text: String| (Text::new(text), TextFont { font_size: FontSize::Px(19.0), ..default() }, TextColor(colour));
             let column = |wide: f32| Node { width: Val::Px(wide), flex_shrink: 0.0, ..default() };
             let turns = |way: &str| say(if picked && enabled { way.into() } else { String::new() });
-            parent.spawn(Node { align_items: AlignItems::Center, ..default() }).with_children(|line| {
-                line.spawn((say(if picked { ">".into() } else { String::new() }), column(MARK_WIDTH)));
+            parent.spawn(plate(Node { align_items: AlignItems::Center, min_height: Val::Px(34.0), padding: UiRect::horizontal(Val::Px(14.0)), ..default() }, picked)).with_children(|line| {
                 line.spawn((say(row.name().into()), column(NAME_WIDTH)));
                 line.spawn((turns("<"), column(MARK_WIDTH)));
                 match row.slider(&video, &audio) {
                     None => drop(line.spawn(say(row.value(&video)))),
                     Some((stops, at)) => {
                         line.spawn(Node { width: Val::Px(SLIDER_WIDTH), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default() })
-                            .with_children(|marks| crate::systems::slider::marks(marks, stops, at, None));
+                            .with_children(|marks| crate::systems::slider::marks(marks, stops, at, None, colour));
                     }
                 }
                 line.spawn((turns(">"), Node { margin: UiRect::left(Val::Px(8.0)), ..default() }));

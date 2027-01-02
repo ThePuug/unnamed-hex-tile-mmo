@@ -116,7 +116,8 @@ pub fn setup(
         Camera3d::default(),
         Camera {
             order: -1,
-            clear_color: ClearColorConfig::Custom(Color::srgba(0.05, 0.05, 0.05, 1.0)),
+            // What is behind the figure is whatever the closeup is shown on
+            clear_color: ClearColorConfig::Custom(Color::NONE),
             is_active: false,
             ..default()
         },

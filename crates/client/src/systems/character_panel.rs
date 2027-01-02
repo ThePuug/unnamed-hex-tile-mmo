@@ -1,3 +1,7 @@
+//! The character panel: what the player opens to see to its character, a slab of
+//! its own at the left of the screen with a tab to each thing there is to see to,
+//! and the tab of its attributes. It is as large whatever tab shows.
+
 use bevy::prelude::*;
 
 use common_bevy::{
@@ -6,14 +10,14 @@ use common_bevy::{
     gear,
 };
 
-use crate::plugins::lettering::heading;
-use crate::systems::{
-    bag_panel,
-    equipment_panel::{self, CURSOR_ROW, OTHER_ROW},
+use crate::plugins::{
+    lettering::{heading, number, GOLD, INK},
+    stone::{of_attribute, slab, Stone, CHOSEN, ON_CHOSEN},
 };
-use common_bevy::tuning::Tuning;
+use crate::systems::{bag_panel, cell::Pick, equipment_panel, inspect, keycap::{hint_row, keycap, Hint}, levels};
+use common_bevy::{components::Experience, settings::Settings, tuning::Tuning};
 
-/// The panel's tabs, stacked down its left edge in this order.
+/// The panel's tabs, stacked down its right side in this order.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PanelTab {
     #[default]
@@ -85,29 +89,13 @@ impl Axis {
     }
 }
 
-/// Marker component for attribute title row (contains reach values)
-#[derive(Component)]
-pub struct AttributeTitle(pub Axis);
-
-/// Marker for left current value text
-#[derive(Component)]
-pub struct LeftCurrentValue(pub Axis);
-
-/// Marker for right current value text
-#[derive(Component)]
-pub struct RightCurrentValue(pub Axis);
-
-/// Marker component for the visual attribute bar
-#[derive(Component, Debug)]
-pub struct AttributeBar(pub Axis);
-
-/// Marker for the spectrum range indicator within the bar
-#[derive(Component)]
-pub struct SpectrumRange;
-
-/// Marker for the axis position indicator (yellow bar)
-#[derive(Component)]
-pub struct AxisMarker;
+/// What a pair's bar shows of it, between its two attributes: how far each
+/// reaches, and how far each stands now.
+#[derive(Clone, Component, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    Reach(Axis),
+    Now(Axis),
+}
 
 /// One of the three ways an attribute is read
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,18 +129,17 @@ impl Stat {
     }
 }
 
-/// A stat's cell beside its pair's sliders, which says what the stat gives
-/// while the pointer rests on it (`help::Describes`)
-#[derive(Component)]
-pub struct StatCell(pub Stat);
-
-/// The value shown in a stat's cell
-#[derive(Component)]
-pub struct StatValue(pub Stat);
-
-/// A stat only what is worn gives, in its cell under the pairs
-#[derive(Component)]
-pub struct WornValue(pub gear::Stat);
+/// What a text of the tab says of the character, or of the draft of it.
+#[derive(Clone, Component, Copy, Debug, PartialEq)]
+pub enum Says {
+    Level,
+    Toward,
+    Reach(Attribute),
+    Now(Attribute),
+    Stat(Stat),
+    /// A stat only what is worn gives
+    Worn(gear::Stat),
+}
 
 /// The stats no build gives
 const WORN: [gear::Stat; 3] = [gear::Stat::Haste, gear::Stat::Precision, gear::Stat::Recovery];
@@ -161,11 +148,11 @@ const WORN: [gear::Stat; 3] = [gear::Stat::Haste, gear::Stat::Precision, gear::S
 #[derive(Component)]
 pub struct PairSection(pub usize);
 
-/// Marker for the label that applies the respec
+/// What applies the respec: its key, shown while it would, and what it says.
 #[derive(Component)]
 pub struct ApplyRespecLabel;
-
-/// Marker for the apply label's text (shows budget)
+#[derive(Component)]
+pub struct ApplyKey;
 #[derive(Component)]
 pub struct ApplyLabelText;
 
@@ -174,8 +161,10 @@ pub struct ApplyLabelText;
 pub struct CharacterPanelState {
     pub visible: bool,
     pub tab: PanelTab,
-    /// The bag row the digits act on.
-    pub bag_row: usize,
+    /// The row of the tab's list the digits look along.
+    pub row: usize,
+    /// What is looked at of it (`inspect`).
+    pub looked: Option<Pick>,
     /// The pair of the attributes tab the digits act on.
     pub pair: usize,
     /// The respec being drafted: present exactly while it differs from the
@@ -192,10 +181,25 @@ impl CharacterPanelState {
         self.pending_respec.is_some()
     }
 
-    /// Shows `tab`, letting go of the skill picked in the one before.
+    /// Shows `tab`, letting go of what was held in the one before.
     pub fn show(&mut self, tab: PanelTab) {
         self.tab = tab;
-        self.picked = None;
+        self.row = 0;
+        self.lets_go();
+    }
+
+    /// Closes the panel, dropping any respec not yet applied and what is held in
+    /// its tab.
+    pub fn close(&mut self) {
+        self.visible = false;
+        self.pending_respec = None;
+        self.lets_go();
+    }
+
+    /// Lets go of what is looked at, or of the skill picked. Returns whether there
+    /// was either.
+    pub fn lets_go(&mut self) -> bool {
+        self.looked.take().is_some() | self.picked.take().is_some()
     }
 
     /// The skill the bar's keys place rather than use: one picked while the
@@ -207,607 +211,275 @@ impl CharacterPanelState {
 
 pub const KEYCODE_CHARACTER_PANEL: KeyCode = KeyCode::KeyI;
 
-/// A pair's stats beside its sliders: a column to each attribute, its
-/// three readings down it
-macro_rules! create_stat_section {
-    ($parent:expr, $left:expr, $left_color:expr, $right:expr, $right_color:expr) => {
-        $parent.spawn((
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(12.),
-                width: Val::Px(375.),
-                padding: UiRect::all(Val::Px(10.)),
-                border_radius: BorderRadius::all(Val::Px(4.)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.15, 0.15, 0.15, 0.8)),
+/// Where the panels a player opens stand: under the clock and over the fight log.
+pub const LEFT: f32 = 18.0;
+pub const TOP: f32 = 76.0;
+/// The row they stand in, side by side: one opened with another open stands past it
+/// and never over it. Every panel opened over the world is a child of it, and has no
+/// place of its own.
+#[derive(Component)]
+pub struct Panels;
+/// How far one stands from the next, in px.
+const APART: f32 = 10.0;
+
+/// How tall what a tab shows may be, and how wide the strip of tabs is.
+const TALL: f32 = 700.0;
+const STRIP: f32 = 134.0;
+
+/// Behind the pair the digits act on.
+const LIT: Color = Color::srgba(1.0, 0.97, 0.88, 0.42);
+/// A bar's spans: how far a pair reaches, and where it stands.
+const REACHES: Color = Color::srgb_u8(0xcf, 0xc7, 0xb6);
+/// What is wanting, on stone.
+pub const WANTING: Color = Color::srgb_u8(0x7d, 0x24, 0x14);
+
+fn words(text: impl Into<String>, size: f32) -> impl Bundle {
+    (Text::new(text), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(INK))
+}
+
+/// A pair's section: its two attributes either side of its bar, and under each what
+/// it is read as, a cell to a reading, which says what its stat gives while the
+/// pointer rests on it (`help::Describes`).
+fn pair(parent: &mut ChildSpawnerCommands, axis: Axis) {
+    let (left, right) = axis.ends();
+    let spread = || Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), ..default() };
+    let apart = || Node { justify_content: JustifyContent::SpaceBetween, ..spread() };
+    parent
+        .spawn((
+            PairSection(axis.place()),
+            Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), padding: UiRect::axes(Val::Px(14.), Val::Px(9.)), ..default() },
+            Stone::Plate(Color::NONE),
         ))
         .with_children(|section| {
-            for (attribute, color) in [($left, $left_color), ($right, $right_color)] {
-                section
-                    .spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_basis: Val::Px(0.), ..default() })
-                    .with_children(|column| {
+            let gem = |line: &mut ChildSpawnerCommands, attribute: Attribute| {
+                let (base, glow) = of_attribute(Some(attribute));
+                line.spawn((Stone::Hexagon(base.mix(&glow, 0.35)), Node { width: Val::Px(24.), height: Val::Px(21.), ..default() }));
+            };
+            section.spawn(apart()).with_children(|title| {
+                title.spawn(spread()).with_children(|end| {
+                    gem(end, left);
+                    end.spawn((Text::new(left.name()), heading(21.), TextColor(INK)));
+                    end.spawn((Says::Reach(left), words("", 16.)));
+                });
+                title.spawn(spread()).with_children(|end| {
+                    end.spawn((Says::Reach(right), words("", 16.)));
+                    end.spawn((Text::new(right.name()), heading(21.), TextColor(INK)));
+                    gem(end, right);
+                });
+            });
+            section.spawn(spread()).with_children(|line| {
+                let at = || Node { width: Val::Px(44.), justify_content: JustifyContent::Center, ..default() };
+                let now = |attribute| (Says::Now(attribute), Text::default(), number(20.), TextColor(INK));
+                line.spawn(at()).with_child(now(left));
+                // The track, the ceiling out to either side (`ActorAttributes::ceiling`)
+                line.spawn((Node { flex_grow: 1.0, height: Val::Px(21.), ..default() }, Stone::Rail { colour: REACHES, share: 0.0 })).with_children(|bar| {
+                    let lies = |inset: f32| Node { position_type: PositionType::Absolute, top: Val::Px(inset), bottom: Val::Px(inset), ..default() };
+                    bar.spawn((Span::Reach(axis), lies(3.), BackgroundColor(REACHES)));
+                    bar.spawn((Span::Now(axis), lies(6.), BackgroundColor(GOLD)));
+                    bar.spawn((Node { left: Val::Percent(50.), width: Val::Px(2.), margin: UiRect::left(Val::Px(-1.)), ..lies(1.) }, BackgroundColor(INK)));
+                });
+                line.spawn(at()).with_child(now(right));
+            });
+            section.spawn(Node { column_gap: Val::Px(36.), ..default() }).with_children(|read| {
+                for attribute in [left, right] {
+                    read.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_basis: Val::Px(0.), ..default() }).with_children(|column| {
                         for reading in Reading::ALL {
-                            create_stat_cell!(column, Stat { attribute, reading }, color);
+                            let stat = Stat { attribute, reading };
+                            reads(column, stat.name(), describe(stat), Says::Stat(stat));
                         }
                     });
-            }
-        });
-    };
-}
-
-macro_rules! create_stat_cell {
-    ($parent:expr, $stat:expr, $color:expr) => {
-        $parent.spawn((
-            StatCell($stat),
-            crate::systems::help::Describes::default(),
-            Node {
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                padding: UiRect::axes(Val::Px(4.), Val::Px(2.)),
-                ..default()
-            },
-        ))
-        .with_children(|cell| {
-            // The cell takes the pointer, not its text
-            cell.spawn((
-                Text::new($stat.name()),
-                TextFont { font_size: FontSize::Px(12.0), ..default() },
-                TextColor($color),
-                Pickable::IGNORE,
-            ));
-            cell.spawn((
-                StatValue($stat),
-                Text::new("0"),
-                TextFont { font_size: FontSize::Px(12.0), ..default() },
-                TextColor(Color::srgb(0.85, 0.85, 0.85)),
-                Pickable::IGNORE,
-            ));
-        });
-    };
-}
-
-macro_rules! create_attribute_section {
-    ($parent:expr, $axis:expr, $left_color:expr, $right_color:expr) => {
-        $parent
-        .spawn((
-            PairSection($axis.place()),
-            Node {
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
-                flex_grow: 1.0,
-                row_gap: Val::Px(5.),
-                padding: UiRect::all(Val::Px(10.)),
-                border_radius: BorderRadius::all(Val::Px(4.)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.15, 0.15, 0.15, 0.8)),
-        ))
-        .with_children(|section| {
-            // Title row: reach LABEL ↔ LABEL reach
-            section.spawn((
-                AttributeTitle($axis),
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    margin: UiRect::bottom(Val::Px(2.)),
-                    ..default()
-                },
-            )).with_children(|title_row| {
-                // Left reach value (outer)
-                title_row.spawn((
-                    Text::new("0"),
-                    TextFont { font_size: FontSize::Px(12.0), ..default() },
-                    TextColor(Color::srgb(0.6, 0.6, 0.6)),
-                ));
-                // Left attribute name
-                title_row.spawn((
-                    Text::new($axis.ends().0.name().to_uppercase()),
-                    TextFont { font_size: FontSize::Px(14.0), ..default() },
-                    TextColor($left_color),
-                ));
-                // Right attribute name
-                title_row.spawn((
-                    Text::new($axis.ends().1.name().to_uppercase()),
-                    TextFont { font_size: FontSize::Px(14.0), ..default() },
-                    TextColor($right_color),
-                ));
-                // Right reach value (outer)
-                title_row.spawn((
-                    Text::new("0"),
-                    TextFont { font_size: FontSize::Px(12.0), ..default() },
-                    TextColor(Color::srgb(0.6, 0.6, 0.6)),
-                ));
-            });
-
-            // Bar and current values row
-            section.spawn((
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(8.),
-                    ..default()
-                },
-            )).with_children(|bar_row| {
-                // Left value container
-                bar_row.spawn((
-                    Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(4.),
-                        min_width: Val::Px(80.),  // Reserve space for the value
-                        ..default()
-                    },
-                ))
-                .with_children(|left_container| {
-                    left_container.spawn((
-                        LeftCurrentValue($axis),
-                        Text::new("0"),
-                        Node {
-                            flex_grow: 1.,
-                            ..default()
-                        },
-                        TextFont { font_size: FontSize::Px(13.0), ..default() },
-                        TextColor(Color::srgb(0.9, 0.9, 0.9)),
-                        TextLayout::justify(Justify::Center),
-                    ));
-                });
-
-                // Visual bar container
-                bar_row.spawn((
-                    Node {
-                        position_type: PositionType::Relative,
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                ))
-                .with_children(|bar_wrapper| {
-                    // The actual bar
-                    bar_wrapper.spawn((
-                        AttributeBar($axis),
-                        Node {
-                            width: Val::Px(235.),
-                            height: Val::Px(20.),
-                            position_type: PositionType::Relative,
-                            ..default()
-                        },
-                    )).with_children(|bar_container| {
-                        // The track, the ceiling out to either side (`ActorAttributes::ceiling`)
-                        bar_container.spawn((
-                            Node {
-                                width: Val::Percent(100.),
-                                height: Val::Percent(100.),
-                                position_type: PositionType::Absolute,
-                                border_radius: BorderRadius::all(Val::Px(4.)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.2, 0.2, 0.2, 1.0)),
-                        ));
-
-                        // Center line (at 0)
-                        bar_container.spawn((
-                            Node {
-                                width: Val::Px(2.),
-                                height: Val::Percent(100.),
-                                position_type: PositionType::Absolute,
-                                left: Val::Percent(50.),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.5, 0.5, 0.5, 0.8)),
-                        ));
-
-                        // Its spans are laid by `update_attributes`
-                        bar_container.spawn((
-                            SpectrumRange,
-                            Node {
-                                height: Val::Percent(100.),
-                                position_type: PositionType::Absolute,
-                                left: Val::Percent(50.),
-                                width: Val::Px(0.),
-                                border_radius: BorderRadius::all(Val::Px(3.)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.3, 0.5, 0.7, 0.4)),
-                        ));
-
-                        // Axis bar - shows current available range
-                        bar_container.spawn((
-                            AxisMarker,
-                            Node {
-                                width: Val::Px(0.),
-                                height: Val::Percent(100.),
-                                position_type: PositionType::Absolute,
-                                left: Val::Percent(50.),
-                                border_radius: BorderRadius::all(Val::Px(2.)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(1.0, 0.8, 0.0, 0.6)),
-                        ));
-                    });
-                });
-
-                // Right value container
-                bar_row.spawn((
-                    Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(4.),
-                        min_width: Val::Px(80.),  // Reserve space to match left side
-                        justify_content: JustifyContent::FlexEnd,
-                        ..default()
-                    },
-                ))
-                .with_children(|right_container| {
-                    right_container.spawn((
-                        RightCurrentValue($axis),
-                        Text::new("0"),
-                        Node {
-                            flex_grow: 1.,
-                            ..default()
-                        },
-                        TextFont { font_size: FontSize::Px(13.0), ..default() },
-                        TextColor(Color::srgb(0.9, 0.9, 0.9)),
-                        TextLayout::justify(Justify::Center),
-                    ));
-                });
+                }
             });
         });
-    };
 }
 
-pub fn setup(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-) {
-    // The panel: a bordered frame round a strip of tabs and the chosen tab's
-    // content, which the open tab joins in the content's own colour.
-    let panel = commands
+/// A stat's line: its name and what it stands at, and what it gives to the pointer.
+fn reads(parent: &mut ChildSpawnerCommands, name: &str, gives: &str, says: Says) {
+    parent
+        .spawn((crate::systems::help::Describes(gives.to_string()), Node { justify_content: JustifyContent::SpaceBetween, flex_grow: 1.0, flex_basis: Val::Auto, padding: UiRect::vertical(Val::Px(1.)), ..default() }))
+        .with_children(|line| {
+            // The line takes the pointer, not its text
+            line.spawn((words(name, 17.), Pickable::IGNORE));
+            line.spawn((says, words("", 17.), Pickable::IGNORE));
+        });
+}
+
+pub fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let panels = commands
         .spawn((
-            CharacterPanel,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(20.),
-                top: Val::Px(100.),
-                // Laid from the right, so the tabs, spawned first, stand to the right of the content
-                flex_direction: FlexDirection::RowReverse,
-                padding: UiRect::all(Val::Px(12.)),
-                border: UiRect::all(Val::Px(1.)),
-                border_radius: BorderRadius::all(Val::Px(8.)),
-                ..default()
-            },
-            BackgroundColor(FRAME),
-            BorderColor::all(PANE_EDGE),
-            Visibility::Hidden,
-            // Over the text box, which a panel of many wearables reaches down to
+            Panels,
+            Node { position_type: PositionType::Absolute, left: Val::Px(LEFT), top: Val::Px(TOP), column_gap: Val::Px(APART), align_items: AlignItems::FlexStart, ..default() },
+            Pickable::IGNORE,
             ZIndex(1),
         ))
         .id();
-    spawn_tab_strip(&mut commands, panel);
-    let content = commands
+    let panel = commands
         .spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Px(PANE_WIDTH),
-                flex_shrink: 0.0,
-                padding: UiRect::new(Val::Px(20.), Val::Px(20.), Val::Px(20.), Val::Px(10.)),
-                border_radius: BorderRadius::all(Val::Px(8.)),
-                ..default()
-            },
-            BackgroundColor(PANE),
-            ChildOf(panel),
+            CharacterPanel,
+            slab(Node { display: Display::None, column_gap: Val::Px(20.), ..default() }),
+            ChildOf(panels),
         ))
         .id();
-    let attributes = commands
-        .spawn((
-            TabContent(PanelTab::Attributes),
-            Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(15.),
-                ..default()
-            },
-            ChildOf(content),
-        ))
-        .id();
+    let content = commands.spawn((Node { flex_direction: FlexDirection::Column, width: Val::Px(inspect::WIDE), height: Val::Px(TALL), flex_shrink: 0.0, ..default() }, ChildOf(panel))).id();
+    spawn_attributes(&mut commands, content);
     crate::systems::skills_panel::spawn_tab(&mut commands, content, &asset_server);
     equipment_panel::spawn_tab(&mut commands, content);
     crate::systems::mounts_panel::spawn_tab(&mut commands, content);
     bag_panel::spawn_tab(&mut commands, content);
+    spawn_tab_strip(&mut commands, panel);
+}
 
+/// Spawns the tab of the attributes under `content`: the character's level, a
+/// section to each pair, the stats only what is worn gives, and the keys, which are
+/// laid out as a pair is drawn: spectrum over its bar, axis at its ends, shift along
+/// it.
+fn spawn_attributes(commands: &mut Commands, content: Entity) {
     commands
-        .entity(attributes)
-        .with_children(|parent| {
-            // One row to a pair: its sliders, and each of its two
-            // attributes read three ways, a cell saying what its stat
-            // gives while the pointer rests on it.
-            parent.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(15.),
-                    ..default()
-                },
-            ))
-            .with_children(|main| {
-                let colors = [
-                    (Axis::VitalityKnowledge, Color::srgb(0.9, 0.5, 0.5), Color::srgb(0.9, 0.9, 0.5)),
-                    (Axis::PowerTechnique, Color::srgb(0.5, 0.8, 0.5), Color::srgb(0.5, 0.7, 0.9)),
-                    (Axis::TalentResolve, Color::srgb(0.7, 0.5, 0.9), Color::srgb(0.9, 0.6, 0.3)),
-                ];
-                for (axis, left_color, right_color) in colors {
-                    let (left, right) = axis.ends();
-                    main.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), ..default() }).with_children(|pair| {
-                        create_attribute_section!(pair, axis, left_color, right_color);
-                        create_stat_section!(pair, left, left_color, right, right_color);
-                    });
-                }
-                main.spawn((
-                    Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(20.), padding: UiRect::all(Val::Px(10.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() },
-                    BackgroundColor(OTHER_ROW),
-                ))
-                .with_children(|row| {
-                    for stat in WORN {
-                        row.spawn((
-                            crate::systems::help::Describes(describe_worn(stat).to_string()),
-                            Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, flex_grow: 1.0, flex_basis: Val::Px(0.), padding: UiRect::axes(Val::Px(4.), Val::Px(2.)), ..default() },
-                        ))
-                        .with_children(|cell| {
-                            let font = TextFont { font_size: FontSize::Px(12.0), ..default() };
-                            cell.spawn((Text::new(stat.name()), font.clone(), TextColor(Color::srgb(0.75, 0.75, 0.75)), Pickable::IGNORE));
-                            cell.spawn((WornValue(stat), Text::new(""), font, TextColor(Color::srgb(0.85, 0.85, 0.85)), Pickable::IGNORE));
-                        });
-                    }
-                });
+        .spawn((TabContent(PanelTab::Attributes), Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(7.), ..default() }, ChildOf(content)))
+        .with_children(|tab| {
+            tab.spawn(Node { margin: UiRect::left(Val::Px(14.)), align_items: AlignItems::Baseline, column_gap: Val::Px(14.), ..default() }).with_children(|line| {
+                line.spawn((Says::Level, Text::default(), heading(25.), TextColor(INK)));
+                line.spawn((Says::Toward, words("", 17.)));
             });
-
-            use crate::systems::keycap::{hint_row, keycap, Hint};
-            // The keys are laid out as a pair is drawn: spectrum over its
-            // bar, axis at its ends, shift along it.
-            hint_row(parent, None, &[
+            for axis in [Axis::VitalityKnowledge, Axis::PowerTechnique, Axis::TalentResolve] {
+                pair(tab, axis);
+            }
+            tab.spawn(Node { column_gap: Val::Px(36.), padding: UiRect::horizontal(Val::Px(14.)), margin: UiRect::vertical(Val::Px(4.)), ..default() }).with_children(|row| {
+                for stat in WORN {
+                    row.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.), ..default() }).with_children(|at| reads(at, stat.name(), describe_worn(stat), Says::Worn(stat)));
+                }
+            });
+            hint_row(tab, None, &[
                 Hint::either(&crate::caps!([KeyCode::Numpad7, KeyCode::Numpad9]), "spectrum -/+"),
                 Hint::either(&crate::caps!([KeyCode::Numpad4, KeyCode::Numpad6]), "axis left/right"),
                 Hint::either(&crate::caps!([KeyCode::Numpad1, KeyCode::Numpad3]), "shift left/right"),
             ]);
-            parent
-                .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.), ..default() })
-                .with_children(|row| {
-                    hint_row(row, None, &[Hint::key(crate::cap!(KeyCode::NumpadDecimal), "next pair")]);
-                    // Hidden until a respec is in hand or a step is left to put in.
-                    row.spawn((
-                        ApplyRespecLabel,
-                        Node {
-                            height: Val::Px(30.),
-                            padding: UiRect::horizontal(Val::Px(10.)),
-                            column_gap: Val::Px(8.),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.3, 0.7, 0.3)),
-                        Visibility::Hidden,
-                    ))
-                    .with_children(|label| {
-                        keycap(label, crate::cap!(KeyCode::NumpadEnter));
-                        label.spawn((
-                            ApplyLabelText,
-                            Text::new("apply"),
-                            TextFont { font_size: FontSize::Px(14.0), ..default() },
-                        ));
-                    });
+            tab.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(12.), ..default() }).with_children(|row| {
+                hint_row(row, None, &[Hint::key(crate::cap!(KeyCode::NumpadDecimal), "next pair")]);
+                // Hidden until a respec is in hand or a step is left to put in
+                row.spawn((ApplyRespecLabel, Node { column_gap: Val::Px(5.), align_items: AlignItems::Center, ..default() }, Visibility::Hidden)).with_children(|label| {
+                    label.spawn((ApplyKey, Node::default())).with_children(|at| drop(keycap(at, crate::cap!(KeyCode::NumpadEnter))));
+                    label.spawn((ApplyLabelText, words("apply", 17.)));
                 });
+            });
         });
 }
 
 /// Opens and shuts the panel on its key.
-pub fn toggle_panel(
-    mut keys: crate::systems::help::Keys,
-    mut state: ResMut<CharacterPanelState>,
-    mut query: Query<&mut Visibility, With<CharacterPanel>>,
-) {
+pub fn toggle_panel(mut keys: crate::systems::help::Keys, mut state: ResMut<CharacterPanelState>) {
     if keys.world().pressed(KEYCODE_CHARACTER_PANEL, "Open or close the character panel") {
-        if let Ok(mut visibility) = query.single_mut() {
-            if state.visible {
-                close(&mut state, &mut visibility);
-            } else {
-                state.visible = true;
-                *visibility = Visibility::Visible;
-            }
+        if state.visible {
+            state.close();
+        } else {
+            state.visible = true;
         }
     }
 }
 
 /// Closes the panel as the character it is of is gone.
-pub fn part(_: On<crate::plugins::shell::Parted>, mut state: ResMut<CharacterPanelState>, mut view: Query<&mut Visibility, With<CharacterPanel>>) {
-    if let Ok(mut visibility) = view.single_mut() {
-        close(&mut state, &mut visibility);
-    }
+pub fn part(_: On<crate::plugins::shell::Parted>, mut state: ResMut<CharacterPanelState>) {
+    state.close();
 }
 
-/// Closes the panel, dropping any respec not yet applied and the skill
-/// picked.
-pub fn close(state: &mut CharacterPanelState, visibility: &mut Visibility) {
-    state.visible = false;
-    state.pending_respec = None;
-    state.picked = None;
-    *visibility = Visibility::Hidden;
-}
-
-const PANE_WIDTH: f32 = 860.0;
-pub(crate) const PANE: Color = Color::srgba(0.1, 0.1, 0.1, 0.9);
-pub(crate) const PANE_EDGE: Color = Color::srgb(0.4, 0.4, 0.4);
-/// The frame round the strip and the content.
-const FRAME: Color = Color::srgba(0.04, 0.04, 0.04, 0.95);
-/// A shut tab: a shade of its own, so the open one, in the pane's colour,
-/// is told from it at a glance.
-pub(crate) const SHUT: Color = Color::srgba(0.22, 0.22, 0.22, 0.9);
-
-/// A tab's frame in the strip, with no line round it: a shut tab is a
-/// shade of its own, and the open one the content's colour, so nothing
-/// parts the two.
+/// A tab's plate in the strip, dark while it is open, and its word.
 #[derive(Component)]
 pub struct TabFrame(pub PanelTab);
 
+/// What the foot of the strip says 0 does, while nothing else on the panel does.
+#[derive(Component)]
+pub struct Foot;
+
 fn spawn_tab_strip(commands: &mut Commands, panel: Entity) {
-    commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.),
-                width: Val::Px(120.),
-                padding: UiRect::vertical(Val::Px(12.)),
-                ..default()
-            },
-            ChildOf(panel),
-        ))
-        .with_children(|strip| {
-            // The key to the tab above stands over the tabs, and the key to the one below under them
-            crate::systems::keycap::keycap_at(strip, crate::cap!(KeyCode::NumpadSubtract), Node { margin: UiRect::left(Val::Px(8.)), ..default() });
-            for tab in PanelTab::ALL {
-                strip
-                    .spawn((
-                        TabFrame(tab),
-                        Node {
-                            justify_content: JustifyContent::FlexStart,
-                            padding: UiRect::axes(Val::Px(12.), Val::Px(8.)),
-                            border_radius: BorderRadius::right(Val::Px(6.)),
-                            ..default()
-                        },
-                        BackgroundColor(SHUT),
-                    ))
-                    .with_children(|frame| {
-                        frame.spawn((
-                            TabLabel(tab),
-                            Text::new(tab.name()),
-                            heading(16.0),
-                            TextColor(Color::srgb(0.6, 0.6, 0.6)),
-                        ));
-                    });
-            }
-            crate::systems::keycap::keycap_at(strip, crate::cap!(KeyCode::NumpadAdd), Node { margin: UiRect::left(Val::Px(8.)), ..default() });
-            use crate::systems::keycap::{hint_column, Hint};
-            hint_column(strip, &[Hint::key(crate::cap!(KEYCODE_CHARACTER_PANEL), "close")], Node { margin: UiRect::new(Val::Px(8.), Val::Px(0.), Val::Px(8.), Val::Px(0.)), align_self: AlignSelf::FlexStart, ..default() });
-        });
+    commands.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), width: Val::Px(STRIP), flex_shrink: 0.0, ..default() }, ChildOf(panel))).with_children(|strip| {
+        // The key to the tab above stands over the tabs, and the key to the one below under them
+        strip.spawn(Node::default()).with_children(|at| drop(keycap(at, crate::cap!(KeyCode::NumpadSubtract))));
+        for tab in PanelTab::ALL {
+            strip
+                .spawn((TabFrame(tab), Node { padding: UiRect::axes(Val::Px(12.), Val::Px(8.)), ..default() }, Stone::Plate(Color::NONE)))
+                .with_child((TabLabel(tab), Text::new(tab.name()), heading(21.0), TextColor(INK)));
+        }
+        strip.spawn(Node::default()).with_children(|at| drop(keycap(at, crate::cap!(KeyCode::NumpadAdd))));
+        strip.spawn(Node { flex_grow: 1.0, ..default() });
+        strip.spawn((Foot, Node::default())).with_children(|foot| hint_row(foot, None, &[Hint::key(crate::cap!(crate::systems::gathering::KEYCODE_CLOSE), "close")]));
+    });
 }
 
-/// Shows the chosen tab's content, opens its frame into the pane and
-/// marks its label.
+/// Shows the panel while it is open, and in it the chosen tab's content, darkens the
+/// tab's plate and gilds its word.
 pub fn update_tabs(
     state: Res<CharacterPanelState>,
+    mut panel: Single<&mut Node, (With<CharacterPanel>, Without<TabContent>)>,
     mut contents: Query<(&TabContent, &mut Node)>,
-    mut frames: Query<(&TabFrame, &mut BackgroundColor)>,
+    mut frames: Query<(&TabFrame, &mut Stone)>,
     mut labels: Query<(&TabLabel, &mut TextColor)>,
+    mut foot: Query<&mut Visibility, With<Foot>>,
 ) {
     if !state.is_changed() {
         return;
     }
+    let display = if state.visible { Display::Flex } else { Display::None };
+    if panel.display != display {
+        panel.display = display;
+    }
     for (content, mut node) in &mut contents {
-        node.display = if content.0 == state.tab { Display::Flex } else { Display::None };
+        let display = if content.0 == state.tab { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
     }
-    for (frame, mut background) in &mut frames {
-        // The open frame is the content's colour, and a shut one a shade of its own
-        *background = BackgroundColor(if frame.0 == state.tab { PANE } else { SHUT });
+    for (frame, mut stone) in &mut frames {
+        stone.set_if_neq(Stone::Plate(if frame.0 == state.tab { CHOSEN } else { Color::NONE }));
     }
-    for (label, mut color) in &mut labels {
-        let open = label.0 == state.tab;
-        *color = TextColor(if open { Color::srgb(0.95, 0.85, 0.5) } else { Color::srgb(0.6, 0.6, 0.6) });
+    for (label, mut colour) in &mut labels {
+        colour.set_if_neq(TextColor(if label.0 == state.tab { ON_CHOSEN } else { INK }));
+    }
+    for mut visibility in &mut foot {
+        visibility.set_if_neq(if state.looked.is_some() { Visibility::Hidden } else { Visibility::Inherited });
     }
 }
 
-/// Update attribute text and bar visuals when panel is visible
+/// Writes what the tab says of the character, or of the draft in hand, and lays its
+/// pairs along their bars, while the panel shows.
 pub fn update_attributes(
-    tuning: Res<Tuning>,
+    (tuning, settings): (Res<Tuning>, Res<Settings>),
     state: Res<CharacterPanelState>,
-    player_query: Query<&ActorAttributes, With<Actor>>,
-    title_query: Query<(Entity, &AttributeTitle)>,
-    left_value_query: Query<(Entity, &LeftCurrentValue)>,
-    right_value_query: Query<(Entity, &RightCurrentValue)>,
-    bar_query: Query<(Entity, &AttributeBar)>,
-    mut cells: Query<(&StatCell, &mut crate::systems::help::Describes)>,
-    values: Query<(Entity, &StatValue)>,
-    worn: Query<(Entity, &WornValue)>,
-    mut spectrum_query: Query<&mut Node, (With<SpectrumRange>, Without<AxisMarker>)>,
-    mut axis_query: Query<&mut Node, (With<AxisMarker>, Without<SpectrumRange>)>,
-    mut text_query: Query<&mut Text>,
-    children: Query<&Children>,
+    player: Query<(&ActorAttributes, Option<&Experience>), With<Actor>>,
+    mut texts: Query<(&Says, &mut Text)>,
+    mut spans: Query<(&Span, &mut Node)>,
 ) {
-    if !state.visible {
+    if !state.visible || state.tab != PanelTab::Attributes {
         return;
     }
-
-    let Ok(attrs) = player_query.single() else {
-        return;
-    };
-
-    // Use draft values if available, otherwise use committed values
-    let draft_attrs = if let Some(draft) = &state.pending_respec {
-        // Create a temporary ActorAttributes with draft values for display
-        let mut temp_attrs = attrs.clone();
-        temp_attrs.apply_respec(*draft);
-        Some(temp_attrs)
-    } else {
-        None
-    };
-    let display_attrs = draft_attrs.as_ref().unwrap_or(attrs);
-
+    let Ok((own, experience)) = player.single() else { return };
+    let mut attrs = own.clone();
+    if let Some(draft) = state.pending_respec {
+        attrs.apply_respec(draft);
+    }
     // The bar spans the actual character's ceiling, not the draft's, so its
     // scale holds still while a draft is laid out
-    let max_attr_scaled = attrs.ceiling() as i16;
-
-    // A text that says what it did is not written: it would be shaped again,
-    // and the panel laid out.
-    let mut say = |entity: Entity, now: String| {
-        if let Ok(mut text) = text_query.get_mut(entity) {
-            if text.0 != now {
-                text.0 = now;
-            }
+    let ceiling = own.ceiling() as i16;
+    for (span, mut node) in &mut spans {
+        let (axis, of): (Axis, fn(&ActorAttributes, Attribute) -> u16) = match *span {
+            Span::Reach(axis) => (axis, ActorAttributes::reach),
+            Span::Now(axis) => (axis, ActorAttributes::value),
+        };
+        let (left, right) = axis.ends();
+        place_span(&mut node, of(&attrs, left), of(&attrs, right), ceiling);
+    }
+    for (says, mut text) in &mut texts {
+        let now = match *says {
+            Says::Level => format!("Level {}", own.total_level()),
+            Says::Toward => levels::told(own.total_level(), experience, &settings),
+            Says::Reach(attribute) => format!("reaches {}", attrs.reach(attribute)),
+            Says::Now(attribute) => attrs.value(attribute).to_string(),
+            Says::Stat(stat) => shown(&attrs, stat, &tuning),
+            Says::Worn(stat) => format!("+{:.0}%", attrs.gear().adds(&tuning, stat) * 100.0),
+        };
+        // One that says what it did is not written: it would be shaped again,
+        // and the panel laid out
+        if text.0 != now {
+            text.0 = now;
         }
-    };
-    // A title's reaches are its first child and its last
-    for (title_entity, title) in &title_query {
-        let (left, right) = title.0.ends();
-        if let Ok(&[left_reach, _, _, right_reach, ..]) = children.get(title_entity).map(|children| &**children) {
-            say(left_reach, display_attrs.reach(left).to_string());
-            say(right_reach, display_attrs.reach(right).to_string());
-        }
-    }
-    for (entity, value) in &left_value_query {
-        say(entity, display_attrs.value(value.0.ends().0).to_string());
-    }
-    for (entity, value) in &right_value_query {
-        say(entity, display_attrs.value(value.0.ends().1).to_string());
-    }
-
-    for (bar_entity, bar) in &bar_query {
-        let (left, right) = bar.0.ends();
-        let (left_reach, right_reach) = (display_attrs.reach(left), display_attrs.reach(right));
-        let (left_current, right_current) = (display_attrs.value(left), display_attrs.value(right));
-
-        if let Ok(bar_children) = children.get(bar_entity) {
-            for child in bar_children.iter() {
-                // Update spectrum range (blue bar - shows reach values)
-                if let Ok(mut node) = spectrum_query.get_mut(child) {
-                    place_span(&mut node, left_reach, right_reach, max_attr_scaled);
-                }
-                // Update axis bar (yellow bar - shows current available values)
-                if let Ok(mut node) = axis_query.get_mut(child) {
-                    place_span(&mut node, left_current, right_current, max_attr_scaled);
-                }
-            }
-        }
-    }
-
-    for (cell, mut describes) in &mut cells {
-        let now = describe(cell.0);
-        if describes.0 != now {
-            describes.0 = now.to_string();
-        }
-    }
-    for (entity, value) in &values {
-        say(entity, shown(display_attrs, value.0, &tuning));
-    }
-    for (entity, value) in &worn {
-        say(entity, format!("+{:.0}%", display_attrs.gear().adds(&tuning, value.0) * 100.0));
     }
 }
 
@@ -887,54 +559,38 @@ fn place_span(node: &mut Mut<Node>, left: u16, right: u16, ceiling: i16) {
     }
 }
 
-/// Writes the apply label's budget counter, and colours it red while steps
-/// are left to put in, which Enter will not apply without.
+/// Says what Enter applies, or how many steps are left to put in, which it will not
+/// apply without.
 pub fn update_apply_label(
     state: Res<CharacterPanelState>,
-    player_query: Query<&ActorAttributes, With<Actor>>,
-    mut label_query: Query<(&mut BackgroundColor, &Children), With<ApplyRespecLabel>>,
-    mut text_query: Query<&mut Text, With<ApplyLabelText>>,
+    player: Query<&ActorAttributes, With<Actor>>,
+    mut says: Single<(&mut Text, &mut TextColor), With<ApplyLabelText>>,
+    mut key: Single<&mut Node, With<ApplyKey>>,
 ) {
     if !state.visible {
         return;
     }
-
-    let Ok(attrs) = player_query.single() else {
-        return;
-    };
-
+    let Ok(attrs) = player.single() else { return };
     let own = attrs.pairs();
-    let draft = state.pending_respec.as_ref().unwrap_or(&own);
-
-    let Ok((mut bg_color, children)) = label_query.single_mut() else {
-        return;
-    };
-
-    let unallocated = ActorAttributes::unplaced(draft, attrs.total_level());
-
-    for child in children.iter() {
-        if let Ok(mut text) = text_query.get_mut(child) {
-            let (now, color) = if unallocated > 0 {
-                (format!("{unallocated} left"), Color::srgb(0.6, 0.3, 0.3))
-            } else {
-                ("apply".to_string(), Color::srgb(0.3, 0.7, 0.3))
-            };
-            if text.0 != now {
-                text.0 = now;
-            }
-            bg_color.set_if_neq(BackgroundColor(color));
-        }
+    let left = ActorAttributes::unplaced(state.pending_respec.as_ref().unwrap_or(&own), attrs.total_level());
+    let (now, colour, display) = if left > 0 { (format!("{left} left to place"), WANTING, Display::None) } else { ("apply".to_string(), INK, Display::Flex) };
+    let (text, tint) = &mut *says;
+    if text.0 != now {
+        text.0 = now;
+    }
+    tint.set_if_neq(TextColor(colour));
+    if key.display != display {
+        key.display = display;
     }
 }
 
-/// Marks the pair the digits act on: its section takes the cursor's colour,
-/// as a bag's cursor row does.
-pub fn update_pair_cursor(state: Res<CharacterPanelState>, mut sections: Query<(&PairSection, &mut BackgroundColor)>) {
+/// Lights the pair the digits act on.
+pub fn update_pair_cursor(state: Res<CharacterPanelState>, mut sections: Query<(&PairSection, &mut Stone)>) {
     if !state.is_changed() {
         return;
     }
-    for (section, mut background) in &mut sections {
-        *background = BackgroundColor(if section.0 == state.pair { CURSOR_ROW } else { OTHER_ROW });
+    for (section, mut stone) in &mut sections {
+        stone.set_if_neq(Stone::Plate(if section.0 == state.pair { LIT } else { Color::NONE }));
     }
 }
 

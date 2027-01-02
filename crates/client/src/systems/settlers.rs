@@ -21,9 +21,10 @@ use common_bevy::{
 };
 use qrz::Convert;
 
-use crate::plugins::lettering::{beside, signs};
+use crate::plugins::{lettering::{beside, heading, number, signs, INK}, stone::{slab, Stone, FADED}};
 use crate::systems::{
-    equipment_panel::{CELL, CURSOR_ROW, OTHER_ROW, UNWORN},
+    cell::{cell, Marks, CELL, GAP},
+    character_panel::Panels,
     focus::Panel,
     gathering::{ENTRY_KEYS, KEYCODE_CLOSE, KEYCODE_TAKE_ALL},
 };
@@ -467,11 +468,10 @@ pub fn load(
     }
 }
 
-/// How many cells a pane of the storehouse's panel has to a row, how wide
-/// the panel is for two of them, and the colour of the pane picked from.
+/// How many cells a pane of the storehouse's panel has to a row, and what the
+/// pane picked from stands on.
 const PANE_WIDTH: usize = 3;
-const PANEL: f32 = 2.0 * (PANE_WIDTH as f32 * (CELL + 4.0) + 20.0) + 90.0;
-const LIT: Color = Color::srgb(0.95, 0.8, 0.3);
+const PICKED: Color = Color::srgba(1.0, 0.97, 0.88, 0.42);
 
 /// The key that chooses the side a stack is picked from at a storehouse.
 const KEYCODE_SIDE: KeyCode = KeyCode::NumpadMultiply;
@@ -514,6 +514,7 @@ pub fn update_wagon(
     mut commands: Commands,
     loading: Res<Loading>,
     mut rows: Query<(Entity, &mut Node), With<WagonRows>>,
+    panels: Single<Entity, With<Panels>>,
     bag: Query<Ref<common_bevy::components::equipment::Inventory>, With<Actor>>,
     asset_server: Res<AssetServer>,
 ) {
@@ -532,19 +533,13 @@ pub fn update_wagon(
         Err(_) => commands
             .spawn((
                 WagonRows,
-                // The whole window, to stand the panel in the middle of it
-                Node { position_type: PositionType::Absolute, width: Val::Percent(100.), height: Val::Percent(100.), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                // As wide as its two panes whatever it says, so it never changes width
+                slab(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(12.), ..default() }),
+                ChildOf(*panels),
             ))
             .id(),
     };
     let Some(looked) = &loading.0 else { return };
-    let mut frame = None;
-    commands.entity(root).with_children(|screen| {
-        // As wide as its two panes whatever it says, so it never changes width
-        let panel = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.), width: Val::Px(PANEL), padding: UiRect::all(Val::Px(14.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() };
-        frame = Some(screen.spawn((panel, BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)))).id());
-    });
-    let Some(root) = frame else { return };
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};
         let bagged: Vec<common::Stack> = bag.single().map_or(Vec::new(), |bag| bag.stock.clone());
@@ -555,32 +550,25 @@ pub fn update_wagon(
             Kept::Store => [("Storehouse", looked.held.as_slice(), looked.stored), (if wagon { "Wagon" } else { "Bag" }, looked.beside(&bagged), !looked.stored)],
         };
         // Two panes of cells, as the bag draws its stacks, the one picked from lit; between them, which way a pick goes
-        list.spawn(Node { column_gap: Val::Px(10.), justify_content: JustifyContent::Center, ..default() }).with_children(|panes| {
+        list.spawn(Node { column_gap: Val::Px(6.), ..default() }).with_children(|panes| {
             for (at, (title, stacks, picked)) in sides.into_iter().enumerate() {
                 if at == 1 {
                     let arrow = Node { align_self: AlignSelf::Center, width: Val::Px(30.), justify_content: JustifyContent::Center, ..default() };
                     panes.spawn(arrow).with_children(|arrow| {
-                        arrow.spawn((Text::new(if looked.stored { ">>" } else { "<<" }), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(LIT)));
+                        arrow.spawn((Text::new(if looked.stored { ">>" } else { "<<" }), number(22.0), TextColor(INK)));
                     });
                 }
-                let shade = if picked { Color::srgb(0.95, 0.95, 0.95) } else { Color::srgb(0.5, 0.5, 0.5) };
-                let pane = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.), padding: UiRect::all(Val::Px(8.)), border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() };
-                panes.spawn((pane, BorderColor::all(if picked { LIT } else { UNWORN }), BackgroundColor(Color::srgba(0.12, 0.12, 0.12, if picked { 0.95 } else { 0.5 })))).with_children(|pane| {
-                    pane.spawn((Text::new(title), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(shade)));
+                let pane = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(GAP), padding: UiRect::all(Val::Px(12.)), ..default() };
+                panes.spawn((pane, Stone::Plate(if picked { PICKED } else { Color::NONE }))).with_children(|pane| {
+                    pane.spawn((Text::new(title), heading(21.0), TextColor(if picked { INK } else { FADED })));
                     // As many cells as the numpad has keys for, a stack to a cell; the side picked from names each stack's key
                     let stacks = if picked { looked.paged(stacks) } else { &stacks[..stacks.len().min(ENTRY_KEYS.len())] };
                     for row in 0..ENTRY_KEYS.len() / PANE_WIDTH {
-                        pane.spawn(Node { column_gap: Val::Px(4.), ..default() }).with_children(|cells| {
+                        pane.spawn(Node { column_gap: Val::Px(GAP), ..default() }).with_children(|cells| {
                             for at in row * PANE_WIDTH..(row + 1) * PANE_WIDTH {
                                 let stack = stacks.get(at).copied();
-                                let cell = Node { width: Val::Px(CELL), height: Val::Px(CELL), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(2.)), border_radius: BorderRadius::all(Val::Px(4.)), ..default() };
-                                cells.spawn((cell, BackgroundColor(if stack.is_some() && picked { CURSOR_ROW } else { OTHER_ROW }), BorderColor::all(UNWORN))).with_children(|cell| {
-                                    let Some(stack) = stack else { return };
-                                    crate::systems::bag_panel::cell_contents(cell, &asset_server, Lot::Stack(stack), 1.0);
-                                    if picked {
-                                        crate::systems::keycap::corner_keycap(cell, crate::caps!(ENTRY_KEYS)[at]);
-                                    }
-                                });
+                                let key = stack.filter(|_| picked).map(|_| crate::caps!(ENTRY_KEYS)[at]);
+                                cell(cells, &asset_server, CELL, stack.map(Lot::Stack), Marks { key, ..default() });
                             }
                         });
                     }
@@ -590,13 +578,13 @@ pub fn update_wagon(
         // Two rows under the panes whatever is shown, so the panel keeps its height. While a count is chosen the numpad is its box's
         if let Some(choosing) = looked.choosing {
             // The one count box every panel that asks how many draws
-            crate::systems::drop_panel::spawn_entry(list, choosing.count, "Move");
+            crate::systems::drop_panel::spawn_entry(list, choosing.count, "move", INK);
             return;
         }
         hint_row(list, None, &[Hint::key(crate::cap!(KEYCODE_SIDE), "other side"), Hint::key(crate::cap!(KEYCODE_PAGE), "next page"), Hint::key(crate::cap!(KEYCODE_TAKE_ALL), "move all"), Hint::key(crate::cap!(KEYCODE_CLOSE), "close")]);
         // At a storehouse the wagon may stand beside it in the bag's place, where it is at home
         let beside = Hint::key(crate::cap!(KEYCODE_BESIDE), "bag or wagon");
-        list.spawn(Node { min_height: Val::Px(22.), ..default() }).with_children(|last| hint_row(last, None, if looked.cart.is_some() { std::slice::from_ref(&beside) } else { &[] }));
+        list.spawn(Node { min_height: Val::Px(26.), ..default() }).with_children(|last| hint_row(last, None, if looked.cart.is_some() { std::slice::from_ref(&beside) } else { &[] }));
     });
 }
 
@@ -645,7 +633,7 @@ pub struct SettlerRows;
 /// whether its wall is to stand; and of its wagon, what is on it and how
 /// many hubs the map in hand would send it to. A driver on the road
 /// speaks of its wagon alone.
-pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, mut rows: Query<(Entity, &mut Node), With<SettlerRows>>, asset_server: Res<AssetServer>) {
+pub fn update(mut commands: Commands, panels: Single<Entity, With<Panels>>, hailed: Res<Hailed>, carted: Res<Carted>, mut rows: Query<(Entity, &mut Node), With<SettlerRows>>, asset_server: Res<AssetServer>) {
     if !hailed.is_changed() && !carted.is_changed() {
         return;
     }
@@ -660,16 +648,16 @@ pub fn update(mut commands: Commands, hailed: Res<Hailed>, carted: Res<Carted>, 
             .spawn((
                 SettlerRows,
                 // One width whatever it says, so it never moves
-                Node { position_type: PositionType::Absolute, top: Val::Percent(30.), left: Val::Percent(58.), width: Val::Px(PLANNER), flex_direction: FlexDirection::Column, row_gap: Val::Px(5.), padding: UiRect::all(Val::Px(12.)), border_radius: BorderRadius::all(Val::Px(6.)), ..default() },
-                BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.95)),
+                slab(Node { width: Val::Px(PLANNER), flex_direction: FlexDirection::Column, row_gap: Val::Px(7.), ..default() }),
+                ChildOf(*panels),
             ))
             .id(),
     };
     let Some((wants, _)) = hailed.said else { return };
     use crate::systems::planning::{zone_name, zone_sign, ADDS, AWAY, BARRED, PEOPLE, REMOVES, WAITS, WALL};
-    let sign = |sign: String| (Text::new(sign), signs(15.0), TextColor(Color::srgb(0.9, 0.9, 0.9)));
-    let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(24.), height: Val::Px(24.), ..default() });
-    let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(8.), min_height: Val::Px(24.), ..default() };
+    let sign = |sign: String| (Text::new(sign), signs(19.0), TextColor(INK));
+    let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(34.), height: Val::Px(34.), ..default() });
+    let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), min_height: Val::Px(34.), ..default() };
     let away = carted.0.as_ref().is_some_and(|wagon| wagon.away);
     commands.entity(root).with_children(|list| {
         use crate::systems::keycap::{hint_row, Hint};
@@ -745,7 +733,7 @@ const DONE: &str = "\u{f00c}";
 const MAP: &str = "\u{f279}";
 
 /// How wide the settler's panel is.
-const PLANNER: f32 = 440.0;
+const PLANNER: f32 = 500.0;
 
 #[cfg(test)]
 mod tests {

@@ -14,7 +14,6 @@ impl Plugin for UiPlugin {
         app.init_resource::<closeup::Said>();
         app.add_systems(OnEnter(crate::plugins::shell::Stage::Connecting), closeup::clear);
         app.add_observer(character_panel::part);
-        app.of_the_character(bag_panel::BagCursor::default);
         app.of_the_character(drop_panel::DropChoice::default);
         app.of_the_world(text_box::TextBox::default);
 
@@ -59,10 +58,8 @@ impl Plugin for UiPlugin {
                 character_panel::toggle_panel,
                 character_panel::update_tabs,
                 equipment_panel::handle_numpad,
-                equipment_panel::rebuild_bag,
+                equipment_panel::update,
                 bag_panel::update,
-                equipment_panel::update_bag,
-                equipment_panel::update_slots,
                 closeup::show,
                 (closeup::hear, closeup::stand).chain(),
                 closeup::activate,

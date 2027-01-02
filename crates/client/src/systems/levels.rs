@@ -44,6 +44,14 @@ fn written(points: u32) -> String {
     digits.chars().enumerate().flat_map(|(at, digit)| (at > 0 && (digits.len() - at) % 3 == 0).then_some(',').into_iter().chain([digit])).collect()
 }
 
+/// The experience one of `level` has toward the next, in words, where that is known.
+pub fn told(level: u32, experience: Option<&Experience>, settings: &Settings) -> String {
+    match experience.and_then(|has| Some((has.0, Experience::needed(level, settings)?))) {
+        Some((has, needed)) => format!("{} of {} toward level {}", written(has), written(needed), level + 1),
+        None => String::new(),
+    }
+}
+
 /// Takes the experience the server says the player has, and raises what it earned
 /// over its head.
 pub fn do_experience(mut commands: Commands, mut reader: MessageReader<Do>, bodies: Query<&Transform>, time: Res<Time>) {
@@ -74,14 +82,14 @@ pub fn update(
         return;
     }
     *shown = Some(stands);
-    let (share, points) = match stands.1 {
-        Some((has, Some(needed))) => (has as f32 / needed as f32, format!("{} / {}", written(has), written(needed))),
-        Some((_, None)) => (1.0, String::new()),
-        None => (0.0, String::new()),
+    let share = match stands.1 {
+        Some((has, Some(needed))) => has as f32 / needed as f32,
+        Some((_, None)) => 1.0,
+        None => 0.0,
     };
     let (mut stone, mut describes) = line.into_inner();
     *stone = Stone::Rail { colour: EARNED, share: share.min(1.0) };
-    describes.0 = if points.is_empty() { format!("Level {level}") } else { format!("Level {level}\nExperience {points}") };
+    describes.0 = format!("Level {level}\n{}", told(level, experience, &settings)).trim_end().to_string();
 }
 
 /// The level an actor was last seen at.

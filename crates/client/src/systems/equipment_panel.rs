@@ -1,5 +1,7 @@
-//! The character panel's equipment tab: the six slots down the left of the
-//! closeup and the bag below in rows of nine, worked from the numpad.
+//! The character panel's equipment tab: what the player wears, in its slots round
+//! the closeup, and under that every piece it has to wear. A digit looks at a piece
+//! (`inspect`), which takes the closeup's place, and Enter there puts it on or
+//! takes it off.
 
 use bevy::prelude::*;
 
@@ -7,256 +9,101 @@ use common_bevy::{
     components::{
         equipment::{Equipment, Inventory, Item, Lot, Slot},
         resources::CombatState,
-        Actor,
+        Actor, ActorAttributes,
     },
     message::{Event, Try},
+    tuning::Tuning,
 };
 
 use crate::{
-    systems::character_panel::{close, CharacterPanel, CharacterPanelState, PanelTab, TabContent},
+    plugins::{lettering::CREAM, stone::{stage, Stone}},
+    systems::{
+        cell::{self, cell, list, next_row, place, List, Marks, Pick, KEYCODE_ROW},
+        character_panel::{CharacterPanelState, PanelTab, TabContent},
+        focus::Panel,
+        gathering::ENTRY_KEYS,
+        inspect::{pane, Does, Looked},
+    },
 };
-
-/// Items to a bag row: one per digit key.
-pub const BAG_WIDTH: usize = 9;
 
 /// Where the closeup is drawn.
 #[derive(Component)]
 pub struct CloseupView;
 
-/// The text naming an empty slot.
+/// What the tab shows over its list: the player in what it wears, or the piece
+/// looked at.
 #[derive(Component)]
-pub struct SlotText(pub Slot);
+pub struct Shows;
 
-/// The icon of what a slot holds, and the item it shows.
+/// The square of one of the body's slots.
 #[derive(Component)]
-pub struct SlotIcon {
-    pub slot: Slot,
-    shown: Option<Item>,
-}
+pub struct Square(Slot);
 
-/// The icon an item is shown by: the piece alone in the item's cut,
-/// painted in its colouring (`plugins::icon`).
-pub(crate) fn icon(asset_server: &AssetServer, item: Item) -> Handle<Image> {
-    asset_server.load(crate::plugins::icon::path(item))
-}
-
-/// How good each piece is, by how many stats it gives: what is round its icon
-/// wherever it is shown. The colours players know from other games, plain first.
-const QUALITIES: [Color; 5] = [
-    Color::srgb(0.78, 0.78, 0.78), Color::srgb(0.30, 0.80, 0.30), Color::srgb(0.25, 0.52, 1.0), Color::srgb(0.68, 0.35, 0.95), Color::srgb(1.0, 0.55, 0.10),
-];
-
-/// The colour of how good `item` is.
-pub(crate) fn quality(item: Item) -> Color {
-    QUALITIES[(item.gives.quality() as usize).min(QUALITIES.len() - 1)]
-}
-
-/// The line round a cell that holds `lot`: of a piece its quality.
-pub(crate) fn edge(lot: Option<Lot>) -> Color {
-    match lot {
-        Some(Lot::Piece(item)) => quality(item),
-        _ => UNWORN,
-    }
-}
-
-/// Names each stat `item` gives, one under another, small enough that the longest
-/// is no wider than its cell. Every piece of a level gives as much of each, so its
-/// level and these say all of it.
-pub(crate) fn gives(parent: &mut ChildSpawnerCommands, item: Item) {
-    for stat in item.gives.stats() {
-        parent.spawn((Text::new(stat.name()), TextFont { font_size: FontSize::Px(9.0), ..default() }, TextColor(quality(item)), TextLayout::no_wrap()));
-    }
-}
-
-/// The bag's rows of cells.
+/// The player in what it wears, and what is under it, laid out again as it changes.
 #[derive(Component)]
-pub struct BagGrid;
-
-/// What the piece of a bag cell gives, under it, shown on the cursor's row.
+pub struct Dressed;
 #[derive(Component)]
-pub struct BagCellGives(usize);
+pub struct Wearables;
 
-/// One bag cell, by the item's index in the bag.
-#[derive(Component)]
-pub struct BagCell(pub usize);
-
-/// A cell's digit key hint, shown on the cursor's row.
-#[derive(Component)]
-pub struct BagCellKey;
-
-pub(crate) const CELL: f32 = 64.0;
-/// A slot square: six of them stand as tall as the closeup.
-const SLOT: f32 = 56.0;
-/// What is behind a piece that is worn.
-const WORN: Color = Color::srgba(0.42, 0.31, 0.06, 0.95);
-pub(crate) const UNWORN: Color = Color::srgb(0.35, 0.35, 0.35);
-pub(crate) const CURSOR_ROW: Color = Color::srgba(0.25, 0.25, 0.25, 0.9);
-pub(crate) const OTHER_ROW: Color = Color::srgba(0.15, 0.15, 0.15, 0.8);
+/// Side of a slot's square, and the room between two: six stand as tall as the
+/// closeup, in px.
+const SLOT: f32 = 58.0;
+const SLOT_GAP: f32 = 6.0;
+const TALL: f32 = 6.0 * SLOT + 5.0 * SLOT_GAP;
 
 /// Spawns the tab's content under `content`, hidden until the tab is chosen.
 pub fn spawn_tab(commands: &mut Commands, content: Entity) {
+    let column = || Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(SLOT_GAP), ..default() };
     commands
-        .spawn((
-            TabContent(PanelTab::Equipment),
-            Node {
-                display: Display::None,
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(12.),
-                ..default()
-            },
-            ChildOf(content),
-        ))
+        .spawn((TabContent(PanelTab::Equipment), Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: Val::Px(14.), ..default() }, ChildOf(content)))
         .with_children(|tab| {
-            tab.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(16.),
-                ..default()
-            })
-            .with_children(|row| {
-                // The body's six slots, squares stacked down the closeup's left.
-                row.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.),
-                    ..default()
-                })
-                .with_children(|slots| {
-                    for slot in Slot::BODY {
-                        slot_square(slots, slot);
-                    }
-                });
-
-                row.spawn((
-                    CloseupView,
-                    Node {
-                        width: Val::Px(280.),
-                        height: Val::Px(360.),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.)),
-                        border_radius: BorderRadius::all(Val::Px(4.)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.05, 0.05, 0.05, 0.9)),
-                    BorderColor::all(UNWORN),
-                ));
-
-                // Down the closeup's right, five squares held for accessories,
-                // which are unbuilt, and under them the main hand, which holds
-                // a weapon, and the off hand, which holds a shield.
-                row.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.),
-                    ..default()
-                })
-                .with_children(|slots| {
-                    for _ in 0..Slot::BODY.len() - 1 {
-                        slots.spawn(held_square());
-                    }
-                    slots
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            column_gap: Val::Px(4.),
-                            ..default()
-                        })
-                        .with_children(|hands| {
-                            slot_square(hands, Slot::MainHand);
-                            slot_square(hands, Slot::OffHand);
+            tab.spawn((Shows, Node { height: Val::Px(TALL), ..default() })).with_children(|shows| {
+                shows.spawn((Dressed, Node { width: Val::Percent(100.), column_gap: Val::Px(14.), ..default() })).with_children(|row| {
+                    // The body's six slots, squares stacked down the closeup's left
+                    row.spawn(column()).with_children(|slots| {
+                        for slot in Slot::BODY {
+                            square(slots, slot);
+                        }
+                    });
+                    row.spawn(stage(Node { height: Val::Px(TALL), flex_grow: 1.0, justify_content: JustifyContent::Center, ..default() }))
+                        .with_child((CloseupView, Node { height: Val::Percent(100.), aspect_ratio: Some(7.0 / 9.0), ..default() }));
+                    // Down its right, five held for accessories, which are unbuilt, and
+                    // under them the main hand, which holds a weapon, and the off hand,
+                    // which holds a shield
+                    row.spawn(column()).with_children(|slots| {
+                        for _ in 0..Slot::BODY.len() - 1 {
+                            slots.spawn((Node { width: Val::Px(SLOT), height: Val::Px(SLOT), ..default() }, Stone::Well));
+                        }
+                        slots.spawn(Node { column_gap: Val::Px(SLOT_GAP), ..default() }).with_children(|hands| {
+                            square(hands, Slot::MainHand);
+                            square(hands, Slot::OffHand);
                         });
+                    });
                 });
             });
-
-            tab.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.),
-                ..default()
-            })
-            .with_children(|bag| {
-                use crate::systems::keycap::{hint_row, Hint};
-                hint_row(bag, Some("Wearables"), &[Hint::range(&crate::caps!(crate::systems::gathering::ENTRY_KEYS), "wear or take off"), Hint::key(crate::cap!(KeyCode::NumpadDecimal), "next row")]);
-                bag.spawn((
-                    BagGrid,
-                    Node {
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(4.),
-                        ..default()
-                    },
-                ));
-            });
+            tab.spawn((Wearables, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(12.), ..default() }));
         });
 }
 
-/// A slot's square under `parent`: its item's icon, or the slot's name while
-/// it is empty.
-fn slot_square(parent: &mut ChildSpawnerCommands, slot: Slot) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Px(SLOT),
-                height: Val::Px(SLOT),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(2.)),
-                border_radius: BorderRadius::all(Val::Px(4.)),
-                ..default()
-            },
-            BackgroundColor(OTHER_ROW),
-            BorderColor::all(UNWORN),
-        ))
-        .with_children(|cell| {
-            // Placed absolutely so that, hidden, it leaves the name centred
-            // rather than pushed aside.
-            cell.spawn((
-                SlotIcon { slot, shown: None },
-                ImageNode::default(),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Px(SLOT - 8.0),
-                    height: Val::Px(SLOT - 8.0),
-                    ..default()
-                },
-                Visibility::Hidden,
-            ));
-            cell.spawn((
-                SlotText(slot),
-                Text::new(slot.name()),
-                TextFont { font_size: FontSize::Px(11.0), ..default() },
-                TextColor(Color::srgb(0.6, 0.6, 0.6)),
-                TextLayout::justify(Justify::Center),
-            ));
-        });
+/// The square of `slot` under `parent`, filled by `update`.
+fn square(parent: &mut ChildSpawnerCommands, slot: Slot) {
+    parent.spawn((Square(slot), Node { width: Val::Px(SLOT), height: Val::Px(SLOT), flex_shrink: 0., ..default() }));
 }
 
-/// A square held for a slot that is not built yet.
-fn held_square() -> (Node, BackgroundColor, BorderColor) {
-    (
-        Node {
-            width: Val::Px(SLOT),
-            height: Val::Px(SLOT),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            border: UiRect::all(Val::Px(2.)),
-            border_radius: BorderRadius::all(Val::Px(4.)),
-            ..default()
-        },
-        BackgroundColor(OTHER_ROW),
-        BorderColor::all(Color::srgb(0.25, 0.25, 0.25)),
-    )
-}
-
-/// `0` closes the panel and `-` and `+` move between tabs; while the
-/// equipment tab shows, the digits act on its bag. The other tabs read their
-/// own keys.
+/// `0` steps back, from what is looked at and then out of the panel, and `-` and
+/// `+` move between tabs; while the equipment tab shows, the digits look at a piece
+/// of its list and Enter wears the one looked at, or takes it off. The other tabs
+/// read their own keys.
 pub fn handle_numpad(
     mut keys: crate::systems::help::Keys,
     mut state: ResMut<CharacterPanelState>,
-    mut panel: Query<&mut Visibility, With<CharacterPanel>>,
-    player: Query<(Entity, &Inventory, &Equipment), With<Actor>>,
+    player: Query<(Entity, &Inventory, &Equipment, Option<&CombatState>), With<Actor>>,
     mut writer: MessageWriter<Try>,
 ) {
-    let mut keys = keys.of(crate::systems::focus::Panel::Character);
-    if keys.back("Close the character panel") {
-        if let Ok(mut visibility) = panel.single_mut() {
-            close(&mut state, &mut visibility);
+    let mut keys = keys.of(Panel::Character);
+    if keys.back("Step back, and out of the character panel") {
+        if !state.lets_go() {
+            state.close();
         }
         return;
     }
@@ -271,165 +118,94 @@ pub fn handle_numpad(
     if state.tab != PanelTab::Equipment {
         return;
     }
-    let Ok((ent, bag, equipment)) = player.single() else { return };
-    if keys.pressed(KeyCode::NumpadDecimal, "Show the wearables' next row") {
-        state.bag_row = (state.bag_row + 1) % rows(bag.items.len());
+    let Ok((ent, bag, equipment, combat)) = player.single() else { return };
+    if keys.pressed(KEYCODE_ROW, "Go down a row of the wearables") {
+        state.row = next_row(state.row, bag.items.len());
     }
-    for (column, key) in crate::systems::gathering::ENTRY_KEYS.iter().enumerate() {
-        if !keys.pressed(*key, "Wear or take off the piece in this column") {
-            continue;
+    for (column, key) in ENTRY_KEYS.iter().enumerate() {
+        if keys.pressed(*key, "Look at the piece in this column") {
+            state.looked = bag.items.get(place(state.row, column)).map(|&item| Pick::Piece(item));
         }
-        let Some(&item) = bag.items.get(state.bag_row * BAG_WIDTH + column) else { continue };
-        writer.write(Try { event: Event::Wear { ent, item, on: !equipment.is_worn(item) } });
+    }
+    if let Some(Pick::Piece(item)) = state.looked {
+        // Nothing goes on or off in a fight
+        if keys.pressed(KeyCode::NumpadEnter, "Wear the piece looked at, or take it off, out of combat") && !combat.is_some_and(|combat| combat.in_combat) {
+            writer.write(Try { event: Event::Wear { ent, item, on: !equipment.is_worn(item) } });
+            state.looked = None;
+        }
     }
 }
 
-/// The bag's row count, never less than one so the cursor has a row.
-fn rows(items: usize) -> usize {
-    items.div_ceil(BAG_WIDTH).max(1)
-}
+/// What the tab last laid out: its list, what is worn, and with a piece looked at
+/// whether the player fights and its level.
+type Shown = (List, Equipment, Option<(Item, bool, u32)>);
 
-/// Lays the bag out again whenever its contents change.
-pub fn rebuild_bag(
+/// While the tab shows, lays it out again whenever what the player has, wears or
+/// looks at changes.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update(
     mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    player: Query<&Inventory, (With<Actor>, Changed<Inventory>)>,
-    grid: Query<Entity, With<BagGrid>>,
+    assets: Res<AssetServer>,
+    tuning: Res<Tuning>,
+    mut state: ResMut<CharacterPanelState>,
+    player: Query<(&Inventory, &Equipment, Option<&CombatState>, Option<&ActorAttributes>), With<Actor>>,
+    wearables: Single<Entity, With<Wearables>>,
+    shows: Single<Entity, With<Shows>>,
+    mut dressed: Single<&mut Node, With<Dressed>>,
+    squares: Query<(Entity, &Square)>,
+    mut looking: Local<Option<Entity>>,
+    mut shown: Local<Option<Shown>>,
 ) {
-    let (Ok(bag), Ok(grid)) = (player.single(), grid.single()) else { return };
-    commands.entity(grid).despawn_related::<Children>();
-    for (r, row) in bag.items.chunks(BAG_WIDTH).enumerate() {
-        commands
-            .spawn((
-                Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(4.), ..default() },
-                ChildOf(grid),
-            ))
-            .with_children(|cells| {
-                for (c, &item) in row.iter().enumerate() {
-                    let at = r * BAG_WIDTH + c;
-                    cells
-                        .spawn(Node { flex_direction: FlexDirection::Column, width: Val::Px(CELL), row_gap: Val::Px(2.), ..default() })
-                        .with_children(|column| {
-                            column
-                                .spawn((
-                                    BagCell(at),
-                                    Node {
-                                        width: Val::Px(CELL),
-                                        height: Val::Px(CELL),
-                                        justify_content: JustifyContent::Center,
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(2.)),
-                                        border_radius: BorderRadius::all(Val::Px(4.)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(OTHER_ROW),
-                                    BorderColor::all(quality(item)),
-                                ))
-                                .with_children(|cell| {
-                                    crate::systems::bag_panel::cell_contents(cell, &asset_server, Lot::Piece(item), 1.0);
-                                    crate::systems::keycap::corner_keycap(cell, crate::caps!(crate::systems::gathering::ENTRY_KEYS)[c]).insert((BagCellKey, Visibility::Hidden));
-                                });
-                            column
-                                .spawn((BagCellGives(at), Node { display: Display::None, flex_direction: FlexDirection::Column, ..default() }))
-                                .with_children(|under| gives(under, item));
-                        });
+    if !state.visible || state.tab != PanelTab::Equipment {
+        return;
+    }
+    let Ok((bag, worn, combat, attrs)) = player.single() else { return };
+    let lots: Vec<(Lot, bool)> = bag.items.iter().map(|&item| (Lot::Piece(item), worn.is_worn(item))).collect();
+    let item = state.looked.and_then(|pick| pick.among(lots.iter().map(|&(lot, _)| lot))).and_then(|lot| match lot {
+        Lot::Piece(item) => Some(item),
+        Lot::Stack(_) => None,
+    });
+    if state.looked.is_some() && item.is_none() {
+        state.looked = None;
+    }
+    let row = cell::within(state.row, lots.len());
+    if row != state.row {
+        state.row = row;
+    }
+    let looked = item.map(|item| (item, combat.is_some_and(|combat| combat.in_combat), attrs.map_or(1, |attrs| attrs.total_level())));
+    let now = (List { title: "Wearables", lots, row, looked: state.looked }, *worn, looked);
+    if shown.as_ref() == Some(&now) {
+        return;
+    }
+    if shown.as_ref().is_none_or(|shown| shown.1 != now.1) {
+        for (square, &Square(slot)) in &squares {
+            commands.entity(square).despawn_related::<Children>().with_children(|square| {
+                let held = worn.worn(slot);
+                let mut drawn = cell(square, &assets, SLOT, held.map(Lot::Piece), Marks::default());
+                if held.is_none() {
+                    drawn.insert(Node { width: Val::Px(SLOT), height: Val::Px(SLOT), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() });
+                    drawn.with_child((Text::new(slot.name()), TextFont { font_size: FontSize::Px(14.), ..default() }, TextColor(CREAM), TextLayout::justify(Justify::Center)));
                 }
             });
-    }
-}
-
-/// Marks worn items and the cursor's row, and shows what that row's pieces give
-/// and its digit keys, but in a fight, when nothing goes on or off.
-pub fn update_bag(
-    mut state: ResMut<CharacterPanelState>,
-    player: Query<(&Inventory, &Equipment, Option<&CombatState>), With<Actor>>,
-    mut cells: Query<(&BagCell, &mut BackgroundColor)>,
-    mut given: Query<(&BagCellGives, &mut Node)>,
-    mut keys: Query<(&ChildOf, &mut Visibility), With<BagCellKey>>,
-) {
-    if !state.visible {
-        return;
-    }
-    let Ok((bag, equipment, combat)) = player.single() else { return };
-    if state.bag_row >= rows(bag.items.len()) {
-        state.bag_row = 0;
-    }
-    let in_row = |index: usize| index / BAG_WIDTH == state.bag_row;
-    for (cell, mut background) in &mut cells {
-        let Some(&item) = bag.items.get(cell.0) else { continue };
-        let behind = if equipment.is_worn(item) { WORN } else if in_row(cell.0) { CURSOR_ROW } else { OTHER_ROW };
-        background.set_if_neq(BackgroundColor(behind));
-    }
-    for (cell, mut node) in &mut given {
-        let display = if in_row(cell.0) { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
         }
     }
-    let fights = combat.is_some_and(|combat| combat.in_combat);
-    for (child_of, mut visibility) in &mut keys {
-        let shown = !fights && cells.get(child_of.parent()).is_ok_and(|(cell, _)| in_row(cell.0));
-        visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
+    commands.entity(*wearables).despawn_related::<Children>().with_children(|parent| list(parent, &assets, &now.0));
+    if let Some(pane) = looking.take() {
+        commands.entity(pane).despawn();
     }
-}
-
-/// Shows each slot's item by its icon in the line of its quality, or the slot's
-/// name when empty.
-pub fn update_slots(
-    state: Res<CharacterPanelState>,
-    asset_server: Res<AssetServer>,
-    player: Query<&Equipment, With<Actor>>,
-    mut icons: Query<(&mut SlotIcon, &mut ImageNode, &mut Visibility, &ChildOf)>,
-    mut squares: Query<&mut BorderColor>,
-    mut names: Query<(&SlotText, &mut Visibility), Without<SlotIcon>>,
-) {
-    if !state.visible {
-        return;
+    dressed.display = if looked.is_some() { Display::None } else { Display::Flex };
+    if let Some((item, fights, level)) = looked {
+        commands.entity(*shows).with_children(|shows| {
+            let does = Does::Enter(if worn.is_worn(item) { "take off" } else { "wear" }, !fights);
+            *looking = Some(pane(shows, &assets, &tuning, &Looked { lot: Lot::Piece(item), worn, level }, does, "back", TALL));
+        });
     }
-    let Ok(equipment) = player.single() else { return };
-    for (mut slot, mut image, mut visibility, square) in &mut icons {
-        let worn = equipment.worn(slot.slot);
-        if slot.shown == worn {
-            continue;
-        }
-        slot.shown = worn;
-        if let Some(item) = worn {
-            image.image = icon(&asset_server, item);
-        }
-        *visibility = if worn.is_some() { Visibility::Inherited } else { Visibility::Hidden };
-        if let Ok(mut line) = squares.get_mut(square.parent()) {
-            *line = BorderColor::all(worn.map_or(UNWORN, quality));
-        }
-    }
-    for (slot, mut visibility) in &mut names {
-        let shown = equipment.worn(slot.0).is_none();
-        let wanted = if shown { Visibility::Inherited } else { Visibility::Hidden };
-        if *visibility != wanted {
-            *visibility = wanted;
-        }
-    }
+    *shown = Some(now);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A piece as good as one can be has a line of its own, and none shares
-    /// one with a better.
-    #[test]
-    fn every_quality_has_a_colour_of_its_own() {
-        assert_eq!(QUALITIES.len() as u32, common_bevy::gear::MOST + 1);
-        assert!(QUALITIES.iter().enumerate().all(|(k, one)| QUALITIES[..k].iter().all(|other| other != one)));
-    }
-
-    #[test]
-    fn the_cursor_always_has_a_row_and_wraps_past_the_last() {
-        assert_eq!(rows(0), 1);
-        assert_eq!(rows(BAG_WIDTH), 1);
-        assert_eq!(rows(BAG_WIDTH + 1), 2);
-        assert_eq!(rows(2 * BAG_WIDTH), 2);
-        assert_eq!((1 + 1) % rows(2 * BAG_WIDTH), 0);
-    }
 
     #[test]
     fn tabs_stop_at_the_strip_ends() {
@@ -442,5 +218,15 @@ mod tests {
         assert_eq!(PanelTab::Equipment.above(), PanelTab::Skills);
         assert_eq!(PanelTab::Skills.above(), PanelTab::Attributes);
         assert_eq!(PanelTab::ALL.first().copied(), Some(PanelTab::default()));
+    }
+
+    /// 0 lets go of what is looked at first, and with nothing held it leaves the
+    /// panel.
+    #[test]
+    fn stepping_back_lets_go_of_what_is_held_first() {
+        let mut state = CharacterPanelState { visible: true, tab: PanelTab::Bag, looked: Some(Pick::Stack(common::Stackable::Material(common::Material::Softwood))), ..default() };
+        assert!(state.lets_go());
+        assert_eq!(state.looked, None);
+        assert!(!state.lets_go());
     }
 }
