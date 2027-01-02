@@ -94,6 +94,13 @@ pub fn on(chosen: bool, can: bool) -> Color {
     }
 }
 
+/// A slab in the middle of the window, for a screen that has every key while it is
+/// open and so leaves nothing to keep an eye on behind it.
+pub fn slab_amid(node: Node) -> impl Bundle {
+    let middle = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), ..node };
+    (slab(middle), UiTransform::from_translation(Val2::percent(-50.0, -50.0)))
+}
+
 /// A dark stage sunk in a slab, where a thing is shown.
 pub fn stage(node: Node) -> impl Bundle {
     (node, Stone::Ground(None), Outline::new(Val::Px(2.0), Val::ZERO, SUNK))

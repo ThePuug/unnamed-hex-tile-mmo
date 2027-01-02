@@ -27,8 +27,7 @@ use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
 use crate::systems::world::SUN_MAPS;
 use crate::components::Sun;
-use crate::plugins::{lettering::{heading, INK}, stone::{on, row as plate, slab}};
-use crate::systems::character_panel::{LEFT, TOP};
+use crate::plugins::{lettering::{heading, INK}, stone::{on, row as plate, slab_amid}};
 
 /// Installs the kept settings and opens the primary window by them. Added
 /// after `WindowPlugin`, which spawns that window as it is built; the OS
@@ -816,7 +815,7 @@ fn setup(mut commands: Commands) {
     commands
         .spawn((
             PanelRoot,
-            slab(Node { position_type: PositionType::Absolute, left: Val::Px(LEFT), top: Val::Px(TOP), width: Val::Px(PANEL_WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }),
+            slab_amid(Node { width: Val::Px(PANEL_WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }),
             Visibility::Hidden,
             GlobalZIndex(2000),
         ))

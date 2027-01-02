@@ -6,10 +6,7 @@
 
 use bevy::prelude::*;
 
-use crate::{
-    plugins::{lettering::{heading, INK}, stone::slab},
-    systems::character_panel::{LEFT, TOP},
-};
+use crate::plugins::{lettering::{heading, INK}, stone::slab_amid};
 
 /// Whether the credits show.
 #[derive(Resource, Default)]
@@ -35,7 +32,7 @@ pub fn setup(mut commands: Commands) {
     commands
         .spawn((
             CreditsRoot,
-            slab(Node { position_type: PositionType::Absolute, left: Val::Px(LEFT), top: Val::Px(TOP), width: Val::Px(WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() }),
+            slab_amid(Node { width: Val::Px(WIDTH), flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() }),
             Visibility::Hidden,
             GlobalZIndex(2000),
         ))

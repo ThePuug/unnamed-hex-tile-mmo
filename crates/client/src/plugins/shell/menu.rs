@@ -18,7 +18,7 @@ use crate::{
         settings::{self, AudioSettings, SettingsPanel, VideoSettings},
         stone::{on, row as plate, slab},
     },
-    systems::{character_panel::{LEFT, TOP}, closeup::Said, focus::Panel, text_box::TextBox, typing::Typed},
+    systems::{closeup::Said, focus::Panel, text_box::TextBox, typing::Typed},
 };
 
 /// A choice a screen lists.
@@ -236,8 +236,8 @@ fn offer(parent: &mut ChildSpawnerCommands, label: &str, picked: bool) {
 }
 
 /// Shows the choices where the stage wants them — beside the figure on the
-/// character screen, under the status while connecting, where every panel
-/// stands in the world — unless another screen of the shell is over them, and
+/// character screen, under the status while connecting, in the middle of
+/// the world — unless another screen of the shell is over them, and
 /// redraws them when anything they show changes.
 pub fn draw(
     mut commands: Commands,
@@ -260,7 +260,7 @@ pub fn draw(
         visibility.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
         let (left, top, margin_left) = match stage {
             Stage::CharacterSelect => (Val::Percent(64.0), Val::Percent(42.0), 0.0),
-            Stage::Playing => (Val::Px(LEFT), Val::Px(TOP), 0.0),
+            Stage::Playing => (Val::Percent(50.0), Val::Percent(36.0), -WIDTH / 2.0),
             _ => (Val::Percent(50.0), Val::Percent(60.0), -WIDTH / 2.0),
         };
         node.left = left;

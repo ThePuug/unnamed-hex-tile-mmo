@@ -704,7 +704,9 @@ shapes given there, and takes its colour from its picture's.
 
 **Panels.** What opens over the world is a `stone::slab` in the one row they all
 stand in, `character_panel::Panels`, with no place of its own: two open stand
-side by side, and one placed by itself covers another. What is chosen of a list
+side by side, and one placed by itself covers another. The menu, the settings and
+the credits are no such panel: each has every key while it is open, and stands in
+the middle of the window (`stone::slab_amid`). What is chosen of a list
 stands on a dark plate (`stone::row`, `stone::on`). A thing held, worn or lying
 is a `systems::cell`, wherever it is shown, and says nothing of what it gives:
 that is said in one pane, `systems::inspect`, which every list opens by a digit
