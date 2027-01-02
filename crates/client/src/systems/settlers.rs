@@ -656,6 +656,8 @@ pub fn update(mut commands: Commands, panels: Single<Entity, With<Panels>>, hail
     let Some((wants, _)) = hailed.said else { return };
     use crate::systems::planning::{zone_name, zone_sign, ADDS, AWAY, BARRED, PEOPLE, REMOVES, WAITS, WALL};
     let sign = |sign: String| (Text::new(sign), signs(19.0), TextColor(INK));
+    // A sign in a column of its own, since it is drawn wider than the room it takes
+    let mark = |of: &str| (sign(of.to_owned()), Node { width: Val::Px(28.), flex_shrink: 0.0, ..default() });
     let icon = |stem: &str| (ImageNode::new(asset_server.load(format!("icons/{stem}.png"))), Node { width: Val::Px(34.), height: Val::Px(34.), ..default() });
     let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(10.), min_height: Val::Px(34.), ..default() };
     let away = carted.0.as_ref().is_some_and(|wagon| wagon.away);
@@ -668,21 +670,21 @@ pub fn update(mut commands: Commands, panels: Single<Entity, With<Panels>>, hail
             } else if wants.zone == 0 {
                 who.spawn(sign("Settler".to_owned()));
             } else {
-                who.spawn(sign(zone_sign(wants.zone).to_owned()));
+                who.spawn(mark(zone_sign(wants.zone)));
                 who.spawn(sign(zone_name(wants.zone).to_owned()));
             }
         });
         if !away {
             list.spawn(row.clone()).with_children(|next| {
                 let Some(task) = wants.task else {
-                    next.spawn(sign(DONE.to_owned()));
+                    next.spawn(mark(DONE));
                     return;
                 };
-                next.spawn(sign(if wants.busy { WAITS } else if task == Task::Clear { REMOVES } else { ADDS }.to_owned()));
+                next.spawn(mark(if wants.busy { WAITS } else if task == Task::Clear { REMOVES } else { ADDS }));
                 match task {
                     Task::Raise(fixture) => drop(next.spawn(icon(fixture.stem()))),
                     Task::Hearth => drop(next.spawn(icon("hearth-sandstone"))),
-                    Task::Clear if wants.busy => drop(next.spawn(sign(REMOVES.to_owned()))),
+                    Task::Clear if wants.busy => drop(next.spawn(mark(REMOVES))),
                     Task::Clear => {}
                 }
                 let Needs { hide, wood, stone } = if wants.busy { Needs::default() } else { wants.needs };
@@ -696,7 +698,7 @@ pub fn update(mut commands: Commands, panels: Single<Entity, With<Panels>>, hail
             list.spawn(row.clone()).with_children(|hub| {
                 hub.spawn(sign(beside(PEOPLE, wants.planned)));
                 if wants.walled {
-                    hub.spawn(sign(WALL.to_owned()));
+                    hub.spawn(mark(WALL));
                 }
             });
         }

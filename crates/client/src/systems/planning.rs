@@ -510,6 +510,8 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
     let sign = |sign: String, size: f32, colour: Color| (Text::new(sign), signs(size), TextColor(colour));
     const SIGN: f32 = 19.0;
     const WORD: f32 = 17.0;
+    // A sign in a column of its own, since it is drawn wider than the room it takes
+    let mark = |mark: &str, colour: Color| (sign(mark.to_owned(), SIGN, colour), TextLayout::justify(Justify::Center), Node { width: Val::Px(MARK_PX), flex_shrink: 0.0, left: Val::Px(GLYPH_NUDGE), ..default() });
     // A zone's colour, as the hub is drawn in it; faint for a planner that takes nothing yet
     let swatch = |zone: u8, faint: bool| {
         let [r, g, b] = tint(zone);
@@ -527,7 +529,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                     hub.spawn((sign(format!("Residents {} / Housing {} / Planned {}", layout.residents, layout.room, layout.wants), WORD, INK), Node { flex_grow: 1.0, ..default() }));
                     // Green where those who live here defend the wall planned for, red where they do not
                     let colour = if layout.defended { DEFENDED } else { crate::systems::character_panel::WANTING };
-                    hub.spawn(sign(WALL.to_owned(), SIGN, colour));
+                    hub.spawn(mark(WALL, colour));
                     hub.spawn(sign(if layout.defended { "Defensible" } else { "Undefended" }.to_owned(), WORD, colour));
                 });
                 left.spawn(stage(Node { width: Val::Px(SHOWN), height: Val::Px(SHOWN), ..default() })).with_child((ImageNode::new(drawn), Node { width: Val::Px(SHOWN), height: Val::Px(SHOWN), ..default() }));
@@ -552,7 +554,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                 }
                 // What lies under the cursor: the thing, pictured, and who lives in it; or the ground's zone
                 side.spawn(line.clone()).with_children(|under| {
-                    under.spawn(sign(CURSOR.to_owned(), SIGN, INK));
+                    under.spawn(mark(CURSOR, INK));
                     match layout.items.iter().find(|laid| laid.tiles.contains(&planning.cursor)) {
                         Some(laid) => {
                             if let Some(path) = thing_icon(laid) {
@@ -560,19 +562,19 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                             }
                             under.spawn(sign(thing_name(laid).to_owned(), WORD, INK));
                             if !laid.stands {
-                                under.spawn(sign(WAITS.to_owned(), SIGN, FADED));
+                                under.spawn(mark(WAITS, FADED));
                             }
                             if laid.players + laid.settlers > 0 {
                                 under.spawn(sign(beside(PEOPLE, laid.players + laid.settlers), SIGN, INK));
                             }
                         }
-                        None if layout.barred.contains(&planning.cursor) => drop(under.spawn(sign(BARRED.to_owned(), SIGN, INK))),
+                        None if layout.barred.contains(&planning.cursor) => drop(under.spawn(mark(BARRED, INK))),
                         None if layout.ground.contains(&planning.cursor) => {
                             let zone = zone_at(layout, planning.cursor);
                             under.spawn(swatch(zone, false)).with_children(|on| zoned(on, zone));
                             under.spawn(sign(zone_name(zone).to_owned(), WORD, INK));
                         }
-                        None => drop(under.spawn(sign(NO.to_owned(), SIGN, FADED))),
+                        None => drop(under.spawn(mark(NO, FADED))),
                     }
                 });
                 // The planner whose tab is shown, named; one asleep, off the hub or at work, with why
@@ -580,9 +582,9 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                     if let Some(zone) = planning.planner {
                         named.spawn((Text::new(zone_name(zone)), heading(21.0), TextColor(INK)));
                         if layout.away & 1 << zone != 0 {
-                            named.spawn(sign(AWAY.to_owned(), SIGN, INK));
+                            named.spawn(mark(AWAY, INK));
                         } else if layout.busy & 1 << zone != 0 {
-                            named.spawn(sign(WAITS.to_owned(), SIGN, INK));
+                            named.spawn(mark(WAITS, INK));
                         }
                     }
                 });
@@ -599,7 +601,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                                 crate::systems::keycap::keycap(at_key, crate::caps!(ENTRY_KEYS)[at]);
                             }
                         });
-                        cell.spawn(sign(order_sign(row.order), SIGN, colour));
+                        cell.spawn(mark(&order_sign(row.order), colour));
                         if let Some(path) = &row.icon {
                             cell.spawn(icon(path.clone()));
                         }
@@ -612,11 +614,11 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                             }
                         }
                         if absent {
-                            cell.spawn(sign(AWAY.to_owned(), SIGN, colour));
+                            cell.spawn(mark(AWAY, colour));
                         } else if aimless {
-                            cell.spawn(sign(BARRED.to_owned(), SIGN, colour));
+                            cell.spawn(mark(BARRED, colour));
                         } else if *waits {
-                            cell.spawn(sign(WAITS.to_owned(), SIGN, colour));
+                            cell.spawn(mark(WAITS, colour));
                         }
                     });
                 }
@@ -636,7 +638,7 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
                             }
                         }
                     }
-                    Some(Answer::Refused) => drop(would.spawn(sign(BARRED.to_owned(), SIGN, INK))),
+                    Some(Answer::Refused) => drop(would.spawn(mark(BARRED, INK))),
                     Some(Answer::Done) | None => {}
                 });
                 // The keys: each a cap and the sign of what it does
@@ -681,8 +683,9 @@ pub fn update(mut commands: Commands, planning: Res<Planning>, panels: Single<En
     });
 }
 
-/// The room an option's key has before it, in px.
+/// The room an option's key has before it, and a sign, in px.
 const KEY_PX: f32 = 26.0;
+const MARK_PX: f32 = 28.0;
 /// What is raised, and a wall that is defended.
 const DEFENDED: Color = Color::srgb_u8(0x24, 0x5a, 0x22);
 

@@ -346,7 +346,7 @@ pub fn update_activation_bars(
         if let (Some(_), Some((_, _, transform, typ, status, _))) = (shows.0, of) {
             let over = over(transform, typ, status);
             let at = camera.and_then(|(camera, transform)| node_at(camera, transform, &scale, over));
-            stand(&mut node, at.map(|at| at + Vec2::new(-NAME_WIDTH / 2.0, BAR_HEIGHT + NAME_GAP)));
+            stand(&mut node, at.map(|at| at + Vec2::new(-NAME_WIDTH / 2.0, BAR_HEIGHT + GUARD_HEIGHT + NAME_GAP)));
         }
         visibility.set_if_neq(Visibility::Inherited);
         let verdict = matches!(next, Showing::Verdict(..));
