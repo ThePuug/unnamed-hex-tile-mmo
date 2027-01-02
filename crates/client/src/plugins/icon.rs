@@ -23,6 +23,29 @@ const FINE: usize = 3;
 /// `proof.STEP`, each in the middle of its own.
 const STEP: usize = 32;
 
+/// How a picture is toned, so that a model's and a drawn one's stand together: its
+/// light, as a share of the brightest there is on the piece, is mostly one of two
+/// tones, parted at `TURN` and not quite sharply, and keeps a little of its own
+/// falling off. The darker lies `SHADE` of the way to the lit.
+const SHADE: f32 = 0.42;
+const TURN: f32 = 0.42;
+const SOFT: f32 = 0.05;
+const KEPT: f32 = 0.3;
+/// What of a piece's texels may be brighter than what its light is a share of: a
+/// single glancing facet would have all the rest dark.
+const BRIGHTEST: f32 = 0.97;
+/// From what shine a glint is seen, and how bright it is: one tone, or none.
+const GLINTS: f32 = 0.28;
+const GLINT: f32 = 0.5;
+
+/// How much of its colour a texel shows under `light`, a share of the piece's
+/// brightest.
+fn toned(light: f32) -> f32 {
+    let over = ((light - (TURN - SOFT)) / (2.0 * SOFT)).clamp(0.0, 1.0);
+    let lit = over * over * (3.0 - 2.0 * over);
+    SHADE + (1.0 - SHADE) * ((1.0 - KEPT) * lit + KEPT * light.min(1.0))
+}
+
 pub struct IconPlugin;
 
 impl Plugin for IconPlugin {
@@ -78,8 +101,8 @@ fn blank(png: &[u8]) -> Result<(usize, Vec<u8>), BevyError> {
 }
 
 /// The blank `texels`, `side` pixels a side, painted in each of
-/// `colourings`: a pixel is its material's colour by its light, and the
-/// shine on top.
+/// `colourings`: a pixel is its material's colour by its light as it is toned
+/// ([`toned`]), and its glint on top.
 fn painted(texels: &[u8], side: usize, colourings: &[Colouring]) -> Vec<Vec<u8>> {
     // What falls on each of the icon's pixels, linear: the light by the
     // material it lights, which a colouring is all that is wanting to
@@ -90,12 +113,15 @@ fn painted(texels: &[u8], side: usize, colourings: &[Colouring]) -> Vec<Vec<u8>>
         whole: f32,
     }
     let linear: [f32; 256] = std::array::from_fn(|byte| Srgba::gamma_function(byte as f32 / 255.0));
+    let mut lights: Vec<f32> = texels.chunks_exact(4).filter(|texel| texel[3] > 0).map(|texel| linear[texel[0] as usize]).collect();
+    let nth = (BRIGHTEST * lights.len().saturating_sub(1) as f32) as usize;
+    let brightest = if lights.is_empty() { 1.0 } else { *lights.select_nth_unstable_by(nth, f32::total_cmp).1 }.max(f32::EPSILON);
     let icon = side / FINE;
     let mut cells = vec![Cell::default(); icon * icon];
     for (at, texel) in texels.chunks_exact(4).enumerate().filter(|(_, texel)| texel[3] > 0) {
         let cell = &mut cells[at / side / FINE * icon + at % side / FINE];
-        cell.light[(texel[1] as usize / STEP).min(MATERIALS.len() - 1)] += linear[texel[0] as usize];
-        cell.shine += linear[texel[2] as usize];
+        cell.light[(texel[1] as usize / STEP).min(MATERIALS.len() - 1)] += toned(linear[texel[0] as usize] / brightest);
+        cell.shine += if linear[texel[2] as usize] > GLINTS { GLINT } else { 0.0 };
         cell.whole += 1.0;
     }
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -121,8 +147,8 @@ mod tests {
     use super::*;
     use common_bevy::components::equipment::make;
 
-    /// A face in full light shows its own material's colour, one in none
-    /// shows none, and an edge is as clear as it is empty.
+    /// A face in full light shows its own material's colour, one in none the
+    /// same darker, and an edge is as clear as it is empty.
     #[test]
     fn a_blank_is_painted_by_material_and_light() {
         let mut colouring = [[0.0; 3]; MATERIALS.len()];
@@ -134,7 +160,8 @@ mod tests {
         let side = 2 * FINE;
         let mut texels: Vec<u8> = (0..side * side).flat_map(|at| of[at / side / FINE * 2 + at % side / FINE]).collect();
         let icon = &painted(&texels, side, &[colouring])[0];
-        assert_eq!(icon.chunks_exact(4).collect::<Vec<_>>(), [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 0, 255], [0, 0, 0, 0]]);
+        let shaded = (Srgba::gamma_function_inverse(SHADE) * 255.0).round() as u8;
+        assert_eq!(icon.chunks_exact(4).collect::<Vec<_>>(), [[255, 0, 0, 255], [0, 255, 0, 255], [shaded, 0, 0, 255], [0, 0, 0, 0]]);
         texels[..4].fill(0);
         let edge = &painted(&texels, side, &[colouring])[0][..4];
         assert_eq!(edge[..3], [255, 0, 0], "an edge keeps its colour");
