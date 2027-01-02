@@ -5,11 +5,12 @@
 //! row of its kind, `.` stepping through the rows and a digit picking from
 //! the row shown; then a bar key puts the skill picked on it, any skill on
 //! any key, or takes it off the key it is on, sent to the server at once
-//! (`Event::SetLoadout`), which takes it out of combat. A bar heavier than
-//! the character's Repertoire carries is never sent. Under the bar, its
-//! load against that Repertoire; beside it, the skill picked as a card: its
-//! name and its load, endurance, activation and recharge in pills over its
-//! icon, its kind, and what it does.
+//! (`Event::SetLoadout`), which takes it out of combat. One the character may
+//! not change its bar for (`Loadout::changes_to`) is never sent. The skills past
+//! what its Repertoire carries stand grey on the bar. Under the bar, its
+//! load against that Repertoire, red where it is more; beside it, the skill
+//! picked as a card: its name and its load, endurance, activation and recharge
+//! in pills over its icon, its kind, and what it does.
 
 use bevy::prelude::*;
 
@@ -346,9 +347,9 @@ fn pressed(held: &Loadout, skill: AbilityType, at: usize) -> Loadout {
 
 /// A bar key pressed while a skill is picked puts it there, or takes it
 /// off the key it is on, out of combat: the bar is sent, and the skill let
-/// go. A bar the character cannot carry (`Loadout::fits`) is not sent, and
-/// the skill stays picked for another key. In combat the key does nothing
-/// and the skill stays picked.
+/// go. A bar the character may not change its own for (`Loadout::changes_to`)
+/// is not sent, and the skill stays picked for another key. In combat the key
+/// does nothing and the skill stays picked.
 pub fn place(
     mut commands: Commands,
     mut keys: crate::systems::help::Keys,
@@ -364,7 +365,8 @@ pub fn place(
     let mut keys = keys.of(Panel::Character);
     for (at, key) in KEYS.into_iter().enumerate() {
         let bar = pressed(held, skill, at);
-        let does = match (held.0[at] == Some(skill), bar.fits(&tuning, &attrs)) {
+        let changes = held.changes_to(&bar, &tuning, &attrs);
+        let does = match (held.0[at] == Some(skill), changes) {
             (true, _) => format!("Take {} off this key", name(skill)),
             (false, true) => format!("Put {} on this key", name(skill)),
             (false, false) => format!("{} on this key is more than your Repertoire carries", name(skill)),
@@ -373,7 +375,7 @@ pub fn place(
         if !keys.pressed(key, does) || fighting {
             continue;
         }
-        if !bar.fits(&tuning, &attrs) {
+        if !changes {
             commands.write_message(crate::plugins::sfx::Play::refused());
             return;
         }
@@ -420,12 +422,14 @@ pub fn sync_bar(
 
 /// Marks the skill picked, on the bar and in its row; shows the digits on
 /// the row shown and dims the rest; marks each skill on the bar, and each
-/// empty key apart from a held one.
-#[allow(clippy::type_complexity)]
+/// empty key apart from a held one, and dims on the bar what is past its
+/// holder's Repertoire.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update(
     state: Res<CharacterPanelState>,
-    player: Query<&Loadout, With<Viewed>>,
-    mut slots: Query<(&BarSlot, &mut BorderColor), Without<PoolEntry>>,
+    tuning: Res<Tuning>,
+    player: Query<(&Loadout, Option<&ActorAttributes>), With<Viewed>>,
+    mut slots: Query<(&BarSlot, &Children, &mut BorderColor), Without<PoolEntry>>,
     mut entries: Query<(&PoolEntry, &Children, &mut BorderColor), Without<BarSlot>>,
     mut names: Query<(&PoolEntry, &mut TextColor), With<Text>>,
     mut icons: Query<&mut ImageNode, With<SlotIcon>>,
@@ -434,14 +438,21 @@ pub fn update(
     if !state.visible || state.tab != PanelTab::Skills {
         return;
     }
-    let Ok(held) = player.single() else { return };
-    for (slot, mut border) in &mut slots {
-        let edge = match held.0[slot.0] {
-            Some(skill) if state.picked == Some(skill) => PICKED,
-            Some(_) => READY,
-            None => OFF_BAR,
-        };
+    let Ok((held, attrs)) = player.single() else { return };
+    let attrs = attrs.copied().unwrap_or_default();
+    for (slot, children, mut border) in &mut slots {
+        let skill = held.0[slot.0];
+        let carried = skill.is_some_and(|skill| held.carries(skill, &tuning, &attrs));
+        let edge = if skill.is_some() && state.picked == skill { PICKED } else if carried { READY } else { OFF_BAR };
         border.set_if_neq(BorderColor::all(edge));
+        for &child in children {
+            if let Ok(mut icon) = icons.get_mut(child) {
+                let tint = if carried { Color::WHITE } else { DIM };
+                if icon.color != tint {
+                    icon.color = tint;
+                }
+            }
+        }
     }
     for (entry, children, mut border) in &mut entries {
         let skill = row(entry.row)[entry.column];
@@ -469,8 +480,8 @@ pub fn update(
 
 /// Shows the card of the skill picked, and under it why the skill stays
 /// off the bar while the player fights; with none picked, no card. Under
-/// the bar, its load against the Repertoire, red where the skill picked
-/// would be more than it carries even on an empty key.
+/// the bar, its load against the Repertoire, red where that is more than it
+/// carries, or would be with the skill picked on an empty key.
 #[allow(clippy::too_many_arguments)]
 pub fn update_card(
     state: Res<CharacterPanelState>,
@@ -524,13 +535,13 @@ pub fn update_card(
 
 /// What stands under the bar `held` for an actor with `attrs`: its load
 /// against the Repertoire, and beside it the load of the skill `picked`
-/// where the bar does not hold it; and whether the bar with that skill on
-/// an empty key would still be carried.
+/// where the bar does not hold it; and whether the bar, with that skill on
+/// an empty key, is carried whole.
 fn bar_load(held: &Loadout, picked: Option<AbilityType>, attrs: &ActorAttributes, tuning: &Tuning) -> (String, bool) {
     let (carried, most) = (held.load(tuning), attrs.repertoire(tuning));
     match picked.filter(|&skill| !held.holds(skill)).map(|skill| tuning.load(skill)) {
         Some(more) => (format!("{}/{} +{}", load(carried), load(most), load(more)), carried + more <= most + f32::EPSILON),
-        None => (format!("{}/{}", load(carried), load(most)), true),
+        None => (format!("{}/{}", load(carried), load(most)), carried <= most + f32::EPSILON),
     }
 }
 
@@ -634,7 +645,7 @@ mod tests {
         }
         let spare = Loadout::pool().find(|&skill| !full.holds(skill)).unwrap();
         assert!(!full.fits(&tuning, &attrs));
-        assert!(!bar_load(&full, Some(spare), &attrs, &tuning).1, "more than the Repertoire carries");
+        assert!(!bar_load(&full, Some(spare), &attrs, &tuning).1 && !bar_load(&full, None, &attrs, &tuning).1, "more than the Repertoire carries");
         assert_eq!((load(3.0), load(2.5)), ("3".to_string(), "2.5".to_string()));
     }
 }

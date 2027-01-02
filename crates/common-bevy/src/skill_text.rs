@@ -47,6 +47,7 @@ pub fn word(reason: AbilityFailReason) -> &'static str {
         AbilityFailReason::OutOfRange => "Out of range",
         AbilityFailReason::NotFacing => "Not facing",
         AbilityFailReason::NotHeld => "Not on your bar",
+        AbilityFailReason::TooHeavy => "Too heavy",
         AbilityFailReason::Pinned => "Pinned",
         AbilityFailReason::NoRoom => "No room",
     }
@@ -65,6 +66,7 @@ fn why(reason: AbilityFailReason) -> &'static str {
         AbilityFailReason::OutOfRange => "your target is out of range",
         AbilityFailReason::NotFacing => "you are not facing your target",
         AbilityFailReason::NotHeld => "it is not on your bar",
+        AbilityFailReason::TooHeavy => "your bar is heavier than your Repertoire carries, and this is past it",
         AbilityFailReason::Pinned => "you are pinned, and it is a move",
         AbilityFailReason::NoRoom => "it has nowhere to go",
     }
@@ -381,7 +383,7 @@ mod tests {
         let reasons = [
             AbilityFailReason::NoTargets, AbilityFailReason::Held, AbilityFailReason::Activating, AbilityFailReason::Recharging,
             AbilityFailReason::NoEndurance, AbilityFailReason::OutOfRange, AbilityFailReason::NotFacing, AbilityFailReason::NotHeld,
-            AbilityFailReason::Pinned, AbilityFailReason::NoRoom,
+            AbilityFailReason::TooHeavy, AbilityFailReason::Pinned, AbilityFailReason::NoRoom,
         ];
         let mut said = std::collections::HashSet::new();
         for reason in reasons {

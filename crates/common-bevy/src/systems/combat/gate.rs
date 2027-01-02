@@ -31,6 +31,9 @@ pub enum AbilityFailReason {
     NotFacing,
     /// A player's skill not on its bar
     NotHeld,
+    /// On its bar, and past what its user's Repertoire carries
+    /// (`Loadout::carries`)
+    TooHeavy,
     /// A skill that is only a move, while its user is pinned
     Pinned,
     /// A rune whose tile ahead holds a rune already, or whose ground ahead
@@ -48,6 +51,9 @@ pub struct Standing {
     pub gliding: bool,
     pub pinned: bool,
     pub activating: bool,
+    /// Its user's Repertoire carries the skill asked for
+    /// (`Loadout::carries`); true of one that has no bar
+    pub carried: bool,
     /// The skill asked for is recharged
     pub recharged: bool,
     /// The endurance it may spend: its pool, and by Exertion what its
@@ -56,8 +62,9 @@ pub struct Standing {
 }
 
 /// What the gate asks of `ability` before it does anything, in order: its
-/// caster unheld, not swimming and not gliding, activating nothing unless the skill is
-/// a stance, the skill recharged and its endurance held (`standing`); for one that is
+/// caster unheld, not swimming and not gliding, the skill carried, its caster activating
+/// nothing unless the skill is a stance, the skill recharged and its endurance held
+/// (`standing`); for one that is
 /// only a move, no pin; for
 /// one with a reach (`AbilityType::reach`), a target at `foe`'s distance and
 /// inside its arc, None for no target.
@@ -70,6 +77,9 @@ pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, reach:
     }
     if standing.gliding {
         return Err(AbilityFailReason::Gliding);
+    }
+    if !standing.carried {
+        return Err(AbilityFailReason::TooHeavy);
     }
     if standing.activating && ability.kind() != SkillKind::Stance {
         return Err(AbilityFailReason::Activating);
@@ -99,7 +109,7 @@ pub fn admits(tuning: &Tuning, ability: AbilityType, standing: &Standing, reach:
 mod tests {
     use super::*;
 
-    const FREE: Standing = Standing { held: false, swimming: false, gliding: false, pinned: false, activating: false, recharged: true, endurance: f32::INFINITY };
+    const FREE: Standing = Standing { held: false, swimming: false, gliding: false, pinned: false, activating: false, carried: true, recharged: true, endurance: f32::INFINITY };
 
     fn asked(ability: AbilityType, standing: Standing, foe: Option<(i32, bool)>) -> Result<(), AbilityFailReason> {
         admits(&Tuning::DEFAULT, ability, &standing, 2, foe)
@@ -117,11 +127,12 @@ mod tests {
     fn it_asks_of_the_caster_before_the_skill_and_of_the_skill_before_its_target() {
         let near = Some((1, true));
         assert_eq!(asked(AbilityType::Frenzy, FREE, near), Ok(()));
-        let all = Standing { held: true, swimming: true, gliding: true, pinned: true, activating: true, recharged: false, endurance: 0.0 };
+        let all = Standing { held: true, swimming: true, gliding: true, pinned: true, activating: true, carried: false, recharged: false, endurance: 0.0 };
         assert_eq!(asked(AbilityType::Frenzy, all, None), Err(AbilityFailReason::Held));
         assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, ..all }, None), Err(AbilityFailReason::Swimming));
         assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, ..all }, None), Err(AbilityFailReason::Gliding));
-        assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, gliding: false, ..all }, None), Err(AbilityFailReason::Activating));
+        assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, gliding: false, ..all }, None), Err(AbilityFailReason::TooHeavy));
+        assert_eq!(asked(AbilityType::Frenzy, Standing { held: false, swimming: false, gliding: false, carried: true, ..all }, None), Err(AbilityFailReason::Activating));
         assert_eq!(asked(AbilityType::Frenzy, Standing { recharged: false, ..FREE }, None), Err(AbilityFailReason::Recharging));
         assert_eq!(asked(AbilityType::Frenzy, FREE, None), Err(AbilityFailReason::NoTargets));
         assert_eq!(asked(AbilityType::Frenzy, FREE, Some((9, true))), Err(AbilityFailReason::OutOfRange));

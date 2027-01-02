@@ -431,14 +431,16 @@ impl Abilities<'_, '_> {
             .map_or((false, true), |(_, activating, recharges)| (activating.0.is_some(), recharges.is_ready(ability, now)));
         let endurance = self.endurance.get(ent).map_or(0.0, |endurance| endurance.state);
         let health = self.health.get(ent).map_or(0.0, |health| health.state);
+        let attrs = self.actors.get(ent).ok().map(|(_, attrs, ..)| attrs);
         Standing {
             held: status.is_held(),
             swimming: self.swims(ent, status),
             gliding: self.airs.get(ent).is_ok_and(|air| air.state == common_bevy::components::Air::Gliding),
             pinned: status.is_pinned(),
             activating,
+            carried: self.loadouts.get(ent).ok().zip(attrs).is_none_or(|(bar, attrs)| bar.carries(ability, &self.tuning, attrs)),
             recharged,
-            endurance: self.actors.get(ent).map_or(endurance, |(_, attrs, ..)| attrs.funds(&self.tuning, endurance, health)),
+            endurance: attrs.map_or(endurance, |attrs| attrs.funds(&self.tuning, endurance, health)),
         }
     }
 

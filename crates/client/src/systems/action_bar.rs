@@ -234,6 +234,7 @@ pub struct Stands {
     endurance: Option<&'static Endurance>,
     health: Option<&'static Health>,
     queued: Option<&'static Queued>,
+    loadout: Option<&'static Loadout>,
     reach: Option<&'static AttackRange>,
     target: Option<&'static Target>,
     attrs: Option<&'static ActorAttributes>,
@@ -278,6 +279,7 @@ impl StandsItem<'_, '_> {
             activating: self.activating.and_then(|activating| activating.0).is_some_and(|activation| {
                 activation.ability != ability && now.until(activation.ends()).as_secs_f32() > attrs.queue_window(tuning)
             }),
+            carried: self.loadout.is_none_or(|bar| bar.carries(ability, tuning, &attrs)),
             recharged: self.recharges.is_none_or(|recharges| recharges.is_ready(ability, now)),
             endurance: self.endurance.map_or(f32::INFINITY, |endurance| attrs.funds(tuning, endurance.state, health)),
         };
@@ -378,7 +380,7 @@ struct AbilityState(Result<(), AbilityFailReason>);
 enum Look {
     Lit,
     /// Nothing its holder does by moving or turning changes it: held,
-    /// busy, pinned, recharging, too dear
+    /// busy, pinned, recharging, too dear, more than it carries
     Greyed,
     /// Its target is what refuses it: none, too far, or outside the arc
     Reaching,
@@ -433,10 +435,11 @@ pub fn do_queued(mut commands: Commands, mut reader: MessageReader<Do>) {
 /// Shows each slot's skill as the gate would answer the viewed actor for
 /// it now: lit where it would be used; lit from the bottom as its recharge
 /// runs; greyed while its holder is held or busy, while it recharges,
-/// costs more endurance than its holder may spend, or is a move and its
-/// holder pinned; orange-bordered and dim while its target is none, out of
-/// reach or outside the arc. The slot of the skill queued takes a border
-/// of its own, and a slot whose press was refused flashes its border.
+/// costs more endurance than its holder may spend, is past what its
+/// Repertoire carries, or is a move and its holder pinned; orange-bordered
+/// and dim while its target is none, out of reach or outside the arc. The
+/// slot of the skill queued takes a border of its own, and a slot whose
+/// press was refused flashes its border.
 pub fn update(
     mut commands: Commands,
     gate: Gate,
@@ -537,6 +540,9 @@ mod tests {
         assert_eq!(shown(strike, Some(AHEAD), recharging), refused(AbilityFailReason::Recharging));
         assert_eq!(shown(strike, Some(AHEAD), |actor| { actor.insert(Endurance { state: 0.0, max: 100.0 }); }), refused(AbilityFailReason::NoEndurance));
         assert_eq!(shown(AbilityType::Leap, Some(AHEAD), |actor| { actor.get_mut::<Status>().unwrap().pin(1.0); }), refused(AbilityFailReason::Pinned));
+        // A bar full before the key it stands on
+        let past = Loadout::DEFAULT.cleared(0).placed(AbilityType::Lunge, 0).placed(strike, 7);
+        assert_eq!(shown(strike, Some(AHEAD), |actor| { actor.insert(past); }), refused(AbilityFailReason::TooHeavy));
         assert_eq!(shown(strike, None, |_| {}), refused(AbilityFailReason::NoTargets));
         assert_eq!(shown(strike, Some(FAR), |_| {}), refused(AbilityFailReason::OutOfRange));
         assert_eq!(shown(strike, Some(BEHIND), |_| {}), refused(AbilityFailReason::NotFacing));
@@ -577,7 +583,7 @@ mod tests {
         let reasons = [
             AbilityFailReason::NoTargets, AbilityFailReason::Held, AbilityFailReason::Activating, AbilityFailReason::Recharging,
             AbilityFailReason::NoEndurance, AbilityFailReason::OutOfRange, AbilityFailReason::NotFacing, AbilityFailReason::NotHeld,
-            AbilityFailReason::Pinned, AbilityFailReason::NoRoom,
+            AbilityFailReason::TooHeavy, AbilityFailReason::Pinned, AbilityFailReason::NoRoom,
         ];
         let ready = AbilityState(Ok(()));
         for reason in reasons {

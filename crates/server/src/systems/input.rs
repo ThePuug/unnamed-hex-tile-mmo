@@ -466,10 +466,9 @@ pub fn try_respec_attributes(
     }
 }
 
-/// Takes a player's choice of bar (`Event::SetLoadout`) where it holds no
-/// skill twice, nothing off the pool and no more load than its build's
-/// Repertoire carries (`Loadout::fits`), out of combat, and says so to its
-/// client. Unbuilt: a bar chosen at a haven only.
+/// Takes a player's choice of bar (`Event::SetLoadout`) where it may change
+/// the one it holds for that (`Loadout::changes_to`), out of combat, and says
+/// so to its client. Unbuilt: a bar chosen at a haven only.
 pub fn try_set_loadout(
     tuning: Res<Tuning>,
     mut reader: MessageReader<Try>,
@@ -479,7 +478,7 @@ pub fn try_set_loadout(
     for message in reader.read() {
         let Try { event: Event::SetLoadout { ent, loadout } } = message else { continue };
         let Ok((mut held, attrs, combat)) = loadouts.get_mut(*ent) else { continue };
-        if combat.is_some_and(|combat| combat.in_combat) || !loadout.fits(&tuning, attrs) {
+        if combat.is_some_and(|combat| combat.in_combat) || !held.changes_to(loadout, &tuning, attrs) {
             continue;
         }
         *held = *loadout;

@@ -4,7 +4,6 @@ use common::kit::{Kind, SETS};
 use common_bevy::{
     components::{
         equipment::{make, Equipment, Inventory, Item, Piece, BAG_STACKS},
-        loadout::Loadout,
         resources::{CombatState, Endurance, Health},
         ActorAttributes, Loc,
     },
@@ -44,10 +43,9 @@ pub fn try_wear(
     }
 }
 
-/// A build's pools and bar, which go with it: health and endurance are resized
-/// with what sets them, each as full as it was, so nothing worn and no respec
-/// heals or wounds; and a bar heavier than the build now carries lets go its
-/// last skills (`Loadout::carried`).
+/// A build's pools, which go with it: health and endurance are resized with
+/// what sets them, each as full as it was, so nothing worn and no respec heals
+/// or wounds.
 #[derive(bevy::ecs::query::QueryData)]
 #[query_data(mutable)]
 pub struct Held {
@@ -55,7 +53,6 @@ pub struct Held {
     pub attrs: &'static mut ActorAttributes,
     health: &'static mut Health,
     endurance: Option<&'static mut Endurance>,
-    loadout: Option<&'static mut Loadout>,
 }
 
 impl HeldItem<'_, '_> {
@@ -63,13 +60,6 @@ impl HeldItem<'_, '_> {
     /// that sees the actor.
     pub fn settle(&mut self, tuning: &Tuning, writer: &mut MessageWriter<Do>) {
         let ent = self.ent;
-        if let Some(loadout) = self.loadout.as_mut() {
-            let carried = loadout.carried(tuning, &self.attrs);
-            if carried != **loadout {
-                **loadout = carried;
-                writer.write(Do { event: Event::SetLoadout { ent, loadout: carried } });
-            }
-        }
         self.health.resize(self.attrs.max_health(tuning));
         writer.write(Do { event: Event::Incremental { ent, component: Component::Health(*self.health) } });
         if let Some(endurance) = self.endurance.as_mut() {
@@ -125,7 +115,7 @@ mod tests {
     /// its pools as full as they were; and in a fight nothing goes on or off.
     #[test]
     fn what_is_worn_gives_and_no_one_changes_in_a_fight() {
-        use common_bevy::{gear::{Gives, Suffix}, moment::Moment, systems::combat::resources::Fighter};
+        use common_bevy::{components::loadout::Loadout, gear::{Gives, Suffix}, moment::Moment, systems::combat::resources::Fighter};
         let tuning = Tuning::DEFAULT;
         let vest = Item { level: 10, gives: Gives::new(Suffix::Bear, 2), ..Item::of(Piece::named("ranger-vest"), 0) };
         let mut app = App::new();
@@ -146,6 +136,31 @@ mod tests {
         assert_eq!(wear(&mut app, false), worn, "not in a fight");
         app.world_mut().get_mut::<CombatState>(player).unwrap().in_combat = false;
         assert_eq!(wear(&mut app, false), bare);
+    }
+
+    /// A bar filled by what a piece adds to its wearer's Repertoire keeps its
+    /// skills as the piece comes off, and the last is carried again with it on.
+    #[test]
+    fn a_bar_keeps_its_skills_as_what_carried_them_comes_off() {
+        use common_bevy::{components::loadout::Loadout, gear::{Gives, Suffix}, message::AbilityType, moment::Moment, systems::combat::resources::Fighter};
+        let tuning = Tuning { gear_repertoire: 3.0, ..Tuning::DEFAULT };
+        let hood = Item { level: 10, gives: Gives::new(Suffix::Raven, 1), ..Item::of(Piece::named("ranger-hood"), 0) };
+        let full = Loadout::DEFAULT.placed(AbilityType::Kick, 7);
+        let mut app = App::new();
+        app.add_message::<Try>().add_message::<Do>().insert_resource(tuning).add_systems(Update, (try_wear, gear_up).chain());
+        let fighter = Fighter::new(&tuning, ActorAttributes::default().at_level(10), Moment::ZERO);
+        let player = app.world_mut().spawn((fighter, Character(common::network::Identity::Key([1; 16])), Equipment::default(), Inventory { items: vec![hood], ..default() }, full)).id();
+        let wear = |app: &mut App, on: bool| {
+            app.world_mut().write_message(Try { event: Event::Wear { ent: player, item: hood, on } });
+            app.update();
+            let (bar, attrs) = (*app.world().get::<Loadout>(player).unwrap(), *app.world().get::<ActorAttributes>(player).unwrap());
+            (bar, bar.skills().map(|skill| bar.carries(skill, &tuning, &attrs)).collect::<Vec<_>>())
+        };
+        let (bar, carried) = wear(&mut app, true);
+        assert!(bar == full && carried.iter().all(|&carried| carried));
+        let (bar, without) = wear(&mut app, false);
+        assert!(bar == full && without.iter().rposition(|&carried| !carried) == Some(5) && without[..5] == carried[..5], "{without:?}");
+        assert_eq!(wear(&mut app, true), (full, carried));
     }
 
     /// Whichever sets are drawn, their pieces go on together, one displacing

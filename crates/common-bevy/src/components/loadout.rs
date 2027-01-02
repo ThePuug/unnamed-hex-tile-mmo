@@ -1,9 +1,12 @@
 //! A player's bar: the skills it holds on its eight keys, any skill on any
 //! key, none twice, as many as its Repertoire carries
 //! (`ActorAttributes::repertoire`): every skill has a load
-//! (`Tuning::load`), a stronger one a heavier, and a bar holds what fits.
-//! The server holds it and uses no skill of a player's that is not on it;
-//! the player changes it out of combat (`Event::SetLoadout`).
+//! (`Tuning::load`), a stronger one a heavier, and a bar is filled with what
+//! fits. One its holder no longer carries whole keeps every skill, and those
+//! past what it carries are not used until they fit again
+//! ([`Loadout::carries`]). The server holds it and uses no skill of a
+//! player's that is not on it; the player changes it out of combat
+//! (`Event::SetLoadout`).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -51,8 +54,8 @@ impl Loadout {
         pooled && distinct
     }
 
-    /// Whether an actor with `attrs` may hold it: `sound`, and no heavier
-    /// than its Repertoire
+    /// Whether an actor with `attrs` carries it whole: `sound`, and no
+    /// heavier than its Repertoire
     pub fn fits(&self, tuning: &Tuning, attrs: &ActorAttributes) -> bool {
         self.sound() && self.load(tuning) <= attrs.repertoire(tuning) + f32::EPSILON
     }
@@ -75,17 +78,19 @@ impl Loadout {
         bar
     }
 
-    /// The bar as an actor with `attrs` carries it: what it is where it
-    /// fits, else its skills let go from the last key back until it does
-    pub fn carried(&self, tuning: &Tuning, attrs: &ActorAttributes) -> Self {
-        let mut bar = *self;
-        for at in (0..bar.0.len()).rev() {
-            if bar.load(tuning) <= attrs.repertoire(tuning) + f32::EPSILON {
-                break;
-            }
-            bar.0[at] = None;
-        }
-        bar
+    /// Whether an actor with `attrs` carries `ability` where it stands: its
+    /// Repertoire goes to the skills in the order of their keys, and what is
+    /// past it is not carried. One not on the bar weighs nothing on it.
+    pub fn carries(&self, ability: AbilityType, tuning: &Tuning, attrs: &ActorAttributes) -> bool {
+        let before: f32 = self.skills().take_while(|&held| held != ability).map(|held| tuning.load(held)).sum();
+        !self.holds(ability) || before + tuning.load(ability) <= attrs.repertoire(tuning) + f32::EPSILON
+    }
+
+    /// Whether an actor with `attrs` may change it for `bar`: one it carries
+    /// whole, or, holding more than it carries, one no heavier, or it could
+    /// neither put its skills in another order nor take one off
+    pub fn changes_to(&self, bar: &Self, tuning: &Tuning, attrs: &ActorAttributes) -> bool {
+        bar.fits(tuning, attrs) || bar.sound() && bar.load(tuning) <= self.load(tuning) + f32::EPSILON
     }
 }
 
@@ -133,9 +138,36 @@ mod tests {
         }
         assert!(!heavier.fits(&tuning, &plain), "a full bar is more than no Knowledge carries");
         assert!(learned().repertoire(&tuning) > plain.repertoire(&tuning), "Knowledge carries more");
-        let carried = heavier.carried(&tuning, &plain);
-        assert!(carried.fits(&tuning, &plain) && carried.0[0] == heavier.0[0], "let go from the last key back");
-        assert_eq!(Loadout::DEFAULT.carried(&tuning, &plain), Loadout::DEFAULT, "a bar that fits is left alone");
+        let carried = |bar: &Loadout, attrs: &ActorAttributes| bar.skills().map(|skill| bar.carries(skill, &tuning, attrs)).collect::<Vec<_>>();
+        assert!(carried(&Loadout::DEFAULT, &plain).into_iter().all(|carried| carried), "a bar that fits is carried whole");
+        let some = carried(&heavier, &plain);
+        assert!(some[0] && !some[7] && some.is_sorted_by(|one, next| one >= next), "the last keys are what is past it: {some:?}");
+        let more = carried(&heavier, &learned());
+        assert!(more.iter().filter(|&&carried| carried).count() > some.iter().filter(|&&carried| carried).count(), "and come back as it carries more");
+    }
+
+    /// One that carries a part of its bar may put another part first, and
+    /// take a skill off, but adds nothing to it.
+    #[test]
+    fn a_bar_too_heavy_is_put_in_order_and_lightened_and_never_made_heavier() {
+        let (tuning, plain) = (Tuning::DEFAULT, ActorAttributes::default());
+        let mut heavy = Loadout([None; 8]);
+        for at in 0..7 {
+            heavy.0[at] = Loadout::pool().find(|&ability| !heavy.holds(ability));
+        }
+        assert!(!heavy.fits(&tuning, &plain));
+        let changes = |bar: Loadout| heavy.changes_to(&bar, &tuning, &plain);
+        let last = heavy.0[6].unwrap();
+        let first = heavy.placed(last, 0);
+        assert!(!heavy.carries(last, &tuning, &plain) && first.carries(last, &tuning, &plain) && changes(first));
+        assert!(changes(heavy.cleared(6)) && !heavy.cleared(6).fits(&tuning, &plain), "lighter, if still too heavy");
+        let spare = |bar: &Loadout| Loadout::pool().find(|&ability| !bar.holds(ability)).unwrap();
+        assert!(!changes(heavy.placed(spare(&heavy), 7)));
+        let mut twice = heavy;
+        twice.0[1] = heavy.0[0];
+        assert!(!changes(twice), "one skill on two keys");
+        let whole = Loadout::DEFAULT;
+        assert!(!whole.changes_to(&whole.placed(spare(&whole), 7), &tuning, &plain), "nor is one that is carried whole filled past it");
     }
 
     #[test]
